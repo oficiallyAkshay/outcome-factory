@@ -1,0 +1,26 @@
+name: release
+# On a version bump on main: tag v<version> and create a GitHub release. Publishing to npm stays a hand step.
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Tag and release if the version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null; then
+            echo "$v already tagged; nothing to release"; exit 0
+          fi
+          npm test
+          npm pack
+          gh release create "$v" ./*.tgz --target "$GITHUB_SHA" --title "$v" --generate-notes
