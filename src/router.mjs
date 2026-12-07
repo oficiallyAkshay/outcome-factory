@@ -24,6 +24,7 @@ export function laneFor(lanes, t) {
 }
 
 // A blocker borrows the rank of the work it holds up, through any chain of blockers.
+// holds counts the open work it holds up: at equal rank, the blocker that frees more work goes first.
 export function borrowedRanks(db, tickets, lanes) {
   const laneRank = Object.fromEntries(lanes.map(l => [l.id, l.rank]));
   const all = db.tickets();
@@ -33,14 +34,14 @@ export function borrowedRanks(db, tickets, lanes) {
   const memo = {};
   const lift = (id, seen = new Set()) => {
     if (id in memo) return memo[id];
-    if (seen.has(id)) return { rank: -Infinity, laneRank: -Infinity };
+    if (seen.has(id)) return { rank: -Infinity, laneRank: -Infinity, holds: 0 };
     seen.add(id);
     const t = byId[id];
-    let best = { rank: t?.rank ?? 0, laneRank: laneRank[laneFor(lanes, t ?? {})] ?? -Infinity };
+    let best = { rank: t?.rank ?? 0, laneRank: laneRank[laneFor(lanes, t ?? {})] ?? -Infinity, holds: 0 };
     for (const h of heldBy[id] ?? []) {
       if (byId[h]?.stage === 'done') continue;
       const up = lift(h, seen);
-      best = { rank: Math.max(best.rank, up.rank), laneRank: Math.max(best.laneRank, up.laneRank) };
+      best = { rank: Math.max(best.rank, up.rank), laneRank: Math.max(best.laneRank, up.laneRank), holds: best.holds + 1 + up.holds };
     }
     return (memo[id] = best);
   };
@@ -62,7 +63,7 @@ export function plan(db, lanes, totalSlots) {
     const lane = laneFor(lanes, t);
     if (lane) (queue[lane] ??= []).push(t);
   }
-  for (const q of Object.values(queue)) q.sort((a, b) => lifted[b.id].rank - lifted[a.id].rank || a.id.localeCompare(b.id));
+  for (const q of Object.values(queue)) q.sort((a, b) => lifted[b.id].rank - lifted[a.id].rank || lifted[b.id].holds - lifted[a.id].holds || a.id.localeCompare(b.id));
   const eff = l => Math.max(l.rank, ...(queue[l.id] ?? []).map(t => lifted[t.id].laneRank));
   const picks = [];
   while (free > 0) {
@@ -70,7 +71,9 @@ export function plan(db, lanes, totalSlots) {
     if (!open.length) break;
     const under = open.filter(l => (used[l.id] ?? 0) < l.min);
     const pool = under.length ? under : open;
-    const lane = pool.sort((a, b) => eff(b) - eff(a) || a.id.localeCompare(b.id))[0];
+    // Equal lanes: the lane whose next ticket ranks higher, then frees more work, goes first.
+    const head = l => lifted[queue[l.id][0].id];
+    const lane = pool.sort((a, b) => eff(b) - eff(a) || head(b).rank - head(a).rank || head(b).holds - head(a).holds || a.id.localeCompare(b.id))[0];
     picks.push({ ticket: queue[lane.id].shift(), lane: lane.id });
     used[lane.id] = (used[lane.id] ?? 0) + 1;
     free--;
