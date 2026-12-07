@@ -28,7 +28,19 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (step.kind === 'wait') {
       let met;
       try { met = await (waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); }))(ctx); }
-      catch (e) { db.setStep(run, sid, 'failed', { error: String(e.message ?? e) }); return { state: 'failed', step: sid, error: String(e.message ?? e) }; }
+      catch (e) {
+        // A conflict sends the run back to an earlier step (onConflict), with an instruction to rebase; the steps from
+        // there on run again in the same worktree. maxRedo (default 2) bounds the loop.
+        const target = e?.conflict && step.onConflict ? runbook.steps.findIndex(s => s.id === step.onConflict) : -1;
+        const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`)).length;
+        if (target >= 0 && redos < (step.maxRedo ?? 2)) {
+          db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${redos + 1}`,
+            body: { text: `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run the tests again and commit. ${String(e.message ?? e)}` } });
+          for (const s of runbook.steps.slice(target)) db.setStep(run, `${runbook.id}/${s.id}`, 'redo');
+          return { state: 'waiting', step: sid, redo: step.onConflict };
+        }
+        db.setStep(run, sid, 'failed', { error: String(e.message ?? e) }); return { state: 'failed', step: sid, error: String(e.message ?? e) };
+      }
       if (!met) { db.setStep(run, sid, 'waiting'); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
     }

@@ -10,11 +10,13 @@ export const MARKER = '[outcome-factory]';
 
 // Inbound: a Linear state (by name first, then by type) that sets an engine stage. A state not listed
 // leaves the engine's stage alone. Outbound: an engine stage that moves the issue to a Linear state name.
-const DEFAULT_STATES = { in: { completed: 'done', canceled: 'cancelled' }, out: {} };
+// A canceled issue is stopped: the ticket schema has no cancelled stage, so 'cancelled' would refuse the upsert.
+// Linear also has a 'duplicate' state type: a duplicate is never work.
+const DEFAULT_STATES = { in: { completed: 'done', canceled: 'stopped', duplicate: 'stopped' }, out: {} };
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
-  jobLabels = {}, jobPrefix = 'job:', defaultJob = 'build', jobFor, outcomeFor = i => i.project?.name ?? team,
+  jobLabels = {}, jobPrefix = 'job:', repoPrefix = 'repo:', defaultJob = 'build', jobFor, outcomeFor = i => i.project?.name ?? team,
   states = {}, cursorFile = null, pushFrom = 'now',
   retries = 5, minRemaining = 5, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now(),
 } = {}) {
@@ -83,7 +85,8 @@ export function linear({
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
       const stage = stageFor(i.state);
-      return { id: i.identifier, title: i.title, ...(i.description != null ? { body: i.description } : {}), parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
+      const repo = i.labels?.nodes?.map(l => l.name).find(n => n.startsWith(repoPrefix))?.slice(repoPrefix.length);
+      return { id: i.identifier, title: i.title, ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
         outcome: outcomeFor(i), job: pickJob(i), ...(stage ? { stage } : {}) };
     },
     async pull() {
@@ -95,7 +98,7 @@ export function linear({
         const { issues } = await gql(ISSUES, { filter, after });
         for (const i of issues.nodes) {
           // On the first full pull, a canceled issue is not news: skip it unless the engine already knows it.
-          if (!since && i.state?.type === 'canceled') continue;
+          if (!since && ['canceled', 'duplicate'].includes(i.state?.type)) continue;
           events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
             if (c.body?.includes(MARKER)) continue; // the engine's own comment, never a note

@@ -16,4 +16,6 @@
   "tracker":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},"team":{"type":"string","maxLength":100}}},
   "github":{"type":"object","properties":{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}}},
   "agent":{"type":"object","properties":{"preset":{"type":"string","maxLength":100}}},
-  "chat":{"type":"object"}}}}}
+  "chat":{"type":"object"},
+  "repos":{"type":"object","additionalProperties":{"type":"object","additionalProperties":false,"required":["path","github"],"properties":{
+   "path":{"type":"string","minLength":1,"maxLength":1000},"github":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}}}}}}}}

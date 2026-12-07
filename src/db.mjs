@@ -33,6 +33,8 @@ const MIGRATIONS = [
   `ALTER TABLE runs ADD COLUMN owner TEXT;`,
   // 4: the ticket's own text (its description), so an agent step reads what the ticket asks.
   `ALTER TABLE tickets ADD COLUMN body TEXT;`,
+  // 5: the repository a ticket's work lands in (from a repo: label), for installs that span many.
+  `ALTER TABLE tickets ADD COLUMN repo TEXT;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -84,11 +86,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       assertValid('ticket', t);
       const cur = api.ticket(t.id) ?? {};
       const m = { stage: 'new', rank: 0, blockers: [], parent: null, lane: null, job: null, ...cur, ...t };
-      st(`INSERT INTO tickets (id,source,outcome,title,body,parent,blockers,rank,stage,lane,job,updated)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
-        title=excluded.title, body=excluded.body, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, stage=excluded.stage,
+      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,parent,blockers,rank,stage,lane,job,updated)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
+        title=excluded.title, body=excluded.body, repo=excluded.repo, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, stage=excluded.stage,
         lane=excluded.lane, job=excluded.job, updated=excluded.updated`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.stage, m.lane, m.job, now());
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.stage, m.lane, m.job, now());
       return api.ticket(t.id);
     },
     ticket: id => row(st('SELECT * FROM tickets WHERE id=?').get(id)),

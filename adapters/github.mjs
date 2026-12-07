@@ -57,7 +57,7 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
     async push({ branch, cwd: dir = cwd, remote = 'origin' }) {
       // Push the named local branch, never HEAD: the checkout this runs in may sit on main while the run's work
       // lives on its own branch (a worktree shares the branch refs).
-      await run('git', ['push', '--set-upstream', remote, `refs/heads/${branch}:refs/heads/${branch}`], dir ? { cwd: dir } : undefined);
+      await run('git', ['push', '--force-with-lease', '--set-upstream', remote, `refs/heads/${branch}:refs/heads/${branch}`], dir ? { cwd: dir } : undefined);
       return branch;
     },
     async findPr(branch) {
@@ -95,13 +95,24 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
       return auto ? 'armed' : 'merged';
     },
     // Arms auto-merge; where the repository does not allow it, merges now if the checks pass.
-    async armMerge(number) {
-      try { return await this.merge(number, { auto: true }); }
+    // The merge methods the repository allows, first the preferred one (squash, then rebase, then merge).
+    async methods() {
+      await guard.before(run);
+      const r = JSON.parse(await run('gh', ['repo', 'view', ...(repo ? [repo] : []), '--json', 'squashMergeAllowed,rebaseMergeAllowed,mergeCommitAllowed'], cwd ? { cwd } : undefined));
+      return [r.squashMergeAllowed && 'squash', r.rebaseMergeAllowed && 'rebase', r.mergeCommitAllowed && 'merge'].filter(Boolean);
+    },
+    async armMerge(number, method) {
+      try { return await this.merge(number, { auto: true, ...(method && { method }) }); }
       catch (e) {
+        // The repository refuses this merge method: arm again with one it allows.
+        if (!method && /merge method \w+ merging is not allowed|\w+ merges are not allowed/i.test(String(e.message))) {
+          const [allowed] = await this.methods();
+          if (allowed) return this.armMerge(number, allowed);
+        }
         if (!/auto.?merge/i.test(String(e.message)) || isRateError(e)) throw e;
         const { state, failing } = await this.checks(number);
         if (state !== 'pass' && state !== 'none') throw new Error(`auto-merge not allowed and checks are ${state}${failing.length ? `: ${failing.join(', ')}` : ''}`);
-        return this.merge(number);
+        return this.merge(number, method ? { method } : {});
       }
     },
     async merged(number) { return (await this.pr(number)).state === 'MERGED'; },

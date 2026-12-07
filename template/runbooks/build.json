@@ -4,6 +4,6 @@
     { "id": "push", "kind": "code", "run": "github.push", "retries": 1 },
     { "id": "pr", "kind": "code", "run": "github.pr.open", "retries": 1 },
     { "id": "arm", "kind": "code", "run": "github.pr.arm", "retries": 1 },
-    { "id": "merged", "kind": "wait", "until": "github.pr.merged" },
+    { "id": "merged", "kind": "wait", "until": "github.pr.merged", "onConflict": "make", "maxRedo": 2 },
     { "id": "report", "kind": "code", "run": "tracker.comment" }
   ] }
