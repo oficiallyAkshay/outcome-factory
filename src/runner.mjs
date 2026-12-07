@@ -11,7 +11,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (prior?.state === 'done') { outputs[step.id] = prior.output; continue; }
     const ctx = { db, run, ticket, outputs, step };
     if (step.kind === 'wait') {
-      const met = await (waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); }))(ctx);
+      let met;
+      try { met = await (waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); }))(ctx); }
+      catch (e) { db.setStep(run, sid, 'failed', { error: String(e.message ?? e) }); return { state: 'failed', step: sid, error: String(e.message ?? e) }; }
       if (!met) { db.setStep(run, sid, 'waiting'); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
     }

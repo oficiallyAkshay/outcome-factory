@@ -3,21 +3,54 @@ import { exec } from '../adapters/exec.mjs';
 import { ask } from './questions.mjs';
 
 export function builtins(adapters) {
+  const hub = () => adapters.github;
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id } })).trim(),
     'question.ask': ({ db, ticket, step }) => ask(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?` }),
     'tracker.comment': async ({ ticket, outputs }) => adapters.tracker?.comment?.(ticket.id, `Outcome Factory: ${JSON.stringify(outputs).slice(0, 1000)}`),
-    'github.pr.open': async ({ ticket, outputs }) => adapters.github.openPr({ branch: outputs.branch ?? `of/${ticket.id}`, title: ticket.title ?? ticket.id, body: `Built by Outcome Factory for ${ticket.id}.` }),
-    'github.pr.arm': async ({ outputs }) => adapters.github.armMerge(prNumber(outputs)),
+    'github.push': async ({ ticket, outputs, step }) => hub().push({ branch: branchOf(ticket, outputs, step), cwd: step.cwd }),
+    'github.pr.open': async ({ ticket, outputs, step }) => hub().openPr({ branch: branchOf(ticket, outputs, step), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Built by Outcome Factory for ${ticket.id}.`, base: step.base }),
+    'github.pr.arm': async ({ outputs }) => hub().armMerge(prNumber(outputs)),
+    'github.pr.merge': async ({ outputs, step }) => hub().merge(prNumber(outputs), { auto: !!step.auto }),
+    'github.pr.conflicts': async ({ outputs }) => ({ conflicting: await hub().conflicts(prNumber(outputs)) }),
+    'github.release': async ({ step }) => hub().release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
   };
   const waits = {
     'question.answered': ({ db, ticket }) => {
       const q = db.entries(ticket.id, 'question').at(-1);
       return !q || db.entries(ticket.id, 'answer').some(a => a.round === q.round);
     },
-    'github.pr.merged': async ({ outputs }) => adapters.github.merged(prNumber(outputs)),
+    // Met when every check passes; waits while any run; fails the job on a failed check or a conflict.
+    'github.checks.green': patient(async ({ outputs, step }) => {
+      const n = prNumber(outputs);
+      if (await hub().conflicts(n)) throw new Error(`merge conflict on pull request ${n}`);
+      const { state, failing } = await hub().checks(n);
+      if (state === 'fail') throw new Error(`checks failed: ${failing.join(', ')}`);
+      return state === 'pass' || (state === 'none' && !!step.allowNone);
+    }),
+    'github.pr.merged': patient(async ({ outputs }) => {
+      const n = prNumber(outputs);
+      const { state, mergeable } = await hub().pr(n);
+      if (state === 'MERGED') return true;
+      if (state === 'CLOSED') throw new Error(`pull request ${n} closed without merging`);
+      if (mergeable === 'CONFLICTING' || await hub().conflicts?.(n)) throw new Error(`merge conflict on pull request ${n}`);
+      return false;
+    }),
   };
   return { code, waits };
+}
+
+// A rate-limited wait check is simply not met yet.
+const patient = check => async ctx => {
+  try { return await check(ctx); }
+  catch (e) { if (e.rateLimited) return false; throw e; }
+};
+
+function branchOf(ticket, outputs, step) {
+  if (step.branch) return step.branch;
+  if (typeof outputs.branch === 'string') return outputs.branch;
+  for (const v of Object.values(outputs)) if (v && typeof v.branch === 'string') return v.branch;
+  return `of/${ticket.id}`;
 }
 
 function prNumber(outputs) {
