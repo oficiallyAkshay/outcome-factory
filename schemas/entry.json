@@ -1,4 +1,5 @@
-{"$id":"entry","type":"object","required":["ticket","kind","body"],"properties":{
- "ticket":{"type":"string"},
+{"$id":"entry","version":1,"type":"object","additionalProperties":false,"required":["ticket","kind","body"],"properties":{
+ "ticket":{"$ref":"ticket#/$defs/id"},
  "kind":{"type":"string","enum":["question","answer","finding","proof","stage","note"]},
- "body":{"type":"object"},"round":{"type":"integer","minimum":1},"key":{"type":"string"}}}
+ "body":{"type":"object"},"round":{"type":"integer","minimum":1},
+ "key":{"type":"string","minLength":1,"maxLength":500}}}

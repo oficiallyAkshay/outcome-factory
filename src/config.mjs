@@ -7,8 +7,7 @@ import { assertValid } from './schema.mjs';
 export function loadConfig(file) {
   const path = resolve(file);
   const base = dirname(path);
-  const cfg = JSON.parse(readFileSync(path, 'utf8'));
-  for (const l of cfg.lanes ?? []) assertValid('lane', l);
+  const cfg = assertValid('config', JSON.parse(readFileSync(path, 'utf8')));
   const runbooks = {};
   const dir = join(base, cfg.runbooks ?? 'runbooks');
   if (existsSync(dir)) for (const f of readdirSync(dir).filter(f => f.endsWith('.json'))) {

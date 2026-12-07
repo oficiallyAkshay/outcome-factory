@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | serve | tick | status | event | shadow | service
+// outcome-factory: init | serve | tick | status | event | shadow | service | schema check
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
@@ -11,6 +11,7 @@ import { createApi } from '../src/api.mjs';
 import { plan } from '../src/router.mjs';
 import { compare } from '../src/shadow.mjs';
 import { builtins } from '../src/steps.mjs';
+import { checkFile, formatErrors } from '../src/schema.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { github } from '../adapters/github.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
@@ -19,7 +20,7 @@ import { writeService } from '../adapters/platform/index.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
-  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' } } });
+  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, schema: { type: 'string' } } });
 
 function boot() {
   const cfg = loadConfig(o.config);
@@ -44,7 +45,7 @@ async function pullAndTick({ cfg, db, adapters, ctl }) {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init <dir> | serve | tick | status | event <json> | shadow <old-order.json> | service'); },
+  help() { console.log('outcome-factory init <dir> | serve | tick | status | event <json> | shadow <old-order.json> | service | schema check <file...> [--schema id]'); },
   init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -76,6 +77,15 @@ const commands = {
     const oldOrder = Array.isArray(old) ? old.map(x => x.id ?? x) : (old.order ?? old.queue ?? []).map(x => x.id ?? x);
     const ours = plan(db, cfg.lanes, 1000).map(p => p.ticket.id);
     console.log(JSON.stringify(compare(oldOrder, ours), null, 2));
+  },
+  schema([sub, ...files]) {
+    if (sub !== 'check' || !files.length) return console.log('outcome-factory schema check <file...> [--schema config|runbook|workflow|lane|ticket|entry|event]');
+    let bad = 0;
+    for (const f of files) {
+      const { id, errors } = checkFile(f, o.schema);
+      if (errors.length) { bad++; console.error(formatErrors(`${f} (${id ?? 'unknown'})`, errors)); } else console.log(`${f} (${id}): ok`);
+    }
+    process.exitCode = bad ? 1 : 0;
   },
   service() {
     const f = writeService({ bin: join(root, 'bin/of.mjs'), config: resolve(o.config) });
