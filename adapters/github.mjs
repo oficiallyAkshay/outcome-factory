@@ -45,6 +45,10 @@ export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, maxWai
 const shared = rateGuard();
 const isRateError = e => /rate limit/i.test(String(e?.message ?? e));
 
+export const NO_CHANGE = 'no-change';
+// armMerge's answer when the repo allows no auto-merge and checks still run: the merged wait merges once they pass.
+export const MERGE_LATER = 'merge-when-green';
+
 export function github({ repo, run = exec, cwd, guard = shared } = {}) {
   const gh = async (...a) => {
     await guard.before(run);
@@ -67,7 +71,10 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
     async openPr({ branch, title, body, base }) {
       const open = await this.findPr(branch);
       if (open) return open.url;
-      const out = await gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...(base ? ['--base', base] : []));
+      // A branch with no commits past the base: the work is already on main. Not a failure; there is nothing to merge.
+      let out;
+      try { out = await gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...(base ? ['--base', base] : [])); }
+      catch (e) { if (/No commits between/i.test(String(e.message ?? e))) return NO_CHANGE; throw e; }
       return out.trim().split('\n').at(-1);
     },
     async pr(number) {
@@ -111,6 +118,7 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
         }
         if (!/auto.?merge/i.test(String(e.message)) || isRateError(e)) throw e;
         const { state, failing } = await this.checks(number);
+        if (state === 'pending') return MERGE_LATER;
         if (state !== 'pass' && state !== 'none') throw new Error(`auto-merge not allowed and checks are ${state}${failing.length ? `: ${failing.join(', ')}` : ''}`);
         return this.merge(number, method ? { method } : {});
       }
