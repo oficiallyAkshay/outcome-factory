@@ -47,6 +47,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       db.setStep(run, sid, 'failed', { error });
       return { state: 'failed', step: sid, error };
     }
+    // Real work starts (after a wait or a redo): the ticket shows running.
+    if (step.kind !== 'workflow' && db.ticket(ticket.id) && db.ticket(ticket.id).stage !== 'running') db.setStage(ticket.id, 'running');
     let tries = 0;
     for (;;) {
       db.setStep(run, sid, 'running');
@@ -145,7 +147,7 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
     finishRun(db, runId, 'done'); db.setStage(ticket.id, 'done');
     await engine.adapters?.agent?.finish?.({ run: runId });
   }
-  else if (res.state === 'waiting') { finishRun(db, runId, 'waiting'); db.setStage(ticket.id, 'waiting'); }
+  else if (res.state === 'waiting') { finishRun(db, runId, 'waiting'); if (db.ticket(ticket.id)?.stage !== 'waiting') db.setStage(ticket.id, 'waiting'); }
   else if (res.state === 'interrupted') {
     // Shut down between steps: the run keeps its claim state so the next start resumes it at once.
     db.raw.prepare(`UPDATE runs SET state='interrupted', claim_until=NULL WHERE id=? AND state='running'`).run(runId);

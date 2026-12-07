@@ -455,3 +455,37 @@ test('a failed command keeps the tail of its output, not only its last stderr li
   const { exec } = await import('../adapters/exec.mjs');
   await assert.rejects(exec('sh', ['-c', 'echo "biome: errors. Push aborted."; echo "error: failed to push" >&2; exit 1']), /Push aborted[\s\S]*failed to push/);
 });
+
+test('the pull request body closes the ticket, so the tracker closes it on merge by itself', async () => {
+  const { builtins } = await import('../src/steps.mjs');
+  let body;
+  const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/1'; } } });
+  await code['github.pr.open']({ ticket: { id: 'T-7', title: 't' }, outputs: {}, step: {} });
+  assert.match(body, /^Closes T-7\b/m);
+});
+
+test('a tracker reopen of a ticket the engine finished does not start a second build', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open();
+  const c = createController(db, { lanes: [], slots: 0 });
+  db.upsertTicket({ id: 'D-1', source: 'linear', job: 'build', stage: 'done' });
+  db.startRun({ id: 'D-1#1', ticket: 'D-1', job: 'build' });
+  db.endRun('D-1#1', 'done');
+  db.addEvent({ key: 'r1', source: 'linear', type: 'ticket.upsert', ticket: 'D-1', payload: { id: 'D-1', job: 'build', stage: 'ready' } });
+  await c.tick();
+  assert.equal(db.ticket('D-1').stage, 'done');
+});
+
+test('a run waiting on a merge does not flip its ticket to running and back on each check', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open();
+  const runbook = { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'never' }] };
+  const c = createController(db, { lanes: [], slots: 1, runbooks: { build: runbook }, waits: { never: async () => false } });
+  db.upsertTicket({ id: 'W-2', source: 's', job: 'build', stage: 'waiting' });
+  db.startRun({ id: 'W-2#1', ticket: 'W-2', job: 'build' });
+  db.endRun('W-2#1', 'waiting');
+  const before = db.entries('W-2', 'stage').length;
+  for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
+  assert.equal(db.ticket('W-2').stage, 'waiting');
+  assert.equal(db.entries('W-2', 'stage').length, before);
+});

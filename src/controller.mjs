@@ -31,8 +31,10 @@ export function createController(db, cfg) {
       // While the engine works a ticket, the engine owns its stage: the tracker only closes it (done, stopped).
       // Otherwise the engine's own "In Progress" push comes back as 'running' and a waiting run never resumes.
       const busy = p.stage && !['done', 'stopped'].includes(p.stage) && db.runs(`ticket=? AND state IN ('running','waiting','interrupted','cancelling')`, p.id).length;
+      // A ticket the engine finished stays done when the tracker reopens it: another system's reopen must not build it twice.
+      const finished = ['new', 'ready'].includes(p.stage) && db.ticket(p.id)?.stage === 'done' && db.runs(`ticket=? AND state='done'`, p.id).length;
       const { stage, ...rest } = p;
-      db.upsertTicket({ ...(busy ? rest : p), source: ev.source });
+      db.upsertTicket({ ...(busy || finished ? rest : p), source: ev.source });
     }
     if (ev.type === 'ticket.done' && ev.ticket) db.setStage(ev.ticket, 'done');
     if (ev.type === 'capacity') pausedUntil = p.state === 'exhausted' ? (p.until ?? Infinity) : 0;
@@ -117,7 +119,7 @@ export function createController(db, cfg) {
       const retryAt = held?.output ? JSON.parse(held.output)?.retryAt : null;
       if (retryAt && db.now() < retryAt) continue;
       if (db.raw.prepare(`UPDATE runs SET state='running', claim_until=?, owner=? WHERE id=? AND state='waiting'`).run(db.now() + ttl, owner, r.id).changes !== 1) continue;
-      db.setStage(t.id, 'running');
+      // The ticket keeps its stage while a wait is checked; the runner marks it running when real work starts again.
       launch(r.id); started++;
     }
     // A busy machine (CPU or memory, from the platform adapter's guard) starts no new slots this tick.
