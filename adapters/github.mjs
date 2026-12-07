@@ -55,7 +55,9 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
   return {
     name: 'github',
     async push({ branch, cwd: dir = cwd, remote = 'origin' }) {
-      await run('git', ['push', '--set-upstream', remote, `HEAD:refs/heads/${branch}`], dir ? { cwd: dir } : undefined);
+      // Push the named local branch, never HEAD: the checkout this runs in may sit on main while the run's work
+      // lives on its own branch (a worktree shares the branch refs).
+      await run('git', ['push', '--set-upstream', remote, `refs/heads/${branch}:refs/heads/${branch}`], dir ? { cwd: dir } : undefined);
       return branch;
     },
     async findPr(branch) {
