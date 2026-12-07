@@ -1,7 +1,7 @@
 // Load an install's config: settings, lanes, and the runbook slots (runbooks/*.json from the config repository).
 // The engine ships no runbooks of its own.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
-import { join, dirname, resolve } from 'node:path';
+import { join, dirname, resolve, isAbsolute } from 'node:path';
 import { assertValid } from './schema.mjs';
 
 export function loadConfig(file) {
@@ -12,6 +12,8 @@ export function loadConfig(file) {
   const dir = join(base, cfg.runbooks ?? 'runbooks');
   if (existsSync(dir)) for (const f of readdirSync(dir).filter(f => f.endsWith('.json'))) {
     const rb = assertValid('runbook', JSON.parse(readFileSync(join(dir, f), 'utf8')));
+    // An agent step's index file lives in the config folder; the agent runs elsewhere (a worktree), so the path is made absolute.
+    for (const s of rb.steps) if (s.kind === 'agent' && s.index && !isAbsolute(s.index)) s.index = resolve(base, s.index);
     runbooks[rb.id] = rb;
   }
   const workflows = {};
