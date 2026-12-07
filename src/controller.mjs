@@ -2,9 +2,12 @@
 import { plan, openQuestion } from './router.mjs';
 import { runJob } from './runner.mjs';
 import { takeNote } from './questions.mjs';
+import { modeOf } from './lanes.mjs';
 
 export function createController(db, cfg) {
-  const { lanes = [], slots = 1, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, guard, awake } = cfg;
+  let { lanes = [], slots = 1, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, guard, awake } = cfg;
+  // Hot reload: swap lanes, slots and runbooks between ticks; a running job keeps what it started with.
+  const configure = next => ({ lanes = lanes, slots = slots, runbooks = runbooks } = next);
   let seq = 0;
   let pausedUntil = 0; // a capacity event: every account is exhausted, so no new job starts until then
 
@@ -46,10 +49,15 @@ export function createController(db, cfg) {
       db.setStage(t.id, 'running');
       jobs.push(launch(t, r.lane, r.id));
     }
+    // Each mode plans on its own: lanes in another mode keep their tickets but get no slot.
+    // A plan-only lane records each pick once and starts nothing, so it takes no slot from a live lane.
+    const inMode = m => lanes.map(l => (modeOf(l) === m ? l : { ...l, min: 0, max: 0 }));
+    for (const { ticket, lane } of plan(db, inMode('plan-only'), slots))
+      db.addEntry({ ticket: ticket.id, kind: 'plan', body: { lane, job: ticket.job, rank: ticket.rank }, key: `plan:${lane}:${ticket.id}` });
     // A busy machine (CPU or memory, from the platform adapter's guard) starts no new slots this tick.
     const load = guard ? await guard() : null;
     if (load?.busy) log(`busy, no new slots: ${load.reason}`);
-    for (const { ticket, lane } of load?.busy ? [] : plan(db, lanes, slots)) {
+    for (const { ticket, lane } of load?.busy ? [] : plan(db, inMode('live'), slots)) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane })) continue;
       db.setStage(ticket.id, 'running', { lane });
@@ -59,5 +67,5 @@ export function createController(db, cfg) {
     return jobs.length;
   }
 
-  return { tick };
+  return { tick, configure };
 }

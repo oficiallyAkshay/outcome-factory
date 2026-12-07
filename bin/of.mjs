@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | install | doctor | serve | tick | status | event | service | schema check | runbook check | workflow plan <id>
+// outcome-factory: init | install | doctor | serve | tick | status | event | service | schema check | runbook check | workflow plan <id> | lanes | lane
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
@@ -9,6 +9,7 @@ import { loadConfig } from '../src/config.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { plan } from '../src/router.mjs';
+import { setLaneMode, watchConfig, modeOf } from '../src/lanes.mjs';
 import { builtins } from '../src/steps.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig, loadCodeSteps, workflowSteps } from '../src/workflows.mjs';
@@ -61,7 +62,7 @@ async function pullAndTick({ cfg, db, adapters, ctl }) {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init <dir> | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v]'); },
+  help() { console.log('outcome-factory init <dir> | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off>'); },
   init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -93,6 +94,8 @@ const commands = {
     const loop = async () => { if (busy) return; busy = true; try { platform.rotateLog(); await pullAndTick(b); } catch (e) { console.error(e.message); } finally { busy = false; } };
     loop();
     setInterval(loop, Number(o.every) * 1000);
+    // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
+    watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); }, m => console.log(new Date().toISOString(), m));
   },
   async status() {
     const { cfg, db } = await boot();
@@ -135,6 +138,16 @@ const commands = {
     const params = Object.fromEntries((o.param ?? []).map(kv => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
     const p = planWorkflow(id, { runbooks: cfg.runbooks, workflows: cfg.workflows, params });
     console.log(o.json ? JSON.stringify(p, null, 2) : formatPlan(p));
+  },
+  lanes() {
+    const { lanes } = loadConfig(o.config);
+    console.log(o.json ? JSON.stringify(lanes.map(l => ({ id: l.id, mode: modeOf(l) })))
+      : lanes.map(l => `${l.id.padEnd(16)} ${modeOf(l).padEnd(9)} min ${l.min} max ${l.max} rank ${l.rank}`).join('\n'));
+  },
+  lane([id, mode]) {
+    if (!id || !mode) return console.log('usage: lane <id> <live|plan-only|off>');
+    setLaneMode(o.config, id, mode);
+    console.log(`lane ${id} is ${mode}`);
   },
 };
 
