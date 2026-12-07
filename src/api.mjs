@@ -1,38 +1,166 @@
 // The API process: read the work database and take events. It also serves the web front end when one is set.
+// Routes live in one table (method, path, handler); docs/openapi.json describes the same table, and a test keeps them equal.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
 import { plan } from './router.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
+// A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
+const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
-export function createApi(db, { lanes = [], slots = 1, web = null, token = process.env.OF_TOKEN } = {}) {
-  const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-  const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch (e) { no(e); } }); });
+const httpError = (status, message) => Object.assign(new Error(message), { status });
 
-  return createServer(async (req, res) => {
+// ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
+function page(url, max) {
+  const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
+  const offset = Number(url.searchParams.get('offset') ?? 0);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw httpError(400, 'limit must be 1 to 1000');
+  if (!Number.isInteger(offset) || offset < 0) throw httpError(400, 'offset must be 0 or more');
+  return { limit, offset };
+}
+
+// Watch the database for changed tickets, runs and steps; the tick may write from another process, so read, do not hook.
+function createWatcher(db, every) {
+  const q = sql => db.raw.prepare(sql);
+  const sources = [
+    { event: 'ticket', at: 'updated', key: r => `${r.id}`, sql: q('SELECT * FROM tickets WHERE updated >= ? ORDER BY updated'),
+      top: q('SELECT max(updated) m FROM tickets'), shape: r => ({ ...r, blockers: JSON.parse(r.blockers) }) },
+    { event: 'run', at: 'changed', key: r => `${r.id}:${r.state}`, sql: q('SELECT *, max(started, coalesce(ended, 0)) changed FROM runs WHERE max(started, coalesce(ended, 0)) >= ? ORDER BY changed'),
+      top: q('SELECT max(max(started, coalesce(ended, 0))) m FROM runs'), shape: ({ changed, ...r }) => r },
+    { event: 'step', at: 'at', key: r => `${r.run}/${r.id}:${r.state}:${r.attempts}`, sql: q('SELECT * FROM steps WHERE at >= ? ORDER BY at'),
+      top: q('SELECT max(at) m FROM steps'), shape: r => ({ ...r, output: r.output ? JSON.parse(r.output) : null }) },
+  ];
+  const clients = new Set();
+  let timer = null;
+  let n = 0;
+  const send = (res, event, data) => res.write(`id: ${++n}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+
+  function poll() {
+    for (const s of sources) {
+      const rows = s.sql.all(s.mark);
+      const seen = new Set();
+      for (const r of rows) {
+        const sig = `${s.key(r)}@${r[s.at]}`;
+        seen.add(sig);
+        if (s.last.has(sig)) continue; // same millisecond as the mark, sent last time
+        for (const c of clients) send(c, s.event, s.shape(r));
+      }
+      if (rows.length) { s.mark = rows.at(-1)[s.at]; s.last = new Set([...seen].filter(x => x.endsWith(`@${s.mark}`))); }
+    }
+  }
+  return {
+    add(res) {
+      if (!timer) {
+        // start at the newest row so nothing old is replayed
+        for (const s of sources) {
+          s.mark = s.top.get().m ?? 0;
+          s.last = new Set(s.sql.all(s.mark).map(r => `${s.key(r)}@${r[s.at]}`));
+        }
+        timer = setInterval(() => { try { poll(); } catch { /* a busy database; try again next time */ } }, every);
+      }
+      clients.add(res);
+      const beat = setInterval(() => res.write(': beat\n\n'), 15_000);
+      res.on('close', () => {
+        clearInterval(beat);
+        clients.delete(res);
+        if (!clients.size) { clearInterval(timer); timer = null; }
+      });
+    },
+    close() { for (const c of clients) c.end(); },
+  };
+}
+
+export function createApi(db, { lanes = [], slots = 1, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000 } = {}) {
+  const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
+  const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
+  const watcher = createWatcher(db, streamEvery);
+  const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
+
+  // The route table. Add a route here and in docs/openapi.json.
+  const routes = [
+    { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
+      const { limit, offset } = page(url, 500);
+      const ids = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id LIMIT ? OFFSET ?').all(limit, offset).map(r => r.id);
+      json(res, 200, ids.map(db.ticket), { 'x-total-count': count('tickets') });
+    } },
+    { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
+      const t = db.ticket(params.id);
+      if (!t) throw httpError(404, 'no ticket');
+      json(res, 200, { ...t, entries: db.entries(params.id), runs: db.runs('ticket=?', params.id) });
+    } },
+    { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      const b = await body(req);
+      if (typeof b.text !== 'string' || !b.text.trim()) throw httpError(400, 'text is required');
+      const key = typeof b.key === 'string' && b.key ? b.key : `ui:note:${randomUUID()}`;
+      const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
+      json(res, added ? 201 : 200, { key, added });
+    } },
+    { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
+      const { limit, offset } = page(url, 200);
+      json(res, 200, db.runs('1=1 ORDER BY started DESC, id LIMIT ? OFFSET ?', limit, offset), { 'x-total-count': count('runs') });
+    } },
+    { method: 'GET', path: '/api/lanes', handler: ({ res }) => {
+      const running = db.runs(`state='running'`);
+      json(res, 200, lanes.map(l => ({ ...l, running: running.filter(r => r.lane === l.id).length })));
+    } },
+    { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, plan(db, lanes, slots).map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
+    { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
+    { method: 'GET', path: '/api/stream', handler: ({ res }) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+      res.write('retry: 2000\n\n');
+      watcher.add(res);
+    } },
+    { method: 'POST', path: '/api/events', handler: async ({ req, res }) => json(res, 200, { added: db.addEvent(await body(req)) }) },
+  ];
+  const compiled = routes.map(r => ({ ...r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) }));
+
+  function stats() {
+    const stages = Object.fromEntries(db.raw.prepare('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n]));
+    const running = db.runs(`state='running'`);
+    const done = db.raw.prepare(`SELECT ended - started ms FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT 10`).all().map(r => r.ms);
+    const group = ms => ({ ms, avg_ms: ms.length ? Math.round(ms.reduce((a, b) => a + b, 0) / ms.length) : null });
+    return {
+      stages,
+      lanes: lanes.map(l => ({ id: l.id, used: running.filter(r => r.lane === l.id).length, max: l.max ?? null })),
+      slots: { used: running.length, total: slots },
+      claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
+    };
+  }
+
+  function allowOrigin(origin) {
+    if (!origin) return null;
+    return LOCAL.test(origin) || cors.includes(origin) || cors.includes('*') ? origin : null;
+  }
+
+  const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const p = url.pathname;
     try {
       if (p.startsWith('/api/')) {
+        const origin = allowOrigin(req.headers.origin);
+        if (origin) {
+          res.setHeader('access-control-allow-origin', origin);
+          res.setHeader('vary', 'origin');
+          res.setHeader('access-control-expose-headers', 'x-total-count');
+        }
+        if (req.method === 'OPTIONS') {
+          if (origin) {
+            res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+            res.setHeader('access-control-allow-headers', 'authorization, content-type');
+            res.setHeader('access-control-max-age', '600');
+          }
+          res.writeHead(204); return res.end();
+        }
+        const matches = compiled.map(r => ({ r, m: r.re.exec(p) })).filter(x => x.m);
+        if (!matches.length) return json(res, 404, { error: 'no route' });
+        const hit = matches.find(x => x.r.method === req.method);
+        if (!hit) return json(res, 405, { error: 'method' }, { allow: matches.map(x => x.r.method).join(', ') });
         if (req.method !== 'GET' && token && req.headers.authorization !== `Bearer ${token}`) return json(res, 401, { error: 'token' });
-        if (p === '/api/tickets') return json(res, 200, db.tickets());
-        if (p.startsWith('/api/tickets/')) {
-          const id = decodeURIComponent(p.slice(13));
-          const t = db.ticket(id);
-          return t ? json(res, 200, { ...t, entries: db.entries(id), runs: db.runs('ticket=?', id) }) : json(res, 404, { error: 'no ticket' });
-        }
-        if (p === '/api/runs') return json(res, 200, db.runs('1=1 ORDER BY started DESC LIMIT 200'));
-        if (p === '/api/lanes') {
-          const running = db.runs(`state='running'`);
-          return json(res, 200, lanes.map(l => ({ ...l, running: running.filter(r => r.lane === l.id).length })));
-        }
-        if (p === '/api/next') return json(res, 200, plan(db, lanes, slots).map(x => ({ ticket: x.ticket.id, lane: x.lane })));
-        if (p === '/api/events' && req.method === 'POST') {
-          const ev = await body(req);
-          return json(res, 200, { added: db.addEvent(ev) });
-        }
-        return json(res, 404, { error: 'no route' });
+        const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
+        return await hit.r.handler({ req, res, url, params });
       }
       if (!web) return json(res, 404, { error: 'no web' });
       const file = normalize(join(web, p === '/' ? 'index.html' : p));
@@ -41,7 +169,12 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
       res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
       res.end(data);
     } catch (e) {
-      json(res, e.code === 'ENOENT' ? 404 : 500, { error: String(e.message ?? e) });
+      if (res.headersSent) return res.end();
+      json(res, e.status ?? (e.code === 'ENOENT' ? 404 : e.errors ? 400 : 500), { error: String(e.message ?? e) });
     }
   });
+  server.routes = routes.map(({ method, path }) => ({ method, path }));
+  const close = server.close.bind(server);
+  server.close = cb => { watcher.close(); return close(cb); };
+  return server;
 }
