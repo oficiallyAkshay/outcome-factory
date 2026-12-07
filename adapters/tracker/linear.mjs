@@ -12,7 +12,7 @@ export const MARKER = '[outcome-factory]';
 // leaves the engine's stage alone. Outbound: an engine stage that moves the issue to a Linear state name.
 // A canceled issue is stopped: the ticket schema has no cancelled stage, so 'cancelled' would refuse the upsert.
 // Linear also has a 'duplicate' state type: a duplicate is never work.
-const DEFAULT_STATES = { in: { completed: 'done', canceled: 'stopped', duplicate: 'stopped' }, out: {} };
+const DEFAULT_STATES = { in: { completed: 'done', canceled: 'stopped', duplicate: 'stopped' }, out: { running: 'In Progress', done: 'Done' } };
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
@@ -136,8 +136,12 @@ export function linear({
       for (const e of list) {
         const body = JSON.parse(e.body);
         if (e.kind === 'stage') {
-          await api.comment(e.ticket, `Stage: ${body.stage}`);
+          // The state move says it; only a stop, which no state shows, gets a comment with its reason.
           if (map.out[body.stage]) await api.moveTo(e.ticket, map.out[body.stage]);
+          if (body.stage === 'stopped') {
+            const why = db.entries(e.ticket, 'finding').at(-1)?.body?.error;
+            await api.comment(e.ticket, `The engine stopped work on this ticket${why ? `: ${String(why).slice(0, 500)}` : '.'}`);
+          }
         } else {
           const choices = body.choices?.length ? `\nChoices: ${body.choices.join(', ')}` : '';
           const hint = body.suggestion ? `\nSuggestion: ${body.suggestion}` : '';

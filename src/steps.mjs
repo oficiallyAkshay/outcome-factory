@@ -12,7 +12,7 @@ export function builtins(adapters) {
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id } })).trim(),
     'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, suggestion: step.suggestion }, adapters),
-    'tracker.comment': async ({ ticket, outputs }) => adapters.tracker?.comment?.(ticket.id, `Outcome Factory: ${JSON.stringify(outputs).slice(0, 1000)}`),
+    'tracker.comment': async ({ ticket, outputs }) => adapters.tracker?.comment?.(ticket.id, report(outputs)),
     'github.push': async ({ ticket, outputs, step }) => hub(ticket).push({ branch: branchOf(ticket, outputs, step), cwd: step.cwd }),
     'github.pr.open': async ({ ticket, outputs, step }) => hub(ticket).openPr({ branch: branchOf(ticket, outputs, step), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Built by Outcome Factory for ${ticket.id}.`, base: step.base }),
     'github.pr.arm': async ({ ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(prNumber(outputs))),
@@ -68,4 +68,12 @@ function prNumber(outputs) {
     if (m) return Number(m[1]);
   }
   throw new Error('no pull request in earlier outputs');
+}
+
+// The closing comment: what the agent says it did, and the pull request, in two plain lines.
+function report(outputs) {
+  const vals = Object.values(outputs);
+  const result = vals.find(v => v && typeof v.result === 'string')?.result;
+  const pr = vals.find(v => typeof v === 'string' && /\/pull\/\d+/.test(v));
+  return [`Done: ${result ?? 'the runbook finished'}`, pr === undefined ? (vals.includes(NO_CHANGE) ? 'No pull request: main already held the work.' : null) : `Pull request: ${pr}`].filter(Boolean).join('\n');
 }
