@@ -378,3 +378,20 @@ test('the report step posts a readable line: the result and the pull request, no
   await code['tracker.comment']({ ticket: { id: 'T-1' }, outputs: { make: { status: 'done', result: 'Fixed the stale text; 172 tests pass', proof: { costUsd: 1.2 } }, pr: 'https://github.com/o/r/pull/9', arm: 'armed', merged: true } });
   assert.equal(posted, 'Done: Fixed the stale text; 172 tests pass\nPull request: https://github.com/o/r/pull/9');
 });
+
+test('a direct merge that loses a race with another merge waits and tries again, not fails', async () => {
+  const { github, MERGE_LATER } = await import('../adapters/github.mjs');
+  const run = async (cmd, args) => {
+    if (args.includes('merge')) throw new Error(args.includes('--auto') ? 'gh exited 1: GraphQL: Auto merge is not allowed for this repository' : 'gh exited 1: GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)');
+    if (args.includes('statusCheckRollup')) return JSON.stringify({ statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+    return '[]';
+  };
+  assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(5), MERGE_LATER);
+});
+
+test('the config takes a guard (maxLoad, minFree), which the CLI already reads', async () => {
+  const { validate } = await import('../src/schema.mjs');
+  const { readFileSync } = await import('node:fs');
+  const base = JSON.parse(readFileSync(new URL('../template/outcome-factory.json', import.meta.url), 'utf8'));
+  assert.deepEqual(validate('config', { ...base, guard: { maxLoad: 4, minFree: 0.1 } }), []);
+});
