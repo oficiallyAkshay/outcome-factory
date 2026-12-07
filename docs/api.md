@@ -1,0 +1,88 @@
+# The API
+
+`outcome-factory serve` starts the API on `http://127.0.0.1:<port>` (port from the config, 7420 by default).
+The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test checks that it lists exactly the routes the server has.
+
+## Routes
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/api/tickets` | Tickets, highest rank first. Paged. |
+| GET | `/api/tickets/:id` | One ticket with its entries and runs. |
+| POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
+| GET | `/api/runs` | Runs, newest first. Paged. |
+| GET | `/api/lanes` | Lanes from the config, each with how many runs it has now. |
+| GET | `/api/next` | What the router would start next. |
+| GET | `/api/stats` | Counts by stage, slots used per lane, claim-to-done times. |
+| GET | `/api/stream` | Live changes as Server-Sent Events. |
+| POST | `/api/events` | Add an event. The same key twice adds it once. |
+
+A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
+Errors are JSON: `{ "error": "..." }`.
+
+## Token
+
+When `OF_TOKEN` is set, every request that is not GET needs `Authorization: Bearer <token>`, else `401`.
+GET requests need no token: the server listens on 127.0.0.1 only.
+
+## Paging
+
+Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a plain array;
+the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 500 and runs 200.
+
+## Notes
+
+```
+POST /api/tickets/T-1/notes
+{ "text": "use the blue one", "key": "optional-unique-key" }
+```
+
+Answers `201 { key, added: true }`. Send the same `key` again and nothing more is added (`200`, `added: false`).
+Without a key the server makes one. The next tick reads the note as it reads a tracker comment:
+an answer to an open question, a new question, or an instruction.
+
+## Stats
+
+```json
+{
+  "stages": { "done": 2, "new": 1 },
+  "lanes": [{ "id": "main", "used": 1, "max": 2 }],
+  "slots": { "used": 1, "total": 3 },
+  "claim_to_done": {
+    "last5": { "ms": [100, 90, 80, 70, 60], "avg_ms": 80 },
+    "prev5": { "ms": [50, 40, 30, 20, 10], "avg_ms": 30 }
+  }
+}
+```
+
+Claim-to-done is `ended - started` of runs that ended `done`, newest first: the last 5, then the 5 before.
+
+## Stream
+
+`GET /api/stream` keeps the connection open and sends one message per changed row:
+
+```
+event: ticket
+data: {"id":"T-1","stage":"running",...}
+
+event: run
+data: {"id":"r1","ticket":"T-1","state":"running",...}
+
+event: step
+data: {"run":"r1","id":"build","state":"done",...}
+```
+
+Only changes after the connection opens are sent; load the lists first, then apply the stream.
+The server reads the database about once a second (the tick may write from another process),
+and sends a `: beat` comment every 15 seconds. In a browser, `new EventSource('/api/stream')` reconnects by itself.
+
+## CORS
+
+A front end on `localhost`, `127.0.0.1` or `[::1]` (any port) may call the API.
+To allow other origins, set `"cors": ["https://ui.example"]` in the config (`"*"` allows any).
+Preflight `OPTIONS` answers `204`. The `x-total-count` header is exposed.
+
+## Adding a route
+
+Add one line to the `routes` table in `src/api.mjs` (`{ method, path, handler }`, with `:name` for a path part)
+and the same path to `docs/openapi.json`. The test `docs/openapi.json describes exactly the routes the API serves` fails until both agree.
