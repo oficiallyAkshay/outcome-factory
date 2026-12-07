@@ -5,7 +5,7 @@ An engine for outcomes. You put goals in as tickets; it runs agentic workflows o
 - **Work tracker** (Linear now) holds what a ticket is: title, text, parent, blockers, order.
 - **Work database** (SQLite, WAL) holds what the engine does with each ticket, in 5 tables: tickets, entries, runs, steps, events. Questions, answers, findings, proof and stage changes are typed entries.
 - **Readiness check** is plain code: a ticket is ready when its blockers are done and no question waits.
-- **Lanes** share slots. A lane below its minimum gets a slot first, then the highest-ranked lane below its maximum. A blocker borrows the rank of the higher lane it holds up.
+- **Lanes** share slots. A lane below its minimum gets a slot first, then the highest-ranked lane below its maximum. A blocker borrows the rank of the higher lane it holds up. A lane may cap each outcome (`outcomeMax`: a number, or a map of outcome to number) and age waiting work (`aging: { after, boost }`: a ticket gains `boost` rank for each `after` ms it stays ready). A blocker cycle is reported, never followed.
 - **Jobs** are typed runbooks of `code`, `agent`, `wait` and `workflow` steps. A finished step never runs again. The merge is part of the build job.
 - **Workflows** compose runbooks. The engine ships no runbooks; your config repository fills the runbook slots.
 - **Questions** run over many rounds, with no timers. A note is read for what it asks.
