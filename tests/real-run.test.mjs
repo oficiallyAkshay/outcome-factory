@@ -178,3 +178,10 @@ test('a repo: label routes the ticket, and steps reach that repository', async (
   assert.throws(() => adapters.githubFor({ id: 'T-7', repo: 'nope' }), /no known repo/);
   await assert.rejects(adapters.agent.run({ ticket: { id: 'T-7', repo: 'nope' } }), /no repo nope/);
 });
+
+test('outcomeFrom parent makes the conductor the outcome, so a lane can take one column of conductors', () => {
+  const t = linear({ apiKey: 'k', team: 'T', outcomeFrom: 'parent', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const base = { title: 'x', sortOrder: 1, state: { name: 'To Do', type: 'unstarted' }, project: { name: 'Board' }, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
+  assert.equal(t.toTicket({ ...base, identifier: 'T-2', parent: { identifier: 'T-1' } }).outcome, 'T-1');
+  assert.equal(t.toTicket({ ...base, identifier: 'T-1', parent: null }).outcome, 'T-1');
+});
