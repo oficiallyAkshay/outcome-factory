@@ -1,4 +1,5 @@
 {
+  "paused": false,
   "slots": 2,
   "port": 7420,
   "db": "state/work.db",

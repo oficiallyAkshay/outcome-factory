@@ -134,3 +134,10 @@ test('a job waiting on a question resumes after the answer', async () => {
   assert.equal(went, 1);
   assert.equal(db.ticket('a').stage, 'done');
 });
+
+test('a lane that names the job wins over a catch-all lane', async () => {
+  const { laneFor } = await import('../src/router.mjs');
+  const lanes = [{ id: 'main', min: 0, max: 2, rank: 10 }, { id: 'audits', jobs: ['audit'], min: 0, max: 1, rank: 1 }];
+  assert.equal(laneFor(lanes, { job: 'audit' }), 'audits');
+  assert.equal(laneFor(lanes, { job: 'build' }), 'main');
+});

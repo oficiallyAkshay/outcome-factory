@@ -1,6 +1,8 @@
 // The work database: 5 tables (tickets, entries, runs, steps, events), SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
 
 const DDL = `
@@ -19,6 +21,7 @@ CREATE TABLE IF NOT EXISTS events (key TEXT PRIMARY KEY, source TEXT NOT NULL, t
 `;
 
 export function open(path = ':memory:', { now = () => Date.now() } = {}) {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   if (path !== ':memory:') db.exec('PRAGMA journal_mode=WAL');
   db.exec('PRAGMA busy_timeout=5000');

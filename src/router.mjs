@@ -16,9 +16,10 @@ export function openQuestion(db, ticketId) {
   return answered ? null : last;
 }
 
-// The lane of a ticket: the first lane, by lane rank, that accepts its outcome and its job.
+// The lane of a ticket: a lane that names its job or outcome wins over a catch-all lane; then lane rank.
+const specific = l => (l.jobs?.length ? 2 : 0) + (l.outcomes?.length ? 1 : 0);
 export function laneFor(lanes, t) {
-  return [...lanes].sort((a, b) => b.rank - a.rank).find(l =>
+  return [...lanes].sort((a, b) => specific(b) - specific(a) || b.rank - a.rank).find(l =>
     (!l.outcomes?.length || l.outcomes.includes(t.outcome)) && (!l.jobs?.length || l.jobs.includes(t.job)))?.id ?? null;
 }
 
