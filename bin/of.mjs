@@ -15,6 +15,7 @@ import { checkFile, formatErrors } from '../src/schema.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { github } from '../adapters/github.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
+import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
 import { writeService } from '../adapters/platform/index.mjs';
 import { install, doctor, format } from '../src/setup.mjs';
@@ -29,10 +30,12 @@ function boot() {
   mkdirSync(dirname(cfg.db), { recursive: true });
   const db = open(cfg.db);
   const a = cfg.adapters;
+  // adapters.accounts: the pool agent runs draw from (see adapters/accounts). None: the agent CLI's own login.
+  const pool = a.accounts?.length ? accountPool({ accounts: a.accounts, db }) : null;
   const adapters = {
     tracker: a.tracker?.kind === 'linear' ? linear({ cursorFile: join(dirname(cfg.db), 'linear-cursor.json'), ...a.tracker }) : null,
     github: github(a.github ?? {}),
-    agent: cliAgent(a.agent ?? {}),
+    agent: cliAgent({ ...(a.agent ?? {}), ...(pool && { env: pool.env }) }),
     chat: chat(a.chat ?? {}),
   };
   const { code, waits } = builtins(adapters);
