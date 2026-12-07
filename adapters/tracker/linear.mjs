@@ -103,6 +103,8 @@ export function linear({
           events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
             if (c.body?.includes(MARKER)) continue; // the engine's own comment, never a note
+            // Comments written before the first pull are history, not notes: a real board has thousands.
+            if (!since || c.createdAt < since) continue;
             events.push({ key: `linear:comment:${c.id}`, source: 'linear', type: 'note', ticket: i.identifier, payload: { text: c.body } });
           }
           if (!newest || i.updatedAt > newest) newest = i.updatedAt;
