@@ -106,6 +106,7 @@ test('a capacity event pauses every slot until the accounts reset', async () => 
   assert.equal(await ctl.tick(), 0);
   now.add(61_000);
   assert.equal(await ctl.tick(), 1);
+  await ctl.settle();
   assert.equal(db.ticket('A').stage, 'done');
 });
 
@@ -115,6 +116,6 @@ test('a step that finds no account left goes back to ready, not stopped', async 
   const agent = { run: async () => { throw new Error('capacity: every account is exhausted'); } };
   const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent } });
   db.addEvent({ key: 't1', source: 't', type: 'ticket.upsert', payload: { id: 'A', job: 'build' } });
-  await ctl.tick();
+  await ctl.tick(); await ctl.settle();
   assert.equal(db.ticket('A').stage, 'ready');
 });

@@ -35,6 +35,7 @@ test('a plan-only lane takes no slot from a live lane', async () => {
   db.upsertTicket(T('s1', { outcome: 'sh' })); db.upsertTicket(T('l1', { outcome: 'li' }));
   const ctl = createController(db, { lanes: [lane('sh', 'plan-only', { rank: 10 }), lane('li', 'live')], slots: 1, runbooks, code });
   assert.equal(await ctl.tick(), 1);
+  await ctl.settle();
   assert.equal(db.ticket('l1').stage, 'done');
   assert.equal(db.ticket('s1').stage, 'new');
 });
@@ -47,6 +48,7 @@ test('an off lane neither starts nor records work; going back is one setting', a
   assert.equal(planDecisions(db).length, 0);
   ctl.configure({ lanes: [lane('x', 'live')] });
   assert.equal(await ctl.tick(), 1);
+  await ctl.settle();
   assert.equal(db.ticket('o1').stage, 'done');
 });
 
