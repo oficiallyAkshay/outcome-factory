@@ -27,7 +27,13 @@ export function createController(db, cfg) {
 
   function handle(ev) {
     const p = ev.payload;
-    if (ev.type === 'ticket.upsert') db.upsertTicket({ ...p, source: ev.source });
+    if (ev.type === 'ticket.upsert') {
+      // While the engine works a ticket, the engine owns its stage: the tracker only closes it (done, stopped).
+      // Otherwise the engine's own "In Progress" push comes back as 'running' and a waiting run never resumes.
+      const busy = p.stage && !['done', 'stopped'].includes(p.stage) && db.runs(`ticket=? AND state IN ('running','waiting','interrupted','cancelling')`, p.id).length;
+      const { stage, ...rest } = p;
+      db.upsertTicket({ ...(busy ? rest : p), source: ev.source });
+    }
     if (ev.type === 'ticket.done' && ev.ticket) db.setStage(ev.ticket, 'done');
     if (ev.type === 'capacity') pausedUntil = p.state === 'exhausted' ? (p.until ?? Infinity) : 0;
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own);

@@ -212,3 +212,37 @@ test('a note on a ticket the engine does not work is kept, and no agent reads it
   assert.equal(reads, 0);
   assert.equal(db.entries('B-1', 'note').length, 1);
 });
+
+test('a ticket with children is an outcome, never build work', () => {
+  const t = linear({ apiKey: 'k', team: 'T', outcomeFrom: 'parent', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const base = { title: 'x', sortOrder: 1, state: { name: 'To Do', type: 'unstarted' }, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] }, parent: null };
+  assert.equal(t.toTicket({ ...base, identifier: 'T-1', children: { nodes: [{ id: 'c' }] } }).job, null);
+  assert.equal(t.toTicket({ ...base, identifier: 'T-2', children: { nodes: [] } }).job, 'build');
+});
+
+test('in an install that spans repos, a ticket with no known repo is not build work', () => {
+  const t = linear({ apiKey: 'k', team: 'T', repos: ['example'], fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const base = { title: 'x', sortOrder: 1, state: { name: 'To Do', type: 'unstarted' }, project: null, inverseRelations: { nodes: [] }, parent: null };
+  assert.equal(t.toTicket({ ...base, identifier: 'T-1', labels: { nodes: [] } }).job, null);
+  assert.equal(t.toTicket({ ...base, identifier: 'T-2', labels: { nodes: [{ name: 'repo:nope' }] } }).job, null);
+  assert.equal(t.toTicket({ ...base, identifier: 'T-3', labels: { nodes: [{ name: 'repo:example' }] } }).job, 'build');
+});
+
+test('a tracker pull does not overwrite the stage of a ticket the engine is working', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const c = createController(db, { lanes: [], slots: 0 });
+  db.upsertTicket({ id: 'W-1', source: 'linear', job: 'build', stage: 'waiting' });
+  db.startRun({ id: 'W-1#1', ticket: 'W-1', job: 'build' });
+  db.endRun('W-1#1', 'waiting');
+  db.setStep('W-1#1', 'build/merged', 'waiting', { retryAt: Date.now() + 3_600_000 }); // held, so the tick does not resume it
+  // The engine's own "In Progress" push comes back on the next pull as 'running'.
+  db.addEvent({ key: 'u1', source: 'linear', type: 'ticket.upsert', ticket: 'W-1', payload: { id: 'W-1', title: 'new title', job: 'build', stage: 'running' } });
+  await c.tick();
+  assert.equal(db.ticket('W-1').stage, 'waiting');
+  assert.equal(db.ticket('W-1').title, 'new title');
+  // A close from outside still counts.
+  db.addEvent({ key: 'u2', source: 'linear', type: 'ticket.upsert', ticket: 'W-1', payload: { id: 'W-1', job: 'build', stage: 'done' } });
+  await c.tick();
+  assert.equal(db.ticket('W-1').stage, 'done');
+});
