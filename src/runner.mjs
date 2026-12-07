@@ -1,6 +1,7 @@
 // The job runner. A job is a typed runbook of code, agent, wait and workflow steps.
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
 import { assertValid } from './schema.mjs';
+import { takeInstructions } from './questions.mjs';
 
 export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {} }) {
   assertValid('runbook', runbook);
@@ -26,7 +27,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           out = await fn(ctx);
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
-          out = await adapters.agent.run({ index: step.index, ticket, run, outputs });
+          const instructions = takeInstructions(db, ticket.id, run, sid);
+          out = await adapters.agent.run({ index: step.index, ticket, run, outputs, instructions });
         } else if (step.kind === 'workflow') {
           const child = runbooks[step.workflow];
           if (!child) throw new Error(`no runbook: ${step.workflow}`);
