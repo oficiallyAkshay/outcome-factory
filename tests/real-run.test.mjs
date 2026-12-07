@@ -185,3 +185,30 @@ test('outcomeFrom parent makes the conductor the outcome, so a lane can take one
   assert.equal(t.toTicket({ ...base, identifier: 'T-2', parent: { identifier: 'T-1' } }).outcome, 'T-1');
   assert.equal(t.toTicket({ ...base, identifier: 'T-1', parent: null }).outcome, 'T-1');
 });
+
+test('the first pull takes no old comments as notes; a later pull takes only new ones', async () => {
+  let comments = [{ id: 'c1', body: 'old', createdAt: '2026-01-01T00:00:00.000Z' }];
+  let updatedAt = '2026-01-02T00:00:00.000Z';
+  const fetchImpl = async () => ({ ok: true, headers: new Map(), json: async () => ({ data: { issues: { pageInfo: { hasNextPage: false },
+    nodes: [{ id: 'u', identifier: 'T-1', title: 't', sortOrder: 1, updatedAt, state: { name: 'To Do', type: 'unstarted' }, parent: null, project: null,
+      labels: { nodes: [] }, inverseRelations: { nodes: [] }, comments: { nodes: comments } }] } } }) });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  assert.equal((await t.pull()).filter(e => e.type === 'note').length, 0);
+  comments = [...comments, { id: 'c2', body: 'new', createdAt: '2026-01-03T00:00:00.000Z' }];
+  updatedAt = '2026-01-03T00:00:00.000Z';
+  const notes = (await t.pull()).filter(e => e.type === 'note');
+  assert.deepEqual(notes.map(n => n.payload.text), ['new']);
+});
+
+test('a note on a ticket the engine does not work is kept, and no agent reads it', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  let reads = 0;
+  const agent = { interpret: async () => { reads++; return { kind: 'answer', text: 'x' }; } };
+  const c = createController(db, { lanes: [], slots: 0, adapters: { agent } });
+  db.upsertTicket({ id: 'B-1', source: 's' });
+  db.addEvent({ key: 'n1', source: 'linear', type: 'note', ticket: 'B-1', payload: { text: 'a bot comment' } });
+  await c.tick();
+  assert.equal(reads, 0);
+  assert.equal(db.entries('B-1', 'note').length, 1);
+});

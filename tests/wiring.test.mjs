@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,9 +17,12 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 
 test('the Linear adapter turns issues and comments into events', async () => {
   const issue = { identifier: 'T-1', title: 'Do it', sortOrder: -5, updatedAt: 'u1', state: { type: 'unstarted' }, parent: { identifier: 'T-0' }, project: null,
-    inverseRelations: { nodes: [{ type: 'blocks', issue: { identifier: 'T-2' } }] }, comments: { nodes: [{ id: 'c1', body: 'go' }] } };
+    inverseRelations: { nodes: [{ type: 'blocks', issue: { identifier: 'T-2' } }] }, comments: { nodes: [{ id: 'c1', body: 'go', createdAt: 'u2' }] } };
   const fetchImpl = async () => ({ json: async () => ({ data: { issues: { pageInfo: { hasNextPage: false }, nodes: [issue] } } }) });
-  const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl }).pull();
+  // A cursor from an earlier pull ('u0'): the comment after it becomes a note.
+  const cursorFile = join(mkdtempSync(join(tmpdir(), 'of-wire-')), 'c.json');
+  writeFileSync(cursorFile, JSON.stringify({ since: 'u0' }));
+  const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl, cursorFile }).pull();
   assert.equal(evs.length, 2);
   assert.deepEqual(evs[0].payload.blockers, ['T-2']);
   assert.equal(evs[0].payload.rank, 5);
