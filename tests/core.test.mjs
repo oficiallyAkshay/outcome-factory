@@ -141,3 +141,11 @@ test('a lane that names the job wins over a catch-all lane', async () => {
   assert.equal(laneFor(lanes, { job: 'audit' }), 'audits');
   assert.equal(laneFor(lanes, { job: 'build' }), 'main');
 });
+
+test('at equal rank, the blocker that holds up more work goes first', () => {
+  const db = fresh();
+  db.upsertTicket(T('small')); db.upsertTicket(T('big'));
+  db.upsertTicket(T('h1', { blockers: ['small'] }));
+  for (const i of [1, 2, 3]) db.upsertTicket(T(`g${i}`, { blockers: ['big'] }));
+  assert.equal(plan(db, [{ id: 'all', min: 0, max: 9, rank: 1 }], 1)[0].ticket.id, 'big');
+});
