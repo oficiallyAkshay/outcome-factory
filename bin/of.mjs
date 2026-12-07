@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | install | doctor | serve | tick | status | event | shadow | service | schema check
+// outcome-factory: init | install | doctor | serve | tick | status | event | shadow | service | schema check | runbook check | workflow plan <id>
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
@@ -12,6 +12,7 @@ import { plan } from '../src/router.mjs';
 import { compare } from '../src/shadow.mjs';
 import { builtins } from '../src/steps.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
+import { planWorkflow, formatPlan, checkConfig, loadCodeSteps, workflowSteps } from '../src/workflows.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { github } from '../adapters/github.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
@@ -23,10 +24,10 @@ import { install, doctor, format } from '../src/setup.mjs';
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
-  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, schema: { type: 'string' },
+  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
   dir: { type: 'string' }, 'no-service': { type: 'boolean' } } });
 
-function boot() {
+async function boot() {
   const cfg = loadConfig(o.config);
   mkdirSync(dirname(cfg.db), { recursive: true });
   const db = open(cfg.db);
@@ -39,10 +40,17 @@ function boot() {
     agent: cliAgent({ ...(a.agent ?? {}), ...(pool && { env: pool.env }) }),
     chat: chat(a.chat ?? {}),
   };
-  const { code, waits } = builtins(adapters);
+  const { code, waits } = await allSteps(cfg, adapters);
   const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, runbooks: cfg.runbooks, code, waits, adapters,
     guard: () => platform.busy(cfg.raw.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   return { cfg, db, adapters, ctl };
+}
+
+// Built-in steps, the workflow filing step, then the config's own module, which may override.
+async function allSteps(cfg, adapters) {
+  const b = builtins(adapters);
+  const own = await loadCodeSteps(cfg, adapters);
+  return { code: { ...b.code, ...workflowSteps(adapters, cfg), ...own.code }, waits: { ...b.waits, ...own.waits } };
 }
 
 async function pullAndTick({ cfg, db, adapters, ctl }) {
@@ -54,7 +62,7 @@ async function pullAndTick({ cfg, db, adapters, ctl }) {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init <dir> | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | shadow <old-order.json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id]'); },
+  help() { console.log('outcome-factory init <dir> | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | shadow <old-order.json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v]'); },
   init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -77,9 +85,9 @@ const commands = {
     for (const l of d.lines) console.log(format(l));
     process.exitCode = d.ok ? 0 : 1;
   },
-  async tick() { const b = boot(); console.log(`started ${await pullAndTick(b)}`); },
+  async tick() { const b = await boot(); console.log(`started ${await pullAndTick(b)}`); },
   async serve() {
-    const b = boot();
+    const b = await boot();
     const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web, cors: b.cfg.cors });
     api.listen(b.cfg.port, '127.0.0.1', () => console.log(`api on http://127.0.0.1:${b.cfg.port}`));
     let busy = false;
@@ -87,17 +95,17 @@ const commands = {
     loop();
     setInterval(loop, Number(o.every) * 1000);
   },
-  status() {
-    const { cfg, db } = boot();
+  async status() {
+    const { cfg, db } = await boot();
     const t = db.tickets();
     const by = {};
     for (const x of t) by[x.stage] = (by[x.stage] ?? 0) + 1;
     const next = plan(db, cfg.lanes, cfg.slots).map(p => `${p.ticket.id}@${p.lane}`);
     console.log(o.json ? JSON.stringify({ stages: by, next }) : `tickets ${t.length} ${JSON.stringify(by)}\nnext ${next.join(' ') || '-'}`);
   },
-  event([text]) { const { db } = boot(); console.log(db.addEvent(JSON.parse(text)) ? 'added' : 'already there'); },
-  shadow([file]) {
-    const { cfg, db } = boot();
+  async event([text]) { const { db } = await boot(); console.log(db.addEvent(JSON.parse(text)) ? 'added' : 'already there'); },
+  async shadow([file]) {
+    const { cfg, db } = await boot();
     const old = JSON.parse(readFileSync(file, 'utf8'));
     const oldOrder = Array.isArray(old) ? old.map(x => x.id ?? x) : (old.order ?? old.queue ?? []).map(x => x.id ?? x);
     const ours = plan(db, cfg.lanes, 1000).map(p => p.ticket.id);
@@ -121,6 +129,20 @@ const commands = {
     if (!['start', 'stop', 'status', 'uninstall'].includes(action)) throw new Error(`unknown service action ${action}`);
     const r = await s[action]();
     console.log(action === 'status' ? JSON.stringify(r) : `service ${action}: done`);
+  },
+  async runbook([sub]) {
+    if (sub !== 'check') return commands.help();
+    const cfg = loadConfig(o.config);
+    const problems = checkConfig(cfg, await allSteps(cfg, {}));
+    if (problems.length) { console.error(problems.join('\n')); process.exit(1); }
+    console.log(`runbooks ok: ${Object.keys(cfg.runbooks).length} runbooks, ${Object.keys(cfg.workflows).length} workflows`);
+  },
+  workflow([sub, id]) {
+    if (sub !== 'plan' || !id) return commands.help();
+    const cfg = loadConfig(o.config);
+    const params = Object.fromEntries((o.param ?? []).map(kv => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
+    const p = planWorkflow(id, { runbooks: cfg.runbooks, workflows: cfg.workflows, params });
+    console.log(o.json ? JSON.stringify(p, null, 2) : formatPlan(p));
   },
 };
 
