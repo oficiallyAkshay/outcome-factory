@@ -6,11 +6,13 @@ import { takeNote } from './questions.mjs';
 export function createController(db, cfg) {
   const { lanes = [], slots = 1, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {} } = cfg;
   let seq = 0;
+  let pausedUntil = 0; // a capacity event: every account is exhausted, so no new job starts until then
 
   function handle(ev) {
     const p = ev.payload;
     if (ev.type === 'ticket.upsert') db.upsertTicket({ ...p, source: ev.source });
     if (ev.type === 'ticket.done' && ev.ticket) db.setStage(ev.ticket, 'done');
+    if (ev.type === 'capacity') pausedUntil = p.state === 'exhausted' ? (p.until ?? Infinity) : 0;
     return ev.type === 'note' && ev.ticket
       ? takeNote(db, ev.ticket, { id: ev.key, text: p.text, source: ev.source, thread: p.thread ?? null }, { interpret: adapters.agent?.interpret, reply: adapters })
       : null;
@@ -22,6 +24,7 @@ export function createController(db, cfg) {
     const res = await runJob(db, { run: runId, runbook, ticket, runbooks, code, waits, adapters });
     if (res.state === 'done') { db.endRun(runId, 'done'); db.setStage(ticket.id, 'done'); }
     else if (res.state === 'waiting') { db.endRun(runId, 'waiting'); db.setStage(ticket.id, 'waiting'); }
+    else if (/^capacity:/.test(res.error ?? '')) { db.endRun(runId, 'paused'); db.setStage(ticket.id, 'ready'); }
     else { db.endRun(runId, 'failed'); db.setStage(ticket.id, 'stopped'); db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); }
     log(`${ticket.id} ${res.state}`);
   }
@@ -31,6 +34,7 @@ export function createController(db, cfg) {
     for (const r of db.expiredRuns()) { db.endRun(r.id, 'expired'); db.setStage(r.ticket, 'ready'); }
     // A waiting run resumes when its wait check now passes; its finished steps are skipped.
     const jobs = [];
+    if (db.now() < pausedUntil) return 0;
     for (const r of db.runs(`state='waiting'`)) {
       const t = db.ticket(r.ticket);
       if (!['waiting', 'ready'].includes(t.stage) || openQuestion(db, t.id)) continue;
