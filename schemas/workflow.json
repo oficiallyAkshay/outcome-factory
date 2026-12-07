@@ -1,4 +1,6 @@
-{"$id":"workflow","type":"object","required":["id","runbooks"],"properties":{
- "id":{"type":"string"},"description":{"type":"string"},
- "runbooks":{"type":"array","items":{"type":"string"}},
- "files":{"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"runbook":{"type":"string"}}}}}}
+{"$id":"workflow","version":1,"type":"object","additionalProperties":false,"required":["id","runbooks"],"properties":{
+ "$schema":{"type":"string"},
+ "id":{"$ref":"runbook#/$defs/name"},"description":{"type":"string","maxLength":2000},
+ "runbooks":{"type":"array","items":{"$ref":"runbook#/$defs/name"}},
+ "files":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title"],"properties":{
+  "title":{"type":"string","minLength":1,"maxLength":1000},"runbook":{"$ref":"runbook#/$defs/name"}}}}}}
