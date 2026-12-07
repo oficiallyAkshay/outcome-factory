@@ -1,41 +1,147 @@
-// The Linear tracker adapter: Linear holds what a ticket is (title, text, parent, blockers, order).
-// It turns issues and comments into events; the engine never writes ticket text back, only comments.
+// The Linear tracker adapter: Linear holds what a ticket is (title, text, parent, blockers, order);
+// the engine holds what it does. It turns issues and comments into events, and writes back only
+// comments (each one marked, so a pull never reads them as notes) and, if configured, state moves.
+// The interface every tracker adapter follows is in README.md next to this file.
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { dirname } from 'node:path';
+
 const API = 'https://api.linear.app/graphql';
+export const MARKER = '[outcome-factory]';
 
-export function linear({ apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch, jobFor = () => 'build', outcomeFor = i => i.project?.name ?? team } = {}) {
-  async function gql(query, variables) {
-    const r = await fetchImpl(API, { method: 'POST', headers: { 'content-type': 'application/json', authorization: apiKey }, body: JSON.stringify({ query, variables }) });
-    const j = await r.json();
-    if (j.errors) throw new Error(`linear: ${j.errors.map(e => e.message).join('; ')}`);
-    return j.data;
+// Inbound: a Linear state (by name first, then by type) that sets an engine stage. A state not listed
+// leaves the engine's stage alone. Outbound: an engine stage that moves the issue to a Linear state name.
+const DEFAULT_STATES = { in: { completed: 'done', canceled: 'cancelled' }, out: {} };
+
+export function linear({
+  apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
+  jobLabels = {}, jobPrefix = 'job:', defaultJob = 'build', jobFor, outcomeFor = i => i.project?.name ?? team,
+  states = {}, cursorFile = null, pushFrom = 'now',
+  retries = 5, minRemaining = 5, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now(),
+} = {}) {
+  const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
+  const limit = { remaining: null, reset: null };
+  let cursor = existsSync(cursorFile ?? '') ? JSON.parse(readFileSync(cursorFile, 'utf8')) : {};
+  const save = () => { if (!cursorFile) return; mkdirSync(dirname(cursorFile), { recursive: true }); writeFileSync(cursorFile, JSON.stringify(cursor)); };
+
+  function readLimit(headers) {
+    const rem = headers.get('x-ratelimit-requests-remaining');
+    const reset = headers.get('x-ratelimit-requests-reset');
+    if (rem !== null) limit.remaining = Number(rem);
+    if (reset !== null) limit.reset = Number(reset);
   }
-  const ISSUES = `query($team:String!,$after:String){issues(first:100,after:$after,filter:{team:{key:{eq:$team}},state:{type:{nin:["canceled"]}}}){
-    pageInfo{hasNextPage endCursor} nodes{identifier title sortOrder updatedAt state{type} parent{identifier} project{name}
-    inverseRelations{nodes{type issue{identifier}}} comments(last:20){nodes{id body createdAt}}}}}`;
+  const untilReset = () => Math.max(0, (limit.reset ?? 0) - now());
 
-  return {
+  async function gql(query, variables) {
+    for (let attempt = 0, waited = false; ; attempt++) {
+      // Back off before the call when the last answer said the budget is nearly spent.
+      if (!waited && limit.remaining !== null && limit.remaining < minRemaining && untilReset() > 0) await sleep(untilReset());
+      const r = await fetchImpl(API, { method: 'POST', headers: { 'content-type': 'application/json', authorization: apiKey }, body: JSON.stringify({ query, variables }) });
+      if (r.headers?.get) readLimit(r.headers);
+      const j = await r.json().catch(() => ({}));
+      const limited = r.status === 429 || j.errors?.some(e => e.extensions?.code === 'RATELIMITED');
+      if (limited) {
+        if (attempt >= retries) throw new Error('linear: rate limit, gave up after retries');
+        limit.remaining = 0;
+        await sleep(untilReset() || 1000 * 2 ** attempt);
+        waited = true;
+        continue;
+      }
+      if (j.errors) throw new Error(`linear: ${j.errors.map(e => e.message).join('; ')}`);
+      if (r.ok === false) throw new Error(`linear: HTTP ${r.status}`);
+      return j.data;
+    }
+  }
+
+  // With a cursor the pull asks only for issues updated at or after it (the overlap is harmless:
+  // event keys carry updatedAt, so a repeat is ignored). Canceled issues come too, to map their stage.
+  const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter){
+    pageInfo{hasNextPage endCursor} nodes{id identifier title sortOrder updatedAt state{name type} parent{identifier} project{name}
+    labels{nodes{name}} inverseRelations{nodes{type issue{identifier}}} comments(last:20){nodes{id body createdAt}}}}}`;
+
+  function pickJob(i) {
+    if (jobFor) return jobFor(i);
+    const names = i.labels?.nodes?.map(l => l.name) ?? [];
+    for (const n of names) if (jobLabels[n]) return jobLabels[n];
+    const tagged = names.find(n => n.startsWith(jobPrefix));
+    return tagged ? tagged.slice(jobPrefix.length) : defaultJob;
+  }
+  const stageFor = s => map.in[s?.name] ?? map.in[s?.type];
+
+  let stateIds = null;
+  async function stateId(name) {
+    if (!stateIds) {
+      const { workflowStates } = await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type}}}`, { team });
+      stateIds = Object.fromEntries(workflowStates.nodes.map(s => [s.name, s.id]));
+    }
+    return stateIds[name];
+  }
+
+  const api = {
     name: 'linear',
+    marker: MARKER,
+    rateLimit: () => ({ ...limit }),
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
-      const done = ['completed'].includes(i.state.type);
+      const stage = stageFor(i.state);
       return { id: i.identifier, title: i.title, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
-        outcome: outcomeFor(i), job: jobFor(i), ...(done ? { stage: 'done' } : {}) };
+        outcome: outcomeFor(i), job: pickJob(i), ...(stage ? { stage } : {}) };
     },
     async pull() {
       const events = [];
-      let after = null;
+      const since = cursor.since ?? null;
+      let after = null, newest = since;
       do {
-        const { issues } = await gql(ISSUES, { team, after });
+        const filter = { team: { key: { eq: team } }, ...(since ? { updatedAt: { gte: since } } : {}) };
+        const { issues } = await gql(ISSUES, { filter, after });
         for (const i of issues.nodes) {
-          events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: this.toTicket(i) });
-          for (const c of i.comments.nodes) events.push({ key: `linear:comment:${c.id}`, source: 'linear', type: 'note', ticket: i.identifier, payload: { text: c.body } });
+          // On the first full pull, a canceled issue is not news: skip it unless the engine already knows it.
+          if (!since && i.state?.type === 'canceled') continue;
+          events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
+          for (const c of i.comments.nodes) {
+            if (c.body?.includes(MARKER)) continue; // the engine's own comment, never a note
+            events.push({ key: `linear:comment:${c.id}`, source: 'linear', type: 'note', ticket: i.identifier, payload: { text: c.body } });
+          }
+          if (!newest || i.updatedAt > newest) newest = i.updatedAt;
         }
         after = issues.pageInfo.hasNextPage ? issues.pageInfo.endCursor : null;
       } while (after);
+      if (newest !== since) { cursor.since = newest; save(); }
       return events;
     },
     async comment(issueId, body) {
-      return gql(`mutation($i:String!,$b:String!){commentCreate(input:{issueId:$i,body:$b}){success}}`, { i: issueId, b: body });
+      const text = body.startsWith(MARKER) ? body : `${MARKER} ${body}`;
+      return gql(`mutation($i:String!,$b:String!){commentCreate(input:{issueId:$i,body:$b}){success}}`, { i: issueId, b: text });
+    },
+    async moveTo(issueId, stateName) {
+      const s = await stateId(stateName);
+      if (!s) throw new Error(`linear: no workflow state named ${stateName}`);
+      return gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}`, { i: issueId, s });
+    },
+    // Write back what the engine did since the last push: stage changes and questions on Linear tickets.
+    // Returns how many entries it sent. The first push starts at "now" unless pushFrom is 'start'.
+    async push(db) {
+      const rows = q => db.raw.prepare(q);
+      if (cursor.pushed === undefined) {
+        cursor.pushed = pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m;
+        save();
+      }
+      const list = rows(`SELECT e.rowid AS seq, e.ticket, e.kind, e.body FROM entries e JOIN tickets t ON t.id=e.ticket
+        WHERE t.source='linear' AND e.kind IN ('stage','question') AND e.rowid > ? ORDER BY e.rowid`).all(cursor.pushed);
+      for (const e of list) {
+        const body = JSON.parse(e.body);
+        if (e.kind === 'stage') {
+          await api.comment(e.ticket, `Stage: ${body.stage}`);
+          if (map.out[body.stage]) await api.moveTo(e.ticket, map.out[body.stage]);
+        } else {
+          const choices = body.choices?.length ? `\nChoices: ${body.choices.join(', ')}` : '';
+          const hint = body.suggestion ? `\nSuggestion: ${body.suggestion}` : '';
+          await api.comment(e.ticket, `Question: ${body.text}${choices}${hint}\nReply in a comment.`);
+        }
+        cursor.pushed = e.seq; // saved per entry, so a failure part way resends nothing already sent
+        save();
+      }
+      return list.length;
     },
   };
+  return api;
 }
