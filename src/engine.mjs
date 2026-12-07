@@ -14,10 +14,13 @@ export async function buildEngine(cfg, { db } = {}) {
   const a = cfg.adapters;
   // adapters.accounts: the pool agent runs draw from (see adapters/accounts). None: the agent CLI's own login.
   const pool = a.accounts?.length ? accountPool({ accounts: a.accounts, db }) : null;
+  const agentCfg = { ...(a.agent ?? {}), ...(pool && { env: pool.env }) };
   const adapters = {
     tracker: a.tracker?.kind === 'linear' ? linear({ cursorFile: join(dirname(cfg.db), 'linear-cursor.json'), ...a.tracker }) : null,
     github: github(a.github ?? {}),
-    agent: cliAgent({ ...(a.agent ?? {}), ...(pool && { env: pool.env }) }),
+    agent: a.repos ? routedAgent(a.repos, agentCfg) : cliAgent(agentCfg),
+    // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
+    githubFor: a.repos ? (t => { const r = a.repos[t?.repo]; if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path); }) : null,
     chat: chat(a.chat ?? {}),
   };
   const { code, waits } = await allSteps(cfg, adapters);
@@ -25,6 +28,25 @@ export async function buildEngine(cfg, { db } = {}) {
 }
 
 // The built-in steps, the workflow steps, and the config's own code module, in that order of override.
+// One agent per repository, made on first use; finish closes the run's worktree wherever it is.
+function routedAgent(repos, cfg) {
+  const made = {};
+  const forRepo = name => {
+    const r = repos[name];
+    if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
+    return (made[name] ??= cliAgent({ ...cfg, repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined }));
+  };
+  return {
+    name: cfg.preset ?? 'claude-code',
+    run: async ctx => forRepo(ctx.ticket?.repo).run(ctx),
+    finish: async ctx => { for (const a of Object.values(made)) await a.finish?.(ctx); },
+    interpret: (...x) => cliAgent(cfg).interpret?.(...x),
+    reply: (...x) => cliAgent(cfg).reply?.(...x),
+  };
+}
+const hubs = {};
+const gh = (repo, cwd) => (hubs[repo] ??= github({ repo, cwd }));
+
 export async function allSteps(cfg, adapters) {
   const b = builtins(adapters);
   const own = await loadCodeSteps(cfg, adapters);

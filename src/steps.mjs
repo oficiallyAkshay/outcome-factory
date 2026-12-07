@@ -3,17 +3,18 @@ import { exec } from '../adapters/exec.mjs';
 import { raise } from './questions.mjs';
 
 export function builtins(adapters) {
-  const hub = () => adapters.github;
+  // One install may span many repositories: the ticket's repo picks its GitHub adapter.
+  const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id } })).trim(),
     'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, suggestion: step.suggestion }, adapters),
     'tracker.comment': async ({ ticket, outputs }) => adapters.tracker?.comment?.(ticket.id, `Outcome Factory: ${JSON.stringify(outputs).slice(0, 1000)}`),
-    'github.push': async ({ ticket, outputs, step }) => hub().push({ branch: branchOf(ticket, outputs, step), cwd: step.cwd }),
-    'github.pr.open': async ({ ticket, outputs, step }) => hub().openPr({ branch: branchOf(ticket, outputs, step), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Built by Outcome Factory for ${ticket.id}.`, base: step.base }),
-    'github.pr.arm': async ({ outputs }) => hub().armMerge(prNumber(outputs)),
-    'github.pr.merge': async ({ outputs, step }) => hub().merge(prNumber(outputs), { auto: !!step.auto }),
-    'github.pr.conflicts': async ({ outputs }) => ({ conflicting: await hub().conflicts(prNumber(outputs)) }),
-    'github.release': async ({ step }) => hub().release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
+    'github.push': async ({ ticket, outputs, step }) => hub(ticket).push({ branch: branchOf(ticket, outputs, step), cwd: step.cwd }),
+    'github.pr.open': async ({ ticket, outputs, step }) => hub(ticket).openPr({ branch: branchOf(ticket, outputs, step), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Built by Outcome Factory for ${ticket.id}.`, base: step.base }),
+    'github.pr.arm': async ({ ticket, outputs }) => hub(ticket).armMerge(prNumber(outputs)),
+    'github.pr.merge': async ({ ticket, outputs, step }) => hub(ticket).merge(prNumber(outputs), { auto: !!step.auto }),
+    'github.pr.conflicts': async ({ ticket, outputs }) => ({ conflicting: await hub(ticket).conflicts(prNumber(outputs)) }),
+    'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
   };
   const waits = {
     'question.answered': ({ db, ticket }) => {
@@ -21,19 +22,19 @@ export function builtins(adapters) {
       return !q || db.entries(ticket.id, 'answer').some(a => a.round === q.round);
     },
     // Met when every check passes; waits while any run; fails the job on a failed check or a conflict.
-    'github.checks.green': patient(async ({ outputs, step }) => {
+    'github.checks.green': patient(async ({ ticket, outputs, step }) => {
       const n = prNumber(outputs);
-      if (await hub().conflicts(n)) throw new Error(`merge conflict on pull request ${n}`);
-      const { state, failing } = await hub().checks(n);
+      if (await hub(ticket).conflicts(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true });
+      const { state, failing } = await hub(ticket).checks(n);
       if (state === 'fail') throw new Error(`checks failed: ${failing.join(', ')}`);
       return state === 'pass' || (state === 'none' && !!step.allowNone);
     }),
-    'github.pr.merged': patient(async ({ outputs }) => {
+    'github.pr.merged': patient(async ({ ticket, outputs }) => {
       const n = prNumber(outputs);
-      const { state, mergeable } = await hub().pr(n);
+      const { state, mergeable } = await hub(ticket).pr(n);
       if (state === 'MERGED') return true;
       if (state === 'CLOSED') throw new Error(`pull request ${n} closed without merging`);
-      if (mergeable === 'CONFLICTING' || await hub().conflicts?.(n)) throw new Error(`merge conflict on pull request ${n}`);
+      if (mergeable === 'CONFLICTING' || await hub(ticket).conflicts?.(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true });
       return false;
     }),
   };
