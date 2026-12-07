@@ -8,6 +8,7 @@
  "web":{"type":["string","null"],"maxLength":1000},
  "runbooks":{"type":"string","minLength":1,"maxLength":1000},
  "workflows":{"type":"string","minLength":1,"maxLength":1000},
+ "code":{"type":"string","minLength":1,"maxLength":1000},
  "lanes":{"type":"array","items":{"$ref":"lane"}},
  "dotfiles":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":1000}},
  "tools":{"type":"string","minLength":1,"maxLength":1000},
