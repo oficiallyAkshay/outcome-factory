@@ -116,3 +116,19 @@ test('a canceled Linear issue becomes a ticket the database accepts', () => {
   db.upsertTicket({ ...t.toTicket(i), source: 'linear' });
   assert.equal(db.ticket('T-9').stage, 'stopped');
 });
+
+test('a description past the cap is cut, not refused', () => {
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const i = { identifier: 'T-8', title: 'Long', description: 'x'.repeat(150_000), sortOrder: 1, state: { name: 'Todo', type: 'unstarted' },
+    parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
+  const db = open(':memory:');
+  db.upsertTicket({ ...t.toTicket(i), source: 'linear' });
+  assert.equal(db.ticket('T-8').body.length, 100_000);
+});
+
+test('a duplicate Linear issue is never ready work', () => {
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const i = { identifier: 'T-7', title: 'Same as T-6', sortOrder: 1, state: { name: 'Duplicate', type: 'duplicate' },
+    parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
+  assert.equal(t.toTicket(i).stage, 'stopped');
+});
