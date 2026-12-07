@@ -10,6 +10,7 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { plan } from '../src/router.mjs';
 import { setLaneMode, watchConfig, modeOf } from '../src/lanes.mjs';
+import { serial } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -72,8 +73,9 @@ const commands = {
     const b = await boot();
     const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web, cors: b.cfg.cors });
     api.listen(b.cfg.port, '127.0.0.1', () => console.log(`api on http://127.0.0.1:${b.cfg.port}`));
-    let busy = false;
-    const loop = async () => { if (busy) return; busy = true; try { platform.rotateLog(); await pullAndTick(b); } catch (e) { console.error(e.message); } finally { busy = false; } };
+    const one = serial(e => console.error(e.message)); // one tick at a time
+    const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); });
+    b.db.on('event', one(() => (b.cfg.paused ? 0 : b.ctl.tick()))); // a new event wakes the controller at once
     loop();
     const timer = setInterval(loop, Number(o.every) * 1000);
     // Shut down gracefully: running steps finish (or are recorded for resume), then the process exits.

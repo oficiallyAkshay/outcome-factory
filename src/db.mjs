@@ -2,6 +2,7 @@
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
+import { EventEmitter } from 'node:events';
 import { mkdirSync, existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
@@ -67,8 +68,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     return r;
   };
 
+  const bus = new EventEmitter(); // 'event' fires on each new event, so the controller wakes at once
   const api = {
     raw: db,
+    on: (name, fn) => bus.on(name, fn),
+    off: (name, fn) => bus.off(name, fn),
     now,
     tx(fn) {
       db.exec('BEGIN IMMEDIATE');
@@ -104,6 +108,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       assertValid('event', ev);
       const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at) VALUES (?,?,?,?,?,?)')
         .run(ev.key, ev.source, ev.type, ev.ticket ?? null, JSON.stringify(ev.payload ?? {}), now());
+      if (r.changes === 1) bus.emit('event', ev);
       return r.changes === 1;
     },
     pendingEvents: () => st('SELECT * FROM events WHERE handled=0 ORDER BY at, rowid').all()
