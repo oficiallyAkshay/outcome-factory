@@ -1,0 +1,3 @@
+#!/bin/sh
+# Run the quick pre-push check. Enable with: git config core.hooksPath scripts/hooks
+exec node scripts/prepush.mjs

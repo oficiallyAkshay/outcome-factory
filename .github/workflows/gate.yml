@@ -1,11 +1,36 @@
 name: gate
-on: [push, pull_request]
+on:
+  push: { branches: [main] }
+  pull_request:
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  gate:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ matrix.node }}' }
+      - run: npm test
+  pack:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: node scripts/leak-scan.mjs
-      - run: npm test
+      - run: npm pack --dry-run
+  # One stable check name for branch rules and auto-merge, whatever the matrix holds.
+  gate:
+    if: always()
+    needs: [test, pack]
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          [ "${{ needs.test.result }}" = success ] && [ "${{ needs.pack.result }}" = success ] || { echo "gate failed: test=${{ needs.test.result }} pack=${{ needs.pack.result }}"; exit 1; }
