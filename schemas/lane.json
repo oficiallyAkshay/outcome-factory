@@ -3,4 +3,6 @@
  "outcomes":{"type":"array","items":{"type":"string","minLength":1,"maxLength":200}},
  "jobs":{"type":"array","items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100}},
  "min":{"type":"integer","minimum":0},"max":{"type":"integer","minimum":0},"rank":{"type":"number"},
+ "outcomeMax":{"oneOf":[{"type":"integer","minimum":1},{"type":"object","additionalProperties":{"type":"integer","minimum":1}}]},
+ "aging":{"type":"object","additionalProperties":false,"required":["after","boost"],"properties":{"after":{"type":"integer","minimum":1},"boost":{"type":"number","minimum":0}}},
  "description":{"type":"string","maxLength":2000}}}
