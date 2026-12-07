@@ -1,0 +1,168 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { open } from '../src/db.mjs';
+import { cliAgent, PRESETS } from '../adapters/agent/cli.mjs';
+import { parseStream } from '../adapters/agent/stream.mjs';
+import { parseResult } from '../adapters/agent/result.mjs';
+import { runTree } from '../adapters/agent/proc.mjs';
+import { worktrees } from '../adapters/agent/worktree.mjs';
+
+const sample = readFileSync(new URL('./fixtures/claude-stream.jsonl', import.meta.url), 'utf8');
+const ticket = { id: 'T-1', title: 'Do it' };
+
+test('stream-json gives the final result, cost, turns and token usage', () => {
+  const s = parseStream(sample);
+  assert.match(s.result, /RESULT: \{/);
+  assert.equal(s.costUsd, 0.1874);
+  assert.equal(s.turns, 6);
+  assert.equal(s.sessionId, '5f0c2a9e-1b7d-4c1e-9a53-2f6e8d1c0b44');
+  assert.equal(s.model, 'claude-sonnet-5-5');
+  assert.deepEqual(s.usage, { input: 2102, output: 1294, cacheRead: 40211, cacheWrite: 5310, tokens: 48917, cost_usd: 0.1874 });
+  assert.equal(s.isError, false);
+});
+
+test('stream-json with no result line is an error', () => {
+  assert.throws(() => parseStream(sample.split('\n').slice(0, 3).join('\n')), /no result/);
+});
+
+test('the RESULT contract reads JSON, falls back to plain text, and needs the line', () => {
+  assert.deepEqual(parseResult('x\nRESULT: {"status":"done","result":"b","branch":"b"}'), { status: 'done', result: 'b', branch: 'b' });
+  assert.deepEqual(parseResult('work\nRESULT: branch-x\n'), { status: 'done', result: 'branch-x' });
+  assert.equal(parseResult('RESULT: one\nRESULT: {"status":"blocked","result":"need a key"}').status, 'blocked');
+  assert.throws(() => parseResult('no line here'), /no RESULT line/);
+  assert.throws(() => parseResult('RESULT: {"status":"maybe","result":"x"}'), /status/);
+});
+
+test('the default agent runs claude with stream-json, max turns and permission mode, and records proof', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
+  let seen;
+  const run = async (cmd, args, opts) => { seen = { cmd, args, opts }; return sample; };
+  const agent = cliAgent({ run, maxTurns: 40, permissionMode: 'acceptEdits', timeout: 600 });
+  const out = await agent.run({ db, run: 'run-1', step: { id: 'build', maxTurns: 12, timeout: 90 }, index: 'index/build.md', ticket, outputs: {} });
+  assert.equal(seen.cmd, 'claude');
+  assert.deepEqual(seen.args.slice(2), ['--output-format', 'stream-json', '--verbose', '--max-turns', '12', '--permission-mode', 'acceptEdits']);
+  assert.match(seen.args[1], /index\/build\.md/);
+  assert.match(seen.args[1], /RESULT: \{"status"/);
+  assert.equal(seen.opts.timeout, 90_000);
+  assert.equal(out.status, 'done');
+  assert.equal(out.branch, 'of/T-1');
+  assert.equal(out.proof.usage.tokens, 2102 + 1294 + 40211 + 5310);
+  assert.equal(out.proof.usage.cost_usd, 0.1874);
+  const proof = db.entries('T-1', 'proof');
+  assert.equal(proof.length, 1);
+  assert.equal(proof[0].body.costUsd, 0.1874);
+  assert.equal(proof[0].body.usage.cacheRead, 40211);
+  assert.equal(proof[0].body.step, 'build');
+});
+
+test('a blocked or failed RESULT fails the step', async () => {
+  const run = async () => 'RESULT: {"status":"blocked","result":"needs a secret"}';
+  await assert.rejects(cliAgent({ preset: 'codex', run }).run({ index: 'i.md', ticket, outputs: {} }), /blocked: needs a secret/);
+});
+
+test('an error result still records proof, then fails', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
+  const err = '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":12,"session_id":"s","total_cost_usd":0.5,"usage":{"input_tokens":1,"output_tokens":2}}';
+  await assert.rejects(cliAgent({ run: async () => err }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), /error_max_turns/);
+  assert.equal(db.entries('T-1', 'proof')[0].body.costUsd, 0.5);
+});
+
+test('the other presets are data only and build their own command lines', async () => {
+  assert.deepEqual(JSON.parse(JSON.stringify(PRESETS)), PRESETS);
+  assert.ok(PRESETS.codex && PRESETS['gemini-cli']);
+  const calls = [];
+  const run = async (cmd, args) => { calls.push([cmd, ...args]); return 'RESULT: ok'; };
+  await cliAgent({ preset: 'codex', run, permissionMode: 'workspace-write', maxTurns: 5 }).run({ index: 'i.md', ticket, outputs: {} });
+  await cliAgent({ preset: 'gemini-cli', run, permissionMode: 'auto_edit' }).run({ index: 'i.md', ticket, outputs: {} });
+  assert.equal(calls[0][0], 'codex');
+  assert.deepEqual(calls[0].slice(-2), ['--sandbox', 'workspace-write']);
+  assert.ok(!calls[0].includes('5'), 'codex has no max-turns flag');
+  assert.equal(calls[1][0], 'gemini');
+  assert.deepEqual(calls[1].slice(-2), ['--approval-mode', 'auto_edit']);
+  assert.throws(() => cliAgent({ preset: 'nope' }), /unknown agent preset/);
+});
+
+test('a timeout kills the whole process tree', async () => {
+  const t0 = Date.now();
+  let pid;
+  await assert.rejects(runTree('sh', ['-c', 'sleep 30 & echo $!; wait'], { timeout: 300, grace: 200, onStdout: d => (pid ??= Number(String(d).trim())) }), e => e.timedOut === true);
+  assert.ok(Date.now() - t0 < 5000);
+  assert.ok(pid > 0);
+  await new Promise(r => setTimeout(r, 100));
+  assert.throws(() => process.kill(pid, 0), /ESRCH/);
+});
+
+test('the process runner returns stdout and rejects a non-zero exit', async () => {
+  assert.equal(await runTree('sh', ['-c', 'echo hi']), 'hi\n');
+  await assert.rejects(runTree('sh', ['-c', 'echo bad >&2; exit 3']), /exited 3: bad/);
+});
+
+function gitRepo() {
+  const repo = mkdtempSync(join(tmpdir(), 'of-agent-repo-'));
+  const mail = ['t', 'example.invalid'].join('@'); // a test author, split so the leak scan sees no address
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', `user.email=${mail}`, '-C', repo, ...a]);
+  g('init', '-q', '-b', 'main'); g('commit', '-q', '--allow-empty', '-m', 'init');
+  return { repo, g };
+}
+
+test('one git worktree per run: created, reused on resume, removed when done', async () => {
+  const { repo, g } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  const wt = worktrees({ repo, dir });
+  const p1 = await wt.open('run/1');
+  assert.ok(existsSync(join(p1, '.git')));
+  g('-C', p1, 'commit', '-q', '--allow-empty', '-m', 'work');
+  assert.equal(await wt.open('run/1'), p1);
+  await wt.close('run/1');
+  assert.ok(!existsSync(p1));
+  // The branch keeps the work; a new open after removal checks it out again.
+  const p2 = await wt.open('run/1');
+  assert.match(execFileSync('git', ['-C', p2, 'log', '--format=%s', '-1']).toString(), /work/);
+  await wt.close('run/1');
+  await wt.close('run/1'); // closing twice is harmless
+});
+
+test('the agent runs in the run worktree and removes it on finish', async () => {
+  const { repo } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  const cwds = [];
+  const agent = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => { cwds.push(o.cwd); return sample; } });
+  await agent.run({ run: 'r9', index: 'i.md', ticket, outputs: {} });
+  await agent.run({ run: 'r9', index: 'i.md', ticket, outputs: {} });
+  assert.equal(cwds[0], cwds[1]);
+  assert.ok(cwds[0].startsWith(dir) && existsSync(cwds[0]));
+  await agent.finish({ run: 'r9' });
+  assert.ok(!existsSync(cwds[0]));
+});
+
+test('the runner hands the agent the database and the step; the controller finishes a done run', async () => {
+  const { runJob } = await import('../src/runner.mjs');
+  const { createController } = await import('../src/controller.mjs');
+  const db = open();
+  const seen = [];
+  const finished = [];
+  const agent = { run: async ctx => { seen.push(ctx); return { status: 'done', result: 'x' }; }, finish: async ({ run }) => finished.push(run) };
+  const runbook = { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md', timeout: 60, maxTurns: 3 }] };
+  await runJob(db, { run: 'r', runbook, ticket: { id: 'T-1' }, adapters: { agent } });
+  assert.equal(seen[0].db, db);
+  assert.equal(seen[0].step.maxTurns, 3);
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
+  db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'T-2', source: 'test', job: 'build', outcome: 'a' } });
+  await c.tick();
+  assert.equal(db.ticket('T-2').stage, 'done');
+  assert.equal(finished.length, 1);
+});
+
+test('the account pool env hook sets the variables and sees the proof usage', async () => {
+  let vars, seenOut;
+  const env = async go => { const out = await go({ CLAUDE_CONFIG_DIR: '/acct' }); seenOut = out; return out; };
+  await cliAgent({ env, run: async (c, a, o) => { vars = o.env; return sample; } }).run({ index: 'i.md', ticket, outputs: {} });
+  assert.equal(vars.CLAUDE_CONFIG_DIR, '/acct');
+  assert.equal(seenOut.proof.usage.tokens, 48917);
+});

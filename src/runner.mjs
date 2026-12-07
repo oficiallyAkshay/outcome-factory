@@ -30,7 +30,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
           const instructions = takeInstructions(db, ticket.id, run, sid);
-          out = await adapters.agent.run({ index: step.index, ticket, run, outputs, instructions });
+          out = await adapters.agent.run({ db, step, index: step.index, ticket, run, outputs, instructions });
         } else if (step.kind === 'workflow') {
           const child = runbooks[step.workflow];
           if (!child) throw new Error(`no runbook: ${step.workflow}`);

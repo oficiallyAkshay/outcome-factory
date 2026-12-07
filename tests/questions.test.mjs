@@ -173,7 +173,7 @@ test('the chat Web API reports a Slack error as not ok', async () => {
 test('the CLI agent passes instructions in its prompt and has a reply method', async () => {
   const prompts = [];
   const run = async (_c, argv) => { prompts.push(argv[1]); return 'RESULT: done'; };
-  const a = cliAgent({ run });
+  const a = cliAgent({ run, output: 'text' });
   await a.run({ index: 'i.md', ticket: { id: 'a' }, outputs: {}, instructions: ['skip the tests'] });
   assert.match(prompts[0], /skip the tests/);
   assert.equal(await a.reply({ ticket: { id: 'a' }, text: 'why?', question: null }), 'RESULT: done');

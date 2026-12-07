@@ -1,40 +1,76 @@
-// The coding-agent adapter for any CLI. Claude Code is the default: `claude -p`.
-// Any other CLI: pass cmd and args (a function from the prompt to the argument list) in the config.
-// An agent step starts from an index file: the prompt names that file and the ticket.
+// The coding-agent adapter for any CLI. Claude Code is the default: `claude -p --output-format stream-json`.
+// Another CLI: pick a preset (presets.mjs) or pass cmd, args ("{prompt}" marks the prompt) and output.
+// An agent step starts from an index file: the prompt names that file and the ticket, and asks for the RESULT line.
+// With a repo set, each run works in its own git worktree; finish({ run }) removes it when the run is done.
+// Settings (config or step): timeout in seconds (the whole process tree is killed), maxTurns, permissionMode.
 // env: a hook that picks the variables for each call, go => go(vars) (the account pool's env fits it).
-import { exec } from '../exec.mjs';
+import { PRESETS } from './presets.mjs';
+import { parseStream } from './stream.mjs';
+import { parseResult, CONTRACT } from './result.mjs';
+import { runTree } from './proc.mjs';
+import { worktrees as makeWorktrees } from './worktree.mjs';
 
-export const PRESETS = {
-  'claude-code': { cmd: 'claude', args: p => ['-p', p, '--output-format', 'text'] },
-};
+export { PRESETS };
 
-export function cliAgent({ preset = 'claude-code', cmd, args, cwd, run = exec, env = go => go({}) } = {}) {
-  const p = PRESETS[preset] ?? {};
-  const command = cmd ?? p.cmd;
-  const argv = args ?? p.args;
-  const call = (prompt, vars) => run(command, argv(prompt), { cwd, env: vars });
+export function cliAgent(cfg = {}) {
+  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, git, env = go => go({}) } = cfg;
+  const p = PRESETS[preset];
+  if (!p && !cfg.cmd) throw new Error(`unknown agent preset: ${preset}`);
+  const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
+  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, ...(git ? { run: git } : {}) }) : null;
+
+  function argv(prompt, { maxTurns, permissionMode }) {
+    const a = typeof spec.args === 'function' ? spec.args(prompt) : spec.args.map(x => (x === '{prompt}' ? prompt : x));
+    if (maxTurns && spec.maxTurns) a.push(spec.maxTurns, String(maxTurns));
+    if (permissionMode && spec.permissionMode) a.push(spec.permissionMode, permissionMode);
+    return a;
+  }
+
+  // Call the CLI; return its final text and, for stream-json, the parsed stream.
+  async function call(prompt, { dir, step = {}, vars } = {}) {
+    const set = k => step[k] ?? cfg[k];
+    const timeout = (set('timeout') ?? 30 * 60) * 1000;
+    const args = argv(prompt, { maxTurns: set('maxTurns'), permissionMode: set('permissionMode') });
+    const raw = await run(spec.cmd, args, { cwd: dir ?? cwd ?? repo, timeout, env: vars });
+    if (spec.output !== 'stream-json') return { text: String(raw) };
+    const s = parseStream(raw);
+    return { text: s.result, stream: s };
+  }
+
   return {
     name: preset,
-    async run({ index, ticket, outputs, instructions = [] }) {
+    async run({ db, run: runId, step = {}, index, ticket, outputs, instructions = [] }) {
+      const dir = wt && runId ? await wt.open(runId) : undefined;
       const told = instructions.length ? `Instructions from a person on this ticket:\n${instructions.map(i => `- ${i}`).join('\n')}\n` : '';
-      const prompt = `Start from the index file ${index}. Work on ticket ${ticket.id}: ${ticket.title ?? ''}.\n${told}` +
-        `Earlier step outputs: ${JSON.stringify(outputs).slice(0, 4000)}\nEnd with one line: RESULT: <short result>.`;
+      const prompt = `${index ? `Start from the index file ${index}. ` : ''}Work on ticket ${ticket.id}: ${ticket.title ?? ''}.\n${told}` +
+        `Earlier step outputs: ${JSON.stringify(outputs ?? {}).slice(0, 4000)}\n${CONTRACT}`;
       return env(async vars => {
-        const out = await call(prompt, vars);
-        return { result: (out.match(/RESULT:\s*(.*)/)?.[1] ?? out.trim().split('\n').at(-1) ?? '').trim() };
+        const { text, stream } = await call(prompt, { dir, step, vars });
+        let proof;
+        if (stream) {
+          const { result, isError, ...rest } = stream;
+          proof = { run: runId ?? null, step: step.id ?? null, agent: preset, isError, ...rest };
+          if (db) db.addEntry({ ticket: ticket.id, kind: 'proof', body: proof, key: `proof:${runId}:${step.id}:${stream.sessionId}` });
+          if (isError) throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof });
+        }
+        const r = parseResult(text);
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { proof });
+        return proof ? { ...r, proof: { usage: proof.usage, costUsd: proof.costUsd, turns: proof.turns, sessionId: proof.sessionId } } : r;
       });
     },
+    // Remove the run's worktree. The controller calls it when the run is done.
+    async finish({ run: runId }) { if (wt) await wt.close(runId); },
     // Answer a note that is itself a question. The text it returns is posted where the note came from.
     async reply({ ticket, text, question }) {
       const prompt = `A person asked a question on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +
         `Open question to them: ${JSON.stringify(question)}.\nTheir question: ${JSON.stringify(text)}\nAnswer it in a few plain lines.`;
-      return (await call(prompt)).trim();
+      return env(async vars => (await call(prompt, { vars, step: { timeout: 300 } })).text.trim());
     },
     // Read a note for what it asks. It never matches the note to the offered choices.
     async interpret(note, question) {
       const prompt = `A person wrote a note on a ticket. Open question: ${JSON.stringify(question)}.\nNote: ${JSON.stringify(note.text)}\n` +
         'Say what the note does. Reply with JSON only: {"kind":"answer"|"question"|"instruction","text":"<what it says, in plain words>"}';
-      const out = await env(vars => call(prompt, vars));
+      const { text: out } = await env(vars => call(prompt, { vars, step: { maxTurns: 1, timeout: 120 } }));
       try { return JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch { return { kind: 'answer', text: note.text }; }
     },
   };
