@@ -76,3 +76,105 @@ test('push sends the run branch, not the HEAD of the checkout it runs in', async
   await github({ repo: 'o/r', cwd: repo, guard: { call: f => f() } }).push({ branch: 'of/run-1' });
   assert.equal(git(join(dir, 'remote.git'), 'log', '-1', '--format=%s', 'of/run-1'), 'the work');
 });
+
+test('arming a merge in a repository that forbids squash arms again with a method it allows', async () => {
+  const { github } = await import('../adapters/github.mjs');
+  const calls = [];
+  const run = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    calls.push(line);
+    if (line.includes('rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.includes('--squash')) throw new Error('gh exited 1: GraphQL: Merge method squash merging is not allowed on this repository (enablePullRequestAutoMerge)');
+    if (line.includes('repo view')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
+    return '';
+  };
+  assert.equal(await github({ repo: 'o/r', run }).armMerge(9), 'armed');
+  assert.ok(calls.includes('gh pr merge 9 --auto --rebase --repo o/r'));
+  assert.ok(!calls.some(c => /pr merge 9 --(squash|rebase) --repo/.test(c)), 'never merges at once');
+});
+
+test('a pull request whose checks already passed also merges with a method the repository allows', async () => {
+  const { github } = await import('../adapters/github.mjs');
+  const calls = [];
+  const run = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    calls.push(line);
+    if (line.includes('rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.includes('--squash')) throw new Error('gh exited 1: GraphQL: Squash merges are not allowed on this repository. (mergePullRequest)');
+    if (line.includes('repo view')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
+    return '';
+  };
+  assert.equal(await github({ repo: 'o/r', run }).armMerge(9), 'armed');
+  assert.ok(calls.includes('gh pr merge 9 --auto --rebase --repo o/r'));
+});
+
+test('a canceled Linear issue becomes a ticket the database accepts', () => {
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const i = { identifier: 'T-9', title: 'Dropped', sortOrder: 1, state: { name: 'Canceled', type: 'canceled' },
+    parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
+  const db = open(':memory:');
+  db.upsertTicket({ ...t.toTicket(i), source: 'linear' });
+  assert.equal(db.ticket('T-9').stage, 'stopped');
+});
+
+test('a description past the cap is cut, not refused', () => {
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const i = { identifier: 'T-8', title: 'Long', description: 'x'.repeat(150_000), sortOrder: 1, state: { name: 'Todo', type: 'unstarted' },
+    parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
+  const db = open(':memory:');
+  db.upsertTicket({ ...t.toTicket(i), source: 'linear' });
+  assert.equal(db.ticket('T-8').body.length, 100_000);
+});
+
+test('a duplicate Linear issue is never ready work', () => {
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const i = { identifier: 'T-7', title: 'Same as T-6', sortOrder: 1, state: { name: 'Duplicate', type: 'duplicate' },
+    parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
+  assert.equal(t.toTicket(i).stage, 'stopped');
+});
+
+test('a merge conflict sends the run back to its build step with a rebase instruction, then it finishes', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  let made = 0, checked = 0;
+  const seen = [];
+  const runbooks = { build: { id: 'build', steps: [
+    { id: 'make', kind: 'agent', index: '/i.md' },
+    { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] } };
+  const agent = { run: async ({ instructions }) => { made++; seen.push(...instructions); return { status: 'done', result: 'ok' }; } };
+  const waits = { merged: () => { if (++checked === 1) throw Object.assign(new Error('merge conflict on pull request 7'), { conflict: true }); return true; } };
+  const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks, waits, adapters: { agent } });
+  db.upsertTicket({ id: 'C-1', source: 's', job: 'build', stage: 'ready' });
+  for (let i = 0; i < 3 && db.ticket('C-1').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
+  assert.equal(db.ticket('C-1').stage, 'done');
+  assert.equal(made, 2);
+  assert.match(seen.join(' '), /rebase this branch on origin\/main/);
+});
+
+test('a conflict with no onConflict still stops the ticket', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
+  const waits = { merged: () => { throw Object.assign(new Error('merge conflict on pull request 7'), { conflict: true }); } };
+  const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks, waits });
+  db.upsertTicket({ id: 'C-2', source: 's', job: 'build', stage: 'ready' });
+  await c.tick(); await c.settle();
+  assert.equal(db.ticket('C-2').stage, 'stopped');
+});
+
+test('a repo: label routes the ticket, and steps reach that repository', async () => {
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const i = { identifier: 'T-5', title: 'Fix', sortOrder: 1, state: { name: 'To Do', type: 'unstarted' },
+    parent: null, project: null, labels: { nodes: [{ name: 'repo:leakgate' }] }, inverseRelations: { nodes: [] } };
+  assert.equal(t.toTicket(i).repo, 'leakgate');
+  const db = open(':memory:');
+  db.upsertTicket({ ...t.toTicket(i), source: 'linear' });
+  assert.equal(db.ticket('T-5').repo, 'leakgate');
+  const { buildEngine } = await import('../src/engine.mjs');
+  const cfg = { db: ':memory:', adapters: { repos: { leakgate: { path: '/r/leakgate', github: 'o/leakgate' }, boomerang: { path: '/r/boomerang', github: 'o/boomerang' } } } };
+  const { adapters } = await buildEngine({ ...cfg, raw: cfg, runbooks: {}, workflows: {} }, { db });
+  assert.equal(adapters.githubFor({ id: 'T-5', repo: 'boomerang' }), adapters.githubFor({ id: 'T-6', repo: 'boomerang' }));
+  assert.notEqual(adapters.githubFor({ id: 'T-5', repo: 'leakgate' }), adapters.githubFor({ id: 'T-6', repo: 'boomerang' }));
+  assert.throws(() => adapters.githubFor({ id: 'T-7', repo: 'nope' }), /no known repo/);
+  await assert.rejects(adapters.agent.run({ ticket: { id: 'T-7', repo: 'nope' } }), /no repo nope/);
+});
