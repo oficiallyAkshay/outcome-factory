@@ -28,7 +28,7 @@ function boot() {
   const db = open(cfg.db);
   const a = cfg.adapters;
   const adapters = {
-    tracker: a.tracker?.kind === 'linear' ? linear(a.tracker) : null,
+    tracker: a.tracker?.kind === 'linear' ? linear({ cursorFile: join(dirname(cfg.db), 'linear-cursor.json'), ...a.tracker }) : null,
     github: github(a.github ?? {}),
     agent: cliAgent(a.agent ?? {}),
     chat: chat(a.chat ?? {}),
@@ -41,7 +41,9 @@ function boot() {
 async function pullAndTick({ cfg, db, adapters, ctl }) {
   if (cfg.paused) return 0; // paused: read and serve only, start no job
   if (adapters.tracker) for (const ev of await adapters.tracker.pull()) db.addEvent(ev);
-  return ctl.tick();
+  const started = await ctl.tick();
+  if (adapters.tracker?.push) await adapters.tracker.push(db); // stage changes and questions back to the tracker
+  return started;
 }
 
 const commands = {
