@@ -76,3 +76,19 @@ test('push sends the run branch, not the HEAD of the checkout it runs in', async
   await github({ repo: 'o/r', cwd: repo, guard: { call: f => f() } }).push({ branch: 'of/run-1' });
   assert.equal(git(join(dir, 'remote.git'), 'log', '-1', '--format=%s', 'of/run-1'), 'the work');
 });
+
+test('arming a merge in a repository that forbids squash arms again with a method it allows', async () => {
+  const { github } = await import('../adapters/github.mjs');
+  const calls = [];
+  const run = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    calls.push(line);
+    if (line.includes('rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.includes('--squash')) throw new Error('gh exited 1: GraphQL: Merge method squash merging is not allowed on this repository (enablePullRequestAutoMerge)');
+    if (line.includes('repo view')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
+    return '';
+  };
+  assert.equal(await github({ repo: 'o/r', run }).armMerge(9), 'armed');
+  assert.ok(calls.includes('gh pr merge 9 --auto --rebase --repo o/r'));
+  assert.ok(!calls.some(c => /pr merge 9 --(squash|rebase) --repo/.test(c)), 'never merges at once');
+});
