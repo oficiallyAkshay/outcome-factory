@@ -14,7 +14,7 @@ export function builtins(adapters) {
     'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, suggestion: step.suggestion }, adapters),
     'tracker.comment': async ({ ticket, outputs }) => adapters.tracker?.comment?.(ticket.id, report(outputs)),
     'github.push': async ({ ticket, outputs, step }) => hub(ticket).push({ branch: branchOf(ticket, outputs, step), cwd: step.cwd }),
-    'github.pr.open': async ({ ticket, outputs, step }) => hub(ticket).openPr({ branch: branchOf(ticket, outputs, step), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Built by Outcome Factory for ${ticket.id}.`, base: step.base }),
+    'github.pr.open': async ({ ticket, outputs, step }) => hub(ticket).openPr({ branch: branchOf(ticket, outputs, step), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base }),
     'github.pr.arm': async ({ ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(prNumber(outputs))),
     'github.pr.merge': async ({ ticket, outputs, step }) => hub(ticket).merge(prNumber(outputs), { auto: !!step.auto }),
     'github.pr.conflicts': async ({ ticket, outputs }) => ({ conflicting: await hub(ticket).conflicts(prNumber(outputs)) }),
