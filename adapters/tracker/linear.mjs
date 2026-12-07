@@ -10,7 +10,8 @@ export const MARKER = '[outcome-factory]';
 
 // Inbound: a Linear state (by name first, then by type) that sets an engine stage. A state not listed
 // leaves the engine's stage alone. Outbound: an engine stage that moves the issue to a Linear state name.
-const DEFAULT_STATES = { in: { completed: 'done', canceled: 'cancelled' }, out: {} };
+// A canceled issue is stopped: the ticket schema has no cancelled stage, so 'cancelled' would refuse the upsert.
+const DEFAULT_STATES = { in: { completed: 'done', canceled: 'stopped' }, out: {} };
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,

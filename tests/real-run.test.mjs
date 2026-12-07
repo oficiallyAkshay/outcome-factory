@@ -107,3 +107,12 @@ test('a pull request whose checks already passed also merges with a method the r
   assert.equal(await github({ repo: 'o/r', run }).armMerge(9), 'armed');
   assert.ok(calls.includes('gh pr merge 9 --auto --rebase --repo o/r'));
 });
+
+test('a canceled Linear issue becomes a ticket the database accepts', () => {
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const i = { identifier: 'T-9', title: 'Dropped', sortOrder: 1, state: { name: 'Canceled', type: 'canceled' },
+    parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
+  const db = open(':memory:');
+  db.upsertTicket({ ...t.toTicket(i), source: 'linear' });
+  assert.equal(db.ticket('T-9').stage, 'stopped');
+});
