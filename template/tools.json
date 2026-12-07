@@ -1,0 +1,5 @@
+[
+  { "name": "git", "check": ["git", "--version"], "install": "https://git-scm.com/downloads" },
+  { "name": "gh", "check": ["gh", "--version"], "install": "https://cli.github.com, then: gh auth login" },
+  { "name": "claude", "check": ["claude", "--version"], "install": "npm install -g @anthropic-ai/claude-code" }
+]
