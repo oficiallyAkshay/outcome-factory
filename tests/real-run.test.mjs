@@ -60,3 +60,19 @@ test('a rate-limited step waits for the reset, then resumes there; earlier steps
   assert.equal(made, 1);
   assert.equal(opened, 2);
 });
+
+test('push sends the run branch, not the HEAD of the checkout it runs in', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { github } = await import('../adapters/github.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'of-push-'));
+  const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
+  git(dir, 'init', '-q', '--bare', 'remote.git');
+  const repo = join(dir, 'repo');
+  git(dir, 'clone', '-q', join(dir, 'remote.git'), 'repo');
+  git(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'base');
+  git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+  git(repo, 'worktree', 'add', '-q', '-b', 'of/run-1', join(dir, 'wt'));
+  git(join(dir, 'wt'), '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'the work');
+  await github({ repo: 'o/r', cwd: repo, guard: { call: f => f() } }).push({ branch: 'of/run-1' });
+  assert.equal(git(join(dir, 'remote.git'), 'log', '-1', '--format=%s', 'of/run-1'), 'the work');
+});
