@@ -1,0 +1,91 @@
+# Tracker adapters
+
+A tracker holds what a ticket **is**: its title, text, parent, blockers and order. The engine holds
+what a ticket **does**: its stage, lane, runs, questions and answers. A tracker adapter carries
+the first into the engine as events, and carries the engine's stage changes and questions back out
+as comments. It never rewrites a ticket's title or text.
+
+`linear.mjs` is the first adapter. A GitHub Issues or Jira adapter follows the same shape.
+
+## The interface
+
+An adapter is a plain object made by a factory: `linear(options) -> adapter`.
+
+| Member | Required | What it does |
+|---|---|---|
+| `name` | yes | The event source, for example `'linear'`. Tickets it makes carry `source: name`. |
+| `pull()` | yes | Returns new events since the last pull (see below). Must be safe to call again: every event has a stable `key`, and the engine ignores a key it has seen. |
+| `comment(ticketId, text)` | yes | Posts a comment. Every comment it posts carries the adapter's `marker`. |
+| `push(db)` | no | Sends what the engine did since the last push (stage changes, questions) back to the tracker. Returns how many entries it sent. |
+| `marker` | yes, if `comment` | The text that marks a comment as the engine's own. `pull()` skips any comment that holds it, so the engine never reads its own words back as a note. |
+| `toTicket(item)` | no | Maps one tracker item to an engine ticket. Exported so tests and tools can use it. |
+
+`bin/of.mjs` calls `pull()` before each tick and `push(db)` after it.
+
+### Events from `pull()`
+
+```js
+{ key: 'linear:T-1:2026-12-01T00:00:00.000Z', source: 'linear', type: 'ticket.upsert', ticket: 'T-1',
+  payload: { id, title, parent, blockers, rank, outcome, job, stage? } }
+{ key: 'linear:comment:<id>', source: 'linear', type: 'note', ticket: 'T-1', payload: { text } }
+```
+
+- Put the item's last-change time in the `ticket.upsert` key, so a change makes a new event and a
+  repeat makes none.
+- Send `stage` only when the tracker state means something to the engine (done, cancelled, stopped).
+  With no `stage`, the engine keeps the stage it has.
+- `rank`: higher goes first. Convert the tracker's own order to this.
+
+### Incremental pull
+
+Keep a cursor (the newest change time seen) and ask the tracker only for items changed at or after
+it. Store the cursor in a file next to the database (`cursorFile`), so a restart does not re-read
+everything. Overlap is harmless because event keys are stable.
+
+### Rate limits
+
+Read the tracker's rate-limit headers on every answer. When the budget is nearly gone, wait until
+the reset before the next call. On a rate-limit answer (HTTP 429 or the tracker's error code),
+wait until the reset (or back off exponentially when no reset is given) and retry, a bounded number
+of times. Take `sleep` and `now` as options so tests run without real waits.
+
+### Stage mapping
+
+Two maps, both configurable:
+
+- `states.in`: a tracker state (by name first, then by type) to an engine stage. Map only states a
+  person sets, such as Done or Canceled. A state the engine itself causes (In Progress) must not
+  map back, or the tracker would override the engine with a stale copy.
+- `states.out`: an engine stage to a tracker state name. `push()` moves the item there.
+
+### Picking the job
+
+A label picks the job: first a label named in `jobLabels`, then a label with the `jobPrefix`
+(`job:audit` -> `audit`), then `defaultJob`. A `jobFor(item)` function overrides all three.
+
+### Tests
+
+No real API calls. Give the factory a `fetchImpl` that returns real-shaped responses and headers;
+see `tests/linear.test.mjs`.
+
+## Linear options
+
+```json
+"tracker": {
+  "kind": "linear",
+  "team": "TEAM",
+  "jobLabels": { "Audit": "audit" },
+  "jobPrefix": "job:",
+  "defaultJob": "build",
+  "states": {
+    "in":  { "completed": "done", "canceled": "cancelled", "On hold": "stopped" },
+    "out": { "running": "In Progress", "done": "Done" }
+  },
+  "pushFrom": "now"
+}
+```
+
+The API key comes from `LINEAR_API_KEY`. The cursor file is `linear-cursor.json` next to the
+database. `pushFrom: "now"` makes the first push skip history; `"start"` sends all of it.
+Defaults for `states.in` are `completed -> done` and `canceled -> cancelled`; `states.out` is empty.
+The first full pull skips canceled issues; later pulls carry them so a cancel reaches the engine.

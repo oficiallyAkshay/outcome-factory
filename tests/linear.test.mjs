@@ -1,0 +1,131 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { open } from '../src/db.mjs';
+import { ask } from '../src/questions.mjs';
+import { linear, MARKER } from '../adapters/tracker/linear.mjs';
+
+// A fake Linear: real-shaped GraphQL responses and rate-limit headers, no network.
+function fakeLinear({ issues = [], states = [], limits = [] } = {}) {
+  const calls = [];
+  let n = 0;
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    const lim = limits[n++] ?? { remaining: 1000, reset: 0 };
+    const headers = new Headers({ 'x-ratelimit-requests-remaining': String(lim.remaining), 'x-ratelimit-requests-reset': String(lim.reset) });
+    if (lim.status === 429) return new Response(JSON.stringify({ errors: [{ message: 'Rate limit exceeded', extensions: { code: 'RATELIMITED' } }] }), { status: 429, headers });
+    let data;
+    if (/workflowStates/.test(body.query)) data = { workflowStates: { nodes: states } };
+    else if (/issues\(/.test(body.query)) {
+      const since = body.variables.filter?.updatedAt?.gte;
+      const nodes = issues.filter(i => !since || i.updatedAt >= since);
+      data = { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } };
+    } else if (/commentCreate/.test(body.query)) data = { commentCreate: { success: true } };
+    else if (/issueUpdate/.test(body.query)) data = { issueUpdate: { success: true } };
+    return new Response(JSON.stringify({ data }), { status: 200, headers });
+  };
+  return { fetchImpl, calls };
+}
+
+const issue = (id, over = {}) => ({ id: `uuid-${id}`, identifier: id, title: `Title ${id}`, sortOrder: -1, updatedAt: '2026-12-01T00:00:00.000Z',
+  state: { name: 'Todo', type: 'unstarted' }, parent: null, project: null, labels: { nodes: [] },
+  inverseRelations: { nodes: [] }, comments: { nodes: [] }, ...over });
+
+test('the Linear pull is incremental: it asks only for issues updated since the last cursor', async () => {
+  const f = fakeLinear({ issues: [issue('T-1', { updatedAt: '2026-12-01T00:00:00.000Z' }), issue('T-2', { updatedAt: '2026-12-03T00:00:00.000Z' })] });
+  const dir = mkdtempSync(join(tmpdir(), 'of-linear-'));
+  const cursorFile = join(dir, 'cursor.json');
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
+  assert.equal((await t.pull()).length, 2);
+  assert.equal(f.calls[0].variables.filter.updatedAt, undefined);
+  assert.equal(JSON.parse(readFileSync(cursorFile, 'utf8')).since, '2026-12-03T00:00:00.000Z');
+  // A new adapter reads the cursor from the file and passes it on.
+  const again = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
+  const evs = await again.pull();
+  assert.equal(f.calls.at(-1).variables.filter.updatedAt.gte, '2026-12-03T00:00:00.000Z');
+  assert.deepEqual(evs.map(e => e.ticket), ['T-2']);
+});
+
+test('the Linear adapter waits for the reset when the rate limit runs out, and retries a 429', async () => {
+  const slept = [];
+  const now = () => 1_000;
+  const f = fakeLinear({ issues: [issue('T-1')], limits: [{ status: 429, remaining: 0, reset: 6_000 }, { remaining: 0, reset: 9_000 }, { remaining: 50, reset: 0 }] });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, sleep: async ms => { slept.push(ms); }, now });
+  const evs = await t.pull();
+  assert.equal(evs.length, 1);
+  assert.equal(slept[0], 5_000); // the 429 waits until its reset
+  await t.comment('T-1', 'hi');
+  assert.equal(slept[1], 8_000); // the next call waits: the last answer said no requests are left
+  assert.equal(t.rateLimit().remaining, 50);
+});
+
+test('the Linear adapter gives up after too many rate-limit answers', async () => {
+  const f = fakeLinear({ limits: Array(10).fill({ status: 429, remaining: 0, reset: 0 }) });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, sleep: async () => {}, retries: 2 });
+  await assert.rejects(t.pull(), /rate limit/);
+  assert.equal(f.calls.length, 3);
+});
+
+test('Linear workflow states map to engine stages by name, then by type', async () => {
+  const f = fakeLinear({ issues: [
+    issue('T-1', { state: { name: 'Done', type: 'completed' } }),
+    issue('T-2', { state: { name: 'On hold', type: 'started' } }),
+    issue('T-3', { state: { name: 'Todo', type: 'unstarted' } }),
+    issue('T-4', { state: { name: 'Canceled', type: 'canceled' } }),
+  ] });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, states: { in: { 'On hold': 'stopped' } } });
+  const by = Object.fromEntries((await t.pull()).map(e => [e.ticket, e.payload.stage]));
+  // The first full pull skips canceled issues; once a cursor exists, a canceled issue maps to its stage.
+  assert.deepEqual(by, { 'T-1': 'done', 'T-2': 'stopped', 'T-3': undefined });
+  const dir = mkdtempSync(join(tmpdir(), 'of-linear-'));
+  const later = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile: join(dir, 'c.json') });
+  await later.pull();
+  const again = Object.fromEntries((await later.pull()).map(e => [e.ticket, e.payload.stage]));
+  assert.equal(again['T-4'], 'cancelled');
+});
+
+test('a label picks the job: a mapped label, then a job: label, then the default', async () => {
+  const lab = (...names) => ({ labels: { nodes: names.map(name => ({ name })) } });
+  const f = fakeLinear({ issues: [issue('T-1', lab('Bug', 'Audit')), issue('T-2', lab('job:ship')), issue('T-3')] });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, jobLabels: { Audit: 'audit' } });
+  const by = Object.fromEntries((await t.pull()).map(e => [e.ticket, e.payload.job]));
+  assert.deepEqual(by, { 'T-1': 'audit', 'T-2': 'ship', 'T-3': 'build' });
+});
+
+test('the engine never reads its own comments back as notes', async () => {
+  const f = fakeLinear({ issues: [issue('T-1', { comments: { nodes: [
+    { id: 'c1', body: 'please also fix the docs' },
+    { id: 'c2', body: `${MARKER} Stage: running` },
+  ] } })] });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
+  const notes = (await t.pull()).filter(e => e.type === 'note');
+  assert.deepEqual(notes.map(n => n.payload.text), ['please also fix the docs']);
+  await t.comment('T-1', 'hello');
+  assert.ok(f.calls.at(-1).variables.b.startsWith(MARKER));
+});
+
+test('stage changes and questions go back to Linear as marked comments, and mapped stages move the state', async () => {
+  const f = fakeLinear({ states: [{ id: 's-prog', name: 'In Progress', type: 'started' }, { id: 's-done', name: 'Done', type: 'completed' }] });
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
+  db.upsertTicket({ id: 'X-1', source: 'other', job: 'build' });
+  db.setStage('T-1', 'running');
+  db.setStage('X-1', 'running');
+  ask(db, 'T-1', { text: 'Which database?', choices: ['a', 'b'] });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, states: { out: { running: 'In Progress', done: 'Done' } }, pushFrom: 'start' });
+  assert.equal(await t.push(db), 3);
+  const muts = f.calls.filter(c => /mutation/.test(c.query));
+  const comments = muts.filter(c => /commentCreate/.test(c.query)).map(c => c.variables.b);
+  assert.ok(comments.every(b => b.startsWith(MARKER)));
+  assert.ok(comments.some(b => /Which database\?/.test(b) && /a, b/.test(b)));
+  assert.ok(muts.every(c => c.variables.i === 'T-1'));
+  const moves = muts.filter(c => /issueUpdate/.test(c.query));
+  assert.deepEqual(moves.map(c => c.variables.s), ['s-prog']);
+  // A second push sends nothing new.
+  const before = f.calls.length;
+  assert.equal(await t.push(db), 0);
+  assert.equal(f.calls.length, before);
+});
