@@ -114,3 +114,7 @@ test('the CLI runs doctor and prints a pass or fail line per check', () => {
   assert.match(out, /^(PASS|FAIL) port\b/m);
   assert.match(out, /^(PASS|FAIL) tracker key\b/m);
 });
+
+test('exec survives a command that exits before it reads its input', async () => {
+  for (let i = 0; i < 5; i++) assert.equal(await exec('true', [], { input: 'x'.repeat(1 << 20) }), '');
+});

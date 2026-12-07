@@ -13,6 +13,7 @@ export function exec(cmd, args, { input, cwd, env, timeout = 30 * 60_000 } = {})
       clearTimeout(timer);
       code === 0 ? resolve(out) : reject(Object.assign(new Error(`${cmd} exited ${code}: ${err.slice(-500)}`), { code, out, err }));
     });
+    p.stdin.on('error', () => {}); // a command may exit before it reads its input (EPIPE); its exit code decides
     p.stdin.end(input ?? '');
   });
 }
