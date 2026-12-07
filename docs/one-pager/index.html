@@ -227,17 +227,17 @@
     <div class="d">A job is a runbook of typed steps. Each finished step is checkpointed, and every write carries a unique key. Agent steps start from a written brief.</div>
     <div class="s"><b>So:</b> A crash resumes at the first unfinished step. Nothing runs twice. Every run can be traced.</div></div>
   <div class="i"><div class="t">Lanes share agents fairly</div>
-    <div class="d">Each lane has a minimum and a maximum of agent slots: lanes below their minimum first, then by rank. A blocker borrows the rank of what it holds up.</div>
+    <div class="d">Each lane has a minimum and a maximum of agent slots: lanes below their minimum first, then by rank. Blockers borrow the rank of what they hold up; waiting work gains rank over time.</div>
     <div class="s"><b>So:</b> Many outcomes move at once, and a small chore never holds up an urgent goal.</div></div>
   <div class="i"><div class="t">The bookkeeping is plain code</div>
-    <div class="d">Readiness, lane order and claims are ordinary code, with no AI in the loop. A crashed worker's claim expires and its ticket is taken back.</div>
+    <div class="d">Readiness, lane order and claims are ordinary code, with no AI in the loop. It can say in one line why any ticket is waiting.</div>
     <div class="s"><b>So:</b> Scheduling is instant, free, testable and repeatable. AI is spent only on the work.</div></div>
   <div class="i"><div class="t">An account pool, not one account</div>
     <div class="d">Agent runs draw from several accounts or API keys. The pool picks the one with the most headroom, and on a rate limit it retries on another.</div>
     <div class="s"><b>So:</b> Work keeps flowing when one account hits its limit.</div></div>
-  <div class="i"><div class="t">Switch over without a leap</div>
-    <div class="d">Shadow mode runs beside the way you work today and compares, ticket by ticket, the order each would start work in. You move one lane at a time.</div>
-    <div class="s"><b>So:</b> You trust it on evidence, not on faith.</div></div>
+  <div class="i"><div class="t">Every agent in its own sandbox</div>
+    <div class="d">Each agent run works in its own Git worktree, under a time limit, and must end with a result line. Any agent CLI fits; Claude Code is the default.</div>
+    <div class="s"><b>So:</b> Many agents work side by side without colliding, and a hung run is stopped cleanly.</div></div>
 </div>
 
 <footer>
