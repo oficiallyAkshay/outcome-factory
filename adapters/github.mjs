@@ -109,7 +109,8 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
     // Without auto-merge it merges now when the checks pass, or answers MERGE_LATER while they run. A conflict also
     // answers MERGE_LATER: the merged wait sees it and sends the run back to rebase.
     async armMerge(number, method) {
-      const conflict = m => /not mergeable|cannot be cleanly created/i.test(m);
+      // A conflict, or a race with another merge (the base moved): the merged wait looks again and retries.
+      const conflict = m => /not mergeable|cannot be cleanly created|base branch was modified/i.test(m);
       let last;
       for (const m of method ? [method] : ['squash', 'rebase', 'merge']) {
         try { return await this.merge(number, { auto: true, method: m }); }
