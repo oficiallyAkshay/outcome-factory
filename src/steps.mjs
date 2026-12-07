@@ -23,7 +23,7 @@ export function builtins(adapters) {
     // Met when every check passes; waits while any run; fails the job on a failed check or a conflict.
     'github.checks.green': patient(async ({ outputs, step }) => {
       const n = prNumber(outputs);
-      if (await hub().conflicts(n)) throw new Error(`merge conflict on pull request ${n}`);
+      if (await hub().conflicts(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true });
       const { state, failing } = await hub().checks(n);
       if (state === 'fail') throw new Error(`checks failed: ${failing.join(', ')}`);
       return state === 'pass' || (state === 'none' && !!step.allowNone);
@@ -33,7 +33,7 @@ export function builtins(adapters) {
       const { state, mergeable } = await hub().pr(n);
       if (state === 'MERGED') return true;
       if (state === 'CLOSED') throw new Error(`pull request ${n} closed without merging`);
-      if (mergeable === 'CONFLICTING' || await hub().conflicts?.(n)) throw new Error(`merge conflict on pull request ${n}`);
+      if (mergeable === 'CONFLICTING' || await hub().conflicts?.(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true });
       return false;
     }),
   };
