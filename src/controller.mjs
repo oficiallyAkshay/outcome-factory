@@ -27,9 +27,22 @@ export function createController(db, cfg) {
 
   function handle(ev) {
     const p = ev.payload;
-    if (ev.type === 'ticket.upsert') db.upsertTicket({ ...p, source: ev.source });
+    if (ev.type === 'ticket.upsert') {
+      // While the engine works a ticket, the engine owns its stage: the tracker only closes it (done, stopped).
+      // Otherwise the engine's own "In Progress" push comes back as 'running' and a waiting run never resumes.
+      const busy = p.stage && !['done', 'stopped'].includes(p.stage) && db.runs(`ticket=? AND state IN ('running','waiting','interrupted','cancelling')`, p.id).length;
+      const { stage, ...rest } = p;
+      db.upsertTicket({ ...(busy ? rest : p), source: ev.source });
+    }
     if (ev.type === 'ticket.done' && ev.ticket) db.setStage(ev.ticket, 'done');
     if (ev.type === 'capacity') pausedUntil = p.state === 'exhausted' ? (p.until ?? Infinity) : 0;
+    // A note is read by the agent only on a ticket the engine works (an open question or a run of its own);
+    // any other note is kept as it is. Reading every comment on a busy board costs one agent call each.
+    const worked = t => openQuestion(db, t) || db.runs('ticket=?', t).length > 0;
+    if (ev.type === 'note' && ev.ticket && ev.source !== 'chat' && !worked(ev.ticket)) {
+      db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` });
+      return null;
+    }
     return ev.type === 'note' && ev.ticket
       ? takeNote(db, ev.ticket, { id: ev.key, text: p.text, source: ev.source, thread: p.thread ?? null }, { interpret: adapters.agent?.interpret, reply: adapters })
       : null;

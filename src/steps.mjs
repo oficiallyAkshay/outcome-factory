@@ -1,6 +1,10 @@
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
 import { raise } from './questions.mjs';
+import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
+
+// A build whose branch held no new commits opened no pull request: the PR steps pass through.
+const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
 
 export function builtins(adapters) {
   // One install may span many repositories: the ticket's repo picks its GitHub adapter.
@@ -11,7 +15,7 @@ export function builtins(adapters) {
     'tracker.comment': async ({ ticket, outputs }) => adapters.tracker?.comment?.(ticket.id, `Outcome Factory: ${JSON.stringify(outputs).slice(0, 1000)}`),
     'github.push': async ({ ticket, outputs, step }) => hub(ticket).push({ branch: branchOf(ticket, outputs, step), cwd: step.cwd }),
     'github.pr.open': async ({ ticket, outputs, step }) => hub(ticket).openPr({ branch: branchOf(ticket, outputs, step), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Built by Outcome Factory for ${ticket.id}.`, base: step.base }),
-    'github.pr.arm': async ({ ticket, outputs }) => hub(ticket).armMerge(prNumber(outputs)),
+    'github.pr.arm': async ({ ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(prNumber(outputs))),
     'github.pr.merge': async ({ ticket, outputs, step }) => hub(ticket).merge(prNumber(outputs), { auto: !!step.auto }),
     'github.pr.conflicts': async ({ ticket, outputs }) => ({ conflicting: await hub(ticket).conflicts(prNumber(outputs)) }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
@@ -23,6 +27,7 @@ export function builtins(adapters) {
     },
     // Met when every check passes; waits while any run; fails the job on a failed check or a conflict.
     'github.checks.green': patient(async ({ ticket, outputs, step }) => {
+      if (noPr(outputs)) return true;
       const n = prNumber(outputs);
       if (await hub(ticket).conflicts(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true });
       const { state, failing } = await hub(ticket).checks(n);
@@ -30,11 +35,14 @@ export function builtins(adapters) {
       return state === 'pass' || (state === 'none' && !!step.allowNone);
     }),
     'github.pr.merged': patient(async ({ ticket, outputs }) => {
+      if (noPr(outputs)) return true;
       const n = prNumber(outputs);
       const { state, mergeable } = await hub(ticket).pr(n);
       if (state === 'MERGED') return true;
       if (state === 'CLOSED') throw new Error(`pull request ${n} closed without merging`);
       if (mergeable === 'CONFLICTING' || await hub(ticket).conflicts?.(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true });
+      // Armed by hand (the repo has no auto-merge): merge once the checks pass; armMerge waits again while they run.
+      if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n);
       return false;
     }),
   };
