@@ -40,3 +40,23 @@ test('an agent step index path is made absolute against the config folder', () =
   assert.ok(isAbsolute(idx));
   assert.equal(idx, join(dir, 'index/build.md'));
 });
+
+test('a rate-limited step waits for the reset, then resumes there; earlier steps do not run again', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const { RateLimited } = await import('../adapters/github.mjs');
+  let clock = 1_000_000;
+  const db = open(':memory:', { now: () => clock });
+  let made = 0, opened = 0;
+  const runbooks = { build: { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }, { id: 'pr', kind: 'code', run: 'pr' }] } };
+  const code = { make: () => ++made, pr: () => { if (++opened === 1) throw new RateLimited(clock + 60_000); return 'pr'; } };
+  const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks, code });
+  db.upsertTicket({ id: 'X-1', source: 's', job: 'build', stage: 'ready' });
+  await c.tick(); await c.settle();
+  assert.equal(db.ticket('X-1').stage, 'waiting');
+  clock += 30_000; await c.tick(); await c.settle();
+  assert.equal(opened, 1, 'no retry before the reset');
+  clock += 31_000; await c.tick(); await c.settle();
+  assert.equal(db.ticket('X-1').stage, 'done');
+  assert.equal(made, 1);
+  assert.equal(opened, 2);
+});
