@@ -161,3 +161,20 @@ test('a conflict with no onConflict still stops the ticket', async () => {
   await c.tick(); await c.settle();
   assert.equal(db.ticket('C-2').stage, 'stopped');
 });
+
+test('a repo: label routes the ticket, and steps reach that repository', async () => {
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const i = { identifier: 'T-5', title: 'Fix', sortOrder: 1, state: { name: 'To Do', type: 'unstarted' },
+    parent: null, project: null, labels: { nodes: [{ name: 'repo:leakgate' }] }, inverseRelations: { nodes: [] } };
+  assert.equal(t.toTicket(i).repo, 'leakgate');
+  const db = open(':memory:');
+  db.upsertTicket({ ...t.toTicket(i), source: 'linear' });
+  assert.equal(db.ticket('T-5').repo, 'leakgate');
+  const { buildEngine } = await import('../src/engine.mjs');
+  const cfg = { db: ':memory:', adapters: { repos: { leakgate: { path: '/r/leakgate', github: 'o/leakgate' }, boomerang: { path: '/r/boomerang', github: 'o/boomerang' } } } };
+  const { adapters } = await buildEngine({ ...cfg, raw: cfg, runbooks: {}, workflows: {} }, { db });
+  assert.equal(adapters.githubFor({ id: 'T-5', repo: 'boomerang' }), adapters.githubFor({ id: 'T-6', repo: 'boomerang' }));
+  assert.notEqual(adapters.githubFor({ id: 'T-5', repo: 'leakgate' }), adapters.githubFor({ id: 'T-6', repo: 'boomerang' }));
+  assert.throws(() => adapters.githubFor({ id: 'T-7', repo: 'nope' }), /no known repo/);
+  await assert.rejects(adapters.agent.run({ ticket: { id: 'T-7', repo: 'nope' } }), /no repo nope/);
+});

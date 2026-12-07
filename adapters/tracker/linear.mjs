@@ -16,7 +16,7 @@ const DEFAULT_STATES = { in: { completed: 'done', canceled: 'stopped', duplicate
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
-  jobLabels = {}, jobPrefix = 'job:', defaultJob = 'build', jobFor, outcomeFor = i => i.project?.name ?? team,
+  jobLabels = {}, jobPrefix = 'job:', repoPrefix = 'repo:', defaultJob = 'build', jobFor, outcomeFor = i => i.project?.name ?? team,
   states = {}, cursorFile = null, pushFrom = 'now',
   retries = 5, minRemaining = 5, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now(),
 } = {}) {
@@ -85,7 +85,8 @@ export function linear({
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
       const stage = stageFor(i.state);
-      return { id: i.identifier, title: i.title, ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
+      const repo = i.labels?.nodes?.map(l => l.name).find(n => n.startsWith(repoPrefix))?.slice(repoPrefix.length);
+      return { id: i.identifier, title: i.title, ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
         outcome: outcomeFor(i), job: pickJob(i), ...(stage ? { stage } : {}) };
     },
     async pull() {
