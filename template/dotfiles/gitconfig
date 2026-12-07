@@ -1,0 +1,7 @@
+# A sample dotfile. `outcome-factory install` links it to ~/.outcome-factory/gitconfig (see "dotfiles" in outcome-factory.json).
+# Agents commit as this identity. Use a no-reply address, never a private one.
+[user]
+	name = Outcome Factory
+	email = noreply@users.noreply.github.com
+[pull]
+	ff = only
