@@ -1,0 +1,174 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { github, rateGuard, RateLimited } from '../adapters/github.mjs';
+import { builtins } from '../src/steps.mjs';
+import { runJob } from '../src/runner.mjs';
+import { open } from '../src/db.mjs';
+
+// A fake `run`: answers each call from a list of [matcher, reply] pairs and records every call.
+function fake(replies) {
+  const calls = [];
+  const run = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    calls.push(line);
+    for (const [match, reply] of replies) {
+      if (line.includes(match)) {
+        if (reply instanceof Error) throw reply;
+        return typeof reply === 'function' ? reply(line) : typeof reply === 'string' ? reply : JSON.stringify(reply);
+      }
+    }
+    return '';
+  };
+  return { run, calls };
+}
+const plenty = ['api rate_limit', { resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } }];
+const gh = (replies, opts = {}) => {
+  const f = fake([plenty, ...replies]);
+  return { ...f, g: github({ repo: 'o/r', run: f.run, guard: rateGuard(), ...opts }) };
+};
+
+test('the GitHub adapter pushes a branch with git', async () => {
+  const { g, calls } = gh([]);
+  await g.push({ branch: 'of/T-1' });
+  assert.deepEqual(calls, ['git push --set-upstream origin HEAD:refs/heads/of/T-1']);
+});
+
+test('the GitHub adapter reuses an open pull request for the branch', async () => {
+  const { g, calls } = gh([['pr list', [{ number: 7, url: 'https://github.com/o/r/pull/7' }]]]);
+  assert.equal(await g.openPr({ branch: 'b', title: 't', body: 'x' }), 'https://github.com/o/r/pull/7');
+  assert.ok(!calls.some(c => c.includes('pr create')));
+});
+
+test('the GitHub adapter opens a pull request when none is open for the branch', async () => {
+  const { g, calls } = gh([['pr list', []], ['pr create', 'Creating\nhttps://github.com/o/r/pull/8\n']]);
+  assert.equal(await g.openPr({ branch: 'b', title: 't', body: 'x', base: 'main' }), 'https://github.com/o/r/pull/8');
+  assert.ok(calls.some(c => c.includes('pr create --head b --title t --body x --base main --repo o/r')));
+});
+
+test('the GitHub adapter reads checks as pass, fail or pending and names the failing ones', async () => {
+  const rollup = s => ({ statusCheckRollup: s });
+  const run = (s) => gh([['pr view', rollup(s)]]).g.checks(3);
+  assert.deepEqual(await run([{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }, { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SKIPPED' }]),
+    { state: 'pass', failing: [], pending: [] });
+  assert.deepEqual(await run([{ __typename: 'CheckRun', name: 'gate', status: 'IN_PROGRESS', conclusion: '' }, { __typename: 'StatusContext', context: 'ci/x', state: 'SUCCESS' }]),
+    { state: 'pending', failing: [], pending: ['gate'] });
+  assert.deepEqual(await run([{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' }, { __typename: 'StatusContext', context: 'ci/x', state: 'ERROR' }, { __typename: 'CheckRun', name: 'slow', status: 'QUEUED' }]),
+    { state: 'fail', failing: ['gate', 'ci/x'], pending: ['slow'] });
+  assert.deepEqual(await run([]), { state: 'none', failing: [], pending: [] });
+});
+
+test('the GitHub adapter merges with squash now, or arms auto-merge', async () => {
+  const { g, calls } = gh([]);
+  await g.merge(4);
+  await g.merge(5, { auto: true });
+  assert.ok(calls.includes('gh pr merge 4 --squash --repo o/r'));
+  assert.ok(calls.includes('gh pr merge 5 --auto --squash --repo o/r'));
+});
+
+test('the GitHub adapter merges now when the repository does not allow auto-merge and checks pass', async () => {
+  const { g, calls } = gh([
+    ['--auto', new Error('gh exited 1: GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)')],
+    ['pr view', { statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
+  ]);
+  assert.equal(await g.armMerge(4), 'merged');
+  assert.ok(calls.includes('gh pr merge 4 --squash --repo o/r'));
+});
+
+test('the GitHub adapter detects a merge conflict', async () => {
+  assert.equal(await gh([['pr view', { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }]]).g.conflicts(2), true);
+  assert.equal(await gh([['pr view', { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }]]).g.conflicts(2), false);
+  assert.equal(await gh([['pr view', { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }]]).g.conflicts(2), null);
+});
+
+test('the GitHub adapter creates a release once and reuses it after', async () => {
+  const made = gh([['release view', new Error('release not found')], ['release create', 'https://github.com/o/r/releases/tag/v1\n']]);
+  assert.equal(await made.g.release({ tag: 'v1', target: 'main' }), 'https://github.com/o/r/releases/tag/v1');
+  assert.ok(made.calls.some(c => c.startsWith('gh release create v1 --title v1 --generate-notes --target main')));
+  const again = gh([['release view', { url: 'https://github.com/o/r/releases/tag/v1' }]]);
+  assert.equal(await again.g.release({ tag: 'v1' }), 'https://github.com/o/r/releases/tag/v1');
+  assert.ok(!again.calls.some(c => c.includes('release create')));
+});
+
+test('the rate guard reads the limit sparingly', async () => {
+  const f = fake([plenty]);
+  const guard = rateGuard({ every: 3 });
+  for (let i = 0; i < 7; i++) await guard.before(f.run);
+  assert.equal(f.calls.filter(c => c.includes('rate_limit')).length, 3);
+});
+
+test('the rate guard waits for the reset when the limit is low and the reset is near', async () => {
+  let t = 1_000_000, slept = 0, reads = 0;
+  const run = async () => JSON.stringify(reads++ === 0
+    ? { resources: { core: { remaining: 10, reset: (t + 30_000) / 1000 }, graphql: { remaining: 4000, reset: 9e9 } } }
+    : { resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+  const guard = rateGuard({ floor: 50, now: () => t, sleep: async ms => { slept += ms; t += ms; } });
+  await guard.before(run);
+  assert.equal(slept, 30_000);
+  assert.equal(reads, 2);
+});
+
+test('the rate guard refuses a call when the reset is far off', async () => {
+  const run = async () => JSON.stringify({ resources: { core: { remaining: 3, reset: 9e9 }, graphql: { remaining: 3, reset: 9e9 } } });
+  const guard = rateGuard({ floor: 50, now: () => 0 });
+  await assert.rejects(guard.before(run), e => e instanceof RateLimited && e.retryAt > 0);
+});
+
+test('the rate guard backs off after GitHub says the limit is hit', async () => {
+  const f = fake([plenty, ['pr view', new Error('gh exited 1: API rate limit exceeded')]]);
+  const g = github({ repo: 'o/r', run: f.run, guard: rateGuard({ now: () => 0 }) });
+  await assert.rejects(g.checks(1));
+  await assert.rejects(g.checks(1), e => e instanceof RateLimited);
+});
+
+// The steps and wait checks that runbooks name.
+const pr = { pr: 'https://github.com/o/r/pull/9' };
+const ctx = (extra = {}) => ({ ticket: { id: 'T-1', title: 'Do it' }, outputs: { ...pr }, step: {}, ...extra });
+const fakeHub = (over = {}) => ({ checks: async () => ({ state: 'pass', failing: [], pending: [] }), conflicts: async () => false, pr: async () => ({ state: 'OPEN' }), ...over });
+
+test('the github.checks.green wait passes on green, waits on pending, and fails on red', async () => {
+  const wait = (c, step = {}) => builtins({ github: fakeHub({ checks: async () => c }) }).waits['github.checks.green'](ctx({ step }));
+  assert.equal(await wait({ state: 'pass', failing: [], pending: [] }), true);
+  assert.equal(await wait({ state: 'pending', failing: [], pending: ['gate'] }), false);
+  assert.equal(await wait({ state: 'none', failing: [], pending: [] }), false);
+  assert.equal(await wait({ state: 'none', failing: [], pending: [] }, { allowNone: true }), true);
+  await assert.rejects(wait({ state: 'fail', failing: ['gate', 'lint'], pending: [] }), /checks failed: gate, lint/);
+});
+
+test('the github waits fail on a merge conflict and wait while rate limited', async () => {
+  const conflicted = builtins({ github: fakeHub({ conflicts: async () => true }) });
+  await assert.rejects(conflicted.waits['github.checks.green'](ctx()), /merge conflict/);
+  await assert.rejects(conflicted.waits['github.pr.merged'](ctx()), /merge conflict/);
+  const limited = builtins({ github: fakeHub({ checks: async () => { throw new RateLimited(1); } }) });
+  assert.equal(await limited.waits['github.checks.green'](ctx()), false);
+});
+
+test('the github.pr.merged wait fails when the pull request closes unmerged', async () => {
+  const w = builtins({ github: fakeHub({ pr: async () => ({ state: 'CLOSED' }) }) }).waits['github.pr.merged'];
+  await assert.rejects(w(ctx()), /closed without merging/);
+  const m = builtins({ github: fakeHub({ pr: async () => ({ state: 'MERGED' }) }) }).waits['github.pr.merged'];
+  assert.equal(await m(ctx()), true);
+});
+
+test('the github code steps push, merge and release with the right arguments', async () => {
+  const seen = [];
+  const hub = { push: async a => seen.push(['push', a]), merge: async (n, o) => seen.push(['merge', n, o]), release: async a => { seen.push(['release', a]); return 'u'; } };
+  const { code } = builtins({ github: hub });
+  await code['github.push'](ctx({ step: { cwd: '/w' } }));
+  await code['github.pr.merge'](ctx({ step: { auto: true } }));
+  await code['github.release'](ctx({ step: { tag: 'v2', notes: 'n' } }));
+  assert.deepEqual(seen, [['push', { branch: 'of/T-1', cwd: '/w' }], ['merge', 9, { auto: true }], ['release', { tag: 'v2', title: undefined, notes: 'n', target: undefined }]]);
+});
+
+test('a wait check that throws stops the job as failed', async () => {
+  const db = open(':memory:');
+  const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'boom' }] };
+  const res = await runJob(db, { run: 'r1', runbook, ticket: { id: 'T-1' }, waits: { boom: () => { throw new Error('checks failed: gate'); } } });
+  assert.equal(res.state, 'failed');
+  assert.match(res.error, /checks failed: gate/);
+});
+
+test('the rate guard lets calls through when the limit cannot be read', async () => {
+  const guard = rateGuard();
+  await guard.before(async () => { throw new Error('gh: not logged in'); });
+  await guard.before(async () => '');
+});
