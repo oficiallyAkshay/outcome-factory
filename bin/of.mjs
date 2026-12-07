@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | serve | tick | status | event | shadow | service | schema check
+// outcome-factory: init | install | doctor | serve | tick | status | event | shadow | service | schema check
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
@@ -17,10 +17,12 @@ import { github } from '../adapters/github.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { chat } from '../adapters/chat.mjs';
 import { writeService } from '../adapters/platform/index.mjs';
+import { install, doctor, format } from '../src/setup.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
-  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, schema: { type: 'string' } } });
+  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, schema: { type: 'string' },
+  dir: { type: 'string' }, 'no-service': { type: 'boolean' } } });
 
 function boot() {
   const cfg = loadConfig(o.config);
@@ -47,12 +49,28 @@ async function pullAndTick({ cfg, db, adapters, ctl }) {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init <dir> | serve | tick | status | event <json> | shadow <old-order.json> | service | schema check <file...> [--schema id]'); },
+  help() { console.log('outcome-factory init <dir> | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | shadow <old-order.json> | service | schema check <file...> [--schema id]'); },
   init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
     cpSync(join(root, 'template'), target, { recursive: true });
     console.log(`config written to ${target}`);
+  },
+  async install([src]) {
+    if (!src) return console.log('usage: outcome-factory install <git url or folder> [--dir <where to clone>] [--no-service]');
+    const r = await install(src, { dir: o.dir && resolve(o.dir), service: !o['no-service'] });
+    console.log(`config ${r.config}`);
+    for (const l of r.links) console.log(`${l.ok ? 'PASS' : 'FAIL'} link ${l.to}: ${l.state}${l.fix ? ` (fix: ${l.fix})` : ''}`);
+    for (const t of r.tools) console.log(`${t.ok ? 'PASS' : 'FAIL'} tool ${t.name}${t.fix ? ` (fix: ${t.fix})` : ''}`);
+    if (r.service) console.log(`service file ${r.service.path}; start it with: ${r.service.start.join(' ')}`);
+    const d = await doctor(r.config);
+    for (const l of d.lines) console.log(format(l));
+    process.exitCode = r.ok && d.ok ? 0 : 1;
+  },
+  async doctor() {
+    const d = await doctor(o.config);
+    for (const l of d.lines) console.log(format(l));
+    process.exitCode = d.ok ? 0 : 1;
   },
   async tick() { const b = boot(); console.log(`started ${await pullAndTick(b)}`); },
   async serve() {
