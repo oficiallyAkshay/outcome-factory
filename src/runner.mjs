@@ -29,15 +29,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       let met;
       try { met = await (waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); }))(ctx); }
       catch (e) {
-        // A conflict sends the run back to an earlier step (onConflict), with an instruction to rebase; the steps from
-        // there on run again in the same worktree. maxRedo (default 2) bounds the loop.
-        const target = e?.conflict && step.onConflict ? runbook.steps.findIndex(s => s.id === step.onConflict) : -1;
-        const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`)).length;
-        if (target >= 0 && redos < (step.maxRedo ?? 2)) {
-          db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${redos + 1}`,
-            body: { text: `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run the tests again and commit. ${String(e.message ?? e)}` } });
-          for (const s of runbook.steps.slice(target)) db.setStep(run, `${runbook.id}/${s.id}`, 'redo');
-          return { state: 'waiting', step: sid, redo: step.onConflict };
+        // A conflict sends the run back to an earlier step (onConflict), with an instruction to rebase.
+        if (e?.conflict && step.onConflict) {
+          const r = redo(db, { run, runbook, ticket, step, sid, to: step.onConflict,
+            text: `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run the tests again and commit. ${String(e.message ?? e)}` });
+          if (r) return r;
         }
         db.setStep(run, sid, 'failed', { error: String(e.message ?? e) }); return { state: 'failed', step: sid, error: String(e.message ?? e) };
       }
@@ -82,6 +78,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return { state: 'waiting', step: sid, retryAt: e.retryAt ?? null };
         }
         if (tries++ < (step.retries ?? 0)) continue;
+        // A code step the repository refuses (a push its hooks reject) goes back to the agent with the reason (onFail).
+        if (step.kind === 'code' && step.onFail) {
+          const r = redo(db, { run, runbook, ticket, step, sid, to: step.onFail,
+            text: `The ${step.id} step failed. Fix the cause in this branch, run the repository's checks again and commit. Its output:\n${String(e.message ?? e).slice(-3000)}` });
+          if (r) return r;
+        }
         db.setStep(run, sid, 'failed', { error: String(e.message ?? e) });
         return { state: 'failed', step: sid, error: String(e.message ?? e) };
       }
@@ -89,6 +91,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (db.renew) db.renew(run);
   }
   return { state: 'done', outputs };
+}
+
+// Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the
+// same worktree. maxRedo (default 2) bounds the loop across every redo of the run; null once it is used up.
+function redo(db, { run, runbook, ticket, step, sid, to, text }) {
+  const target = runbook.steps.findIndex(s => s.id === to);
+  const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`)).length;
+  if (target < 0 || redos >= (step.maxRedo ?? 2)) return null;
+  db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${redos + 1}`, body: { text } });
+  for (const s of runbook.steps.slice(target)) db.setStep(run, `${runbook.id}/${s.id}`, 'redo');
+  return { state: 'waiting', step: sid, redo: to };
 }
 
 // Move a run that is still live to its end state; a run already cancelled keeps that state.
