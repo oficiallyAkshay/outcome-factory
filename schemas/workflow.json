@@ -2,5 +2,8 @@
  "$schema":{"type":"string"},
  "id":{"$ref":"runbook#/$defs/name"},"description":{"type":"string","maxLength":2000},
  "runbooks":{"type":"array","items":{"$ref":"runbook#/$defs/name"}},
+ "params":{"type":"object","additionalProperties":{"type":"object","additionalProperties":false,"properties":{
+  "default":{"type":["string","number","boolean"]},"required":{"type":"boolean"},"description":{"type":"string","maxLength":2000}}}},
  "files":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title"],"properties":{
-  "title":{"type":"string","minLength":1,"maxLength":1000},"runbook":{"$ref":"runbook#/$defs/name"}}}}}}
+  "key":{"$ref":"runbook#/$defs/name"},"title":{"type":"string","minLength":1,"maxLength":1000},"text":{"type":"string","maxLength":10000},
+  "blockedBy":{"type":"array","items":{"$ref":"runbook#/$defs/name"}},"runbook":{"$ref":"runbook#/$defs/name"}}}}}}
