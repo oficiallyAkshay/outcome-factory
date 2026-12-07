@@ -1,7 +1,7 @@
 { "id": "build", "description": "Build a ticket, push it, open or reuse a pull request, arm the merge, wait for it to merge.",
   "steps": [
     { "id": "make", "kind": "agent", "index": "index/build.md", "retries": 1 },
-    { "id": "push", "kind": "code", "run": "github.push", "retries": 1 },
+    { "id": "push", "kind": "code", "run": "github.push", "retries": 1, "onFail": "make", "maxRedo": 2 },
     { "id": "pr", "kind": "code", "run": "github.pr.open", "retries": 1 },
     { "id": "arm", "kind": "code", "run": "github.pr.arm", "retries": 1 },
     { "id": "merged", "kind": "wait", "until": "github.pr.merged", "onConflict": "make", "maxRedo": 2 },
