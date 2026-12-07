@@ -30,7 +30,7 @@ test('the Linear adapter turns issues and comments into events', async () => {
 test('the agent adapter starts from the index file and reads the result line', async () => {
   let seen;
   const run = async (cmd, args) => { seen = { cmd, args }; return 'work\nRESULT: branch-x\n'; };
-  const out = await cliAgent({ run }).run({ index: 'index/build.md', ticket: { id: 'T-1' }, outputs: {} });
+  const out = await cliAgent({ run, output: 'text' }).run({ index: 'index/build.md', ticket: { id: 'T-1' }, outputs: {} });
   assert.equal(seen.cmd, 'claude');
   assert.match(seen.args[1], /index\/build\.md/);
   assert.equal(out.result, 'branch-x');
@@ -38,7 +38,7 @@ test('the agent adapter starts from the index file and reads the result line', a
 
 test('the agent adapter reads a note for what it asks', async () => {
   const run = async () => 'sure: {"kind":"question","text":"what is x"}';
-  assert.equal((await cliAgent({ run }).interpret({ text: 'x?' }, null)).kind, 'question');
+  assert.equal((await cliAgent({ run, output: 'text' }).interpret({ text: 'x?' }, null)).kind, 'question');
 });
 
 test('the GitHub adapter arms the merge with squash', async () => {

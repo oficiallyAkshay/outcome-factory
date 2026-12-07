@@ -26,7 +26,7 @@ export function createController(db, cfg) {
     let res;
     try { res = await runJob(db, { run: runId, runbook, ticket, runbooks, code, waits, adapters }); }
     finally { awake?.release(); }
-    if (res.state === 'done') { db.endRun(runId, 'done'); db.setStage(ticket.id, 'done'); }
+    if (res.state === 'done') { db.endRun(runId, 'done'); db.setStage(ticket.id, 'done'); await adapters.agent?.finish?.({ run: runId }); }
     else if (res.state === 'waiting') { db.endRun(runId, 'waiting'); db.setStage(ticket.id, 'waiting'); }
     else if (/^capacity:/.test(res.error ?? '')) { db.endRun(runId, 'paused'); db.setStage(ticket.id, 'ready'); }
     else { db.endRun(runId, 'failed'); db.setStage(ticket.id, 'stopped'); db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); }
