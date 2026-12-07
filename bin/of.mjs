@@ -37,7 +37,8 @@ function boot() {
   return { cfg, db, adapters, ctl };
 }
 
-async function pullAndTick({ db, adapters, ctl }) {
+async function pullAndTick({ cfg, db, adapters, ctl }) {
+  if (cfg.paused) return 0; // paused: read and serve only, start no job
   if (adapters.tracker) for (const ev of await adapters.tracker.pull()) db.addEvent(ev);
   return ctl.tick();
 }

@@ -23,5 +23,5 @@ export function loadConfig(file) {
     // A workflow is a runbook made of other runbooks, so the runner treats it as one.
     runbooks[wf.id] ??= { id: wf.id, steps: wf.runbooks.map((r, i) => ({ id: `${i + 1}-${r}`, kind: 'workflow', workflow: r })) };
   }
-  return { base, db: join(base, cfg.db ?? 'state/work.db'), slots: cfg.slots ?? 2, lanes: cfg.lanes ?? [], port: cfg.port ?? 7420, web: cfg.web ? join(base, cfg.web) : null, adapters: cfg.adapters ?? {}, runbooks, workflows, raw: cfg };
+  return { base, db: join(base, cfg.db ?? 'state/work.db'), slots: cfg.slots ?? 2, lanes: cfg.lanes ?? [], port: cfg.port ?? 7420, web: cfg.web ? resolve(base, cfg.web) : null, paused: cfg.paused === true, adapters: cfg.adapters ?? {}, runbooks, workflows, raw: cfg };
 }
