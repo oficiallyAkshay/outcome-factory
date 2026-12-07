@@ -16,9 +16,10 @@ import { linear } from '../adapters/tracker/linear.mjs';
 import { github } from '../adapters/github.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { chat } from '../adapters/chat.mjs';
-import { writeService } from '../adapters/platform/index.mjs';
+import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format } from '../src/setup.mjs';
 
+const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, schema: { type: 'string' },
@@ -36,7 +37,8 @@ function boot() {
     chat: chat(a.chat ?? {}),
   };
   const { code, waits } = builtins(adapters);
-  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, runbooks: cfg.runbooks, code, waits, adapters, log: m => console.log(new Date().toISOString(), m) });
+  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, runbooks: cfg.runbooks, code, waits, adapters,
+    guard: () => platform.busy(cfg.raw.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   return { cfg, db, adapters, ctl };
 }
 
@@ -49,7 +51,7 @@ async function pullAndTick({ cfg, db, adapters, ctl }) {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init <dir> | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | shadow <old-order.json> | service | schema check <file...> [--schema id]'); },
+  help() { console.log('outcome-factory init <dir> | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | shadow <old-order.json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id]'); },
   init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -78,7 +80,7 @@ const commands = {
     const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web, cors: b.cfg.cors });
     api.listen(b.cfg.port, '127.0.0.1', () => console.log(`api on http://127.0.0.1:${b.cfg.port}`));
     let busy = false;
-    const loop = async () => { if (busy) return; busy = true; try { await pullAndTick(b); } catch (e) { console.error(e.message); } finally { busy = false; } };
+    const loop = async () => { if (busy) return; busy = true; try { platform.rotateLog(); await pullAndTick(b); } catch (e) { console.error(e.message); } finally { busy = false; } };
     loop();
     setInterval(loop, Number(o.every) * 1000);
   },
@@ -107,9 +109,15 @@ const commands = {
     }
     process.exitCode = bad ? 1 : 0;
   },
-  service() {
-    const f = writeService({ bin: join(root, 'bin/of.mjs'), config: resolve(o.config) });
-    console.log(`service file ${f.path}; start it with: ${f.start.join(' ')}`);
+  async service([action = 'install']) {
+    const s = platform.service;
+    if (action === 'install') {
+      const f = await s.install({ bin: join(root, 'bin/of.mjs'), config: resolve(o.config) });
+      return console.log(`service file ${f.path}; start it with: outcome-factory service start`);
+    }
+    if (!['start', 'stop', 'status', 'uninstall'].includes(action)) throw new Error(`unknown service action ${action}`);
+    const r = await s[action]();
+    console.log(action === 'status' ? JSON.stringify(r) : `service ${action}: done`);
   },
 };
 
