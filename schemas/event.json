@@ -1,0 +1,3 @@
+{"$id":"event","type":"object","required":["key","source","type"],"properties":{
+ "key":{"type":"string"},"source":{"type":"string"},"type":{"type":"string"},
+ "ticket":{"type":["string","null"]},"payload":{"type":"object"}}}

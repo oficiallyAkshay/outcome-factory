@@ -1,0 +1,2 @@
+{ "id": "audit", "description": "Read the repository against a checklist and record findings.",
+  "steps": [ { "id": "read", "kind": "agent", "index": "index/audit.md" }, { "id": "report", "kind": "code", "run": "tracker.comment" } ] }

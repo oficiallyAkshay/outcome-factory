@@ -1,0 +1,33 @@
+# Outcome Factory
+
+An engine for outcomes. You put goals in as tickets; it runs agentic workflows on them until each goal is met.
+
+- **Work tracker** (Linear now) holds what a ticket is: title, text, parent, blockers, order.
+- **Work database** (SQLite, WAL) holds what the engine does with each ticket, in 5 tables: tickets, entries, runs, steps, events. Questions, answers, findings, proof and stage changes are typed entries.
+- **Readiness check** is plain code: a ticket is ready when its blockers are done and no question waits.
+- **Lanes** share slots. A lane below its minimum gets a slot first, then the highest-ranked lane below its maximum. A blocker borrows the rank of the higher lane it holds up.
+- **Jobs** are typed runbooks of `code`, `agent`, `wait` and `workflow` steps. A finished step never runs again. The merge is part of the build job.
+- **Workflows** compose runbooks. The engine ships no runbooks; your config repository fills the runbook slots.
+- **Questions** run over many rounds, with no timers. A note is read for what it asks.
+- **Adapters**: tracker (Linear), GitHub (`gh`), coding agent (any CLI; Claude Code by default), chat (webhook), platform (macOS launchd, Linux systemd).
+
+## Start
+
+```bash
+npx outcome-factory init my-config      # writes a config, runbooks, a workflow and index files
+cd my-config && edit outcome-factory.json
+outcome-factory tick                    # pull the tracker once and start ready work
+outcome-factory serve                   # API on 127.0.0.1:7420 and the controller loop
+outcome-factory service                 # start at login (launchd or systemd)
+outcome-factory shadow old-order.json   # compare another worker's order with this one
+```
+
+Node 22.5 or newer. No dependencies.
+
+## API
+
+`GET /api/tickets`, `GET /api/tickets/:id`, `GET /api/runs`, `GET /api/lanes`, `GET /api/next`, `POST /api/events` (Bearer `OF_TOKEN`).
+
+## License
+
+MIT

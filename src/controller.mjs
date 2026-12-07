@@ -1,0 +1,52 @@
+// The controller loop: read events, reclaim expired claims, plan slots, start jobs, resume waiting jobs.
+import { plan, openQuestion } from './router.mjs';
+import { runJob } from './runner.mjs';
+import { takeNote } from './questions.mjs';
+
+export function createController(db, cfg) {
+  const { lanes = [], slots = 1, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {} } = cfg;
+  let seq = 0;
+
+  function handle(ev) {
+    const p = ev.payload;
+    if (ev.type === 'ticket.upsert') db.upsertTicket({ ...p, source: ev.source });
+    if (ev.type === 'ticket.done' && ev.ticket) db.setStage(ev.ticket, 'done');
+    return ev.type === 'note' && ev.ticket
+      ? takeNote(db, ev.ticket, { id: ev.key, text: p.text }, { interpret: adapters.agent?.interpret })
+      : null;
+  }
+
+  async function launch(ticket, lane, runId) {
+    const runbook = runbooks[ticket.job];
+    if (!runbook) { db.endRun(runId, 'failed'); db.setStage(ticket.id, 'stopped'); log(`no runbook ${ticket.job}`); return; }
+    const res = await runJob(db, { run: runId, runbook, ticket, runbooks, code, waits, adapters });
+    if (res.state === 'done') { db.endRun(runId, 'done'); db.setStage(ticket.id, 'done'); }
+    else if (res.state === 'waiting') { db.endRun(runId, 'waiting'); db.setStage(ticket.id, 'waiting'); }
+    else { db.endRun(runId, 'failed'); db.setStage(ticket.id, 'stopped'); db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); }
+    log(`${ticket.id} ${res.state}`);
+  }
+
+  async function tick() {
+    for (const ev of db.pendingEvents()) { await handle(ev); db.markHandled(ev.key); }
+    for (const r of db.expiredRuns()) { db.endRun(r.id, 'expired'); db.setStage(r.ticket, 'ready'); }
+    // A waiting run resumes when its wait check now passes; its finished steps are skipped.
+    const jobs = [];
+    for (const r of db.runs(`state='waiting'`)) {
+      const t = db.ticket(r.ticket);
+      if (!['waiting', 'ready'].includes(t.stage) || openQuestion(db, t.id)) continue;
+      db.raw.prepare(`UPDATE runs SET state='running', claim_until=? WHERE id=?`).run(db.now() + 15 * 60_000, r.id);
+      db.setStage(t.id, 'running');
+      jobs.push(launch(t, r.lane, r.id));
+    }
+    for (const { ticket, lane } of plan(db, lanes, slots)) {
+      const runId = `${ticket.id}#${db.now()}-${++seq}`;
+      if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane })) continue;
+      db.setStage(ticket.id, 'running', { lane });
+      jobs.push(launch(ticket, lane, runId));
+    }
+    await Promise.all(jobs);
+    return jobs.length;
+  }
+
+  return { tick };
+}

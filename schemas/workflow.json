@@ -1,0 +1,4 @@
+{"$id":"workflow","type":"object","required":["id","runbooks"],"properties":{
+ "id":{"type":"string"},"description":{"type":"string"},
+ "runbooks":{"type":"array","items":{"type":"string"}},
+ "files":{"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"runbook":{"type":"string"}}}}}}

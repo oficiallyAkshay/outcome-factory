@@ -1,0 +1,4 @@
+{"$id":"entry","type":"object","required":["ticket","kind","body"],"properties":{
+ "ticket":{"type":"string"},
+ "kind":{"type":"string","enum":["question","answer","finding","proof","stage","note"]},
+ "body":{"type":"object"},"round":{"type":"integer","minimum":1},"key":{"type":"string"}}}
