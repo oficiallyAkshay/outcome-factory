@@ -105,7 +105,7 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
       try { return await this.merge(number, { auto: true, ...(method && { method }) }); }
       catch (e) {
         // The repository refuses this merge method: arm again with one it allows.
-        if (!method && /merge method \w+ merging is not allowed/i.test(String(e.message))) {
+        if (!method && /merge method \w+ merging is not allowed|\w+ merges are not allowed/i.test(String(e.message))) {
           const [allowed] = await this.methods();
           if (allowed) return this.armMerge(number, allowed);
         }
