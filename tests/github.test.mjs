@@ -30,7 +30,7 @@ const gh = (replies, opts = {}) => {
 test('the GitHub adapter pushes a branch with git', async () => {
   const { g, calls } = gh([]);
   await g.push({ branch: 'of/T-1' });
-  assert.deepEqual(calls, ['git push --set-upstream origin refs/heads/of/T-1:refs/heads/of/T-1']);
+  assert.deepEqual(calls, ['git push --force-with-lease --set-upstream origin refs/heads/of/T-1:refs/heads/of/T-1']);
 });
 
 test('the GitHub adapter reuses an open pull request for the branch', async () => {
