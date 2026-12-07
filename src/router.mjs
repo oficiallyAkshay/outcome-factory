@@ -48,35 +48,160 @@ export function borrowedRanks(db, tickets, lanes) {
   return Object.fromEntries(tickets.map(t => [t.id, lift(t.id)]));
 }
 
+// Blocker cycles among open tickets: each cycle is the list of its ticket ids. A cycle is reported, never followed.
+export function findCycles(db) {
+  const open = Object.fromEntries(db.tickets().filter(t => t.stage !== 'done').map(t => [t.id, t]));
+  const edges = id => (open[id].blockers ?? []).filter(b => b in open);
+  // Tarjan's strongly connected components, iterative so a long chain never overflows the stack.
+  let n = 0;
+  const index = {}, low = {}, on = new Set(), stack = [], out = [];
+  for (const root of Object.keys(open)) {
+    if (root in index) continue;
+    const work = [[root, 0]];
+    index[root] = low[root] = n++; stack.push(root); on.add(root);
+    while (work.length) {
+      const top = work.at(-1);
+      const [v, i] = top;
+      const es = edges(v);
+      if (i < es.length) {
+        top[1]++;
+        const w = es[i];
+        if (!(w in index)) { index[w] = low[w] = n++; stack.push(w); on.add(w); work.push([w, 0]); }
+        else if (on.has(w)) low[v] = Math.min(low[v], index[w]);
+        continue;
+      }
+      work.pop();
+      if (work.length) { const u = work.at(-1)[0]; low[u] = Math.min(low[u], low[v]); }
+      if (low[v] === index[v]) {
+        const comp = [];
+        let w;
+        do { w = stack.pop(); on.delete(w); comp.push(w); } while (w !== v);
+        if (comp.length > 1 || edges(v).includes(v)) out.push(comp.reverse());
+      }
+    }
+  }
+  return out;
+}
+
+// The path of a cycle through one ticket, read along its blockers: a → b → c → a.
+function cyclePath(db, id, members) {
+  const inCycle = new Set(members);
+  const prev = { [id]: null };
+  const q = [id];
+  while (q.length) {
+    const v = q.shift();
+    for (const b of db.ticket(v)?.blockers ?? []) {
+      if (!inCycle.has(b)) continue;
+      if (b === id) { const path = [id]; for (let x = v; x !== id; x = prev[x]) path.splice(1, 0, x); return [...path, id]; }
+      if (!(b in prev)) { prev[b] = v; q.push(b); }
+    }
+  }
+  return [id, id];
+}
+
+// When a ticket last became ready: the latest of its own stage change, an answer, and a blocker finishing.
+// A ticket with no history counts from its last write.
+export function readySince(db, t) {
+  let at = null;
+  const later = x => { if (x != null && (at === null || x > at)) at = x; };
+  for (const e of db.entries(t.id)) if (e.kind === 'stage' || e.kind === 'answer') later(e.at);
+  for (const b of t.blockers ?? []) for (const e of db.entries(b, 'stage')) if (e.body.stage === 'done') later(e.at);
+  return at ?? t.updated;
+}
+
+// Starvation aging: in a lane with aging { after, boost }, a ticket gains boost rank for each full `after` ms it stays ready.
+export function agedBoost(db, lane, t) {
+  const a = lane?.aging;
+  if (!a?.after || !a.boost) return 0;
+  return Math.max(0, Math.floor((db.now() - readySince(db, t)) / a.after)) * a.boost;
+}
+
+// A lane's cap for one outcome: outcomeMax is a number (every outcome) or a map of outcome to number.
+export function outcomeCap(lane, outcome) {
+  const m = lane?.outcomeMax;
+  if (typeof m === 'number') return m;
+  if (m && typeof m === 'object' && typeof m[outcome] === 'number') return m[outcome];
+  return Infinity;
+}
+
 // Pick the next tickets to start.
 // Rule: a lane below its minimum gets a slot first; then the highest-ranked lane below its maximum.
 // A lane's rank rises to the highest lane rank its ready tickets borrow.
+// Inside a lane, a ticket waits while its outcome is at the lane's outcome cap.
 export function plan(db, lanes, totalSlots) {
+  return planState(db, lanes, totalSlots).picks;
+}
+
+function planState(db, lanes, totalSlots) {
   const running = db.runs(`state='running'`);
-  const used = {};
-  for (const r of running) used[r.lane] = (used[r.lane] ?? 0) + 1;
+  const used = {}, usedO = {};
+  const okey = (lane, outcome) => `${lane}\u0000${outcome}`;
+  for (const r of running) {
+    used[r.lane] = (used[r.lane] ?? 0) + 1;
+    const k = okey(r.lane, db.ticket(r.ticket)?.outcome);
+    usedO[k] = (usedO[k] ?? 0) + 1;
+  }
+  const usedBefore = { ...used }, usedOBefore = { ...usedO };
   let free = totalSlots - running.length;
   const ready = db.tickets().filter(t => isReady(db, t));
   const lifted = borrowedRanks(db, ready, lanes);
+  const byLane = Object.fromEntries(lanes.map(l => [l.id, l]));
   const queue = {};
   for (const t of ready) {
     const lane = laneFor(lanes, t);
-    if (lane) (queue[lane] ??= []).push(t);
+    if (!lane) continue;
+    lifted[t.id] = { ...lifted[t.id], rank: lifted[t.id].rank + agedBoost(db, byLane[lane], t) };
+    (queue[lane] ??= []).push(t);
   }
   for (const q of Object.values(queue)) q.sort((a, b) => lifted[b.id].rank - lifted[a.id].rank || lifted[b.id].holds - lifted[a.id].holds || a.id.localeCompare(b.id));
   const eff = l => Math.max(l.rank, ...(queue[l.id] ?? []).map(t => lifted[t.id].laneRank));
+  // The first ticket in a lane's queue whose outcome is under the lane's cap.
+  const nextAt = l => (queue[l.id] ?? []).findIndex(t => (usedO[okey(l.id, t.outcome)] ?? 0) < outcomeCap(l, t.outcome));
   const picks = [];
   while (free > 0) {
-    const open = lanes.filter(l => queue[l.id]?.length && (used[l.id] ?? 0) < l.max);
+    const open = lanes.filter(l => (used[l.id] ?? 0) < l.max && nextAt(l) >= 0);
     if (!open.length) break;
     const under = open.filter(l => (used[l.id] ?? 0) < l.min);
     const pool = under.length ? under : open;
     // Equal lanes: the lane whose next ticket ranks higher, then frees more work, goes first.
-    const head = l => lifted[queue[l.id][0].id];
+    const head = l => lifted[queue[l.id][nextAt(l)].id];
     const lane = pool.sort((a, b) => eff(b) - eff(a) || head(b).rank - head(a).rank || head(b).holds - head(a).holds || a.id.localeCompare(b.id))[0];
-    picks.push({ ticket: queue[lane.id].shift(), lane: lane.id });
+    const [ticket] = queue[lane.id].splice(nextAt(lane), 1);
+    picks.push({ ticket, lane: lane.id });
     used[lane.id] = (used[lane.id] ?? 0) + 1;
+    const k = okey(lane.id, ticket.outcome);
+    usedO[k] = (usedO[k] ?? 0) + 1;
     free--;
   }
-  return picks;
+  return { picks, running, used, usedO, usedBefore, usedOBefore, okey };
+}
+
+// One plain line on why a ticket is not starting (or that it starts next).
+export function explain(db, ticketId, lanes = [], totalSlots = 1) {
+  const t = db.ticket(ticketId);
+  if (!t) return `no ticket ${ticketId}`;
+  if (t.stage === 'done') return 'done';
+  if (t.stage === 'running') return 'running now';
+  const q = openQuestion(db, t.id);
+  if (q) return `question round ${q.round} is open`;
+  if (!['new', 'ready'].includes(t.stage)) return `stage is ${t.stage}`;
+  if (!t.job) return 'no job is set';
+  const cycle = findCycles(db).find(c => c.includes(t.id));
+  if (cycle) return `blocker cycle: ${cyclePath(db, t.id, cycle).join(' → ')}`;
+  const openB = (t.blockers ?? []).filter(b => db.ticket(b)?.stage !== 'done');
+  if (openB.length) return `blocker${openB.length > 1 ? 's' : ''} ${openB.join(', ')} ${openB.length > 1 ? 'are' : 'is'} open`;
+  const laneId = laneFor(lanes, t);
+  if (!laneId) return 'no lane accepts it';
+  const lane = lanes.find(l => l.id === laneId);
+  const s = planState(db, lanes, totalSlots);
+  if (s.picks.some(p => p.ticket.id === t.id)) return `starts next in lane ${laneId}`;
+  const count = (now, before) => (now === before ? `${now} of` : `${before} running, ${now - before} starting, max`);
+  const u = s.used[laneId] ?? 0, ub = s.usedBefore[laneId] ?? 0;
+  if (u >= lane.max) return `lane ${laneId} is full (${count(u, ub)} ${lane.max}${u === ub ? ' running' : ''})`;
+  const k = s.okey(laneId, t.outcome), cap = outcomeCap(lane, t.outcome);
+  const uo = s.usedO[k] ?? 0, uob = s.usedOBefore[k] ?? 0;
+  if (uo >= cap) return `outcome ${t.outcome} is at its cap in lane ${laneId} (${count(uo, uob)} ${cap}${uo === uob ? ' running' : ''})`;
+  const taken = s.running.length + s.picks.length;
+  if (taken >= totalSlots) return `waits for a free slot (${taken} of ${totalSlots} slots in use or planned)`;
+  return `waits behind higher-ranked work in lane ${laneId}`;
 }

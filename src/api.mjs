@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
-import { plan } from './router.mjs';
+import { plan, explain } from './router.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
@@ -89,6 +89,10 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
       json(res, 200, { ...t, entries: db.entries(params.id), runs: db.runs('ticket=?', params.id) });
+    } },
+    { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      json(res, 200, { ticket: params.id, why: explain(db, params.id, lanes, slots) });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');

@@ -9,6 +9,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | --- | --- | --- |
 | GET | `/api/tickets` | Tickets, highest rank first. Paged. |
 | GET | `/api/tickets/:id` | One ticket with its entries and runs. |
+| GET | `/api/tickets/:id/why` | One plain line on why the ticket is not starting: blocker open, question round open, lane full, outcome at its cap, no lane, no job, blocker cycle. |
 | POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
 | GET | `/api/runs` | Runs, newest first. Paged. |
 | GET | `/api/lanes` | Lanes from the config, each with how many runs it has now. |
