@@ -19,9 +19,9 @@ export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, maxWai
   let remaining = null, reset = 0, readAt = 0, calls = 0;
   async function read(run) {
     let r;
-    try { r = JSON.parse(await run('gh', ['api', 'rate_limit'])).resources; }
-    catch { remaining = Infinity; reset = 0; readAt = now(); calls = 0; return; } // unreadable: do not block, read again later
-    const low = [r.core, r.graphql].filter(Boolean).sort((a, b) => a.remaining - b.remaining)[0];
+    try { r = JSON.parse(await run('gh', ['api', 'rate_limit'])).resources; } catch {}
+    const low = [r?.core, r?.graphql].filter(Boolean).sort((a, b) => a.remaining - b.remaining)[0];
+    if (!low) { remaining = Infinity; reset = 0; readAt = now(); calls = 0; return; } // unreadable: do not block, read again later
     remaining = low.remaining; reset = low.reset * 1000; readAt = now(); calls = 0;
   }
   return {
@@ -45,6 +45,13 @@ export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, maxWai
 const shared = rateGuard();
 const isRateError = e => /rate limit/i.test(String(e?.message ?? e));
 
+// GitHub's two wordings for a merge method the repository refuses.
+const NOT_ALLOWED = /merge method \w+ merging is not allowed|\w+ merges are not allowed/i;
+
+export const NO_CHANGE = 'no-change';
+// armMerge's answer when the repo allows no auto-merge and checks still run: the merged wait merges once they pass.
+export const MERGE_LATER = 'merge-when-green';
+
 export function github({ repo, run = exec, cwd, guard = shared } = {}) {
   const gh = async (...a) => {
     await guard.before(run);
@@ -67,7 +74,10 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
     async openPr({ branch, title, body, base }) {
       const open = await this.findPr(branch);
       if (open) return open.url;
-      const out = await gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...(base ? ['--base', base] : []));
+      // A branch with no commits past the base: the work is already on main. Not a failure; there is nothing to merge.
+      let out;
+      try { out = await gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...(base ? ['--base', base] : [])); }
+      catch (e) { if (/No commits between/i.test(String(e.message ?? e))) return NO_CHANGE; throw e; }
       return out.trim().split('\n').at(-1);
     },
     async pr(number) {
@@ -105,14 +115,22 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
       try { return await this.merge(number, { auto: true, ...(method && { method }) }); }
       catch (e) {
         // The repository refuses this merge method: arm again with one it allows.
-        if (!method && /merge method \w+ merging is not allowed|\w+ merges are not allowed/i.test(String(e.message))) {
+        if (!method && NOT_ALLOWED.test(String(e.message))) {
           const [allowed] = await this.methods();
           if (allowed) return this.armMerge(number, allowed);
         }
         if (!/auto.?merge/i.test(String(e.message)) || isRateError(e)) throw e;
         const { state, failing } = await this.checks(number);
+        if (state === 'pending') return MERGE_LATER;
         if (state !== 'pass' && state !== 'none') throw new Error(`auto-merge not allowed and checks are ${state}${failing.length ? `: ${failing.join(', ')}` : ''}`);
-        return this.merge(number, method ? { method } : {});
+        try { return await this.merge(number, method ? { method } : {}); }
+        catch (e2) {
+          // The repo refuses the default method too: merge with one it allows.
+          if (method || !NOT_ALLOWED.test(String(e2.message))) throw e2;
+          const [allowed] = await this.methods();
+          if (!allowed) throw e2;
+          return this.merge(number, { method: allowed });
+        }
       }
     },
     async merged(number) { return (await this.pr(number)).state === 'MERGED'; },
