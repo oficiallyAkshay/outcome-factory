@@ -15,7 +15,7 @@
   "adapters": {
     "tracker": { "kind": "linear", "team": "TEAM" },
     "github": { "repo": "owner/repo" },
-    "agent": { "preset": "claude-code" }
+    "agent": { "preset": "claude-code", "maxTurns": 60, "permissionMode": "acceptEdits", "timeout": 1800 }
   },
   "dotfiles": { "dotfiles/gitconfig": "~/.outcome-factory/gitconfig" },
   "tools": "tools.json"
