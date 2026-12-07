@@ -1,11 +1,23 @@
-// The chat adapter: post one line to a webhook (Slack incoming webhook or any JSON endpoint).
-export function chat({ webhook = process.env.OF_CHAT_WEBHOOK, fetchImpl = fetch } = {}) {
+// The chat adapter. Two ways to post:
+// - a Slack-style incoming webhook (or any JSON endpoint): { webhook }; it cannot reply in a thread;
+// - the Slack Web API: { token, channel }; post(text, { thread }) replies in that thread.
+// post returns { ok, ts, thread }: thread is where replies to this post go.
+const SLACK = 'https://slack.com/api/chat.postMessage';
+
+export function chat({ webhook = process.env.OF_CHAT_WEBHOOK, token = process.env.OF_CHAT_TOKEN, channel = process.env.OF_CHAT_CHANNEL, fetchImpl = fetch } = {}) {
   return {
     name: 'chat',
-    async post(text) {
-      if (!webhook) return false;
+    async post(text, { thread } = {}) {
+      if (token && channel) {
+        const body = { channel, text, ...(thread ? { thread_ts: thread } : {}) };
+        const r = await fetchImpl(SLACK, { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+        const j = await r.json();
+        if (!j.ok) return { ok: false, error: j.error ?? 'unknown' };
+        return { ok: true, ts: j.ts, thread: thread ?? j.ts };
+      }
+      if (!webhook) return { ok: false, error: 'no chat configured' };
       const r = await fetchImpl(webhook, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
-      return r.ok;
+      return { ok: r.ok };
     },
   };
 }

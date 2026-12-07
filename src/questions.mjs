@@ -1,25 +1,97 @@
 // Questions over many rounds. A note is read for what it asks, never matched to the offered choices.
-// No timers: a question stays open until a note answers it.
+// No timers: a question stays open until a note answers it. A ticket has at most one open question.
 import { openQuestion } from './router.mjs';
 
+// Record a question. While one is open, a new ask adds nothing and returns the open round.
 export function ask(db, ticket, { text, choices = [], suggestion = null }) {
+  const open = openQuestion(db, ticket);
+  if (open) return open.round;
   const round = db.entries(ticket, 'question').length + 1;
   db.addEntry({ ticket, kind: 'question', round, body: { text, choices, suggestion }, key: `q:${ticket}:${round}` });
   db.setStage(ticket, 'waiting');
   return round;
 }
 
+// Ask and post: a new question goes to the tracker (a comment) and to chat. An open question is not posted again.
+// One channel that fails does not stop the other.
+export async function raise(db, ticket, q, { tracker, chat } = {}) {
+  const before = openQuestion(db, ticket);
+  const round = ask(db, ticket, q);
+  if (before) return round;
+  const text = questionText(ticket, round, q);
+  const [, posted] = await Promise.allSettled([
+    tracker?.comment?.(ticket, text),
+    chat?.post?.(`${ticket}: ${text}`),
+  ]);
+  const thread = posted.status === 'fulfilled' ? posted.value?.thread : undefined;
+  if (thread) db.addEntry({ ticket, kind: 'note', round, body: { posted: 'chat', thread }, key: `qp:${ticket}:${round}` });
+  return round;
+}
+
+// The chat thread a question was posted in, if chat returned one.
+export function questionThread(db, ticket, round) {
+  return db.entries(ticket, 'note').find(e => e.key === `qp:${ticket}:${round}`)?.body.thread ?? null;
+}
+
+export function questionText(ticket, round, { text, choices = [], suggestion = null }) {
+  return [`Question ${round} on ${ticket}: ${text}`,
+    choices.length ? `Choices: ${choices.join(' / ')}` : '',
+    suggestion ? `Suggested: ${suggestion}` : '',
+    'Reply in your own words.'].filter(Boolean).join('\n');
+}
+
 // interpret(note, question) -> { kind: 'answer' | 'question' | 'instruction', text }
 // The agent adapter supplies it; a plain fallback treats every note as an answer.
-export async function takeNote(db, ticket, note, { interpret = async n => ({ kind: 'answer', text: n.text }) } = {}) {
+// A note that is a question gets the reply job when `reply` holds the adapters ({ agent, tracker, chat }).
+export async function takeNote(db, ticket, note, { interpret = async n => ({ kind: 'answer', text: n.text }), reply } = {}) {
   const q = openQuestion(db, ticket);
   const read = await interpret(note, q?.body ?? null);
   const key = `n:${ticket}:${note.id}`;
+  if (read.kind === 'instruction') {
+    db.addEntry({ ticket, kind: 'instruction', body: { text: read.text, note: note.text }, key });
+    return { kind: 'instruction', round: q?.round ?? null };
+  }
   if (read.kind === 'question' || !q) {
     db.addEntry({ ticket, kind: 'note', body: { text: note.text, read }, key });
+    if (read.kind === 'question' && reply) await replyJob(db, ticket, note, reply);
     return { kind: read.kind, round: q?.round ?? null, followUp: read.kind === 'question' };
   }
   db.addEntry({ ticket, kind: 'answer', round: q.round, body: { text: read.text, note: note.text }, key });
   if (db.ticket(ticket).stage === 'waiting') db.setStage(ticket, 'ready');
   return { kind: read.kind, round: q.round };
+}
+
+// The reply job: built in, no runbook. One agent step answers the note, and the reply goes where the note came
+// from: chat (in the note's thread) or the tracker (a comment). It runs once per note.
+export async function replyJob(db, ticket, note, { agent, tracker, chat } = {}) {
+  const key = `r:${ticket}:${note.id}`;
+  if (db.entries(ticket, 'reply').some(e => e.key === key)) return null;
+  if (!agent) return null;
+  const t = db.ticket(ticket) ?? { id: ticket };
+  const question = openQuestion(db, ticket)?.body ?? null;
+  const text = agent.reply
+    ? await agent.reply({ ticket: t, text: note.text, question })
+    : (await agent.run({ index: null, ticket: t, run: key, outputs: {}, instructions: [`Answer this question in a few lines: ${note.text}`] }))?.result;
+  if (!text) return null;
+  let where;
+  if (note.source === 'chat') { await chat?.post?.(text, note.thread ? { thread: note.thread } : {}); where = 'chat'; }
+  else { await tracker?.comment?.(ticket, text); where = 'tracker'; }
+  db.addEntry({ ticket, kind: 'reply', body: { text, to: note.text, where, thread: note.thread ?? null }, key });
+  return text;
+}
+
+// The instructions an agent step receives: every instruction not yet given to another step.
+// A step that runs again (a retry, a resume) receives the same instructions again.
+export function takeInstructions(db, ticket, run, step) {
+  const all = db.entries(ticket, 'instruction');
+  const given = new Map(all.filter(e => e.body.given).map(e => [e.body.given, e.body]));
+  const out = [];
+  for (const e of all) {
+    if (e.body.given) continue;
+    const g = given.get(e.key);
+    if (g && (g.run !== run || g.step !== step)) continue;
+    if (!g) db.addEntry({ ticket, kind: 'instruction', body: { given: e.key, run, step }, key: `g:${e.key}` });
+    out.push(e.body.text);
+  }
+  return out;
 }
