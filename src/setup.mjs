@@ -105,7 +105,16 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   else {
     const missing = missingIndexFiles(cfg);
     const gone = Object.entries(cfg.adapters.repos ?? {}).filter(([, r]) => !existsSync(r.path)).map(([n]) => n);
-    const problems = [missing.length && `missing index files: ${missing.join(', ')}`, gone.length && `missing repo paths: ${gone.join(', ')}`].filter(Boolean);
+    // Each repo's origin must push to the repository its pull requests open in, or the work never reaches them.
+    const elsewhere = [];
+    for (const [n, r] of Object.entries(cfg.adapters.repos ?? {})) {
+      if (gone.includes(n)) continue;
+      let url = '';
+      try { url = String(await run('git', ['-C', r.path, 'remote', 'get-url', '--push', 'origin'])).trim(); } catch {}
+      const to = url.replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+      if (to && to !== r.github) elsewhere.push(`${n} pushes to ${to}, not ${r.github}`);
+    }
+    const problems = [missing.length && `missing index files: ${missing.join(', ')}`, gone.length && `missing repo paths: ${gone.join(', ')}`, ...elsewhere].filter(Boolean);
     line('config', !problems.length, problems.length ? problems.join('; ') : `${cfg.lanes.length} lanes, ${Object.keys(cfg.runbooks).length} runbooks`,
       'add the index files and clone the repos, or fix the "index" of those agent steps and the paths in adapters.repos');
   }

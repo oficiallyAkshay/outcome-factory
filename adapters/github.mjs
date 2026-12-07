@@ -77,7 +77,14 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
       // A branch with no commits past the base: the work is already on main. Not a failure; there is nothing to merge.
       let out;
       try { out = await gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...(base ? ['--base', base] : [])); }
-      catch (e) { if (/No commits between/i.test(String(e.message ?? e))) return NO_CHANGE; throw e; }
+      catch (e) {
+        if (!/No commits between/i.test(String(e.message ?? e))) throw e;
+        // Only a branch that reached this repository and holds nothing new is "no change". A branch missing here
+        // means the push went to another repository (origin's push URL differs), and its work would be lost.
+        const there = repo ? (await run('git', ['ls-remote', `https://github.com/${repo}.git`, `refs/heads/${branch}`], cwd ? { cwd } : undefined)).trim() : 'unknown';
+        if (!there) throw new Error(`branch ${branch} is not in ${repo}: the push went elsewhere; check origin's push URL against adapters.github`);
+        return NO_CHANGE;
+      }
       return out.trim().split('\n').at(-1);
     },
     async pr(number) {

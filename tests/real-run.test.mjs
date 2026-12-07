@@ -268,6 +268,7 @@ test('a build that changes nothing (main already holds the work) ends done, with
   const { github } = await import('../adapters/github.mjs');
   const { builtins } = await import('../src/steps.mjs');
   const run = async (cmd, args) => {
+    if (cmd === 'git' && args[0] === 'ls-remote') return 'abc\trefs/heads/of/T-1\n'; // the branch reached the repo
     if (args.includes('list')) return '[]';
     if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/T-1 (createPullRequest)');
     return '';
@@ -394,4 +395,34 @@ test('the config takes a guard (maxLoad, minFree), which the CLI already reads',
   const { readFileSync } = await import('node:fs');
   const base = JSON.parse(readFileSync(new URL('../template/outcome-factory.json', import.meta.url), 'utf8'));
   assert.deepEqual(validate('config', { ...base, guard: { maxLoad: 4, minFree: 0.1 } }), []);
+});
+
+test('a branch that never reached the pull request repo is an error, not "no change"', async () => {
+  const { github, NO_CHANGE } = await import('../adapters/github.mjs');
+  let remote = '';
+  const run = async (cmd, args) => {
+    if (cmd === 'git' && args[0] === 'ls-remote') return remote;
+    if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/T-1 (createPullRequest)');
+    return '[]';
+  };
+  const hub = github({ repo: 'o/public', run, guard: { before: async () => {}, exhausted() {} } });
+  await assert.rejects(hub.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), /not in o\/public: the push went elsewhere/);
+  remote = 'abc123\trefs/heads/of/T-1\n';
+  assert.equal(await hub.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), NO_CHANGE);
+});
+
+test('doctor fails the config when a repo pushes to another repository than its pull requests open in', async () => {
+  const { doctor } = await import('../src/setup.mjs');
+  const { readFileSync, cpSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'of-doc-'));
+  cpSync(fileURLToPath(new URL('../template', import.meta.url)), dir, { recursive: true });
+  const file = join(dir, 'outcome-factory.json');
+  const cfg = JSON.parse(readFileSync(file, 'utf8'));
+  cfg.adapters.repos = { tool: { path: dir, github: 'o/tool' } };
+  writeFileSync(file, JSON.stringify(cfg));
+  const run = async (cmd, args) => (args.includes('get-url') ? 'https://github.com/o/tool-staging.git\n' : '');
+  const line = (await doctor(file, { run, env: { LINEAR_API_KEY: 'k' }, node: '22.12.0' })).lines.find(l => l.name === 'config');
+  assert.equal(line.ok, false);
+  assert.match(line.detail, /tool pushes to o\/tool-staging, not o\/tool/);
 });
