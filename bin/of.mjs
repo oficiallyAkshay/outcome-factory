@@ -19,9 +19,10 @@ import { install, doctor, format } from '../src/setup.mjs';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
+let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, 'no-service': { type: 'boolean' } } });
+  dir: { type: 'string' }, 'no-service': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
+if (o.help) rest.unshift(cmd), cmd = 'help';
 
 async function boot() {
   const cfg = loadConfig(o.config);

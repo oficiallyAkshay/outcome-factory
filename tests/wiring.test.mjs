@@ -78,3 +78,11 @@ test('the CLI inits a config, takes an event, and shows status', () => {
   cli('event', JSON.stringify({ key: 'e', source: 'cli', type: 'ticket.upsert', payload: { id: 'X-1', source: 'cli', job: 'build', outcome: 'o' } }));
   assert.match(cli('status'), /tickets 0/);
 });
+
+test('of --help and -h print the usage line, the same as of help', () => {
+  const bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
+  for (const flag of ['--help', '-h', 'help']) {
+    const out = execFileSync(process.execPath, ['--no-warnings', bin, flag], { encoding: 'utf8' });
+    assert.match(out, /^outcome-factory init/);
+  }
+});
