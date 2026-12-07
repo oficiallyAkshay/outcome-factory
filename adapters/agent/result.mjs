@@ -1,0 +1,17 @@
+// The RESULT contract. The agent ends with one line:
+//   RESULT: {"status":"done"|"blocked"|"failed","result":"<short result>", ...other fields}
+// A plain-text line (RESULT: <short result>) is read as status done. The last RESULT line counts.
+export const CONTRACT = 'End with one line: RESULT: {"status":"done"|"blocked"|"failed","result":"<short result>"} ' +
+  '(add fields the index file asks for, such as "branch"). Use "blocked" when you need something you cannot get.';
+const STATUSES = ['done', 'blocked', 'failed'];
+
+export function parseResult(text) {
+  const line = String(text).split('\n').filter(l => /^\s*RESULT:/.test(l)).at(-1);
+  if (line === undefined) throw new Error('agent gave no RESULT line');
+  const body = line.replace(/^\s*RESULT:\s*/, '').trim();
+  if (!body.startsWith('{')) return { status: 'done', result: body };
+  let r;
+  try { r = JSON.parse(body); } catch { return { status: 'done', result: body }; }
+  if (!STATUSES.includes(r.status)) throw new Error(`RESULT status must be one of ${STATUSES.join(', ')}`);
+  return { ...r, status: r.status, result: String(r.result ?? '') };
+}
