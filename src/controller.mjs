@@ -12,7 +12,7 @@ export function createController(db, cfg) {
     if (ev.type === 'ticket.upsert') db.upsertTicket({ ...p, source: ev.source });
     if (ev.type === 'ticket.done' && ev.ticket) db.setStage(ev.ticket, 'done');
     return ev.type === 'note' && ev.ticket
-      ? takeNote(db, ev.ticket, { id: ev.key, text: p.text }, { interpret: adapters.agent?.interpret })
+      ? takeNote(db, ev.ticket, { id: ev.key, text: p.text, source: ev.source, thread: p.thread ?? null }, { interpret: adapters.agent?.interpret, reply: adapters })
       : null;
   }
 

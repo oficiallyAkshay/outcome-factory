@@ -1,0 +1,180 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { ask, raise, takeNote, replyJob, takeInstructions, questionThread } from '../src/questions.mjs';
+import { runJob } from '../src/runner.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { chat } from '../adapters/chat.mjs';
+import { cliAgent } from '../adapters/agent/cli.mjs';
+
+let clock = 1000;
+const fresh = () => open(':memory:', { now: () => ++clock });
+const T = id => ({ id, source: 'tracker', job: 'build', outcome: 'o' });
+
+// Fakes: a tracker that keeps comments, a chat that keeps posts, an agent that reads notes by their ending.
+function fakes() {
+  const comments = [], posts = [], replies = [], runs = [];
+  return {
+    comments, posts, replies, runs,
+    tracker: { comment: async (id, body) => { comments.push({ id, body }); return { success: true }; } },
+    chat: { post: async (text, opts = {}) => { posts.push({ text, ...opts }); return { ok: true, ts: `t${posts.length}`, thread: opts.thread ?? `t${posts.length}` }; } },
+    agent: {
+      interpret: async n => (n.text.endsWith('?') ? { kind: 'question', text: n.text }
+        : n.text.startsWith('please') ? { kind: 'instruction', text: n.text.replace(/^please /, '') }
+          : { kind: 'answer', text: n.text }),
+      reply: async ({ text }) => { replies.push(text); return `Answer to: ${text}`; },
+      run: async args => { runs.push(args); return { result: 'ok' }; },
+    },
+  };
+}
+
+test('one open question per ticket: a second ask returns the open round and posts nothing', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const f = fakes();
+  assert.equal(await raise(db, 'a', { text: 'Which name?', choices: ['x', 'y'] }, f), 1);
+  assert.equal(await raise(db, 'a', { text: 'Another thing?' }, f), 1);
+  assert.equal(ask(db, 'a', { text: 'And a third?' }), 1);
+  assert.equal(db.entries('a', 'question').length, 1);
+  assert.equal(f.comments.length, 1);
+  assert.equal(f.posts.length, 1);
+  await takeNote(db, 'a', { id: 'n1', text: 'x' }, { interpret: f.agent.interpret });
+  assert.equal(await raise(db, 'a', { text: 'Next?' }, f), 2);
+});
+
+test('a question is posted to the tracker as a comment and to chat', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const f = fakes();
+  await raise(db, 'a', { text: 'Which name?', choices: ['x', 'y'], suggestion: 'x' }, f);
+  assert.equal(f.comments[0].id, 'a');
+  assert.match(f.comments[0].body, /Which name\?/);
+  assert.match(f.comments[0].body, /x \/ y/);
+  assert.match(f.posts[0].text, /a: Which name\?/);
+  assert.equal(questionThread(db, 'a', 1), 't1');
+});
+
+test('a question still posts to chat when the tracker fails', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const f = fakes();
+  f.tracker.comment = async () => { throw new Error('down'); };
+  await raise(db, 'a', { text: 'ok?' }, f);
+  assert.equal(f.posts.length, 1);
+});
+
+test('the reply job answers a note that is a question and posts where the note came from', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const f = fakes();
+  await raise(db, 'a', { text: 'Which name?', choices: ['x', 'y'] }, f);
+  const thread = questionThread(db, 'a', 1);
+  // From chat, in the question's thread: the reply goes to that thread.
+  const r1 = await takeNote(db, 'a', { id: 'n1', text: 'what does x mean?', source: 'chat', thread }, { interpret: f.agent.interpret, reply: f });
+  assert.equal(r1.kind, 'question');
+  assert.equal(f.posts.at(-1).text, 'Answer to: what does x mean?');
+  assert.equal(f.posts.at(-1).thread, thread);
+  assert.equal(f.comments.length, 1);
+  // From the tracker: the reply is a comment.
+  await takeNote(db, 'a', { id: 'n2', text: 'and y?', source: 'linear' }, { interpret: f.agent.interpret, reply: f });
+  assert.equal(f.comments.at(-1).body, 'Answer to: and y?');
+  assert.equal(db.entries('a', 'reply').length, 2);
+  // The question stays open; the next answer closes it.
+  assert.equal(db.ticket('a').stage, 'waiting');
+  const r3 = await takeNote(db, 'a', { id: 'n3', text: 'neither, use z' }, { interpret: f.agent.interpret, reply: f });
+  assert.equal(r3.round, 1);
+  assert.equal(db.ticket('a').stage, 'ready');
+});
+
+test('the reply job runs once per note', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const f = fakes();
+  const note = { id: 'n1', text: 'why?', source: 'linear' };
+  await replyJob(db, 'a', note, f);
+  await replyJob(db, 'a', note, f);
+  assert.equal(f.replies.length, 1);
+  assert.equal(f.comments.length, 1);
+});
+
+test('an instruction note is recorded and does not answer the open question', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const f = fakes();
+  await raise(db, 'a', { text: 'ok?' }, f);
+  const r = await takeNote(db, 'a', { id: 'n1', text: 'please skip the tests' }, { interpret: f.agent.interpret });
+  assert.equal(r.kind, 'instruction');
+  assert.deepEqual(db.entries('a', 'instruction').map(e => e.body.text), ['skip the tests']);
+  assert.equal(db.entries('a', 'answer').length, 0);
+  assert.equal(db.ticket('a').stage, 'waiting');
+});
+
+test('the next agent step receives an instruction once; a retry of that step receives it again', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const f = fakes();
+  await takeNote(db, 'a', { id: 'n1', text: 'please skip the tests' }, { interpret: f.agent.interpret });
+  let fail = 1;
+  const agent = { run: async args => { f.runs.push(args); if (fail-- > 0) throw new Error('flaky'); return { result: 'ok' }; } };
+  const runbook = { id: 'b', steps: [{ id: 's1', kind: 'agent', index: 'i.md', retries: 1 }, { id: 's2', kind: 'agent', index: 'i.md' }] };
+  const res = await runJob(db, { run: 'r', runbook, ticket: db.ticket('a'), adapters: { agent } });
+  assert.equal(res.state, 'done');
+  assert.deepEqual(f.runs.map(a => a.instructions), [['skip the tests'], ['skip the tests'], []]);
+  assert.deepEqual(takeInstructions(db, 'a', 'r2', 'b/s1'), []);
+});
+
+test('the controller runs the reply job for a question note from chat', async () => {
+  const db = fresh();
+  const f = fakes();
+  const c = createController(db, { lanes: [], slots: 0, adapters: f });
+  db.upsertTicket(T('a'));
+  db.addEvent({ key: 'e1', source: 'chat', type: 'note', ticket: 'a', payload: { text: 'is this live?', thread: 'th9' } });
+  await c.tick();
+  assert.deepEqual(f.posts, [{ text: 'Answer to: is this live?', thread: 'th9' }]);
+});
+
+test('the question.ask step posts the question', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const f = fakes();
+  const { code } = builtins(f);
+  const out = await code['question.ask']({ db, ticket: db.ticket('a'), step: { text: 'Go?' } });
+  assert.equal(out, 1);
+  assert.equal(f.comments.length, 1);
+  assert.equal(f.posts.length, 1);
+});
+
+test('chat posts by webhook, or by the Web API with thread replies', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push({ url, init, body: JSON.parse(init.body) }); return { ok: true, json: async () => ({ ok: true, ts: '111.2' }) }; };
+  const hook = chat({ webhook: 'https://hooks.example/x', fetchImpl });
+  assert.equal((await hook.post('hi')).ok, true);
+  assert.deepEqual(calls[0].body, { text: 'hi' });
+  const api = chat({ token: 'xoxb-test', channel: 'C1', fetchImpl });
+  const first = await api.post('q?');
+  assert.equal(first.ts, '111.2');
+  assert.equal(first.thread, '111.2');
+  await api.post('a', { thread: first.thread });
+  assert.equal(calls[1].url, 'https://slack.com/api/chat.postMessage');
+  assert.equal(calls[1].init.headers.authorization, 'Bearer xoxb-test');
+  assert.deepEqual(calls[1].body, { channel: 'C1', text: 'q?' });
+  assert.deepEqual(calls[2].body, { channel: 'C1', text: 'a', thread_ts: '111.2' });
+  assert.equal((await chat({ fetchImpl }).post('x')).ok, false);
+});
+
+test('the chat Web API reports a Slack error as not ok', async () => {
+  const fetchImpl = async () => ({ ok: true, json: async () => ({ ok: false, error: 'channel_not_found' }) });
+  const r = await chat({ token: 't', channel: 'C1', fetchImpl }).post('x');
+  assert.equal(r.ok, false);
+  assert.equal(r.error, 'channel_not_found');
+});
+
+test('the CLI agent passes instructions in its prompt and has a reply method', async () => {
+  const prompts = [];
+  const run = async (_c, argv) => { prompts.push(argv[1]); return 'RESULT: done'; };
+  const a = cliAgent({ run });
+  await a.run({ index: 'i.md', ticket: { id: 'a' }, outputs: {}, instructions: ['skip the tests'] });
+  assert.match(prompts[0], /skip the tests/);
+  assert.equal(await a.reply({ ticket: { id: 'a' }, text: 'why?', question: null }), 'RESULT: done');
+});
