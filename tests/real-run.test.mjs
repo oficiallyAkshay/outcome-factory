@@ -426,3 +426,32 @@ test('doctor fails the config when a repo pushes to another repository than its 
   assert.equal(line.ok, false);
   assert.match(line.detail, /tool pushes to o\/tool-staging, not o\/tool/);
 });
+
+test('a push the repository refuses goes back to the agent with the reason, then the run goes on', async () => {
+  const { runJob } = await import('../src/runner.mjs');
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 's', job: 'build' });
+  const runbook = { id: 'build', steps: [
+    { id: 'make', kind: 'agent', index: 'i.md' },
+    { id: 'push', kind: 'code', run: 'push', onFail: 'make', maxRedo: 1 },
+  ] };
+  const seen = [];
+  let refuse = true;
+  const adapters = { agent: { run: async ({ instructions }) => { seen.push(instructions); return { status: 'done' }; } } };
+  const code = { push: async () => { if (refuse) throw new Error('git exited 1: biome: errors in changed files. Push aborted.'); return 'b'; } };
+  const args = { run: 'r1', runbook, ticket: db.ticket('T-1'), code, adapters };
+  assert.equal((await runJob(db, args)).state, 'waiting');
+  assert.equal(db.step('r1', 'build/make').state, 'redo');
+  refuse = false;
+  assert.equal((await runJob(db, args)).state, 'done');
+  assert.match(seen[1].join('\n'), /Push aborted/);
+  // Once maxRedo is used up, a refusal fails the step.
+  refuse = true;
+  db.setStep('r1', 'build/push', 'redo');
+  assert.equal((await runJob(db, args)).state, 'failed');
+});
+
+test('a failed command keeps the tail of its output, not only its last stderr line', async () => {
+  const { exec } = await import('../adapters/exec.mjs');
+  await assert.rejects(exec('sh', ['-c', 'echo "biome: errors. Push aborted."; echo "error: failed to push" >&2; exit 1']), /Push aborted[\s\S]*failed to push/);
+});

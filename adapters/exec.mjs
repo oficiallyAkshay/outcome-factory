@@ -11,7 +11,9 @@ export function exec(cmd, args, { input, cwd, env, timeout = 30 * 60_000 } = {})
     p.on('error', e => { clearTimeout(timer); reject(e); });
     p.on('close', code => {
       clearTimeout(timer);
-      code === 0 ? resolve(out) : reject(Object.assign(new Error(`${cmd} exited ${code}: ${err.slice(-500)}`), { code, out, err }));
+      // The error keeps the tail of both streams: a hook often prints its reason to stdout and only "failed" to stderr.
+      const tail = `${out}\n${err}`.replace(/\x1b\[[0-9;]*m/g, '').trim().slice(-2000);
+      code === 0 ? resolve(out) : reject(Object.assign(new Error(`${cmd} exited ${code}: ${tail}`), { code, out, err }));
     });
     p.stdin.on('error', () => {}); // a command may exit before it reads its input (EPIPE); its exit code decides
     p.stdin.end(input ?? '');
