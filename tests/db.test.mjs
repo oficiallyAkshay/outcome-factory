@@ -1,0 +1,168 @@
+// The work database: migrations, indexes, the atomic claim, event retention, backup, and plan() speed.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { open, SCHEMA_VERSION } from '../src/db.mjs';
+import { plan } from '../src/router.mjs';
+
+const DAY = 86_400_000;
+const tmp = () => mkdtempSync(join(tmpdir(), 'of-db-'));
+const T = (id, o = {}) => ({ id, source: 'test', job: 'build', outcome: 'a', ...o });
+
+test('a new database records the latest schema version in meta', () => {
+  const db = open();
+  assert.ok(SCHEMA_VERSION >= 2);
+  assert.equal(db.version(), SCHEMA_VERSION);
+  assert.equal(db.raw.prepare(`SELECT value FROM meta WHERE key='version'`).get().value, String(SCHEMA_VERSION));
+});
+
+test('a v0.1 database without meta migrates up and keeps its rows', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'old.db');
+    const old = new DatabaseSync(path);
+    old.exec(`CREATE TABLE tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
+      parent TEXT, blockers TEXT NOT NULL DEFAULT '[]', rank REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT 'new',
+      lane TEXT, job TEXT, updated INTEGER NOT NULL);
+      CREATE TABLE runs (id TEXT PRIMARY KEY, ticket TEXT NOT NULL, job TEXT NOT NULL, lane TEXT,
+      state TEXT NOT NULL, claim_until INTEGER, started INTEGER NOT NULL, ended INTEGER);
+      INSERT INTO tickets (id,source,updated) VALUES ('kept','test',1);
+      INSERT INTO runs (id,ticket,job,state,started) VALUES ('r1','kept','build','running',1);`);
+    old.close();
+    const db = open(path);
+    assert.equal(db.version(), SCHEMA_VERSION);
+    assert.equal(db.ticket('kept').source, 'test');
+    assert.equal(db.run('r1').owner, null);
+    db.close();
+    // Opening again runs nothing twice.
+    const again = open(path);
+    assert.equal(again.version(), SCHEMA_VERSION);
+    again.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a database from a newer engine is refused', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'new.db');
+    open(path).close();
+    const raw = new DatabaseSync(path);
+    raw.prepare(`UPDATE meta SET value=? WHERE key='version'`).run(String(SCHEMA_VERSION + 1));
+    raw.close();
+    assert.throws(() => open(path), /newer/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('every hot query uses an index', () => {
+  const db = open();
+  const usesIndex = (sql, ...a) => {
+    const detail = db.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...a).map(r => r.detail).join(' | ');
+    assert.match(detail, /USING (COVERING )?INDEX/, `${sql} -> ${detail}`);
+  };
+  usesIndex(`SELECT * FROM runs WHERE state='running'`);
+  usesIndex(`SELECT * FROM runs WHERE state='running' AND claim_until < ?`, 1);
+  usesIndex(`SELECT * FROM runs WHERE ticket=?`, 'a');
+  usesIndex(`SELECT * FROM events WHERE handled=0 ORDER BY at, rowid`);
+  usesIndex(`DELETE FROM events WHERE handled=1 AND at < ?`, 1);
+  usesIndex(`SELECT * FROM entries WHERE ticket=? AND kind=? ORDER BY at, rowid`, 'a', 'question');
+});
+
+test('a claim is a compare-and-set: a live claim of another owner wins', () => {
+  let t = 1000;
+  const db = open(':memory:', { now: () => t });
+  db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100 });
+  assert.equal(db.claim('r', { owner: 'p2', ttl: 100 }), false, 'live claim holds');
+  t = 1200;
+  assert.equal(db.claim('r', { owner: 'p2', ttl: 100 }), true, 'expired claim is taken');
+  assert.equal(db.run('r').owner, 'p2');
+  assert.equal(db.claim('r', { owner: 'p1', ttl: 100 }), false);
+  assert.equal(db.claim('r', { owner: 'p2', ttl: 100 }), true, 'the owner renews its own claim');
+  db.endRun('r', 'done');
+  assert.equal(db.claim('r', { owner: 'p1' }), false, 'an ended run is not claimed');
+});
+
+test('two processes never both win the claim on one run', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db');
+    const N = 300;
+    const db = open(path);
+    db.tx(() => { for (let i = 0; i < N; i++) db.startRun({ id: `r${i}`, ticket: `t${i}`, job: 'build', ttl: -1 }); });
+    db.close();
+    const go = Date.now() + 400;
+    const child = owner => new Promise((res, rej) => {
+      const src = `import { open } from ${JSON.stringify(new URL('../src/db.mjs', import.meta.url).href)};
+        const db = open(${JSON.stringify(path)});
+        while (Date.now() < ${go});
+        let won = 0;
+        for (let i = 0; i < ${N}; i++) if (db.claim('r' + i, { owner: '${owner}', ttl: 60000 })) won++;
+        db.close(); console.log(won);`;
+      const p = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', src]);
+      let out = '', err = '';
+      p.stdout.on('data', d => out += d); p.stderr.on('data', d => err += d);
+      p.on('exit', code => code === 0 ? res(Number(out.trim())) : rej(new Error(err)));
+    });
+    const [a, b] = await Promise.all([child('A'), child('B')]);
+    assert.equal(a + b, N, `A won ${a}, B won ${b}`);
+    const check = open(path);
+    const owners = check.runs('1=1').map(r => r.owner);
+    assert.equal(owners.filter(o => o === 'A').length, a);
+    assert.equal(owners.filter(o => o === 'B').length, b);
+    check.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('pruning drops only handled events older than N days', () => {
+  let t = 100 * DAY;
+  const db = open(':memory:', { now: () => t });
+  db.addEvent({ key: 'old-handled', source: 's', type: 'x' }); db.markHandled('old-handled');
+  db.addEvent({ key: 'old-open', source: 's', type: 'x' });
+  t = 120 * DAY;
+  db.addEvent({ key: 'new-handled', source: 's', type: 'x' }); db.markHandled('new-handled');
+  t = 125 * DAY;
+  assert.equal(db.pruneEvents(14), 1);
+  const keys = db.raw.prepare('SELECT key FROM events ORDER BY key').all().map(r => r.key);
+  assert.deepEqual(keys, ['new-handled', 'old-open']);
+});
+
+test('backup writes a consistent copy that opens on its own', () => {
+  const dir = tmp();
+  try {
+    const db = open(join(dir, 'live.db'));
+    db.upsertTicket(T('a'));
+    db.addEvent({ key: 'e', source: 's', type: 'x' });
+    const to = join(dir, 'copies', 'snap.db');
+    db.backup(to);
+    db.upsertTicket(T('b'));
+    assert.ok(existsSync(to));
+    const copy = open(to);
+    assert.deepEqual(copy.tickets().map(t => t.id), ['a']);
+    assert.equal(copy.pendingEvents().length, 1);
+    assert.equal(copy.version(), SCHEMA_VERSION);
+    copy.close();
+    assert.throws(() => db.backup(to), /exists/);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('plan() over 10,000 tickets with blockers takes under 200 ms', () => {
+  const db = open();
+  const N = 10_000;
+  db.tx(() => {
+    for (let i = 0; i < N; i++) {
+      const blockers = i % 3 === 0 && i > 0 ? [`t${i - 1}`] : i % 7 === 0 && i > 10 ? [`t${i - 10}`, `t${i - 5}`] : [];
+      db.upsertTicket(T(`t${i}`, { outcome: i % 2 ? 'a' : 'b', rank: i % 13, blockers, stage: i % 5 === 0 ? 'done' : 'new' }));
+    }
+    for (let i = 0; i < 200; i++) db.addEntry({ ticket: `t${i * 17}`, kind: 'question', round: 1, body: { q: 'why' } });
+  });
+  const lanes = [{ id: 'A', outcomes: ['a'], min: 1, max: 20, rank: 5 }, { id: 'B', outcomes: ['b'], min: 0, max: 20, rank: 3 }];
+  plan(db, lanes, 30); // warm
+  const runs = [];
+  for (let k = 0; k < 3; k++) { const s = performance.now(); const p = plan(db, lanes, 30); runs.push(performance.now() - s); assert.equal(p.length, 30); }
+  const best = Math.min(...runs);
+  assert.ok(best < 200, `plan() took ${best.toFixed(1)} ms`);
+});
