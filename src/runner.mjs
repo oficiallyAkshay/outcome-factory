@@ -3,13 +3,27 @@
 import { assertValid } from './schema.mjs';
 import { takeInstructions } from './questions.mjs';
 
-export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {} }) {
+export const CLAIM_TTL = 60_000; // a run's claim lasts this long unless its heartbeat renews it
+export const OUTPUT_CAP = 64 * 1024; // the largest step output kept, in characters of JSON
+export const RESUMES = 3; // how many times a step cut off by a crash is tried again, on top of its own retries
+
+// A step output larger than the cap is kept as its first part, marked as cut.
+export function capOutput(out, cap = OUTPUT_CAP) {
+  if (out === undefined) return null;
+  const json = JSON.stringify(out);
+  if (json === undefined || json.length <= cap) return out ?? null;
+  const text = typeof out === 'string' ? out : json;
+  return { truncated: true, bytes: Buffer.byteLength(json), head: text.slice(0, cap) };
+}
+
+export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, cap = OUTPUT_CAP, resumes = RESUMES }) {
   assertValid('runbook', runbook);
   const outputs = {};
   for (const step of runbook.steps) {
     const sid = `${runbook.id}/${step.id}`;
     const prior = db.step(run, sid);
     if (prior?.state === 'done') { outputs[step.id] = prior.output; continue; }
+    if (shouldStop()) return { state: 'interrupted', step: sid };
     const ctx = { db, run, ticket, outputs, step };
     if (step.kind === 'wait') {
       let met;
@@ -17,6 +31,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       catch (e) { db.setStep(run, sid, 'failed', { error: String(e.message ?? e) }); return { state: 'failed', step: sid, error: String(e.message ?? e) }; }
       if (!met) { db.setStep(run, sid, 'waiting'); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
+    }
+    // A step left 'running' was cut off by a crash or a kill. It runs again, but not forever.
+    const limit = (step.retries ?? 0) + 1 + resumes;
+    if (step.kind !== 'workflow' && prior?.state === 'running' && prior.attempts >= limit) {
+      const error = `step cut off ${prior.attempts} times`;
+      db.setStep(run, sid, 'failed', { error });
+      return { state: 'failed', step: sid, error };
     }
     let tries = 0;
     for (;;) {
@@ -34,12 +55,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         } else if (step.kind === 'workflow') {
           const child = runbooks[step.workflow];
           if (!child) throw new Error(`no runbook: ${step.workflow}`);
-          const res = await runJob(db, { run, runbook: child, ticket, runbooks, code, waits, adapters });
+          const res = await runJob(db, { run, runbook: child, ticket, runbooks, code, waits, adapters, shouldStop, cap, resumes });
           if (res.state !== 'done') return res;
           out = res.outputs;
         }
-        db.setStep(run, sid, 'done', out ?? null);
-        outputs[step.id] = out ?? null;
+        out = capOutput(out, cap);
+        db.setStep(run, sid, 'done', out);
+        outputs[step.id] = out;
         break;
       } catch (e) {
         if (tries++ < (step.retries ?? 0)) continue;
@@ -50,4 +72,73 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (db.renew) db.renew(run);
   }
   return { state: 'done', outputs };
+}
+
+// Move a run that is still live to its end state; a run already cancelled keeps that state.
+function finishRun(db, id, state) {
+  return db.raw.prepare(`UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=? AND state IN ('running','cancelling')`)
+    .run(state, db.now(), id).changes === 1;
+}
+
+// Run one claimed run to its next stop and write the result: done, waiting, failed, cancelled, or interrupted.
+// The heartbeat renews the claim while a step runs, and it sees a cancel asked for from another process.
+export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Math.max(50, Math.floor(ttl / 3)), stopping = () => false, log = () => {} } = {}) {
+  const run = db.run(runId);
+  const ticket = run && db.ticket(run.ticket);
+  if (!run || !ticket) return { state: 'failed', error: `no run ${runId}` };
+  const runbook = engine.runbooks?.[run.job];
+  if (!runbook) {
+    finishRun(db, runId, 'failed'); db.setStage(ticket.id, 'stopped'); log(`no runbook ${run.job}`);
+    return { state: 'failed', error: `no runbook ${run.job}` };
+  }
+  let cancelled = false;
+  const check = () => {
+    if (db.run(runId)?.state === 'cancelling') cancelled = true;
+    else db.raw.prepare(`UPDATE runs SET claim_until=? WHERE id=? AND state='running'`).run(db.now() + ttl, runId);
+  };
+  check();
+  const timer = setInterval(() => { try { check(); } catch {} }, beat);
+  timer.unref?.();
+  let res;
+  try {
+    res = await runJob(db, { run: runId, runbook, ticket, runbooks: engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, shouldStop: () => cancelled || stopping() });
+  } catch (e) {
+    res = { state: 'failed', error: String(e.message ?? e) };
+  } finally {
+    clearInterval(timer);
+  }
+  if (db.run(runId)?.state === 'cancelling') cancelled = true;
+  if (cancelled) {
+    finishRun(db, runId, 'cancelled'); db.setStage(ticket.id, 'stopped');
+    res = { state: 'cancelled' };
+  } else if (res.state === 'done') {
+    finishRun(db, runId, 'done'); db.setStage(ticket.id, 'done');
+    await engine.adapters?.agent?.finish?.({ run: runId });
+  }
+  else if (res.state === 'waiting') { finishRun(db, runId, 'waiting'); db.setStage(ticket.id, 'waiting'); }
+  else if (res.state === 'interrupted') {
+    // Shut down between steps: the run keeps its claim state so the next start resumes it at once.
+    db.raw.prepare(`UPDATE runs SET state='interrupted', claim_until=NULL WHERE id=? AND state='running'`).run(runId);
+  } else if (/^capacity:/.test(res.error ?? '')) {
+    // No account has room: the run pauses and the ticket goes back to ready.
+    finishRun(db, runId, 'paused'); db.setStage(ticket.id, 'ready');
+  } else { finishRun(db, runId, 'failed'); db.setStage(ticket.id, 'stopped'); db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); }
+  log(`${ticket.id} ${res.state}`);
+  return res;
+}
+
+// Ask a run to stop. A run with a live job is marked 'cancelling' and its job stops; any other run ends now.
+export function cancelRun(db, id) {
+  const run = db.run(id);
+  if (!run) return { ok: false, error: 'no run' };
+  if (run.state === 'running') {
+    db.raw.prepare(`UPDATE runs SET state='cancelling' WHERE id=? AND state='running'`).run(id);
+    return { ok: true, state: 'cancelling' };
+  }
+  if (['waiting', 'interrupted'].includes(run.state)) {
+    db.raw.prepare(`UPDATE runs SET state='cancelled', ended=?, claim_until=NULL WHERE id=?`).run(db.now(), id);
+    db.setStage(run.ticket, 'stopped');
+    return { ok: true, state: 'cancelled' };
+  }
+  return { ok: false, state: run.state, error: `run is ${run.state}` };
 }

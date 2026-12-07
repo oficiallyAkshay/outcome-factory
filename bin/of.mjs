@@ -10,14 +10,9 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { plan } from '../src/router.mjs';
 import { setLaneMode, watchConfig, modeOf } from '../src/lanes.mjs';
-import { builtins } from '../src/steps.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
-import { planWorkflow, formatPlan, checkConfig, loadCodeSteps, workflowSteps } from '../src/workflows.mjs';
-import { linear } from '../adapters/tracker/linear.mjs';
-import { github } from '../adapters/github.mjs';
-import { cliAgent } from '../adapters/agent/cli.mjs';
-import { accountPool } from '../adapters/accounts/index.mjs';
-import { chat } from '../adapters/chat.mjs';
+import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
+import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format } from '../src/setup.mjs';
 
@@ -31,27 +26,14 @@ async function boot() {
   const cfg = loadConfig(o.config);
   mkdirSync(dirname(cfg.db), { recursive: true });
   const db = open(cfg.db);
-  const a = cfg.adapters;
-  // adapters.accounts: the pool agent runs draw from (see adapters/accounts). None: the agent CLI's own login.
-  const pool = a.accounts?.length ? accountPool({ accounts: a.accounts, db }) : null;
-  const adapters = {
-    tracker: a.tracker?.kind === 'linear' ? linear({ cursorFile: join(dirname(cfg.db), 'linear-cursor.json'), ...a.tracker }) : null,
-    github: github(a.github ?? {}),
-    agent: cliAgent({ ...(a.agent ?? {}), ...(pool && { env: pool.env }) }),
-    chat: chat(a.chat ?? {}),
-  };
-  const { code, waits } = await allSteps(cfg, adapters);
-  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, runbooks: cfg.runbooks, code, waits, adapters,
+  const { adapters, code, waits } = await buildEngine(cfg, { db });
+  // Each job runs in its own process, built from the same config.
+  const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: resolve(o.config) };
+  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
     guard: () => platform.busy(cfg.raw.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   return { cfg, db, adapters, ctl };
 }
 
-// Built-in steps, the workflow filing step, then the config's own module, which may override.
-async function allSteps(cfg, adapters) {
-  const b = builtins(adapters);
-  const own = await loadCodeSteps(cfg, adapters);
-  return { code: { ...b.code, ...workflowSteps(adapters, cfg), ...own.code }, waits: { ...b.waits, ...own.waits } };
-}
 
 async function pullAndTick({ cfg, db, adapters, ctl }) {
   if (cfg.paused) return 0; // paused: read and serve only, start no job
@@ -85,7 +67,7 @@ const commands = {
     for (const l of d.lines) console.log(format(l));
     process.exitCode = d.ok ? 0 : 1;
   },
-  async tick() { const b = await boot(); console.log(`started ${await pullAndTick(b)}`); },
+  async tick() { const b = await boot(); console.log(`started ${await pullAndTick(b)}`); await b.ctl.settle(); },
   async serve() {
     const b = await boot();
     const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web, cors: b.cfg.cors });
@@ -93,7 +75,11 @@ const commands = {
     let busy = false;
     const loop = async () => { if (busy) return; busy = true; try { platform.rotateLog(); await pullAndTick(b); } catch (e) { console.error(e.message); } finally { busy = false; } };
     loop();
-    setInterval(loop, Number(o.every) * 1000);
+    const timer = setInterval(loop, Number(o.every) * 1000);
+    // Shut down gracefully: running steps finish (or are recorded for resume), then the process exits.
+    const stop = async () => { clearInterval(timer); api.close(); await b.ctl.shutdown(); b.db.close(); process.exit(0); };
+    process.once('SIGTERM', stop);
+    process.once('SIGINT', stop);
     // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
     watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); }, m => console.log(new Date().toISOString(), m));
   },

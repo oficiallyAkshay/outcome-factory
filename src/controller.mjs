@@ -1,14 +1,28 @@
 // The controller loop: read events, reclaim expired claims, plan slots, start jobs, resume waiting jobs.
+// A tick never waits on a job. Each job runs in its own process when `process` is set (in this process otherwise),
+// renews its claim with a heartbeat, and writes its own end state. A run whose job died resumes at its first
+// unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { plan, openQuestion } from './router.mjs';
-import { runJob } from './runner.mjs';
+import { executeRun, CLAIM_TTL } from './runner.mjs';
 import { takeNote } from './questions.mjs';
 import { modeOf } from './lanes.mjs';
 
+const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
+
 export function createController(db, cfg) {
-  let { lanes = [], slots = 1, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, guard, awake } = cfg;
+  let { lanes = [], slots = 1, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake } = cfg;
   // Hot reload: swap lanes, slots and runbooks between ticks; a running job keeps what it started with.
   const configure = next => ({ lanes = lanes, slots = slots, runbooks = runbooks } = next);
+  // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
+  const proc = cfg.process ?? null;
+  const live = new Map(); // run id -> { done: Promise, child? }
+  const owner = cfg.owner ?? `controller:${process.pid}:${randomUUID().slice(0, 8)}`;
   let seq = 0;
+  let stopping = false;
   let pausedUntil = 0; // a capacity event: every account is exhausted, so no new job starts until then
 
   function handle(ev) {
@@ -21,51 +35,112 @@ export function createController(db, cfg) {
       : null;
   }
 
-  async function launch(ticket, lane, runId) {
-    const runbook = runbooks[ticket.job];
-    if (!runbook) { db.endRun(runId, 'failed'); db.setStage(ticket.id, 'stopped'); log(`no runbook ${ticket.job}`); return; }
+  function launch(runId) {
     // The machine stays awake while any job runs (the platform adapter's sleep blocker).
     awake?.acquire();
-    let res;
-    try { res = await runJob(db, { run: runId, runbook, ticket, runbooks, code, waits, adapters }); }
-    finally { awake?.release(); }
-    if (res.state === 'done') { db.endRun(runId, 'done'); db.setStage(ticket.id, 'done'); await adapters.agent?.finish?.({ run: runId }); }
-    else if (res.state === 'waiting') { db.endRun(runId, 'waiting'); db.setStage(ticket.id, 'waiting'); }
-    else if (/^capacity:/.test(res.error ?? '')) { db.endRun(runId, 'paused'); db.setStage(ticket.id, 'ready'); }
-    else { db.endRun(runId, 'failed'); db.setStage(ticket.id, 'stopped'); db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); }
-    log(`${ticket.id} ${res.state}`);
+    if (!proc) {
+      const done = executeRun(db, runId, { runbooks, code, waits, adapters }, { ttl, stopping: () => stopping, log })
+        .catch(e => log(`${runId} ${e.message ?? e}`))
+        .finally(() => { live.delete(runId); awake?.release(); });
+      live.set(runId, { done });
+      return;
+    }
+    const args = ['--disable-warning=ExperimentalWarning', JOB_PROCESS, '--db', proc.db, '--run', runId, '--engine', proc.engine, '--ttl', String(ttl)];
+    if (proc.config) args.push('--config', proc.config);
+    // Its own process group, so a cancel also stops what the step started (an agent, a shell).
+    const child = spawn(process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+    const done = new Promise(ok => child.on('exit', (code, signal) => {
+      live.delete(runId);
+      awake?.release();
+      const run = db.run(runId);
+      if (run?.state === 'cancelling') settleCancel(run);
+      else if (run?.state === 'running') {
+        // The job died mid-step: let its claim lapse so the next tick resumes the run.
+        db.raw.prepare(`UPDATE runs SET claim_until=0 WHERE id=? AND state='running'`).run(runId);
+        log(`${runId} job ended (${signal ?? code}); resumes next tick`);
+      }
+      ok({ code, signal });
+    }));
+    live.set(runId, { done, child });
+  }
+
+  function signal(child, sig, group) {
+    try { process.kill(group ? -child.pid : child.pid, sig); } catch { try { child.kill(sig); } catch {} }
+  }
+
+  function settleCancel(run) {
+    db.raw.prepare(`UPDATE runs SET state='cancelled', ended=?, claim_until=NULL WHERE id=? AND state='cancelling'`).run(db.now(), run.id);
+    db.setStage(run.ticket, 'stopped');
+    log(`${run.ticket} cancelled`);
   }
 
   async function tick() {
     for (const ev of db.pendingEvents()) { await handle(ev); db.markHandled(ev.key); }
-    for (const r of db.expiredRuns()) { db.endRun(r.id, 'expired'); db.setStage(r.ticket, 'ready'); }
+    // Cancels: stop the job if it runs here; end the run if no job holds it any more.
+    for (const r of db.runs(`state='cancelling'`)) {
+      const h = live.get(r.id);
+      if (h?.child) signal(h.child, 'SIGKILL', true);
+      else if (!h && (r.claim_until ?? 0) < db.now()) settleCancel(r);
+    }
+    if (stopping || db.now() < pausedUntil) return 0;
+    let started = 0;
+    // A run whose job died, or that a shutdown stopped between steps, resumes under the same id.
+    // The claim is compare-and-set, so of two controllers only one takes a run.
+    for (const r of db.runs(`state='interrupted' OR (state='running' AND claim_until < ?)`, db.now())) {
+      if (live.has(r.id)) continue;
+      const took = r.state === 'interrupted'
+        ? db.raw.prepare(`UPDATE runs SET state='running', claim_until=?, owner=? WHERE id=? AND state='interrupted'`).run(db.now() + ttl, owner, r.id).changes === 1
+        : db.claim(r.id, { owner, ttl });
+      if (!took) continue;
+      db.setStage(r.ticket, 'running');
+      launch(r.id); started++;
+    }
     // A waiting run resumes when its wait check now passes; its finished steps are skipped.
-    const jobs = [];
-    if (db.now() < pausedUntil) return 0;
     for (const r of db.runs(`state='waiting'`)) {
       const t = db.ticket(r.ticket);
       if (!['waiting', 'ready'].includes(t.stage) || openQuestion(db, t.id)) continue;
-      db.raw.prepare(`UPDATE runs SET state='running', claim_until=? WHERE id=?`).run(db.now() + 15 * 60_000, r.id);
+      if (db.raw.prepare(`UPDATE runs SET state='running', claim_until=?, owner=? WHERE id=? AND state='waiting'`).run(db.now() + ttl, owner, r.id).changes !== 1) continue;
       db.setStage(t.id, 'running');
-      jobs.push(launch(t, r.lane, r.id));
+      launch(r.id); started++;
     }
+    // A busy machine (CPU or memory, from the platform adapter's guard) starts no new slots this tick.
+    const load = guard ? await guard() : null;
+    if (load?.busy) log(`busy, no new slots: ${load.reason}`);
     // Each mode plans on its own: lanes in another mode keep their tickets but get no slot.
     // A plan-only lane records each pick once and starts nothing, so it takes no slot from a live lane.
     const inMode = m => lanes.map(l => (modeOf(l) === m ? l : { ...l, min: 0, max: 0 }));
     for (const { ticket, lane } of plan(db, inMode('plan-only'), slots))
       db.addEntry({ ticket: ticket.id, kind: 'plan', body: { lane, job: ticket.job, rank: ticket.rank }, key: `plan:${lane}:${ticket.id}` });
-    // A busy machine (CPU or memory, from the platform adapter's guard) starts no new slots this tick.
-    const load = guard ? await guard() : null;
-    if (load?.busy) log(`busy, no new slots: ${load.reason}`);
     for (const { ticket, lane } of load?.busy ? [] : plan(db, inMode('live'), slots)) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
-      if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane })) continue;
+      if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner })) continue;
       db.setStage(ticket.id, 'running', { lane });
-      jobs.push(launch(ticket, lane, runId));
+      launch(runId); started++;
     }
-    await Promise.all(jobs);
-    return jobs.length;
+    return started;
   }
 
-  return { tick, configure };
+  // Wait until every job started so far has ended.
+  async function settle() {
+    while (live.size) await Promise.all([...live.values()].map(h => h.done));
+  }
+
+  // Start no new job. Running steps get `grace` ms to finish; the run then stops before its next step and
+  // is kept for resume. A job still running after the grace is killed; its run resumes at that step.
+  async function shutdown({ grace = 30_000 } = {}) {
+    stopping = true;
+    for (const h of live.values()) if (h.child) signal(h.child, 'SIGTERM', false);
+    let timer;
+    const timeout = new Promise(ok => { timer = setTimeout(ok, grace); timer.unref?.(); });
+    await Promise.race([settle(), timeout]);
+    clearTimeout(timer);
+    for (const [id, h] of live) {
+      if (h.child) signal(h.child, 'SIGKILL', true);
+      db.raw.prepare(`UPDATE runs SET state='interrupted', claim_until=NULL WHERE id=? AND state='running'`).run(id);
+    }
+    await Promise.race([Promise.all([...live.values()].filter(h => h.child).map(h => h.done)), new Promise(ok => setTimeout(ok, 2000).unref())]);
+    return { left: live.size };
+  }
+
+  return { tick, configure, settle, shutdown, live: () => [...live.keys()] };
 }

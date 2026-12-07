@@ -152,5 +152,6 @@ test('the controller starts no new slots while the guard says busy, and keeps th
   assert.equal(await c.tick(), 0);
   busy = false;
   assert.equal(await c.tick(), 1);
+  await c.settle();
   assert.deepEqual(seen, ['up', 'down']);
 });
