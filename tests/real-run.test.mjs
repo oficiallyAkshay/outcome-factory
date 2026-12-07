@@ -322,3 +322,26 @@ test('a repo without auto-merge and without squash: the direct merge uses a meth
   await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(7);
   assert.equal(used, '--rebase');
 });
+
+test('a ruleset refuses squash though the repo flags allow it: arming tries the next method', async () => {
+  const { github } = await import('../adapters/github.mjs');
+  let used = null;
+  const run = async (cmd, args) => {
+    if (args.includes('merge')) {
+      if (args.includes('--squash')) throw new Error('gh exited 1: GraphQL: Squash merges are not allowed on this repository. (mergePullRequest)');
+      used = args.filter(a => a.startsWith('--') && a !== '--repo').join(' '); return '';
+    }
+    return '[]';
+  };
+  assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(7), 'armed');
+  assert.equal(used, '--auto --rebase');
+});
+
+test('a conflicting pull request does not fail the arm step; the merged wait sends it back to rebase', async () => {
+  const { github, MERGE_LATER } = await import('../adapters/github.mjs');
+  const run = async (cmd, args) => {
+    if (args.includes('merge')) throw new Error('gh exited 1: X Pull request o/r#33 is not mergeable: the merge commit cannot be cleanly created.');
+    return '[]';
+  };
+  assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(33), MERGE_LATER);
+});
