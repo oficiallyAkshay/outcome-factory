@@ -263,3 +263,45 @@ test('doctor fails the config when a repo path in adapters.repos does not exist'
   assert.match(line.detail, /gone/);
   assert.doesNotMatch(line.detail, /here/);
 });
+
+test('a build that changes nothing (main already holds the work) ends done, with no pull request', async () => {
+  const { github } = await import('../adapters/github.mjs');
+  const { builtins } = await import('../src/steps.mjs');
+  const run = async (cmd, args) => {
+    if (args.includes('list')) return '[]';
+    if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/T-1 (createPullRequest)');
+    return '';
+  };
+  const hub = github({ repo: 'o/r', run });
+  assert.equal(await hub.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), 'no-change');
+  const { code, waits } = builtins({ github: hub });
+  const outputs = { make: { branch: 'of/T-1' }, push: 'of/T-1', pr: 'no-change' };
+  assert.equal(await code['github.pr.arm']({ ticket: { id: 'T-1' }, outputs, step: {} }), null);
+  assert.equal(await waits['github.pr.merged']({ ticket: { id: 'T-1' }, outputs, step: {} }), true);
+});
+
+test('a repo without auto-merge: arming with pending checks waits, and the merged wait merges once checks pass', async () => {
+  const { github, MERGE_LATER } = await import('../adapters/github.mjs');
+  const { builtins } = await import('../src/steps.mjs');
+  let checks = 'PENDING', merged = false;
+  const run = async (cmd, args) => {
+    if (args.includes('merge')) {
+      if (args.includes('--auto')) throw new Error('gh exited 1: GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)');
+      merged = true; return '';
+    }
+    if (args.includes('statusCheckRollup') && !args.includes('state,mergeable,mergeStateStatus,statusCheckRollup,url'))
+      return JSON.stringify({ statusCheckRollup: [{ name: 'gate', status: checks === 'PENDING' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: checks === 'PENDING' ? '' : 'SUCCESS' }] });
+    if (args.includes('view')) return JSON.stringify({ state: merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE' });
+    return '[]';
+  };
+  const hub = github({ repo: 'o/r', run });
+  assert.equal(await hub.armMerge(7), MERGE_LATER);
+  const { waits } = builtins({ github: hub });
+  const ctx = { ticket: { id: 'T-1' }, outputs: { pr: 'https://github.com/o/r/pull/7', arm: MERGE_LATER }, step: {} };
+  assert.equal(await waits['github.pr.merged'](ctx), false);
+  assert.equal(merged, false);
+  checks = 'SUCCESS';
+  assert.equal(await waits['github.pr.merged'](ctx), false); // merges now; the next check sees it merged
+  assert.equal(merged, true);
+  assert.equal(await waits['github.pr.merged'](ctx), true);
+});
