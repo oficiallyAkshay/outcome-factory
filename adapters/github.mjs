@@ -105,33 +105,34 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
       return auto ? 'armed' : 'merged';
     },
     // Arms auto-merge; where the repository does not allow it, merges now if the checks pass.
-    // The merge methods the repository allows, first the preferred one (squash, then rebase, then merge).
-    async methods() {
-      await guard.before(run);
-      const r = JSON.parse(await run('gh', ['repo', 'view', ...(repo ? [repo] : []), '--json', 'squashMergeAllowed,rebaseMergeAllowed,mergeCommitAllowed'], cwd ? { cwd } : undefined));
-      return [r.squashMergeAllowed && 'squash', r.rebaseMergeAllowed && 'rebase', r.mergeCommitAllowed && 'merge'].filter(Boolean);
-    },
+    // Arms auto-merge, trying each merge method in turn: a ruleset can refuse a method the repository flags allow.
+    // Without auto-merge it merges now when the checks pass, or answers MERGE_LATER while they run. A conflict also
+    // answers MERGE_LATER: the merged wait sees it and sends the run back to rebase.
     async armMerge(number, method) {
-      try { return await this.merge(number, { auto: true, ...(method && { method }) }); }
-      catch (e) {
-        // The repository refuses this merge method: arm again with one it allows.
-        if (!method && NOT_ALLOWED.test(String(e.message))) {
-          const [allowed] = await this.methods();
-          if (allowed) return this.armMerge(number, allowed);
-        }
-        if (!/auto.?merge/i.test(String(e.message)) || isRateError(e)) throw e;
-        const { state, failing } = await this.checks(number);
-        if (state === 'pending') return MERGE_LATER;
-        if (state !== 'pass' && state !== 'none') throw new Error(`auto-merge not allowed and checks are ${state}${failing.length ? `: ${failing.join(', ')}` : ''}`);
-        try { return await this.merge(number, method ? { method } : {}); }
-        catch (e2) {
-          // The repo refuses the default method too: merge with one it allows.
-          if (method || !NOT_ALLOWED.test(String(e2.message))) throw e2;
-          const [allowed] = await this.methods();
-          if (!allowed) throw e2;
-          return this.merge(number, { method: allowed });
+      const conflict = m => /not mergeable|cannot be cleanly created/i.test(m);
+      let last;
+      for (const m of method ? [method] : ['squash', 'rebase', 'merge']) {
+        try { return await this.merge(number, { auto: true, method: m }); }
+        catch (e) {
+          last = e;
+          const msg = String(e.message);
+          if (isRateError(e)) throw e;
+          if (NOT_ALLOWED.test(msg)) continue;
+          if (conflict(msg)) return MERGE_LATER;
+          if (!/auto.?merge/i.test(msg)) throw e;
+          const { state, failing } = await this.checks(number);
+          if (state === 'pending') return MERGE_LATER;
+          if (state !== 'pass' && state !== 'none') throw new Error(`auto-merge not allowed and checks are ${state}${failing.length ? `: ${failing.join(', ')}` : ''}`);
+          try { return await this.merge(number, { method: m }); }
+          catch (e2) {
+            last = e2;
+            if (NOT_ALLOWED.test(String(e2.message))) continue;
+            if (conflict(String(e2.message))) return MERGE_LATER;
+            throw e2;
+          }
         }
       }
+      throw last;
     },
     async merged(number) { return (await this.pr(number)).state === 'MERGED'; },
     // Creates the release for a tag, or returns the one that exists.
