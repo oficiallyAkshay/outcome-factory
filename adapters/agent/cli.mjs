@@ -14,11 +14,18 @@ export function cliAgent({ preset = 'claude-code', cmd, args, cwd, run = exec } 
   const call = prompt => run(command, argv(prompt), { cwd });
   return {
     name: preset,
-    async run({ index, ticket, outputs }) {
-      const prompt = `Start from the index file ${index}. Work on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +
+    async run({ index, ticket, outputs, instructions = [] }) {
+      const told = instructions.length ? `Instructions from a person on this ticket:\n${instructions.map(i => `- ${i}`).join('\n')}\n` : '';
+      const prompt = `Start from the index file ${index}. Work on ticket ${ticket.id}: ${ticket.title ?? ''}.\n${told}` +
         `Earlier step outputs: ${JSON.stringify(outputs).slice(0, 4000)}\nEnd with one line: RESULT: <short result>.`;
       const out = await call(prompt);
       return { result: (out.match(/RESULT:\s*(.*)/)?.[1] ?? out.trim().split('\n').at(-1) ?? '').trim() };
+    },
+    // Answer a note that is itself a question. The text it returns is posted where the note came from.
+    async reply({ ticket, text, question }) {
+      const prompt = `A person asked a question on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +
+        `Open question to them: ${JSON.stringify(question)}.\nTheir question: ${JSON.stringify(text)}\nAnswer it in a few plain lines.`;
+      return (await call(prompt)).trim();
     },
     // Read a note for what it asks. It never matches the note to the offered choices.
     async interpret(note, question) {
