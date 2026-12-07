@@ -55,7 +55,7 @@ export function linear({
   // With a cursor the pull asks only for issues updated at or after it (the overlap is harmless:
   // event keys carry updatedAt, so a repeat is ignored). Canceled issues come too, to map their stage.
   const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter){
-    pageInfo{hasNextPage endCursor} nodes{id identifier title sortOrder updatedAt state{name type} parent{identifier} project{name}
+    pageInfo{hasNextPage endCursor} nodes{id identifier title description sortOrder updatedAt state{name type} parent{identifier} project{name}
     labels{nodes{name}} inverseRelations{nodes{type issue{identifier}}} comments(last:20){nodes{id body createdAt}}}}}`;
 
   function pickJob(i) {
@@ -83,7 +83,7 @@ export function linear({
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
       const stage = stageFor(i.state);
-      return { id: i.identifier, title: i.title, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
+      return { id: i.identifier, title: i.title, ...(i.description != null ? { body: i.description } : {}), parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
         outcome: outcomeFor(i), job: pickJob(i), ...(stage ? { stage } : {}) };
     },
     async pull() {

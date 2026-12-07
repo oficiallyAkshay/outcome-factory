@@ -64,6 +64,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         outputs[step.id] = out;
         break;
       } catch (e) {
+        // A rate limit is not a failure: the step waits for the reset, then runs again; earlier steps stay done.
+        if (e?.rateLimited || e?.retryAt) {
+          db.setStep(run, sid, 'waiting', { retryAt: e.retryAt ?? null, error: String(e.message ?? e) });
+          return { state: 'waiting', step: sid, retryAt: e.retryAt ?? null };
+        }
         if (tries++ < (step.retries ?? 0)) continue;
         db.setStep(run, sid, 'failed', { error: String(e.message ?? e) });
         return { state: 'failed', step: sid, error: String(e.message ?? e) };
