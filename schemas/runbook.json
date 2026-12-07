@@ -21,7 +21,8 @@
     {"type":"object","additionalProperties":false,"required":["until"],"properties":{
      "id":{"$ref":"#/$defs/name"},"kind":{"const":"wait"},"description":{"$ref":"#/$defs/note"},
      "retries":{"$ref":"#/$defs/retries"},"with":{"$ref":"#/$defs/with"},
-     "until":{"$ref":"#/$defs/target"}}},
+     "until":{"$ref":"#/$defs/target"},
+     "onConflict":{"$ref":"#/$defs/name"},"maxRedo":{"type":"integer","minimum":0,"maximum":10}}},
     {"type":"object","additionalProperties":false,"required":["workflow"],"properties":{
      "id":{"$ref":"#/$defs/name"},"kind":{"const":"workflow"},"description":{"$ref":"#/$defs/note"},
      "retries":{"$ref":"#/$defs/retries"},"with":{"$ref":"#/$defs/with"},

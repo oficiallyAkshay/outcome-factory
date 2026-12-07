@@ -84,7 +84,7 @@ test('Linear workflow states map to engine stages by name, then by type', async 
   const later = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile: join(dir, 'c.json') });
   await later.pull();
   const again = Object.fromEntries((await later.pull()).map(e => [e.ticket, e.payload.stage]));
-  assert.equal(again['T-4'], 'cancelled');
+  assert.equal(again['T-4'], 'stopped'); // a stage the ticket schema accepts
 });
 
 test('a label picks the job: a mapped label, then a job: label, then the default', async () => {

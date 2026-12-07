@@ -8,6 +8,7 @@
  "outcome":{"type":["string","null"],"maxLength":200},
  "title":{"type":["string","null"],"maxLength":1000},
  "body":{"type":["string","null"],"maxLength":100000},
+ "repo":{"type":["string","null"],"pattern":"^[A-Za-z0-9_.-]+$","maxLength":200},
  "parent":{"$ref":"#/$defs/ref"},
  "blockers":{"type":"array","items":{"$ref":"#/$defs/id"}},
  "rank":{"type":"number"},"stage":{"type":"string","enum":["new","ready","running","waiting","done","stopped"]},
