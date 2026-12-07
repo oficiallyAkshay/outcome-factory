@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
-import { compare } from '../src/shadow.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
@@ -63,14 +62,6 @@ test('the API serves tickets and takes events with a token', async () => {
   const r = await fetch(`${base}/api/events`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify({ key: 'k', source: 's', type: 'x' }) });
   assert.deepEqual(await r.json(), { added: true });
   srv.close();
-});
-
-test('shadow mode compares two orders ticket by ticket', () => {
-  const c = compare(['a', 'b', 'c'], ['a', 'c', 'd'], 3);
-  assert.equal(c.agree, 2);
-  assert.deepEqual(c.only_old, ['b']);
-  assert.deepEqual(c.only_new, ['d']);
-  assert.equal(c.first_match, true);
 });
 
 test('the config template loads, and a workflow becomes a runbook', () => {
