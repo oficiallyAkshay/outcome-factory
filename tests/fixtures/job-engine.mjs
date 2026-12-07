@@ -1,0 +1,27 @@
+// A job engine for the runner tests. Each step writes to <dir>/log; 'hang' waits until <dir>/release exists.
+import { readFileSync, appendFileSync, writeFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+const sleep = ms => new Promise(ok => setTimeout(ok, ms));
+
+export default async function engine({ config }) {
+  const { dir } = JSON.parse(readFileSync(config, 'utf8'));
+  const log = line => appendFileSync(join(dir, 'log'), `${line}\n`);
+  const step = id => ({ id, kind: 'code', run: id });
+  const code = {
+    one: () => { log('one'); return 1; },
+    hang: async () => {
+      log('hang');
+      writeFileSync(join(dir, 'pid'), String(process.pid));
+      while (!existsSync(join(dir, 'release'))) await sleep(20);
+      return 'released';
+    },
+    slow: async () => { log('slow-start'); await sleep(400); log('slow-end'); return 'slow'; },
+    three: () => { log('three'); return 3; },
+  };
+  const runbooks = {
+    hang: { id: 'hang', steps: [step('one'), step('hang'), step('three')] },
+    slow: { id: 'slow', steps: [step('one'), step('slow'), step('three')] },
+  };
+  return { runbooks, code, waits: {}, adapters: {} };
+}

@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
 import { plan, explain } from './router.mjs';
+import { cancelRun } from './runner.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
@@ -105,6 +106,10 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
       json(res, 200, db.runs('1=1 ORDER BY started DESC, id LIMIT ? OFFSET ?', limit, offset), { 'x-total-count': count('runs') });
+    } },
+    { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
+      const r = cancelRun(db, params.id);
+      json(res, r.ok ? 200 : r.error === 'no run' ? 404 : 409, r);
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => {
       const running = db.runs(`state='running'`);
