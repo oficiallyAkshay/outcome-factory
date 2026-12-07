@@ -54,7 +54,7 @@ const commands = {
   async tick() { const b = boot(); console.log(`started ${await pullAndTick(b)}`); },
   async serve() {
     const b = boot();
-    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web });
+    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web, cors: b.cfg.cors });
     api.listen(b.cfg.port, '127.0.0.1', () => console.log(`api on http://127.0.0.1:${b.cfg.port}`));
     let busy = false;
     const loop = async () => { if (busy) return; busy = true; try { await pullAndTick(b); } catch (e) { console.error(e.message); } finally { busy = false; } };
