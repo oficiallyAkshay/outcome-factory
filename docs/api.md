@@ -12,6 +12,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/tickets/:id/why` | One plain line on why the ticket is not starting: blocker open, question round open, lane full, outcome at its cap, no lane, no job, blocker cycle. |
 | POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
 | GET | `/api/runs` | Runs, newest first. Paged. |
+| POST | `/api/runs/:id/cancel` | Cancel a run: a running job stops and the run ends `cancelled`. 409 when it already ended. |
 | GET | `/api/lanes` | Lanes from the config, each with how many runs it has now. |
 | GET | `/api/next` | What the router would start next. |
 | GET | `/api/stats` | Counts by stage, slots used per lane, claim-to-done times. |

@@ -112,7 +112,7 @@ test('the controller runs a ticket from event to done', async () => {
   const done = [];
   const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 2, rank: 1 }], slots: 2, runbooks, code: { make: () => done.push('make'), merge: () => done.push('merge') } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: T('a') });
-  await c.tick();
+  await c.tick(); await c.settle();
   assert.equal(db.ticket('a').stage, 'done');
   assert.deepEqual(done, ['make', 'merge']);
   assert.equal(await c.tick(), 0);
@@ -128,12 +128,12 @@ test('a job waiting on a question resumes after the answer', async () => {
     waits: { answered: ({ ticket }) => db.entries(ticket.id, 'answer').length > 0 },
   });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: T('a') });
-  await c.tick();
+  await c.tick(); await c.settle();
   assert.equal(db.ticket('a').stage, 'waiting');
-  await c.tick();
+  await c.tick(); await c.settle();
   assert.equal(went, 0);
   db.addEvent({ key: 'e2', source: 'chat', type: 'note', ticket: 'a', payload: { text: 'yes' } });
-  await c.tick();
+  await c.tick(); await c.settle();
   assert.equal(went, 1);
   assert.equal(db.ticket('a').stage, 'done');
 });

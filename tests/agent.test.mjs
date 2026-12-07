@@ -154,7 +154,7 @@ test('the runner hands the agent the database and the step; the controller finis
   assert.equal(seen[0].step.maxTurns, 3);
   const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'T-2', source: 'test', job: 'build', outcome: 'a' } });
-  await c.tick();
+  await c.tick(); await c.settle();
   assert.equal(db.ticket('T-2').stage, 'done');
   assert.equal(finished.length, 1);
 });
