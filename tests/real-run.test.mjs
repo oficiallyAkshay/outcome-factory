@@ -345,3 +345,36 @@ test('a conflicting pull request does not fail the arm step; the merged wait sen
   };
   assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(33), MERGE_LATER);
 });
+
+test('Linear write-back: by default a finished ticket moves to Done and a started one to In Progress, with no comment per stage', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body); calls.push(body);
+    const data = /workflowStates/.test(body.query) ? { workflowStates: { nodes: [{ id: 's-prog', name: 'In Progress', type: 'started' }, { id: 's-done', name: 'Done', type: 'completed' }] } }
+      : /commentCreate/.test(body.query) ? { commentCreate: { success: true } } : { issueUpdate: { success: true } };
+    return new Response(JSON.stringify({ data }), { status: 200, headers: new Headers({ 'x-ratelimit-requests-remaining': '1000' }) });
+  };
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
+  for (const s of ['running', 'waiting', 'running', 'done']) db.setStage('T-1', s);
+  db.upsertTicket({ id: 'T-2', source: 'linear', job: 'build' });
+  db.setStage('T-2', 'stopped');
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  await t.push(db);
+  const muts = calls.filter(c => /mutation/.test(c.query));
+  const moves = muts.filter(c => /issueUpdate/.test(c.query)).map(c => `${c.variables.i}>${c.variables.s}`);
+  assert.equal(moves[0], 'T-1>s-prog');
+  assert.equal(moves.at(-1), 'T-1>s-done');
+  assert.ok(moves.every(m => m.startsWith('T-1>')));
+  const comments = muts.filter(c => /commentCreate/.test(c.query)).map(c => `${c.variables.i}: ${c.variables.b}`);
+  assert.equal(comments.length, 1);
+  assert.match(comments[0], /^T-2: .*stopped/);
+});
+
+test('the report step posts a readable line: the result and the pull request, not a dump', async () => {
+  const { builtins } = await import('../src/steps.mjs');
+  let posted;
+  const { code } = builtins({ tracker: { comment: async (id, text) => { posted = text; } } });
+  await code['tracker.comment']({ ticket: { id: 'T-1' }, outputs: { make: { status: 'done', result: 'Fixed the stale text; 172 tests pass', proof: { costUsd: 1.2 } }, pr: 'https://github.com/o/r/pull/9', arm: 'armed', merged: true } });
+  assert.equal(posted, 'Done: Fixed the stale text; 172 tests pass\nPull request: https://github.com/o/r/pull/9');
+});
