@@ -246,3 +246,20 @@ test('a tracker pull does not overwrite the stage of a ticket the engine is work
   await c.tick();
   assert.equal(db.ticket('W-1').stage, 'done');
 });
+
+test('doctor fails the config when a repo path in adapters.repos does not exist', async () => {
+  const { doctor } = await import('../src/setup.mjs');
+  const { readFileSync, cpSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'of-doc-'));
+  cpSync(fileURLToPath(new URL('../template', import.meta.url)), dir, { recursive: true });
+  const file = join(dir, 'outcome-factory.json');
+  const cfg = JSON.parse(readFileSync(file, 'utf8'));
+  cfg.adapters.repos = { here: { path: dir, github: 'o/here' }, gone: { path: join(dir, 'no-such-repo'), github: 'o/gone' } };
+  writeFileSync(file, JSON.stringify(cfg));
+  const d = await doctor(file, { run: async () => '', env: { LINEAR_API_KEY: 'k' }, node: '22.12.0' });
+  const line = d.lines.find(l => l.name === 'config');
+  assert.equal(line.ok, false);
+  assert.match(line.detail, /gone/);
+  assert.doesNotMatch(line.detail, /here/);
+});

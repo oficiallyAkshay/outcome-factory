@@ -104,8 +104,10 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   if (cfgError) line('config', false, cfgError, `fix ${configPath}; the README next to it explains each field`);
   else {
     const missing = missingIndexFiles(cfg);
-    line('config', !missing.length, missing.length ? `missing index files: ${missing.join(', ')}` : `${cfg.lanes.length} lanes, ${Object.keys(cfg.runbooks).length} runbooks`,
-      'add the index files, or fix the "index" of those agent steps');
+    const gone = Object.entries(cfg.adapters.repos ?? {}).filter(([, r]) => !existsSync(r.path)).map(([n]) => n);
+    const problems = [missing.length && `missing index files: ${missing.join(', ')}`, gone.length && `missing repo paths: ${gone.join(', ')}`].filter(Boolean);
+    line('config', !problems.length, problems.length ? problems.join('; ') : `${cfg.lanes.length} lanes, ${Object.keys(cfg.runbooks).length} runbooks`,
+      'add the index files and clone the repos, or fix the "index" of those agent steps and the paths in adapters.repos');
   }
   const port = cfg?.port ?? 7420;
   line('port', await portFree(port), `127.0.0.1:${port}`, `stop what holds port ${port}, or set "port" to a free one`);
