@@ -104,6 +104,6 @@ A hook with no secret set answers `503`; a bad signature, or a Linear `webhookTi
 | GitHub check run completed | `check.finished` | `github:<repo>:check:<id>:<conclusion>` |
 
 Anything else answers `202 { ignored: true }`. A taken event answers `200 { added, key }`; the same change sent twice adds it once.
-The keys match the Linear poll, which reads only what changed since a cursor kept in the database, so a missed webhook is caught on the next poll.
+The keys match the Linear pull, which reads only what changed since its cursor, so a missed webhook is caught on the next pull. A comment the engine wrote itself is never a note.
 A new event wakes the controller at once instead of at the next interval.
 The server listens on 127.0.0.1, so a webhook reaches it through a tunnel or a reverse proxy.
