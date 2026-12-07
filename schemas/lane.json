@@ -1,4 +1,6 @@
-{"$id":"lane","type":"object","required":["id","min","max","rank"],"properties":{
- "id":{"type":"string"},"outcomes":{"type":"array","items":{"type":"string"}},
- "jobs":{"type":"array","items":{"type":"string"}},
- "min":{"type":"integer","minimum":0},"max":{"type":"integer","minimum":0},"rank":{"type":"number"}}}
+{"$id":"lane","version":1,"type":"object","additionalProperties":false,"required":["id","min","max","rank"],"properties":{
+ "id":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
+ "outcomes":{"type":"array","items":{"type":"string","minLength":1,"maxLength":200}},
+ "jobs":{"type":"array","items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100}},
+ "min":{"type":"integer","minimum":0},"max":{"type":"integer","minimum":0},"rank":{"type":"number"},
+ "description":{"type":"string","maxLength":2000}}}

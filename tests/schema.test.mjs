@@ -1,0 +1,118 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { check, validate, SCHEMAS, guessSchema, formatErrors } from '../src/schema.mjs';
+import { loadConfig } from '../src/config.mjs';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const errs = (id, v) => validate(id, v);
+const has = (list, path, word) => list.some(e => e.path === path && e.message.includes(word));
+
+test('schema: every schema carries an integer version and an $id', () => {
+  for (const [id, s] of Object.entries(SCHEMAS)) {
+    assert.equal(typeof s.$id, 'string', id);
+    assert.ok(Number.isInteger(s.version) && s.version >= 1, `${id} has no version`);
+  }
+});
+
+test('schema: unknown fields are refused (additionalProperties false)', () => {
+  assert.ok(has(errs('ticket', { id: 'a', source: 's', colour: 'red' }), '$.colour', 'unknown field'));
+  assert.ok(has(errs('lane', { id: 'main', min: 0, max: 1, rank: 1, extra: 1 }), '$.extra', 'unknown field'));
+  assert.ok(has(errs('event', { key: 'k', source: 's', type: 't', extra: 1 }), '$.extra', 'unknown field'));
+  assert.ok(has(errs('entry', { ticket: 'a', kind: 'note', body: {}, extra: 1 }), '$.extra', 'unknown field'));
+  assert.ok(has(errs('workflow', { id: 'w', runbooks: [], extra: 1 }), '$.extra', 'unknown field'));
+  assert.ok(has(errs('runbook', { id: 'r', steps: [{ id: 's', kind: 'code', run: 'x' }], extra: 1 }), '$.extra', 'unknown field'));
+});
+
+test('schema: a stored ticket row (with updated) still validates', () => {
+  assert.deepEqual(errs('ticket', { id: 'A-1', source: 's', blockers: [], rank: 0, stage: 'new', updated: 5, title: null }), []);
+});
+
+test('schema: pattern refuses ids with spaces', () => {
+  assert.ok(has(errs('lane', { id: 'two words', min: 0, max: 1, rank: 1 }), '$.id', 'pattern'));
+  assert.ok(has(errs('runbook', { id: 'r', steps: [{ id: 'a b', kind: 'code', run: 'x' }] }), '$.steps[0].id', 'pattern'));
+  assert.deepEqual(errs('lane', { id: 'main', min: 0, max: 1, rank: 1 }), []);
+});
+
+test('schema: maxLength refuses an over-long string', () => {
+  assert.ok(has(errs('ticket', { id: 'x'.repeat(201), source: 's' }), '$.id', 'longer than 200'));
+});
+
+test('schema: $ref resolves to another schema and to local $defs', () => {
+  const cfg = { lanes: [{ id: 'main', min: 'one', max: 1, rank: 1 }] };
+  assert.ok(has(errs('config', cfg), '$.lanes[0].min', 'expected integer'));
+  const local = { $defs: { n: { type: 'integer' } }, type: 'object', properties: { a: { $ref: '#/$defs/n' } } };
+  assert.deepEqual(check(local, { a: 1 }), []);
+  assert.equal(check(local, { a: 'x' }).length, 1);
+  assert.throws(() => check({ $ref: 'nope' }, 1), /unknown \$ref/);
+});
+
+test('schema: oneOf step kinds need their own field', () => {
+  const step = s => errs('runbook', { id: 'r', steps: [{ id: 's', ...s }] });
+  assert.ok(has(step({ kind: 'code' }), '$.steps[0].run', 'missing'));
+  assert.ok(has(step({ kind: 'agent' }), '$.steps[0].index', 'missing'));
+  assert.ok(has(step({ kind: 'wait' }), '$.steps[0].until', 'missing'));
+  assert.ok(has(step({ kind: 'workflow' }), '$.steps[0].workflow', 'missing'));
+  assert.ok(has(step({ kind: 'agent', index: 'i.md', run: 'x' }), '$.steps[0].run', 'unknown field'));
+  assert.ok(has(step({ kind: 'teleport' }), '$.steps[0].kind', 'not one of'));
+  for (const ok of [{ kind: 'code', run: 'x' }, { kind: 'agent', index: 'i.md' }, { kind: 'wait', until: 'w' }, { kind: 'workflow', workflow: 'b' }])
+    assert.deepEqual(step(ok), [], ok.kind);
+});
+
+test('schema: steps stay open for step fields through with and explicit fields', () => {
+  const rb = { id: 'r', steps: [
+    { id: 'a', kind: 'code', run: 'shell', command: 'true', retries: 1 },
+    { id: 'b', kind: 'code', run: 'question.ask', text: 'ok?' },
+    { id: 'c', kind: 'agent', index: 'i.md', with: { model: 'small', anything: [1, 2] } },
+  ] };
+  assert.deepEqual(errs('runbook', rb), []);
+  assert.ok(has(errs('runbook', { id: 'r', steps: [{ id: 'a', kind: 'code', run: 'x', with: 3 }] }), '$.steps[0].with', 'expected object'));
+});
+
+test('schema: the template files and template config all validate', () => {
+  const t = join(root, 'template');
+  assert.deepEqual(errs('config', JSON.parse(readFileSync(join(t, 'outcome-factory.json'), 'utf8'))), []);
+  for (const f of readdirSync(join(t, 'runbooks'))) assert.deepEqual(errs('runbook', JSON.parse(readFileSync(join(t, 'runbooks', f), 'utf8'))), [], f);
+  for (const f of readdirSync(join(t, 'workflows'))) assert.deepEqual(errs('workflow', JSON.parse(readFileSync(join(t, 'workflows', f), 'utf8'))), [], f);
+});
+
+test('schema: the install config is checked by loadConfig', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-schema-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ slots: 0, port: 99999, typo: true }));
+  assert.throws(() => loadConfig(file), e => /config/.test(e.message) && has(e.errors, '$.slots', 'below 1') && has(e.errors, '$.port', 'above 65535') && has(e.errors, '$.typo', 'unknown field'));
+  writeFileSync(file, JSON.stringify({ slots: 2, lanes: [{ id: 'main', min: 1, max: 2, rank: 1 }] }));
+  assert.equal(loadConfig(file).slots, 2);
+});
+
+test('schema: guessSchema picks a schema from the file', () => {
+  assert.equal(guessSchema('/x/outcome-factory.json', {}), 'config');
+  assert.equal(guessSchema('/x/runbooks/a.json', { id: 'a', steps: [] }), 'runbook');
+  assert.equal(guessSchema('/x/workflows/a.json', { id: 'a', runbooks: [] }), 'workflow');
+});
+
+test('schema: formatErrors prints one path and message per line', () => {
+  assert.equal(formatErrors('f.json', [{ path: '$.a', message: 'missing' }, { path: '$.b[0]', message: 'expected string, got integer' }]),
+    'f.json\n  $.a: missing\n  $.b[0]: expected string, got integer');
+});
+
+test('schema: `of schema check <file>` exits 1 with path and message, 0 when valid', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-schema-cli-'));
+  mkdirSync(join(dir, 'runbooks'));
+  const bad = join(dir, 'runbooks', 'bad.json');
+  writeFileSync(bad, JSON.stringify({ id: 'bad', steps: [{ id: 's', kind: 'wait' }] }));
+  const run = f => { try { return { code: 0, out: execFileSync('node', [join(root, 'bin/of.mjs'), 'schema', 'check', f], { encoding: 'utf8', stdio: 'pipe' }) }; }
+    catch (e) { return { code: e.status, out: e.stdout + e.stderr }; } };
+  const r = run(bad);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /\$\.steps\[0\]\.until: missing/);
+  const good = join(dir, 'runbooks', 'good.json');
+  writeFileSync(good, JSON.stringify({ id: 'good', steps: [{ id: 's', kind: 'wait', until: 'w' }] }));
+  const g = run(good);
+  assert.equal(g.code, 0);
+  assert.match(g.out, /ok/);
+});
