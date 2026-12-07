@@ -1,0 +1,115 @@
+// Set up an install: `install` takes a config repository (a git url or a folder), links the dotfiles it lists,
+// checks the tools it lists and writes the service; `doctor` checks that the machine can run the engine.
+// Every check returns a line: ok or not, what it saw, and the fix.
+import { existsSync, lstatSync, readlinkSync, renameSync, symlinkSync, readFileSync, mkdirSync } from 'node:fs';
+import { join, resolve, dirname, isAbsolute } from 'node:path';
+import { homedir } from 'node:os';
+import { createServer } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import { exec } from '../adapters/exec.mjs';
+import { PRESETS } from '../adapters/agent/cli.mjs';
+import * as platform from '../adapters/platform/index.mjs';
+import { loadConfig } from './config.mjs';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const isUrl = s => /^(\w+:\/\/|git@)/.test(s) || s.endsWith('.git');
+const expand = (p, home) => (p.startsWith('~/') ? join(home, p.slice(2)) : p);
+
+// Bring the config repository to `dir`: clone it the first time, pull it after. A folder is used where it is.
+async function fetchConfig(src, { dir, home, run }) {
+  if (!isUrl(src)) return resolve(src);
+  const target = dir ?? join(home, '.outcome-factory/config');
+  if (existsSync(join(target, '.git'))) await run('git', ['-C', target, 'pull', '--ff-only']);
+  else { mkdirSync(dirname(target), { recursive: true }); await run('git', ['clone', src, target]); }
+  return target;
+}
+
+// Link each dotfile: { "<file in the repo>": "<place in the home folder>" }. A file already there is kept as .bak.
+function linkDotfiles(dir, map, home) {
+  return Object.entries(map ?? {}).map(([from, to]) => {
+    const src = join(dir, from), dest = expand(to, home);
+    if (!existsSync(src)) return { from, to: dest, ok: false, state: 'missing in the config repository', fix: `add ${from} or remove it from "dotfiles"` };
+    let st = null;
+    try { st = lstatSync(dest); } catch {}
+    if (st?.isSymbolicLink() && readlinkSync(dest) === src) return { from, to: dest, ok: true, state: 'linked already' };
+    if (st) {
+      if (existsSync(`${dest}.bak`)) return { from, to: dest, ok: false, state: `${dest} and ${dest}.bak both exist`, fix: `move ${dest} away, then run install again` };
+      renameSync(dest, `${dest}.bak`);
+    }
+    mkdirSync(dirname(dest), { recursive: true });
+    symlinkSync(src, dest);
+    return { from, to: dest, ok: true, state: st ? `linked, old file kept as ${dest}.bak` : 'linked' };
+  });
+}
+
+// Check each tool: [{ "name": "gh", "check": ["gh", "--version"], "install": "how to get it" }].
+async function checkTools(list, run) {
+  const out = [];
+  for (const t of list) {
+    const [cmd, ...args] = t.check ?? [t.name, '--version'];
+    try { await run(cmd, args); out.push({ name: t.name, ok: true }); }
+    catch { out.push({ name: t.name, ok: false, fix: t.install ? `install it: ${t.install}` : `install ${t.name}` }); }
+  }
+  return out;
+}
+
+export async function install(src, { dir, home = homedir(), run = exec, os, service = true, bin = join(root, 'bin/of.mjs') } = {}) {
+  const at = await fetchConfig(src, { dir, home, run });
+  const configPath = join(at, 'outcome-factory.json');
+  const cfg = loadConfig(configPath); // throws on a config that does not load
+  const links = linkDotfiles(at, cfg.raw.dotfiles, home);
+  const toolsFile = cfg.raw.tools && join(at, cfg.raw.tools);
+  const tools = toolsFile && existsSync(toolsFile) ? await checkTools(JSON.parse(readFileSync(toolsFile, 'utf8')), run) : [];
+  const svc = service ? platform.writeService({ bin, config: configPath, home, ...(os ? { os } : {}) }) : null;
+  return { dir: at, config: configPath, links, tools, service: svc, ok: [...links, ...tools].every(x => x.ok) };
+}
+
+const portFree = port => new Promise(res => {
+  const s = createServer().once('error', () => res(false)).listen(port, '127.0.0.1', () => s.close(() => res(true)));
+});
+
+// The agent steps of every runbook must name an index file that exists.
+function missingIndexFiles(cfg) {
+  return Object.values(cfg.runbooks).flatMap(rb => rb.steps.filter(s => s.kind === 'agent' && s.index)
+    .map(s => (isAbsolute(s.index) ? s.index : join(cfg.base, s.index))).filter(p => !existsSync(p)));
+}
+
+export async function doctor(configPath, { run = exec, env = process.env, node = process.versions.node, secret = platform.secret } = {}) {
+  const lines = [];
+  const line = (name, ok, detail, fix) => lines.push({ name, ok, detail, ...(ok ? {} : { fix }) });
+  const [maj, min] = node.split('.').map(Number);
+  line('node', maj > 22 || (maj === 22 && min >= 5), `v${node}`, 'install Node 22.5 or newer');
+  try { await import('node:sqlite'); line('node:sqlite', true, 'loads'); }
+  catch (e) { line('node:sqlite', false, e.message, 'use Node 22.5 or newer (node:sqlite ships with it)'); }
+  try { await run('gh', ['auth', 'status']); line('gh auth', true, 'signed in'); }
+  catch { line('gh auth', false, 'gh is missing or not signed in', 'install the GitHub CLI, then run: gh auth login'); }
+
+  let cfg = null, cfgError = null;
+  try { cfg = loadConfig(configPath); } catch (e) { cfgError = e.message; }
+  const agent = cfg?.adapters.agent ?? {};
+  const agentCmd = agent.cmd ?? PRESETS[agent.preset ?? 'claude-code']?.cmd ?? 'claude';
+  try { await run(agentCmd, ['--version']); line('agent cli', true, agentCmd); }
+  catch { line('agent cli', false, `${agentCmd} not found`, `install ${agentCmd}, or set adapters.agent.cmd to your agent CLI`); }
+
+  const tracker = cfg?.adapters.tracker;
+  if (!tracker) line('tracker key', true, 'no tracker set');
+  else {
+    const name = `${tracker.kind.toUpperCase()}_API_KEY`;
+    let key = tracker.apiKey;
+    if (!key && typeof secret === 'function') try { key = await secret(name); } catch {}
+    key ||= env[name];
+    line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `store ${name} in the platform secret store, or export ${name}`);
+  }
+
+  if (cfgError) line('config', false, cfgError, `fix ${configPath}; the README next to it explains each field`);
+  else {
+    const missing = missingIndexFiles(cfg);
+    line('config', !missing.length, missing.length ? `missing index files: ${missing.join(', ')}` : `${cfg.lanes.length} lanes, ${Object.keys(cfg.runbooks).length} runbooks`,
+      'add the index files, or fix the "index" of those agent steps');
+  }
+  const port = cfg?.port ?? 7420;
+  line('port', await portFree(port), `127.0.0.1:${port}`, `stop what holds port ${port}, or set "port" to a free one`);
+  return { ok: lines.every(l => l.ok), lines };
+}
+
+export const format = l => `${l.ok ? 'PASS' : 'FAIL'} ${l.name}: ${l.detail}${l.ok ? '' : ` (fix: ${l.fix})`}`;
