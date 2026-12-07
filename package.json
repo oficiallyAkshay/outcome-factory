@@ -1,0 +1,10 @@
+{
+  "name": "outcome-factory",
+  "version": "0.1.0",
+  "description": "An engine for outcomes: goals in, agentic workflows run until each goal is met.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.5" },
+  "bin": { "outcome-factory": "bin/of.mjs" },
+  "scripts": { "test": "node --no-warnings --test tests/*.test.mjs" }
+}

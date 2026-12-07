@@ -1,0 +1,6 @@
+{"$id":"runbook","type":"object","required":["id","steps"],"properties":{
+ "id":{"type":"string"},"description":{"type":"string"},
+ "steps":{"type":"array","minItems":1,"items":{"type":"object","required":["id","kind"],"properties":{
+  "id":{"type":"string"},"kind":{"type":"string","enum":["code","agent","wait","workflow"]},
+  "run":{"type":"string"},"index":{"type":"string"},"until":{"type":"string"},
+  "workflow":{"type":"string"},"retries":{"type":"integer","minimum":0}}}}}}

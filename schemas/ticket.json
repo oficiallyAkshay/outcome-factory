@@ -1,0 +1,6 @@
+{"$id":"ticket","type":"object","required":["id","source"],"properties":{
+ "id":{"type":"string"},"source":{"type":"string"},"outcome":{"type":["string","null"]},
+ "title":{"type":["string","null"]},"parent":{"type":["string","null"]},
+ "blockers":{"type":"array","items":{"type":"string"}},
+ "rank":{"type":"number"},"stage":{"type":"string","enum":["new","ready","running","waiting","done","stopped"]},
+ "lane":{"type":["string","null"]},"job":{"type":["string","null"]}}}
