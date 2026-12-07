@@ -221,11 +221,11 @@ test('a ticket with children is an outcome, never build work', () => {
 });
 
 test('in an install that spans repos, a ticket with no known repo is not build work', () => {
-  const t = linear({ apiKey: 'k', team: 'T', repos: ['example'], fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', repos: ['tool-a'], fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
   const base = { title: 'x', sortOrder: 1, state: { name: 'To Do', type: 'unstarted' }, project: null, inverseRelations: { nodes: [] }, parent: null };
   assert.equal(t.toTicket({ ...base, identifier: 'T-1', labels: { nodes: [] } }).job, null);
   assert.equal(t.toTicket({ ...base, identifier: 'T-2', labels: { nodes: [{ name: 'repo:nope' }] } }).job, null);
-  assert.equal(t.toTicket({ ...base, identifier: 'T-3', labels: { nodes: [{ name: 'repo:example' }] } }).job, 'build');
+  assert.equal(t.toTicket({ ...base, identifier: 'T-3', labels: { nodes: [{ name: 'repo:tool-a' }] } }).job, 'build');
 });
 
 test('a tracker pull does not overwrite the stage of a ticket the engine is working', async () => {
