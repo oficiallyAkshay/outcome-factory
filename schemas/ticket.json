@@ -1,6 +1,15 @@
-{"$id":"ticket","type":"object","required":["id","source"],"properties":{
- "id":{"type":"string"},"source":{"type":"string"},"outcome":{"type":["string","null"]},
- "title":{"type":["string","null"]},"parent":{"type":["string","null"]},
- "blockers":{"type":"array","items":{"type":"string"}},
+{"$id":"ticket","version":1,"type":"object","additionalProperties":false,"required":["id","source"],
+ "$defs":{
+  "id":{"type":"string","pattern":"^\\S+$","maxLength":200},
+  "ref":{"oneOf":[{"$ref":"#/$defs/id"},{"type":"null"}]}},
+ "properties":{
+ "id":{"$ref":"#/$defs/id"},
+ "source":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
+ "outcome":{"type":["string","null"],"maxLength":200},
+ "title":{"type":["string","null"],"maxLength":1000},
+ "parent":{"$ref":"#/$defs/ref"},
+ "blockers":{"type":"array","items":{"$ref":"#/$defs/id"}},
  "rank":{"type":"number"},"stage":{"type":"string","enum":["new","ready","running","waiting","done","stopped"]},
- "lane":{"type":["string","null"]},"job":{"type":["string","null"]}}}
+ "lane":{"type":["string","null"],"maxLength":100},
+ "job":{"type":["string","null"],"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
+ "updated":{"type":"integer","minimum":0}}}

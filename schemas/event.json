@@ -1,3 +1,5 @@
-{"$id":"event","type":"object","required":["key","source","type"],"properties":{
- "key":{"type":"string"},"source":{"type":"string"},"type":{"type":"string"},
- "ticket":{"type":["string","null"]},"payload":{"type":"object"}}}
+{"$id":"event","version":1,"type":"object","additionalProperties":false,"required":["key","source","type"],"properties":{
+ "key":{"type":"string","minLength":1,"maxLength":500},
+ "source":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
+ "type":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
+ "ticket":{"oneOf":[{"$ref":"ticket#/$defs/id"},{"type":"null"}]},"payload":{"type":"object"}}}

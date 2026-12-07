@@ -1,6 +1,30 @@
-{"$id":"runbook","type":"object","required":["id","steps"],"properties":{
- "id":{"type":"string"},"description":{"type":"string"},
- "steps":{"type":"array","minItems":1,"items":{"type":"object","required":["id","kind"],"properties":{
-  "id":{"type":"string"},"kind":{"type":"string","enum":["code","agent","wait","workflow"]},
-  "run":{"type":"string"},"index":{"type":"string"},"until":{"type":"string"},
-  "workflow":{"type":"string"},"retries":{"type":"integer","minimum":0}}}}}}
+{"$id":"runbook","version":1,"type":"object","additionalProperties":false,"required":["id","steps"],
+ "$defs":{
+  "name":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
+  "target":{"type":"string","minLength":1,"maxLength":200},
+  "retries":{"type":"integer","minimum":0,"maximum":20},
+  "note":{"type":"string","maxLength":2000},
+  "with":{"type":"object"},
+  "step":{"type":"object","required":["id","kind"],
+   "properties":{"kind":{"type":"string","enum":["code","agent","wait","workflow"]}},
+   "oneOf":[
+    {"type":"object","additionalProperties":false,"required":["run"],"properties":{
+     "id":{"$ref":"#/$defs/name"},"kind":{"const":"code"},"description":{"$ref":"#/$defs/note"},
+     "retries":{"$ref":"#/$defs/retries"},"with":{"$ref":"#/$defs/with"},
+     "run":{"$ref":"#/$defs/target"},"command":{"type":"string","maxLength":10000},"text":{"type":"string","maxLength":10000}}},
+    {"type":"object","additionalProperties":false,"required":["index"],"properties":{
+     "id":{"$ref":"#/$defs/name"},"kind":{"const":"agent"},"description":{"$ref":"#/$defs/note"},
+     "retries":{"$ref":"#/$defs/retries"},"with":{"$ref":"#/$defs/with"},
+     "index":{"$ref":"#/$defs/target"}}},
+    {"type":"object","additionalProperties":false,"required":["until"],"properties":{
+     "id":{"$ref":"#/$defs/name"},"kind":{"const":"wait"},"description":{"$ref":"#/$defs/note"},
+     "retries":{"$ref":"#/$defs/retries"},"with":{"$ref":"#/$defs/with"},
+     "until":{"$ref":"#/$defs/target"}}},
+    {"type":"object","additionalProperties":false,"required":["workflow"],"properties":{
+     "id":{"$ref":"#/$defs/name"},"kind":{"const":"workflow"},"description":{"$ref":"#/$defs/note"},
+     "retries":{"$ref":"#/$defs/retries"},"with":{"$ref":"#/$defs/with"},
+     "workflow":{"$ref":"#/$defs/name"}}}]}},
+ "properties":{
+ "$schema":{"type":"string"},
+ "id":{"$ref":"#/$defs/name"},"description":{"$ref":"#/$defs/note"},
+ "steps":{"type":"array","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/step"}}}}
