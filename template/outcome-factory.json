@@ -4,13 +4,19 @@
   "port": 7420,
   "db": "state/work.db",
   "web": null,
+  "runbooks": "runbooks",
+  "workflows": "workflows",
   "lanes": [
     { "id": "main", "outcomes": [], "min": 1, "max": 2, "rank": 10 },
-    { "id": "audits", "jobs": ["audit"], "min": 0, "max": 1, "rank": 1 }
+    { "id": "builds", "jobs": ["build"], "min": 1, "max": 2, "rank": 5 },
+    { "id": "audits", "jobs": ["audit"], "min": 0, "max": 1, "rank": 1 },
+    { "id": "ships", "jobs": ["ship"], "min": 0, "max": 1, "rank": 3 }
   ],
   "adapters": {
     "tracker": { "kind": "linear", "team": "TEAM" },
     "github": { "repo": "owner/repo" },
     "agent": { "preset": "claude-code" }
-  }
+  },
+  "dotfiles": { "dotfiles/gitconfig": "~/.outcome-factory/gitconfig" },
+  "tools": "tools.json"
 }
