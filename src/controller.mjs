@@ -4,7 +4,7 @@ import { runJob } from './runner.mjs';
 import { takeNote } from './questions.mjs';
 
 export function createController(db, cfg) {
-  const { lanes = [], slots = 1, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {} } = cfg;
+  const { lanes = [], slots = 1, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, guard, awake } = cfg;
   let seq = 0;
   let pausedUntil = 0; // a capacity event: every account is exhausted, so no new job starts until then
 
@@ -21,7 +21,11 @@ export function createController(db, cfg) {
   async function launch(ticket, lane, runId) {
     const runbook = runbooks[ticket.job];
     if (!runbook) { db.endRun(runId, 'failed'); db.setStage(ticket.id, 'stopped'); log(`no runbook ${ticket.job}`); return; }
-    const res = await runJob(db, { run: runId, runbook, ticket, runbooks, code, waits, adapters });
+    // The machine stays awake while any job runs (the platform adapter's sleep blocker).
+    awake?.acquire();
+    let res;
+    try { res = await runJob(db, { run: runId, runbook, ticket, runbooks, code, waits, adapters }); }
+    finally { awake?.release(); }
     if (res.state === 'done') { db.endRun(runId, 'done'); db.setStage(ticket.id, 'done'); }
     else if (res.state === 'waiting') { db.endRun(runId, 'waiting'); db.setStage(ticket.id, 'waiting'); }
     else if (/^capacity:/.test(res.error ?? '')) { db.endRun(runId, 'paused'); db.setStage(ticket.id, 'ready'); }
@@ -42,7 +46,10 @@ export function createController(db, cfg) {
       db.setStage(t.id, 'running');
       jobs.push(launch(t, r.lane, r.id));
     }
-    for (const { ticket, lane } of plan(db, lanes, slots)) {
+    // A busy machine (CPU or memory, from the platform adapter's guard) starts no new slots this tick.
+    const load = guard ? await guard() : null;
+    if (load?.busy) log(`busy, no new slots: ${load.reason}`);
+    for (const { ticket, lane } of load?.busy ? [] : plan(db, lanes, slots)) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane })) continue;
       db.setStage(ticket.id, 'running', { lane });
