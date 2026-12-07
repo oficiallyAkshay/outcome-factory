@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | install | doctor | serve | tick | status | event | shadow | service | schema check | runbook check | workflow plan <id>
+// outcome-factory: init | install | doctor | serve | tick | status | event | service | schema check | runbook check | workflow plan <id>
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
@@ -9,7 +9,6 @@ import { loadConfig } from '../src/config.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { plan } from '../src/router.mjs';
-import { compare, engineOrder, readOrder, recordSnapshot, shadowLanes, controlLanes, parseSince, report } from '../src/shadow.mjs';
 import { builtins } from '../src/steps.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig, loadCodeSteps, workflowSteps } from '../src/workflows.mjs';
@@ -25,8 +24,7 @@ const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, 'no-service': { type: 'boolean' },
-  old: { type: 'string' }, since: { type: 'string', default: '7d' }, out: { type: 'string' }, k: { type: 'string', default: '10' } } });
+  dir: { type: 'string' }, 'no-service': { type: 'boolean' } } });
 
 async function boot() {
   const cfg = loadConfig(o.config);
@@ -42,7 +40,7 @@ async function boot() {
     chat: chat(a.chat ?? {}),
   };
   const { code, waits } = await allSteps(cfg, adapters);
-  const ctl = createController(db, { lanes: controlLanes(cfg.lanes), slots: cfg.slots, runbooks: cfg.runbooks, code, waits, adapters,
+  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, runbooks: cfg.runbooks, code, waits, adapters,
     guard: () => platform.busy(cfg.raw.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   return { cfg, db, adapters, ctl };
 }
@@ -59,12 +57,11 @@ async function pullAndTick({ cfg, db, adapters, ctl }) {
   if (adapters.tracker) for (const ev of await adapters.tracker.pull()) db.addEvent(ev);
   const started = await ctl.tick();
   if (adapters.tracker?.push) await adapters.tracker.push(db); // stage changes and questions back to the tracker
-  if (shadowLanes(cfg.lanes).length) recordSnapshot(db, cfg.lanes); // what the shadow lanes would start now
   return started;
 }
 
 const commands = {
-  help() { console.log('outcome-factory init <dir> | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | shadow <old-order.json> | shadow record | shadow report --old <file> [--since 7d] [--out report.md] [--k 10] | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v]'); },
+  help() { console.log('outcome-factory init <dir> | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v]'); },
   init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -106,18 +103,6 @@ const commands = {
     console.log(o.json ? JSON.stringify({ stages: by, next }) : `tickets ${t.length} ${JSON.stringify(by)}\nnext ${next.join(' ') || '-'}`);
   },
   async event([text]) { const { db } = await boot(); console.log(db.addEvent(JSON.parse(text)) ? 'added' : 'already there'); },
-  async shadow([sub, file]) {
-    const { cfg, db } = await boot();
-    const load = f => readOrder(JSON.parse(readFileSync(f, 'utf8')));
-    if (sub === 'record') return console.log(`recorded ${recordSnapshot(db, cfg.lanes).length}`);
-    if (sub === 'report') {
-      if (!o.old) throw new Error('shadow report needs --old <order-export.json>');
-      const md = report(db, load(o.old), { since: parseSince(o.since), k: Number(o.k) });
-      return o.out ? (writeFileSync(o.out, md), console.log(`report written to ${o.out}`)) : console.log(md);
-    }
-    const only = shadowLanes(cfg.lanes);
-    console.log(JSON.stringify(compare(load(sub), engineOrder(db, cfg.lanes, only.length ? { lanes: only } : {}), { k: Number(o.k) }), null, 2));
-  },
   schema([sub, ...files]) {
     if (sub !== 'check' || !files.length) return console.log('outcome-factory schema check <file...> [--schema config|runbook|workflow|lane|ticket|entry|event]');
     let bad = 0;
