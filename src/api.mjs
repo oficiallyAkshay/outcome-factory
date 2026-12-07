@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
 import { plan, explain } from './router.mjs';
 import { cancelRun } from './runner.mjs';
+import { createHooks } from './intake.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
@@ -73,7 +74,8 @@ function createWatcher(db, every) {
   };
 }
 
-export function createApi(db, { lanes = [], slots = 1, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000 } = {}) {
+export function createApi(db, { lanes = [], slots = 1, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000, hooks: hookOpts } = {}) {
+  const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
   const watcher = createWatcher(db, streamEvery);
@@ -148,6 +150,7 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
     const url = new URL(req.url, 'http://x');
     const p = url.pathname;
     try {
+      if (p.startsWith('/hooks/') && req.method === 'POST') return await hooks(req, res, p.slice(7));
       if (p.startsWith('/api/')) {
         const origin = allowOrigin(req.headers.origin);
         if (origin) {

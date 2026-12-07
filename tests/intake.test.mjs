@@ -1,0 +1,159 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { open } from '../src/db.mjs';
+import { createApi } from '../src/api.mjs';
+import { createController } from '../src/controller.mjs';
+import { verify, fromLinear, fromGithub, poll, serial, cursor } from '../src/intake.mjs';
+
+const NOW = Date.parse('2026-12-07T12:00:00Z');
+const sign = (secret, raw) => createHmac('sha256', secret).update(raw).digest('hex');
+
+// Real-shaped samples, trimmed to the fields the engine reads plus a few it ignores.
+const linearIssue = (over = {}) => ({
+  action: 'update', type: 'Issue', createdAt: '2026-12-07T11:59:59.000Z', organizationId: 'org-1',
+  url: 'https://linear.app/acme/issue/ENG-12/fix-login', webhookId: 'wh-1', webhookTimestamp: NOW,
+  updatedFrom: { updatedAt: '2026-12-07T11:00:00.000Z', title: 'Fix logn' },
+  data: { id: 'uuid-12', identifier: 'ENG-12', number: 12, title: 'Fix login', priority: 2, sortOrder: -40.5,
+    createdAt: '2026-12-01T09:00:00.000Z', updatedAt: '2026-12-07T11:59:59.000Z', teamId: 'team-1', parentId: 'uuid-10',
+    state: { id: 's1', name: 'Todo', color: '#fff', type: 'unstarted' }, team: { id: 'team-1', key: 'ENG', name: 'Eng' },
+    project: { id: 'p1', name: 'Auth', url: 'https://linear.app/acme/project/auth' }, labelIds: [] },
+  ...over,
+});
+const linearComment = {
+  action: 'create', type: 'Comment', createdAt: '2026-12-07T11:59:00.000Z', webhookId: 'wh-1', webhookTimestamp: NOW,
+  url: 'https://linear.app/acme/issue/ENG-12/fix-login#comment-c9',
+  data: { id: 'c9', body: 'please also cover sso', issueId: 'uuid-12', userId: 'u1', createdAt: '2026-12-07T11:59:00.000Z',
+    updatedAt: '2026-12-07T11:59:00.000Z', issue: { id: 'uuid-12', title: 'Fix login' }, user: { id: 'u1', name: 'A' } },
+};
+const repository = { id: 1, name: 'app', full_name: 'acme/app', owner: { login: 'acme' } };
+const prClosed = {
+  action: 'closed', number: 7, repository, sender: { login: 'bot' },
+  pull_request: { id: 99, number: 7, state: 'closed', merged: true, merged_at: '2026-12-07T11:58:00Z', merge_commit_sha: 'abc123',
+    title: 'ENG-12: fix login', html_url: 'https://github.com/acme/app/pull/7',
+    head: { ref: 'eng-12-fix-login', sha: 'def456' }, base: { ref: 'main' } },
+};
+const checkDone = {
+  action: 'completed', repository, sender: { login: 'bot' },
+  check_run: { id: 555, name: 'gate', status: 'completed', conclusion: 'success', head_sha: 'def456',
+    html_url: 'https://github.com/acme/app/runs/555', started_at: '2026-12-07T11:50:00Z', completed_at: '2026-12-07T11:55:00Z',
+    check_suite: { id: 44, head_branch: 'eng-12-fix-login' },
+    pull_requests: [{ number: 7, head: { ref: 'eng-12-fix-login', sha: 'def456' }, base: { ref: 'main' } }] },
+};
+
+test('a signature checks only with the right secret and the exact body', () => {
+  const raw = JSON.stringify(linearIssue());
+  assert.equal(verify('s3', raw, sign('s3', raw)), true);
+  assert.equal(verify('s3', raw, `sha256=${sign('s3', raw)}`), true);
+  assert.equal(verify('s3', raw + ' ', sign('s3', raw)), false);
+  assert.equal(verify('other', raw, sign('s3', raw)), false);
+  assert.equal(verify('s3', raw, 'zz'), false);
+  assert.equal(verify('', raw, sign('', raw)), false);
+});
+
+test('a Linear issue update becomes a ticket upsert with the poll key', () => {
+  const db = open(':memory:', { now: () => NOW });
+  cursor(db, 'linear-id:uuid-10', 'ENG-10');
+  const ev = fromLinear(linearIssue(), { db });
+  assert.equal(ev.key, 'linear:ENG-12:2026-12-07T11:59:59.000Z');
+  assert.equal(ev.type, 'ticket.upsert');
+  assert.equal(ev.ticket, 'ENG-12');
+  assert.deepEqual(ev.payload, { id: 'ENG-12', title: 'Fix login', rank: 40.5, outcome: 'Auth', job: 'build', parent: 'ENG-10' });
+  const done = fromLinear(linearIssue({ data: { ...linearIssue().data, state: { type: 'completed' } } }), { db });
+  assert.equal(done.payload.stage, 'done');
+});
+
+test('a Linear comment becomes a note on its issue, keyed like the poll', () => {
+  const db = open();
+  fromLinear(linearIssue(), { db }); // learns uuid-12 is ENG-12
+  const ev = fromLinear(linearComment, { db });
+  assert.deepEqual(ev, { key: 'linear:comment:c9', source: 'linear', type: 'note', ticket: 'ENG-12', payload: { text: 'please also cover sso' } });
+  assert.equal(fromLinear({ ...linearComment, action: 'update' }, { db }), null);
+  assert.equal(fromLinear({ ...linearComment, data: { ...linearComment.data, body: '[outcome-factory] stage: done' } }, { db }), null);
+  assert.equal(fromLinear({ ...linearIssue(), type: 'Reaction' }, { db }), null);
+});
+
+test('a merged pull request and a finished check become events on the ticket in the branch', () => {
+  const m = fromGithub('pull_request', prClosed);
+  assert.deepEqual(m, { key: 'github:acme/app#7:merged', source: 'github', type: 'pr.merged', ticket: 'ENG-12',
+    payload: { repo: 'acme/app', number: 7, sha: 'abc123', branch: 'eng-12-fix-login', url: 'https://github.com/acme/app/pull/7' } });
+  assert.equal(fromGithub('pull_request', { ...prClosed, pull_request: { ...prClosed.pull_request, merged: false } }), null);
+  const c = fromGithub('check_run', checkDone);
+  assert.equal(c.key, 'github:acme/app:check:555:success');
+  assert.equal(c.type, 'check.finished');
+  assert.equal(c.ticket, 'ENG-12');
+  assert.deepEqual(c.payload.prs, [7]);
+  assert.equal(fromGithub('check_run', { ...checkDone, action: 'created' }), null);
+  assert.equal(fromGithub('ping', { zen: 'x' }), null);
+});
+
+test('the hooks take signed posts once, refuse bad ones, and the controller wakes', async () => {
+  const db = open(':memory:', { now: () => NOW });
+  let woke = 0;
+  db.on('event', () => woke++);
+  const srv = createApi(db, { hooks: { linear: 'ls', github: 'gs', now: () => NOW } }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const raw = JSON.stringify(linearIssue());
+  const post = (path, body, headers) => fetch(`${base}${path}`, { method: 'POST', body, headers });
+  assert.equal((await post('/hooks/linear', raw, { 'linear-signature': sign('wrong', raw) })).status, 401);
+  assert.equal((await post('/hooks/linear', raw, {})).status, 401);
+  const ok = await post('/hooks/linear', raw, { 'linear-signature': sign('ls', raw) });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { added: true, key: 'linear:ENG-12:2026-12-07T11:59:59.000Z' });
+  const again = await post('/hooks/linear', raw, { 'linear-signature': sign('ls', raw) });
+  assert.deepEqual(await again.json(), { added: false, key: 'linear:ENG-12:2026-12-07T11:59:59.000Z' });
+  assert.equal(woke, 1);
+  const stale = JSON.stringify(linearIssue({ webhookTimestamp: NOW - 5 * 60_000 }));
+  assert.equal((await post('/hooks/linear', stale, { 'linear-signature': sign('ls', stale) })).status, 401);
+  const gh = JSON.stringify(prClosed);
+  const r = await post('/hooks/github', gh, { 'x-github-event': 'pull_request', 'x-hub-signature-256': `sha256=${sign('gs', gh)}` });
+  assert.deepEqual(await r.json(), { added: true, key: 'github:acme/app#7:merged' });
+  const ping = await post('/hooks/github', '{}', { 'x-github-event': 'ping', 'x-hub-signature-256': `sha256=${sign('gs', '{}')}` });
+  assert.equal(ping.status, 202);
+  assert.equal(db.pendingEvents().length, 2);
+  srv.close();
+});
+
+test('a hook with no secret set refuses every post', async () => {
+  const srv = createApi(open(), { hooks: { linear: '', github: '' } }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  assert.equal((await fetch(`${base}/hooks/github`, { method: 'POST', body: '{}', headers: { 'x-hub-signature-256': `sha256=${sign('', '{}')}` } })).status, 503);
+  srv.close();
+});
+
+test('a new event wakes the controller loop at once, and wakes in a burst run one more tick', async () => {
+  const db = open();
+  const ctl = createController(db, {});
+  let ticks = 0;
+  let release;
+  const gate = new Promise(r => (release = r));
+  const wake = serial()(async () => { ticks++; await gate; await ctl.tick(); });
+  db.on('event', wake);
+  const settle = () => new Promise(r => setTimeout(r, 10));
+  db.addEvent({ key: 'a', source: 'x', type: 'ticket.upsert', payload: { id: 'A', job: 'build' } });
+  await settle();
+  assert.equal(ticks, 1); // woke at once, no interval
+  // Two more arrive while the tick runs: they share one more tick, not two, and none is lost.
+  db.addEvent({ key: 'b', source: 'x', type: 'ticket.upsert', payload: { id: 'B', job: 'build' } });
+  db.addEvent({ key: 'c', source: 'x', type: 'ticket.upsert', payload: { id: 'C', job: 'build' } });
+  db.addEvent({ key: 'a', source: 'x', type: 'ticket.upsert', payload: {} }); // a repeat wakes nothing
+  release();
+  await settle();
+  assert.equal(ticks, 2);
+  assert.deepEqual(db.tickets().map(t => t.id).sort(), ['A', 'B', 'C']);
+});
+
+test('the poll keeps a cursor in the database and asks only for what changed since', async () => {
+  const db = open();
+  const seen = [];
+  const pullSince = async since => {
+    seen.push(since);
+    return since ? { events: [], cursor: since } : { events: [{ key: 'k1', source: 'x', type: 't' }, { key: 'k2', source: 'x', type: 't' }], cursor: '2026-12-07T10:00:00.000Z' };
+  };
+  assert.equal(await poll(db, 'x', pullSince), 2);
+  assert.equal(await poll(db, 'x', pullSince), 0);
+  assert.deepEqual(seen, [null, '2026-12-07T10:00:00.000Z']);
+  assert.equal(cursor(db, 'poll:x'), '2026-12-07T10:00:00.000Z');
+});

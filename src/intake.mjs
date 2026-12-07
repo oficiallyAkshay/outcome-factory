@@ -1,0 +1,130 @@
+// Event intake: signed webhooks from Linear and GitHub, and a poll with a cursor for when a hook is missed.
+// Each payload becomes one engine event with a stable key, so a webhook and a pull of the same change add it once.
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { linear, MARKER } from '../adapters/tracker/linear.mjs';
+
+const LIMIT = 1 << 20; // 1 MiB of body at most
+
+// A small key-value table for cursors and the Linear id → identifier map.
+export function cursor(db, name, value) {
+  db.raw.exec('CREATE TABLE IF NOT EXISTS intake (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  if (value === undefined) return db.raw.prepare('SELECT value FROM intake WHERE name=?').get(name)?.value ?? null;
+  db.raw.prepare('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
+  return value;
+}
+
+// HMAC SHA-256 of the exact body, hex; GitHub puts "sha256=" in front.
+export function verify(secret, raw, signature) {
+  if (!secret || typeof signature !== 'string') return false;
+  const got = signature.replace(/^sha256=/, '');
+  if (!/^[0-9a-f]{64}$/i.test(got)) return false;
+  const want = createHmac('sha256', secret).update(raw).digest();
+  return timingSafeEqual(want, Buffer.from(got, 'hex'));
+}
+
+// The webhook's issue goes through the Linear adapter's own mapping (job labels, state map), so a
+// webhook and a pull make the same ticket. A webhook carries no blockers, so it leaves them as they are.
+export function fromLinear(body, { db, tracker = linear({}) } = {}) {
+  const d = body?.data;
+  if (!d) return null;
+  if (body.type === 'Issue' && ['create', 'update'].includes(body.action)) {
+    if (db && d.id && d.identifier) cursor(db, `linear-id:${d.id}`, d.identifier);
+    const parent = d.parent?.identifier ?? (db && d.parentId ? cursor(db, `linear-id:${d.parentId}`) : null);
+    const issue = { ...d, project: d.project ?? null, parent: parent ? { identifier: parent } : null,
+      inverseRelations: { nodes: [] }, labels: { nodes: d.labels ?? [] } };
+    const { blockers, parent: _, ...t } = tracker.toTicket(issue);
+    if (t.outcome == null) t.outcome = d.team?.key ?? null;
+    const payload = { ...t, ...(parent ? { parent } : {}) };
+    return { key: `linear:${d.identifier}:${d.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: d.identifier, payload };
+  }
+  if (body.type === 'Comment' && body.action === 'create') {
+    if (d.body?.includes(MARKER)) return null; // the engine's own comment, never a note
+    const ticket = d.issue?.identifier ?? (db && d.issueId ? cursor(db, `linear-id:${d.issueId}`) : null);
+    return { key: `linear:comment:${d.id}`, source: 'linear', type: 'note', ticket, payload: { text: d.body } };
+  }
+  return null;
+}
+
+// A ticket id such as ENG-12 in a branch name or a title.
+const ticketIn = (...texts) => {
+  for (const t of texts) { const m = t?.match(/\b([A-Za-z][A-Za-z0-9]*-\d+)\b/); if (m) return m[1].toUpperCase(); }
+  return null;
+};
+
+export function fromGithub(event, body, { ticketFor = ticketIn } = {}) {
+  const repo = body?.repository?.full_name;
+  if (event === 'pull_request' && body.action === 'closed' && body.pull_request?.merged) {
+    const pr = body.pull_request;
+    return { key: `github:${repo}#${pr.number}:merged`, source: 'github', type: 'pr.merged', ticket: ticketFor(pr.head?.ref, pr.title),
+      payload: { repo, number: pr.number, sha: pr.merge_commit_sha, branch: pr.head?.ref, url: pr.html_url } };
+  }
+  if (event === 'check_run' && body.action === 'completed') {
+    const c = body.check_run;
+    const prs = (c.pull_requests ?? []).map(p => p.number);
+    const branch = c.pull_requests?.[0]?.head?.ref ?? c.check_suite?.head_branch;
+    return { key: `github:${repo}:check:${c.id}:${c.conclusion}`, source: 'github', type: 'check.finished', ticket: ticketFor(branch),
+      payload: { repo, name: c.name, conclusion: c.conclusion, sha: c.head_sha, branch, prs, url: c.html_url } };
+  }
+  return null;
+}
+
+const readRaw = req => new Promise((ok, no) => {
+  const parts = []; let n = 0;
+  req.on('data', d => { n += d.length; if (n > LIMIT) { no(Object.assign(new Error('too large'), { status: 413 })); req.destroy(); } else parts.push(d); });
+  req.on('end', () => ok(Buffer.concat(parts).toString('utf8')));
+  req.on('error', no);
+});
+
+// The /hooks/<source> handler. Secrets come from the environment; a hook with no secret takes nothing.
+export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_WEBHOOK_SECRET, github: githubSecret = process.env.OF_GITHUB_WEBHOOK_SECRET,
+  now = () => Date.now(), maxSkew = 60_000, tracker, ticketFor } = {}) {
+  const reply = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+  const sources = {
+    linear: { secret: linearSecret, sig: h => h['linear-signature'],
+      toEvent: (body) => {
+        // Linear signs a timestamp in the body; an old one is a replay.
+        if (typeof body.webhookTimestamp !== 'number' || Math.abs(now() - body.webhookTimestamp) > maxSkew) return { refuse: 'stale' };
+        return fromLinear(body, { db, ...(tracker ? { tracker } : {}) });
+      } },
+    github: { secret: githubSecret, sig: h => h['x-hub-signature-256'], toEvent: (body, h) => fromGithub(h['x-github-event'], body, ticketFor ? { ticketFor } : {}) },
+  };
+  return async (req, res, name) => {
+    const s = sources[name];
+    if (!s) return reply(res, 404, { error: 'no hook' });
+    if (!s.secret) return reply(res, 503, { error: 'hook has no secret' });
+    let raw;
+    try { raw = await readRaw(req); } catch (e) { return reply(res, e.status ?? 400, { error: e.message }); }
+    if (!verify(s.secret, raw, s.sig(req.headers))) return reply(res, 401, { error: 'signature' });
+    let body;
+    try { body = JSON.parse(raw); } catch { return reply(res, 400, { error: 'json' }); }
+    const ev = s.toEvent(body, req.headers);
+    if (ev?.refuse) return reply(res, 401, { error: ev.refuse });
+    if (!ev) return reply(res, 202, { ignored: true });
+    return reply(res, 200, { added: db.addEvent(ev), key: ev.key });
+  };
+}
+
+// The poll fallback for any source: pullSince(cursor, db) gives { events, cursor }; the cursor is kept in the database.
+// (The Linear adapter's pull already reads only what changed since its own cursor.)
+export async function poll(db, name, pullSince) {
+  const since = cursor(db, `poll:${name}`);
+  const { events, cursor: next } = await pullSince(since, db);
+  let added = 0;
+  for (const ev of events) if (db.addEvent(ev)) added++;
+  if (next && next !== since) cursor(db, `poll:${name}`, next);
+  return added;
+}
+
+// Run fn one at a time; calls that come while a run waits to start share it, a call during a run queues one more.
+export function serial(onError = () => {}) {
+  let chain = Promise.resolve();
+  return fn => {
+    let queued = false;
+    return () => {
+      if (queued) return chain;
+      queued = true;
+      chain = chain.then(async () => { queued = false; try { await fn(); } catch (e) { onError(e); } });
+      return chain;
+    };
+  };
+}
