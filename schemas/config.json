@@ -1,0 +1,16 @@
+{"$id":"config","version":1,"type":"object","additionalProperties":false,"properties":{
+ "$schema":{"type":"string"},
+ "version":{"type":"integer","minimum":1},
+ "paused":{"type":"boolean"},
+ "slots":{"type":"integer","minimum":1,"maximum":1000},
+ "port":{"type":"integer","minimum":1,"maximum":65535},
+ "db":{"type":"string","minLength":1,"maxLength":1000},
+ "web":{"type":["string","null"],"maxLength":1000},
+ "runbooks":{"type":"string","minLength":1,"maxLength":1000},
+ "workflows":{"type":"string","minLength":1,"maxLength":1000},
+ "lanes":{"type":"array","items":{"$ref":"lane"}},
+ "adapters":{"type":"object","additionalProperties":{"type":"object"},"properties":{
+  "tracker":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},"team":{"type":"string","maxLength":100}}},
+  "github":{"type":"object","properties":{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}}},
+  "agent":{"type":"object","properties":{"preset":{"type":"string","maxLength":100}}},
+  "chat":{"type":"object"}}}}}

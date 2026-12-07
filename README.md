@@ -20,6 +20,7 @@ outcome-factory tick                    # pull the tracker once and start ready 
 outcome-factory serve                   # API on 127.0.0.1:7420 and the controller loop
 outcome-factory service                 # start at login (launchd or systemd)
 outcome-factory shadow old-order.json   # compare another worker's order with this one
+outcome-factory schema check runbooks/*.json  # check files against schemas/; prints path: message, exits 1 on errors
 ```
 
 Node 22.5 or newer. No dependencies.
