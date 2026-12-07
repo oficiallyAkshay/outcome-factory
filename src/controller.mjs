@@ -99,6 +99,10 @@ export function createController(db, cfg) {
     for (const r of db.runs(`state='waiting'`)) {
       const t = db.ticket(r.ticket);
       if (!['waiting', 'ready'].includes(t.stage) || openQuestion(db, t.id)) continue;
+      // A step held by a rate limit waits until its reset time.
+      const held = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND state='waiting'`).get(r.id);
+      const retryAt = held?.output ? JSON.parse(held.output)?.retryAt : null;
+      if (retryAt && db.now() < retryAt) continue;
       if (db.raw.prepare(`UPDATE runs SET state='running', claim_until=?, owner=? WHERE id=? AND state='waiting'`).run(db.now() + ttl, owner, r.id).changes !== 1) continue;
       db.setStage(t.id, 'running');
       launch(r.id); started++;
