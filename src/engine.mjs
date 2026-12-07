@@ -16,7 +16,7 @@ export async function buildEngine(cfg, { db } = {}) {
   const pool = a.accounts?.length ? accountPool({ accounts: a.accounts, db }) : null;
   const agentCfg = { ...(a.agent ?? {}), ...(pool && { env: pool.env }) };
   const adapters = {
-    tracker: a.tracker?.kind === 'linear' ? linear({ cursorFile: join(dirname(cfg.db), 'linear-cursor.json'), ...a.tracker }) : null,
+    tracker: a.tracker?.kind === 'linear' ? linear({ cursorFile: join(dirname(cfg.db), 'linear-cursor.json'), ...(a.repos && { repos: Object.keys(a.repos) }), ...a.tracker }) : null,
     github: github(a.github ?? {}),
     agent: a.repos ? routedAgent(a.repos, agentCfg) : cliAgent(agentCfg),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
