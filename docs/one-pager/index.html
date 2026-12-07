@@ -5,33 +5,29 @@
 <title>Outcome Factory: architecture</title>
 <style>
   @page { size: Letter; margin: 0; }
-  :root { --ink: #16181d; --muted: #5b6270; --line: #c9ced8; --soft: #f3f5f9; --accent: #2b59c3; --accent-soft: #e8eefb; }
+  :root { --ink: #16181d; --muted: #555c69; --line: #c9ced8; --soft: #f3f5f9; --accent: #2b59c3; --accent-soft: #e8eefb; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { background: #fff; }
   body { font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; color: var(--ink); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .page { width: 8.5in; height: 11in; padding: 0.5in 0.6in 0.45in; display: flex; flex-direction: column; overflow: hidden; }
-  header { border-bottom: 2px solid var(--ink); padding-bottom: 11px; }
-  .kicker { font-size: 11px; color: var(--accent); font-weight: 700; }
-  h1 { font-size: 32px; letter-spacing: -0.02em; line-height: 1.1; margin-top: 2px; }
-  .pitch { font-size: 14px; color: var(--ink); margin-top: 6px; line-height: 1.4; font-weight: 600; }
-  .why { font-size: 11px; color: var(--muted); margin-top: 5px; line-height: 1.45; }
-  h2 { font-size: 13px; font-weight: 700; margin: 16px 0 8px; }
+  .page { width: 8.5in; height: 11in; padding: 0.42in 0.55in 0.38in; display: flex; flex-direction: column; overflow: hidden; }
+  header { border-bottom: 2px solid var(--ink); padding-bottom: 9px; }
+  .kicker { font-size: 10.5px; color: var(--accent); font-weight: 700; }
+  h1 { font-size: 30px; letter-spacing: -0.02em; line-height: 1.1; margin-top: 1px; }
+  .pitch { font-size: 13.5px; margin-top: 4px; line-height: 1.35; font-weight: 600; }
+  .why { font-size: 10.5px; color: var(--muted); margin-top: 4px; line-height: 1.45; }
+  h2 { font-size: 12.5px; font-weight: 700; margin: 12px 0 6px; }
+  h2 span { font-weight: 400; color: var(--muted); font-size: 10.5px; margin-left: 6px; }
   svg { display: block; width: 100%; height: auto; }
   svg text { font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; }
-  .flow { display: flex; align-items: stretch; }
-  .flow .step { flex: 1; background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 7px 8px; position: relative; }
-  .flow .step + .step { margin-left: 14px; }
-  .flow .step + .step::before { content: "\2192"; position: absolute; left: -13px; top: 50%; transform: translateY(-50%); color: var(--accent); font-size: 12px; font-weight: 700; }
-  .flow .n { font-size: 9px; font-weight: 700; color: var(--accent); }
-  .flow .t { font-size: 11px; font-weight: 700; margin-top: 1px; }
-  .flow .d { font-size: 9.5px; color: var(--muted); line-height: 1.35; margin-top: 2px; }
-  .features { display: grid; grid-template-columns: 1fr 1fr; gap: 11px 24px; }
-  .f { padding-left: 10px; border-left: 3px solid var(--accent); }
-  .f .t { font-size: 12px; font-weight: 700; }
-  .f .d { font-size: 10.5px; color: var(--muted); line-height: 1.42; margin-top: 2px; }
-  footer { margin-top: auto; border-top: 1px solid var(--line); padding-top: 9px; display: grid; grid-template-columns: repeat(3, 1fr) auto; gap: 16px; align-items: start; }
-  footer .r { font-size: 9.5px; color: var(--muted); line-height: 1.4; }
-  footer .r code { display: block; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 10px; color: var(--ink); font-weight: 600; margin-bottom: 1px; }
+  .ideas { margin-bottom: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 20px; }
+  .i { padding-left: 9px; border-left: 3px solid var(--accent); }
+  .i .t { font-size: 11.5px; font-weight: 700; }
+  .i .d { font-size: 9.5px; color: var(--muted); line-height: 1.4; margin-top: 1px; }
+  .i .s { font-size: 9.5px; color: var(--ink); line-height: 1.4; margin-top: 2px; }
+  .i .s b { color: var(--accent); }
+  footer { margin-top: auto; border-top: 1px solid var(--line); padding-top: 8px; display: grid; grid-template-columns: repeat(3, 1fr) auto; gap: 16px; align-items: start; }
+  footer .r { font-size: 9px; color: var(--muted); line-height: 1.4; }
+  footer .r code { display: block; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9.5px; color: var(--ink); font-weight: 600; margin-bottom: 1px; }
   footer .badge { font-size: 10px; font-weight: 700; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 3px 10px; white-space: nowrap; }
 </style>
 </head>
@@ -42,18 +38,14 @@
   <div class="kicker">Architecture overview</div>
   <h1>Outcome Factory</h1>
   <p class="pitch">Write down a goal. AI agents work on it until the goal is met, and they show proof.</p>
-  <p class="why">AI coding agents can do real work, but a person still has to pick the next task, restart what failed, answer their questions and check the result. Outcome Factory does that part. It runs on your own machine, reads goals from your work tracker, and drives the agents and tools you use.</p>
+  <p class="why">AI coding agents can do real work. But a person still has to choose the next task, restart what crashed, answer the agents' questions, share out the accounts and check the result. Outcome Factory does that part, on your own machine, with the tracker, chat and agents you already use.</p>
 </header>
 
 <h2>How it is built</h2>
-<svg viewBox="0 0 720 318" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Architecture diagram">
+<svg viewBox="0 0 720 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Architecture diagram">
   <defs>
-    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="#2b59c3"/>
-    </marker>
-    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="#8a919e"/>
-    </marker>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2b59c3"/></marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a919e"/></marker>
   </defs>
   <style>
     .box { fill: #fff; stroke: #16181d; stroke-width: 1.2; }
@@ -61,8 +53,9 @@
     .core { fill: #e8eefb; stroke: #2b59c3; stroke-width: 1.4; }
     .ti { font-size: 11.5px; font-weight: 700; fill: #16181d; }
     .sm { font-size: 10px; font-weight: 700; fill: #16181d; }
-    .su { font-size: 9px; fill: #5b6270; }
-    .lb { font-size: 8.5px; fill: #5b6270; font-style: italic; }
+    .su { font-size: 9px; fill: #555c69; }
+    .ac { font-size: 9px; fill: #2b59c3; font-weight: 600; }
+    .lb { font-size: 8.5px; fill: #555c69; font-style: italic; }
     .ar { stroke: #2b59c3; stroke-width: 1.4; fill: none; marker-end: url(#a); }
     .ag { stroke: #8a919e; stroke-width: 1.1; fill: none; marker-end: url(#g); }
     .dash { stroke-dasharray: 4 3; }
@@ -70,130 +63,187 @@
   </style>
 
   <!-- apps on the API -->
-  <rect class="ext" x="248" y="4" width="104" height="34" rx="6"/>
-  <text class="ti" x="300" y="19" text-anchor="middle">Web app</text>
-  <text class="su" x="300" y="31" text-anchor="middle">goals, runs, queues</text>
-  <rect class="ext" x="368" y="4" width="104" height="34" rx="6"/>
-  <text class="ti" x="420" y="19" text-anchor="middle">Mac app</text>
-  <text class="su" x="420" y="31" text-anchor="middle">menu bar and alerts</text>
-  <path class="ag" d="M300,38 V56"/>
-  <path class="ag" d="M420,38 V56"/>
-
-  <rect class="box" x="240" y="58" width="240" height="30" rx="6"/>
-  <text class="ti" x="360" y="72" text-anchor="middle">Local API</text>
-  <text class="su" x="360" y="83" text-anchor="middle">HTTP on your machine, checked by JSON Schema</text>
-  <path class="ag" d="M300,88 V126"/>
+  <rect class="ext" x="248" y="2" width="104" height="32" rx="6"/>
+  <text class="ti" x="300" y="16" text-anchor="middle">Web app</text>
+  <text class="su" x="300" y="28" text-anchor="middle">Goals, runs and lanes</text>
+  <rect class="ext" x="368" y="2" width="104" height="32" rx="6"/>
+  <text class="ti" x="420" y="16" text-anchor="middle">Mac app</text>
+  <text class="su" x="420" y="28" text-anchor="middle">Menu bar and alerts</text>
+  <path class="ag" d="M300,34 V50"/>
+  <path class="ag" d="M420,34 V50"/>
+  <rect class="box" x="240" y="52" width="240" height="28" rx="6"/>
+  <text class="ti" x="360" y="65" text-anchor="middle">Local API</text>
+  <text class="su" x="360" y="76" text-anchor="middle">HTTP on your machine, checked by JSON Schema</text>
+  <path class="ag" d="M300,80 V112"/>
 
   <!-- inputs -->
-  <text class="zone" x="0" y="122">In</text>
-  <rect class="ext" x="0" y="130" width="104" height="44" rx="6"/>
-  <text class="ti" x="52" y="148" text-anchor="middle">Work tracker</text>
-  <text class="su" x="52" y="161" text-anchor="middle">your goals as tickets</text>
-  <text class="su" x="52" y="171" text-anchor="middle">(Linear today)</text>
-  <rect class="ext" x="0" y="184" width="104" height="44" rx="6"/>
-  <text class="ti" x="52" y="202" text-anchor="middle">Chat</text>
-  <text class="su" x="52" y="215" text-anchor="middle">you answer the</text>
-  <text class="su" x="52" y="225" text-anchor="middle">agents' questions</text>
-  <path class="ar" d="M104,152 H112 V170 H122"/>
-  <path class="ar" d="M104,206 H112 V188 H122"/>
+  <text class="zone" x="0" y="108">In</text>
+  <rect class="ext" x="0" y="114" width="104" height="46" rx="6"/>
+  <text class="ti" x="52" y="132" text-anchor="middle">Work tracker</text>
+  <text class="su" x="52" y="145" text-anchor="middle">Your goals as tickets</text>
+  <text class="su" x="52" y="155" text-anchor="middle">Linear today</text>
+  <rect class="ext" x="0" y="170" width="104" height="46" rx="6"/>
+  <text class="ti" x="52" y="188" text-anchor="middle">Chat</text>
+  <text class="su" x="52" y="201" text-anchor="middle">Questions reach you;</text>
+  <text class="su" x="52" y="211" text-anchor="middle">you reply in your words</text>
+  <path class="ar" d="M104,137 H112 V156 H122"/>
+  <path class="ar" d="M104,193 H112 V174 H122"/>
 
   <!-- events -->
-  <rect class="box" x="124" y="150" width="92" height="56" rx="6"/>
-  <text class="ti" x="170" y="172" text-anchor="middle">Event log</text>
-  <text class="su" x="170" y="185" text-anchor="middle">every change,</text>
-  <text class="su" x="170" y="195" text-anchor="middle">kept in order</text>
-  <path class="ar" d="M216,178 H238"/>
+  <rect class="box" x="124" y="136" width="92" height="58" rx="6"/>
+  <text class="ti" x="170" y="156" text-anchor="middle">Event log</text>
+  <text class="su" x="170" y="169" text-anchor="middle">Each change from</text>
+  <text class="su" x="170" y="179" text-anchor="middle">outside, in order</text>
+  <path class="ar" d="M216,165 H238"/>
 
-  <!-- work database -->
-  <rect class="core" x="240" y="128" width="120" height="100" rx="7"/>
-  <text class="ti" x="300" y="146" text-anchor="middle">Work database</text>
-  <text class="su" x="300" y="158" text-anchor="middle">SQLite, one local file</text>
-  <g font-size="8.5" fill="#2b59c3" text-anchor="middle" font-family="SF Mono, Menlo, Consolas, monospace">
-    <text x="300" y="175">tickets · entries</text>
-    <text x="300" y="187">runs · steps · events</text>
-  </g>
-  <text class="su" x="300" y="204" text-anchor="middle">questions, lessons and</text>
-  <text class="su" x="300" y="214" text-anchor="middle">proof, kept as records</text>
-  <path class="ar" d="M360,178 H382"/>
+  <!-- ticket memory -->
+  <rect class="core" x="240" y="114" width="122" height="102" rx="7"/>
+  <text class="ti" x="301" y="131" text-anchor="middle">Ticket memory</text>
+  <text class="su" x="301" y="143" text-anchor="middle">SQLite, one local file</text>
+  <text class="ac" x="301" y="160" text-anchor="middle">Every question, answer,</text>
+  <text class="ac" x="301" y="171" text-anchor="middle">finding and proof,</text>
+  <text class="ac" x="301" y="182" text-anchor="middle">kept per ticket</text>
+  <text class="su" x="301" y="199" text-anchor="middle">A retried write</text>
+  <text class="su" x="301" y="209" text-anchor="middle">changes nothing</text>
+  <path class="ar" d="M362,165 H382"/>
 
   <!-- scheduler -->
-  <rect class="box" x="384" y="128" width="110" height="100" rx="7"/>
-  <text class="ti" x="439" y="146" text-anchor="middle">Scheduler</text>
-  <text class="su" x="439" y="158" text-anchor="middle">finds goals that are</text>
-  <text class="su" x="439" y="168" text-anchor="middle">ready to start</text>
-  <line x1="396" y1="177" x2="482" y2="177" stroke="#c9ced8"/>
-  <text class="ti" x="439" y="192" text-anchor="middle">Queues</text>
-  <text class="su" x="439" y="204" text-anchor="middle">share agent slots</text>
-  <text class="su" x="439" y="214" text-anchor="middle">by priority</text>
-  <path class="ar" d="M494,178 H516"/>
+  <rect class="box" x="384" y="114" width="112" height="102" rx="7"/>
+  <text class="ti" x="440" y="131" text-anchor="middle">Readiness check</text>
+  <text class="su" x="440" y="143" text-anchor="middle">Plain code, no AI</text>
+  <text class="su" x="440" y="153" text-anchor="middle">Reclaims stuck work</text>
+  <line x1="396" y1="162" x2="484" y2="162" stroke="#c9ced8"/>
+  <text class="ti" x="440" y="178" text-anchor="middle">Lanes</text>
+  <text class="su" x="440" y="190" text-anchor="middle">Fair shares of agents</text>
+  <text class="su" x="440" y="200" text-anchor="middle">Blockers borrow the</text>
+  <text class="su" x="440" y="210" text-anchor="middle">rank of what they hold</text>
+  <path class="ar" d="M496,165 H516"/>
 
-  <!-- job runner -->
-  <rect class="core" x="518" y="128" width="96" height="100" rx="7"/>
-  <text class="ti" x="566" y="146" text-anchor="middle">Job runner</text>
-  <text class="su" x="566" y="158" text-anchor="middle">follows a runbook,</text>
-  <text class="su" x="566" y="168" text-anchor="middle">one step at a time</text>
-  <g font-size="8.5" fill="#2b59c3" text-anchor="middle" font-family="SF Mono, Menlo, Consolas, monospace">
-    <text x="566" y="184">code · agent</text>
-    <text x="566" y="196">wait · workflow</text>
-  </g>
-  <text class="su" x="566" y="213" text-anchor="middle">resumes after a crash</text>
-  <path class="ar" d="M614,178 H634"/>
+  <!-- durable runner -->
+  <rect class="core" x="518" y="114" width="98" height="102" rx="7"/>
+  <text class="ti" x="567" y="131" text-anchor="middle">Durable runner</text>
+  <text class="su" x="567" y="143" text-anchor="middle">Runs a runbook of</text>
+  <text class="su" x="567" y="153" text-anchor="middle">typed steps:</text>
+  <text class="ac" x="567" y="168" text-anchor="middle">Code · Agent</text>
+  <text class="ac" x="567" y="179" text-anchor="middle">Wait · Workflow</text>
+  <text class="su" x="567" y="199" text-anchor="middle">Steps checkpointed,</text>
+  <text class="su" x="567" y="209" text-anchor="middle">resumes after crashes</text>
+  <path class="ar" d="M616,165 H634"/>
 
   <!-- adapters -->
-  <text class="zone" x="636" y="122">Out</text>
-  <rect class="box" x="636" y="128" width="84" height="100" rx="7"/>
-  <text class="ti" x="678" y="146" text-anchor="middle">Adapters</text>
-  <text class="su" x="678" y="158" text-anchor="middle">plug-ins for:</text>
+  <text class="zone" x="636" y="108">Out</text>
+  <rect class="box" x="636" y="114" width="84" height="102" rx="7"/>
+  <text class="ti" x="678" y="131" text-anchor="middle">Adapters</text>
   <g class="su" text-anchor="middle">
-    <text x="678" y="174">tracker · chat</text>
-    <text x="678" y="186">GitHub</text>
-    <text x="678" y="198">coding agents</text>
-    <text x="678" y="210">Mac, Linux</text>
+    <text x="678" y="149">Tracker · Chat</text>
+    <text x="678" y="162">GitHub</text>
+    <text x="678" y="175">Coding agents</text>
+    <text x="678" y="188">Account pool</text>
+    <text x="678" y="201">Mac, Linux</text>
   </g>
 
   <!-- write-back -->
-  <path class="ag dash" d="M545,228 V246 H300 V230"/>
-  <text class="lb" x="422" y="242" text-anchor="middle">every step, lesson and proof is written back</text>
+  <path class="ag dash" d="M545,216 V234 H301 V218"/>
+  <text class="lb" x="423" y="230" text-anchor="middle">Every step, finding and proof is written back</text>
 
   <!-- config repo -->
-  <rect class="ext" x="384" y="262" width="168" height="52" rx="6" stroke-dasharray="4 3"/>
-  <text class="ti" x="468" y="280" text-anchor="middle">Your config repo</text>
-  <text class="su" x="468" y="293" text-anchor="middle">your runbooks, workflows</text>
-  <text class="su" x="468" y="304" text-anchor="middle">and priorities, in Git</text>
-  <path class="ag" d="M552,288 H590 V230"/>
+  <rect class="ext" x="384" y="246" width="172" height="50" rx="6" stroke-dasharray="4 3"/>
+  <text class="ti" x="470" y="263" text-anchor="middle">Your config repo</text>
+  <text class="su" x="470" y="276" text-anchor="middle">Runbooks, workflows, lanes and</text>
+  <text class="su" x="470" y="287" text-anchor="middle">agent briefs, kept in Git</text>
+  <path class="ag" d="M556,271 H590 V218"/>
 
   <!-- outputs -->
-  <rect class="ext" x="636" y="262" width="84" height="23" rx="5"/>
-  <text class="sm" x="678" y="277" text-anchor="middle">GitHub</text>
-  <rect class="ext" x="636" y="291" width="84" height="23" rx="5"/>
-  <text class="sm" x="678" y="306" text-anchor="middle">Coding agents</text>
-  <path class="ar" d="M678,228 V260"/>
+  <rect class="ext" x="636" y="246" width="84" height="22" rx="5"/>
+  <text class="sm" x="678" y="261" text-anchor="middle">GitHub</text>
+  <rect class="ext" x="636" y="274" width="84" height="22" rx="5"/>
+  <text class="sm" x="678" y="289" text-anchor="middle">Coding agents</text>
+  <path class="ar" d="M678,216 V244"/>
 </svg>
 
-<h2>How a goal moves through it</h2>
-<div class="flow">
-  <div class="step"><div class="n">1</div><div class="t">You file a goal</div><div class="d">A ticket in your tracker that says what done looks like.</div></div>
-  <div class="step"><div class="n">2</div><div class="t">It becomes ready</div><div class="d">The work it depends on is done and no question is open.</div></div>
-  <div class="step"><div class="n">3</div><div class="t">It gets a slot</div><div class="d">The scheduler starts it by priority when an agent is free.</div></div>
-  <div class="step"><div class="n">4</div><div class="t">Agents do the work</div><div class="d">The job follows its runbook and asks you when it is unsure.</div></div>
-  <div class="step"><div class="n">5</div><div class="t">It ships</div><div class="d">Merge and release are steps of the job, not a later chore.</div></div>
-  <div class="step"><div class="n">6</div><div class="t">It is proven</div><div class="d">The job saves proof that the goal is met, and what it learned.</div></div>
-</div>
+<h2>The life of a goal <span>Two loops: it comes back to you when it needs you, and what it learns feeds the next goal.</span></h2>
+<svg viewBox="0 0 720 104" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Life of a goal">
+  <defs>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2b59c3"/></marker>
+  </defs>
+  <style>
+    .c { fill: #f3f5f9; stroke: #c9ced8; stroke-width: 1; }
+    .h { fill: #e8eefb; stroke: #2b59c3; stroke-width: 1.4; }
+    .n { font-size: 8.5px; font-weight: 700; fill: #2b59c3; }
+    .ct { font-size: 10.5px; font-weight: 700; fill: #16181d; }
+    .cd { font-size: 8.5px; fill: #555c69; }
+    .fl { stroke: #2b59c3; stroke-width: 1.3; fill: none; marker-end: url(#b); }
+    .lp { stroke: #2b59c3; stroke-width: 1.3; fill: none; marker-end: url(#b); }
+    .ll { font-size: 8.5px; fill: #2b59c3; font-weight: 600; }
+  </style>
+  <rect class="c" x="0" y="26" width="94" height="50" rx="6"/>
+  <text class="n" x="8" y="39">1</text><text class="ct" x="8" y="52">Filed</text>
+  <text class="cd" x="8" y="63">A goal in your tracker,</text><text class="cd" x="8" y="72">with what done means</text>
 
-<h2>What makes it different</h2>
-<div class="features">
-  <div class="f"><div class="t">Learning compounds</div><div class="d">Each run saves what it learned. The next run starts from those lessons, so every goal makes the next one faster and safer.</div></div>
-  <div class="f"><div class="t">Goals, not tasks</div><div class="d">You say what done looks like. Work goes on until there is proof that the goal is met, not until a task list runs out.</div></div>
-  <div class="f"><div class="t">Reproducible</div><div class="d">Every job follows a runbook, a written step-by-step recipe. Every step, prompt and result is recorded. You can see why each thing happened and run it again.</div></div>
-  <div class="f"><div class="t">Never starts over</div><div class="d">A finished step never runs again. After a crash or a restart, a job picks up at the step where it stopped.</div></div>
-  <div class="f"><div class="t">Asks you, clearly, then carries on</div><div class="d">When it needs you, it sends one structured question in chat: the decision, the options and its pick. Answer when you can; the job resumes at that exact step, and other work keeps moving.</div></div>
-  <div class="f"><div class="t">Yours to shape</div><div class="d">The engine ships no runbooks. Your own repo holds them. Any tracker, chat or coding agent plugs in through an adapter.</div></div>
+  <rect class="c" x="104" y="26" width="94" height="50" rx="6"/>
+  <text class="n" x="112" y="39">2</text><text class="ct" x="112" y="52">Ready</text>
+  <text class="cd" x="112" y="63">Its blockers are done,</text><text class="cd" x="112" y="72">no question is open</text>
+
+  <rect class="c" x="208" y="26" width="94" height="50" rx="6"/>
+  <text class="n" x="216" y="39">3</text><text class="ct" x="216" y="52">Gets a slot</text>
+  <text class="cd" x="216" y="63">Its lane hands it an</text><text class="cd" x="216" y="72">agent and an account</text>
+
+  <rect class="c" x="312" y="26" width="94" height="50" rx="6"/>
+  <text class="n" x="320" y="39">4</text><text class="ct" x="320" y="52">Agents work</text>
+  <text class="cd" x="320" y="63">Step by step, from a</text><text class="cd" x="320" y="72">brief, never twice</text>
+
+  <rect class="h" x="416" y="26" width="94" height="50" rx="6"/>
+  <text class="n" x="424" y="39">5</text><text class="ct" x="424" y="52">Comes to you</text>
+  <text class="cd" x="424" y="63">One clear question,</text><text class="cd" x="424" y="72">choices and its pick</text>
+
+  <rect class="c" x="520" y="26" width="94" height="50" rx="6"/>
+  <text class="n" x="528" y="39">6</text><text class="ct" x="528" y="52">Ships</text>
+  <text class="cd" x="528" y="63">Merged and released</text><text class="cd" x="528" y="72">inside the same job</text>
+
+  <rect class="h" x="624" y="26" width="96" height="50" rx="6"/>
+  <text class="n" x="632" y="39">7</text><text class="ct" x="632" y="52">Proven</text>
+  <text class="cd" x="632" y="63">Proof and lessons</text><text class="cd" x="632" y="72">kept on the ticket</text>
+
+  <path class="fl" d="M94,51 H102"/><path class="fl" d="M198,51 H206"/><path class="fl" d="M302,51 H310"/>
+  <path class="fl" d="M406,51 H414"/><path class="fl" d="M510,51 H518"/><path class="fl" d="M614,51 H622"/>
+  <path class="lp" d="M463,26 V14 H359 V24"/>
+  <text class="ll" x="411" y="10" text-anchor="middle">You answer: it resumes at the same step</text>
+  <path class="lp" d="M672,76 V88 H47 V78" stroke-dasharray="4 3"/>
+  <text class="ll" x="360" y="100" text-anchor="middle">Findings and proof feed the next goal, so each run starts smarter than the last</text>
+</svg>
+
+<h2>The ideas inside</h2>
+<div class="ideas">
+  <div class="i"><div class="t">Learning compounds</div>
+    <div class="d">Every run leaves typed records: questions, answers, findings, proof. They stay with the ticket and its outcome, in one local file.</div>
+    <div class="s"><b>So:</b> The next run starts from what earlier runs learned, not from zero.</div></div>
+  <div class="i"><div class="t">Tickets come back to you, the right way</div>
+    <div class="d">When a call is yours, the job asks one question, with choices and its own pick, in the tracker and in chat. Your reply is read for what it means. Questions run as many rounds as needed, with no timers.</div>
+    <div class="s"><b>So:</b> Agents never guess on your calls, and the job resumes at the exact step once you answer.</div></div>
+  <div class="i"><div class="t">Goals, not tasks</div>
+    <div class="d">A goal is done only when a proof record says it is met. Merge and release are steps of the job. Workflows can file new tickets, with blockers between them.</div>
+    <div class="s"><b>So:</b> A big goal breaks itself into parts and keeps going until it ships.</div></div>
+  <div class="i"><div class="t">Crash-proof and repeatable</div>
+    <div class="d">A job is a runbook of typed steps. Each finished step is checkpointed, and every write carries a unique key. Agent steps start from a written brief.</div>
+    <div class="s"><b>So:</b> A crash resumes at the first unfinished step. Nothing runs twice. Every run can be traced.</div></div>
+  <div class="i"><div class="t">Lanes share agents fairly</div>
+    <div class="d">Each lane has a minimum and a maximum of agent slots: lanes below their minimum first, then by rank. A blocker borrows the rank of what it holds up.</div>
+    <div class="s"><b>So:</b> Many outcomes move at once, and a small chore never holds up an urgent goal.</div></div>
+  <div class="i"><div class="t">The bookkeeping is plain code</div>
+    <div class="d">Readiness, lane order and claims are ordinary code, with no AI in the loop. A crashed worker's claim expires and its ticket is taken back.</div>
+    <div class="s"><b>So:</b> Scheduling is instant, free, testable and repeatable. AI is spent only on the work.</div></div>
+  <div class="i"><div class="t">An account pool, not one account</div>
+    <div class="d">Agent runs draw from several accounts or API keys. The pool picks the one with the most headroom, and on a rate limit it retries on another.</div>
+    <div class="s"><b>So:</b> Work keeps flowing when one account hits its limit.</div></div>
+  <div class="i"><div class="t">Switch over without a leap</div>
+    <div class="d">Shadow mode runs beside the way you work today and compares, ticket by ticket, the order each would start work in. You move one lane at a time.</div>
+    <div class="s"><b>So:</b> You trust it on evidence, not on faith.</div></div>
 </div>
 
 <footer>
   <div class="r"><code>outcome-factory</code>The engine, adapters and schemas. Node.js, no dependencies, MIT licence.</div>
   <div class="r"><code>outcome-factory-web</code>The web app and the Mac app. Both talk to the local API.</div>
-  <div class="r"><code>outcome-factory-config</code>Your own private repo: runbooks, workflows and priorities.</div>
+  <div class="r"><code>outcome-factory-config</code>Your own private repo: runbooks, workflows, lanes and agent briefs.</div>
   <div class="badge">Private beta</div>
 </footer>
 
