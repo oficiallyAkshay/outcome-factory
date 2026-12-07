@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
@@ -97,10 +97,13 @@ test('a label picks the job: a mapped label, then a job: label, then the default
 
 test('the engine never reads its own comments back as notes', async () => {
   const f = fakeLinear({ issues: [issue('T-1', { comments: { nodes: [
-    { id: 'c1', body: 'please also fix the docs' },
-    { id: 'c2', body: `${MARKER} Stage: running` },
+    { id: 'c1', body: 'please also fix the docs', createdAt: '2026-12-01T00:00:00.000Z' },
+    { id: 'c2', body: `${MARKER} Stage: running`, createdAt: '2026-12-01T00:00:00.000Z' },
   ] } })] });
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
+  // A cursor from an earlier pull: comments written after it are notes (a first pull takes no old comments).
+  const cursorFile = join(mkdtempSync(join(tmpdir(), 'of-lin-')), 'c.json');
+  writeFileSync(cursorFile, JSON.stringify({ since: '2026-11-30T00:00:00.000Z' }));
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
   const notes = (await t.pull()).filter(e => e.type === 'note');
   assert.deepEqual(notes.map(n => n.payload.text), ['please also fix the docs']);
   await t.comment('T-1', 'hello');

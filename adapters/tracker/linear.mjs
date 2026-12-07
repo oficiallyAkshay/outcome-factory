@@ -16,8 +16,9 @@ const DEFAULT_STATES = { in: { completed: 'done', canceled: 'stopped', duplicate
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
-  jobLabels = {}, jobPrefix = 'job:', repoPrefix = 'repo:', defaultJob = 'build', jobFor, outcomeFor = i => i.project?.name ?? team,
-  states = {}, cursorFile = null, pushFrom = 'now',
+  jobLabels = {}, jobPrefix = 'job:', repoPrefix = 'repo:', defaultJob = 'build', jobFor, outcomeFrom = 'project', // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
+  outcomeFor = i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? team : i.project?.name ?? team),
+  states = {}, cursorFile = null, pushFrom = 'now', repos = null, // repos: the known repo names; a ticket outside them is not work here
   retries = 5, minRemaining = 5, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now(),
 } = {}) {
   const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
@@ -58,7 +59,7 @@ export function linear({
   // event keys carry updatedAt, so a repeat is ignored). Canceled issues come too, to map their stage.
   const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter){
     pageInfo{hasNextPage endCursor} nodes{id identifier title description sortOrder updatedAt state{name type} parent{identifier} project{name}
-    labels{nodes{name}} inverseRelations{nodes{type issue{identifier}}} comments(last:20){nodes{id body createdAt}}}}}`;
+    labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}} comments(last:20){nodes{id body createdAt}}}}}`;
 
   function pickJob(i) {
     if (jobFor) return jobFor(i);
@@ -87,7 +88,7 @@ export function linear({
       const stage = stageFor(i.state);
       const repo = i.labels?.nodes?.map(l => l.name).find(n => n.startsWith(repoPrefix))?.slice(repoPrefix.length);
       return { id: i.identifier, title: i.title, ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
-        outcome: outcomeFor(i), job: pickJob(i), ...(stage ? { stage } : {}) };
+        outcome: outcomeFor(i), job: i.children?.nodes?.length || (repos && !repos.includes(repo)) ? null : pickJob(i) /* a parent is an outcome, not work */, ...(stage ? { stage } : {}) };
     },
     async pull() {
       const events = [];
@@ -102,6 +103,8 @@ export function linear({
           events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
             if (c.body?.includes(MARKER)) continue; // the engine's own comment, never a note
+            // Comments written before the first pull are history, not notes: a real board has thousands.
+            if (!since || c.createdAt < since) continue;
             events.push({ key: `linear:comment:${c.id}`, source: 'linear', type: 'note', ticket: i.identifier, payload: { text: c.body } });
           }
           if (!newest || i.updatedAt > newest) newest = i.updatedAt;

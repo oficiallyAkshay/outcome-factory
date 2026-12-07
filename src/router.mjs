@@ -1,10 +1,12 @@
 // The readiness check and the lane slot split. Plain code, no agent.
 
 // A ticket is ready when its stage allows work, every blocker is done, and no question waits for an answer.
-export function isReady(db, t) {
+// ctx (optional, from plan): byId, every ticket by id; asked, the ids with any question. Saves a query per ticket.
+export function isReady(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return false;
   if (!t.job) return false;
-  for (const b of t.blockers ?? []) if (db.ticket(b)?.stage !== 'done') return false;
+  for (const b of t.blockers ?? []) if ((ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done') return false;
+  if (ctx && !ctx.asked.has(t.id)) return true;
   return openQuestion(db, t.id) === null;
 }
 
@@ -25,9 +27,8 @@ export function laneFor(lanes, t) {
 
 // A blocker borrows the rank of the work it holds up, through any chain of blockers.
 // holds counts the open work it holds up: at equal rank, the blocker that frees more work goes first.
-export function borrowedRanks(db, tickets, lanes) {
+export function borrowedRanks(db, tickets, lanes, all = db.tickets()) {
   const laneRank = Object.fromEntries(lanes.map(l => [l.id, l.rank]));
-  const all = db.tickets();
   const byId = Object.fromEntries(all.map(t => [t.id, t]));
   const heldBy = {};
   for (const t of all) for (const b of t.blockers ?? []) (heldBy[b] ??= []).push(t.id);
@@ -143,8 +144,10 @@ function planState(db, lanes, totalSlots) {
   }
   const usedBefore = { ...used }, usedOBefore = { ...usedO };
   let free = totalSlots - running.length;
-  const ready = db.tickets().filter(t => isReady(db, t));
-  const lifted = borrowedRanks(db, ready, lanes);
+  const all = db.tickets();
+  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM entries WHERE kind='question'`).all().map(r => r.ticket)) };
+  const ready = all.filter(t => isReady(db, t, ctx));
+  const lifted = borrowedRanks(db, ready, lanes, all);
   const byLane = Object.fromEntries(lanes.map(l => [l.id, l]));
   const queue = {};
   for (const t of ready) {
