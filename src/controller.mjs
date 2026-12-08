@@ -20,7 +20,7 @@ export const RECHECK = 10 * 60_000;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
 export function createController(db, cfg) {
-  let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake, recheck = RECHECK,
+  let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? CLAIM_TTL, guard, awake, recheck = policy.recheck ?? RECHECK,
     minFreeGb = 5, disk = () => { const s = statfsSync('.'); return s.bavail * s.bsize; } } = cfg;
   // Hot reload: swap lanes, pools, slots, paused and runbooks between ticks; a running job keeps what it started with.
   const configure = next => ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next);
@@ -74,7 +74,7 @@ export function createController(db, cfg) {
     // The machine stays awake while any job runs (the platform adapter's sleep blocker).
     awake?.acquire();
     if (!proc) {
-      const done = executeRun(db, runId, { runbooks, code, waits, adapters }, { ttl, stopping: () => stopping, log })
+      const done = executeRun(db, runId, { runbooks, code, waits, adapters, policy }, { ttl, stopping: () => stopping, log })
         .catch(e => log(`${runId} ${e.message ?? e}`))
         .finally(() => { live.delete(runId); awake?.release(); });
       live.set(runId, { done });
@@ -153,8 +153,9 @@ export function createController(db, cfg) {
     for (const r of db.runs(`state IN ('running','interrupted')`)) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || t.stage === 'done' || keep.has(t.id)) continue;
-      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling')) continue;
       const byTracker = t.intent === 'cancelled';
+      // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
+      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn' })) continue;
       if (!byTracker) db.addEntry({ ticket: t.id, kind: 'withdrawn', body: { run: r.id }, key: `withdrawn:${r.id}` });
       log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : 'other work ranks ahead of it now'}`);
     }
@@ -166,7 +167,7 @@ export function createController(db, cfg) {
   // merged wait arms it again when the run resumes.
   async function hold() {
     for (const r of db.runs(`state IN ('running','interrupted')`)) {
-      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling')) continue;
+      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', { reason: 'withdrawn' })) continue;
       db.addEntry({ ticket: r.ticket, kind: 'withdrawn', body: { run: r.id, paused: true }, key: `withdrawn:${r.id}` });
       log(`${r.ticket} withdrawn: paused`);
     }
@@ -186,8 +187,12 @@ export function createController(db, cfg) {
   function endCancels() {
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
-      // A job stops itself within a second, agents included; one that has not after 15 s is killed.
-      if (h?.child) { h.cancelAt ??= Date.now(); if (Date.now() - h.cancelAt > 15_000) signal(h.child, 'SIGKILL', true); }
+      // The job gets SIGTERM at the first sight of the cancel and stops its step records cleanly (its own poll
+      // also kills its agents); one that has not stopped after 15 s is killed.
+      if (h?.child) {
+        if (!h.cancelAt) { h.cancelAt = Date.now(); signal(h.child, 'SIGTERM', false); }
+        else if (Date.now() - h.cancelAt > 15_000) signal(h.child, 'SIGKILL', true);
+      }
       else if (!h && (r.claim_until ?? 0) < db.now()) settleCancel(r);
     }
   }
@@ -290,7 +295,7 @@ export function createController(db, cfg) {
 
   // Start no new job. Running steps get `grace` ms to finish; the run then stops before its next step and
   // is kept for resume. A job still running after the grace is killed; its run resumes at that step.
-  async function shutdown({ grace = 30_000 } = {}) {
+  async function shutdown({ grace = policy.grace ?? 30_000 } = {}) {
     stopping = true;
     for (const h of live.values()) if (h.child) signal(h.child, 'SIGTERM', false);
     let timer;

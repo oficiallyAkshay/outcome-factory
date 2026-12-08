@@ -13,7 +13,8 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { plan } from '../src/router.mjs';
 import { setLaneMode, watchConfig, modeOf } from '../src/lanes.mjs';
-import { serial, pullAndTick, trackerHealth } from '../src/intake.mjs';
+import { scheduler } from '../src/scheduler.mjs';
+import { serial, periodic, pullAndTick, trackerHealth } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -43,7 +44,7 @@ async function boot() {
   const { adapters, code, waits } = await buildEngine(cfg, { db });
   // Each job runs in its own process, built from the same config.
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: resolve(o.config) };
-  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
+  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, runbooks: cfg.runbooks, code, waits, adapters, policy: cfg.policy, process: proc,
     guard: () => platform.busy(cfg.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
   return { cfg, db, adapters, ctl, hooks, hooked: !!hooks };
@@ -116,8 +117,9 @@ const commands = {
     // One engine per Mac: when one already answers, this start is a no-op. A planned restart names the engine it replaces.
     const other = await running({ except: [Number(process.env.OF_REPLACES_PID)].filter(Boolean) });
     if (other) return console.log(`Outcome Factory already runs on port ${other.port} (pid ${other.pid})`);
+    if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
     const b = await boot();
-    const port = Number(o.port ?? process.env.OF_PORT ?? b.cfg.port);
+    const port = b.cfg.port;
     const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover });
     api.listen(port, '127.0.0.1', () => {
@@ -128,18 +130,19 @@ const commands = {
     process.once('exit', () => release());
     const one = serial(e => console.error(e.message)); // one tick at a time
     const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); });
-    b.db.on('event', one(() => (b.cfg.paused ? 0 : b.ctl.tick()))); // a new event wakes the controller at once
+    const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
+    sched.listen(b.db, 'event', one(() => (b.cfg.paused ? 0 : b.ctl.tick()))); // a new event wakes the controller at once
     loop();
-    const timer = setInterval(loop, Number(o.every) * 1000);
+    sched.interval(loop, Number(o.every) * 1000);
     // Shut down gracefully: running steps finish (or are recorded for resume), then the process exits.
-    const stop = async () => { clearInterval(timer); clearInterval(checker); api.close(); await b.ctl.shutdown(); b.db.close(); process.exit(0); };
+    const stop = async () => { sched.close(); api.close(); await b.ctl.shutdown(); b.db.close(); process.exit(0); };
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
     // are handed over, not stopped and not waited for. Off with "update": { "auto": false } in the config.
     const auto = () => b.cfg.update.auto !== false;
     const restart = async version => {
-      clearInterval(timer); clearInterval(checker);
+      sched.close();
       await new Promise(ok => api.close(ok));
       const { handed } = await b.ctl.handoff();
       b.db.close();
@@ -156,18 +159,20 @@ const commands = {
       if (r.state === 'installed') return restart(r.version);
       if (r.state !== 'current') console.log(new Date().toISOString(), `update ${r.state}${r.version ? ` ${r.version}` : ''}${r.error ? `: ${r.error}` : ''}`);
     });
-    const hours = Number(b.cfg.update.everyHours ?? 6);
-    setTimeout(check, 60_000).unref();
-    const checker = setInterval(check, hours * 3600_000);
-    // The learning pass, on a slow timer of its own (off unless "learn": { "everyHours": n }), never inside the tick.
-    const learnHours = Number(b.cfg.learn.everyHours ?? 0);
-    if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent, b.cfg.learn)), learnHours * 3600_000).unref();
+    // Update checks, the learning pass (off unless "learn": { "everyHours": n }) and the stray pull request sweep are named periodic work on one timer, never inside the tick.
+    // Each due-time reads the live config, so a changed interval takes effect at once; while "paused" is on, none of it runs.
+    const learnOne = serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent, b.cfg.learn));
     // Stray pull requests (an open one on the engine's branches with no live run): closed with a comment, or adopted
-    // with "github": { "strays": "adopt" }; once an hour, never inside the tick.
-    const strays = () => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix });
-    setInterval(serial(e => console.error(`strays: ${e.message}`))(strays), 3600_000).unref();
-    // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
-    watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
+    // with "github": { "strays": "adopt" }; once an hour.
+    const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix }));
+    const due = periodic({
+      update: { hours: () => b.cfg.update.everyHours ?? 6, first: 60_000, run: check },
+      learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: learnOne },
+      strays: { hours: () => 1, run: straysOne },
+    }, { paused: () => b.cfg.paused });
+    sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
+    // Hot reload: lanes, slots, runbooks, paused and the update and learn intervals take effect on the next tick; port and db need a restart.
+    sched.own(watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m)));
   },
   async update() {
     const r = await update({ install: !o.check });

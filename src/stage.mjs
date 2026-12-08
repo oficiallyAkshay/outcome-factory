@@ -47,8 +47,7 @@ export function stageFacts(raw, ids = null) {
   }
   // The latest run that ended; a paused run stops nothing (its ticket is ready again).
   for (const r of raw.prepare(`SELECT r.ticket, r.id, r.state, r.ended,
-      EXISTS (SELECT 1 FROM steps s WHERE s.run=r.id AND json_valid(s.output) AND json_extract(s.output,'$.keepOpen')=1) keepOpen,
-      EXISTS (SELECT 1 FROM entries e WHERE e.ticket=r.ticket AND e.key='withdrawn:' || r.id) withdrawn
+      r.end_reason='keep_open' keepOpen, r.end_reason='withdrawn' withdrawn
     FROM runs r WHERE r.rowid IN (SELECT max(rowid) FROM runs WHERE state IN ('done','failed','cancelled','paused') ${only} GROUP BY ticket)`).all(...args))
     of(r.ticket).last = { ...r, keepOpen: !!r.keepOpen, withdrawn: !!r.withdrawn };
   // An open question: the last question has no answer of its round.

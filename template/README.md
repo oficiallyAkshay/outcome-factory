@@ -15,7 +15,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 
 | Path | What it holds |
 | --- | --- |
-| `outcome-factory.json` | The settings. Every field is below. |
+| `outcome-factory.json` | The settings. Every field is below, and a test keeps the list whole. |
 | `runbooks/*.json` | One runbook per job kind: the steps that make a ticket's goal true. |
 | `workflows/*.json` | A workflow: a runbook made of other runbooks, run in order. |
 | `index/*.md` | The index file an agent step starts from: what to read and what to do. |
@@ -27,6 +27,8 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `paused` | `false` | When true, the engine reads and serves but starts no job, ends running sessions and turns off armed auto-merges. |
+| `minFreeGb` | `5` | The free disk space in gigabytes under which the engine starts no new job. |
+| `classes` | the built-in list | The owner's classes a stop or a question may carry; a class outside the list becomes `other`. |
 | `port` | `7420` | The port of the API and the web view, on 127.0.0.1 only. |
 | `db` | `state/work.db` | The SQLite file, relative to this folder. Keep `state/` out of git. |
 | `web` | `null` | A folder of web files to serve, or `null` for none. |
@@ -37,6 +39,19 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `adapters` | | How the engine reaches the outside. See below. |
 | `dotfiles` | `{}` | `{ "<file here>": "<place in the home folder>" }`. `~/` means the home folder. A file already at the place is kept as `<place>.bak`. |
 | `tools` | none | The file that lists the tools, usually `tools.json`. |
+| `$schema` | none | The schema file, for editor checks. |
+| `version` | none | The config format version. |
+| `slots` | `2` | The total of jobs that run at the same time, when no lane or pool sets its own. |
+| `code` | none | The folder of code steps that workflows can run, relative to this folder. |
+| `companions` | none | The helper program chosen for each role: `agent`, `logins`, `cleanup`, `resources`. The web page writes it. |
+| `update` | `{}` | `auto` (default true) installs a newer release; `everyHours` (default 6) is the check interval. |
+| `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
+| `screen` | `{}` | The outbound screen: `protected` paths, `maxDeletions`, known `hosts`, and `wordsFile`, the private word list. |
+| `cutover` | `{}` | `incumbent`: the results file of the worker this engine replaces; `minDone`: how many done tickets each side needs. With `incumbent` set, a lane goes live only when its gate is met. |
+| `cors` | `[]` | Origins that may call the API from a browser. |
+| `webhooks` | `{}` | `publicUrl`: the public address of this engine; `fallbackMinutes` (default 10): the tracker pull interval once webhooks exist. See `outcome-factory webhooks register`. |
+| `limits` | `{}` | The engine's policy limits. Each key left out keeps its default: `claimTtlSeconds` (60), `outputCap` (65536), `resumes` (3), `transientTries` (6), `recheckMinutes` (10), `graceSeconds` (30), `reviewRounds` (3), `stepTimeoutMinutes` (30). |
+| `guard` | none | A busy machine starts no new slots: `maxLoad` (default 1.75, load per core) and `minFree` (default 0.05, free memory share). |
 
 ### A lane
 

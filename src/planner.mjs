@@ -60,11 +60,11 @@ export function cleanPlan(raw, { outcome = {}, jobs = [] } = {}) {
 }
 
 // agent.complete(prompt) -> text. Returns { status, body } for the route to send.
-export async function plan(agent, input, { jobs = [] } = {}) {
+export async function plan(agent, input, { jobs = [], signal } = {}) {
   if (!agent?.complete) return { status: 501, body: { error: 'no agent configured' } };
   let out;
   try {
-    const reply = await agent.complete(plannerPrompt(input, jobs));
+    const reply = await agent.complete(plannerPrompt(input, jobs), { signal });
     const s = String(reply ?? '');
     out = cleanPlan(JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)), { outcome: input.outcome, jobs });
   } catch (e) {
@@ -144,9 +144,9 @@ export function intakeChunks(out, id) {
 }
 
 // One intake turn: the agent's answer as stream chunks, or an error chunk.
-export async function intake(agent, { outcome = {}, messages = [] } = {}, { jobs = [], id = `m${Date.now().toString(36)}` } = {}) {
+export async function intake(agent, { outcome = {}, messages = [] } = {}, { jobs = [], signal, id = `m${Date.now().toString(36)}` } = {}) {
   try {
-    const reply = String((await agent.complete(intakePrompt({ outcome, history: historyOf(messages) }, jobs))) ?? '');
+    const reply = String((await agent.complete(intakePrompt({ outcome, history: historyOf(messages) }, jobs), { signal })) ?? '');
     const out = cleanIntake(JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1)), { jobs });
     if (!out) return [{ type: 'error', errorText: 'the planner sent an answer with no reply' }];
     return intakeChunks(out, id);

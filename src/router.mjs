@@ -153,8 +153,15 @@ const byTurn = (B, keep = new Set()) => (a, b) => {
   return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || keep.has(b.id) - keep.has(a.id) || a.id.localeCompare(b.id);
 };
 
+// The runs that hold a slot: running, except a run whose job only re-checks a wait (its wait step stays 'waiting'
+// while it looks). The planner and the API both count slots from this one list.
+export function workingRuns(db) {
+  const checking = new Set(db.raw.prepare(`SELECT DISTINCT s.run FROM steps s JOIN runs r ON r.id = s.run WHERE r.state = 'running' AND s.state = 'waiting'`).all().map(x => x.run));
+  return db.runs(`state='running'`).filter(r => !checking.has(r.id));
+}
+
 // Runs now in each lane and pool, counted by where each running ticket routes today.
-export function usage(db, L, B = board(db, L), runs = db.runs(`state='running'`)) {
+export function usage(db, L, B = board(db, L), runs = workingRuns(db)) {
   const used = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, 0]));
   for (const r of runs) {
     const t = db.ticket(r.ticket);
@@ -180,8 +187,7 @@ export function ideal(db, lanes, slots, pools) {
 function planState(db, L, { fresh = false } = {}) {
   // A run whose job only re-checks a wait (its wait step stays 'waiting' while it looks) does no work: it holds no slot.
   // Otherwise every tick that re-checks more waiting runs than there are slots leaves no slot for new work.
-  const checking = new Set(db.raw.prepare(`SELECT DISTINCT s.run FROM steps s JOIN runs r ON r.id = s.run WHERE r.state = 'running' AND s.state = 'waiting'`).all().map(x => x.run));
-  const working = db.runs(`state='running'`).filter(r => !checking.has(r.id));
+  const working = workingRuns(db);
   const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done') : working;
   const inc = new Set(fresh ? [...working, ...db.runs(`state='interrupted'`)].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
   // A ticket whose run is still open (a wait re-check, a resume) is never started twice.

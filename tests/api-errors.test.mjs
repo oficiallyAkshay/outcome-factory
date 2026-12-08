@@ -1,0 +1,58 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { open } from '../src/db.mjs';
+import { createApi } from '../src/api.mjs';
+
+async function serve(opts = {}, db = open()) {
+  const srv = createApi(db, opts).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  return { srv, db, base: `http://127.0.0.1:${srv.address().port}` };
+}
+const shape = async (r, status, code) => {
+  assert.equal(r.status, status);
+  const b = await r.json();
+  assert.equal(typeof b.error, 'string');
+  assert.equal(b.code, code);
+  return b;
+};
+
+test('every API error has one shape: a message in error and a machine code in code', async () => {
+  const web = mkdtempSync(join(tmpdir(), 'of-web-'));
+  const { srv, base } = await serve({ token: 't', web, cors: ['http://ok.invalid'] });
+  const auth = { authorization: 'Bearer t' };
+  await shape(await fetch(`${base}/api/nothing`), 404, 'not_found');
+  await shape(await fetch(`${base}/api/tickets`, { method: 'DELETE' }), 405, 'method_not_allowed');
+  await shape(await fetch(`${base}/api/tickets/x/restart`, { method: 'POST' }), 401, 'unauthorized');
+  await shape(await fetch(`${base}/api/tickets/x/restart`, { method: 'POST', headers: { ...auth, origin: 'http://bad.invalid' } }), 403, 'forbidden');
+  await shape(await fetch(`${base}/api/tickets/nope`, { headers: auth }), 404, 'not_found');
+  await shape(await fetch(`${base}/missing.html`), 404, 'not_found');
+  srv.close(); srv.closeAllConnections?.();
+});
+
+test('a failed cancel answers with the error shape, not the domain result', async () => {
+  const { srv, base } = await serve();
+  const b = await shape(await fetch(`${base}/api/runs/nope/cancel`, { method: 'POST' }), 404, 'not_found');
+  assert.equal(b.ok, undefined);
+  srv.close(); srv.closeAllConnections?.();
+});
+
+test('a 500 hides the internal text and the server logs it', async () => {
+  const db = open();
+  db.tickets = () => { throw new Error('SQLITE_ERROR: no such table secret_table'); };
+  const logged = [];
+  const { srv, base } = await serve({ log: (...a) => logged.push(a) }, db);
+  const b = await shape(await fetch(`${base}/api/tickets`), 500, 'internal');
+  assert.doesNotMatch(JSON.stringify(b), /secret_table|SQLITE/);
+  assert.ok(logged.some(a => /secret_table/.test(a.map(String).join(' '))), 'the error reaches the log');
+  srv.close(); srv.closeAllConnections?.();
+});
+
+test('a bad body is a 400 with the code bad_request', async () => {
+  const { srv, base } = await serve();
+  const b = await shape(await fetch(`${base}/api/lanes/x`, { method: 'POST', body: '{"mode":"bad"}' }), 400, 'bad_request');
+  assert.match(b.error, /mode must be one of/);
+  srv.close(); srv.closeAllConnections?.();
+});
