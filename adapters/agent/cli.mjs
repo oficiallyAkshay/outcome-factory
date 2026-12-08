@@ -66,7 +66,8 @@ export function cliAgent(cfg = {}) {
           if (isError) throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof });
         }
         const r = parseResult(text);
-        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { proof });
+        // A blocked agent asks: the runner turns its result into a question for the owner (choices and suggestion when given).
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], suggestion: r.suggestion ?? null } } : {}) });
         // The run's worktree branch holds the commits, whatever branch the agent names: the push step reads it from here.
         if (dir) r.branch = await wt.branchAt(runId);
         return proof ? { ...r, proof: { usage: proof.usage, costUsd: proof.costUsd, turns: proof.turns, sessionId: proof.sessionId } } : r;
