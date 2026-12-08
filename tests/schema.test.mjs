@@ -201,3 +201,18 @@ test('schema: a tracker states.in value that is no intent or stage name is refus
   assert.equal(validate('config', cfg('closed')).length, 0);
   assert.equal(validate('config', cfg('done')).length, 0);
 });
+
+test('config: a duration above the timer ceiling is refused, so no timer fires at once', () => {
+  for (const [path, v] of [['limits.stepTimeoutMinutes', 100000], ['limits.callSeconds', 3_000_000], ['pullEverySeconds', 2147484], ['pullBackoffMaxMinutes', 100000], ['learn.everyHours', 1000]]) {
+    const [a, b] = path.split('.');
+    const cfg = b ? { [a]: { [b]: v } } : { [a]: v };
+    assert.ok(errs('config', cfg).length > 0, `${path}=${v} was accepted`);
+  }
+  assert.equal(errs('config', { limits: { stepTimeoutMinutes: 20000 }, pullEverySeconds: 3600 }).length, 0);
+});
+
+test('scheduler: --every above the timer ceiling is refused', async () => {
+  const { pullSeconds } = await import('../src/scheduler.mjs');
+  assert.throws(() => pullSeconds('3000000'), /at most/);
+  assert.equal(pullSeconds('60'), 60);
+});
