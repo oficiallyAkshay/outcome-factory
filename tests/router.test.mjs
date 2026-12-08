@@ -281,3 +281,15 @@ test('a fresh plan: work placed ahead takes the slot, equal work never swaps, a 
   db.setStage('low', 'done');
   assert.deepEqual(ideal(db, lay), [], 'a build whose ticket the tracker closed keeps its slot');
 });
+
+test('explain names a held intent and an open billing question, never a queue position', () => {
+  const db = fresh();
+  db.upsertTicket(T('H-1', { repo: 'web-app', intent: 'held' }));
+  db.upsertTicket(T('B-1', { repo: 'api-svc' }));
+  db.upsertTicket(T('A-1', { repo: 'api-svc', stage: 'stopped' }));
+  db.addEntry({ ticket: 'A-1', kind: 'finding', key: 'alarm:billing:api-svc:1', body: { repo: 'api-svc', round: 1, error: 'billing' } });
+  const lx = L();
+  assert.match(explain(db, 'H-1', lx.lanes, 1, lx.pools), /held/);
+  assert.match(explain(db, 'B-1', lx.lanes, 1, lx.pools), /billing/);
+  assert.equal(isReady(db, db.ticket('B-1')), false);
+});

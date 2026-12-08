@@ -64,6 +64,17 @@ test('a workflow step runs another runbook', async () => {
   assert.deepEqual(res.outputs.w, { c: 7 });
 });
 
+test('a runbook that occurs twice in one run runs both times: a step id is scoped to its place in the run', async () => {
+  const db = fresh();
+  const runbooks = { build: { id: 'build', steps: [{ id: 'c', kind: 'code', run: 'c' }] }, review: { id: 'review', steps: [{ id: 'r', kind: 'code', run: 'r' }] } };
+  const runbook = { id: 'wf', steps: ['build', 'review', 'build'].map((w, i) => ({ id: `${i + 1}-${w}`, kind: 'workflow', workflow: w })) };
+  let n = 0;
+  const res = await runJob(db, { run: 'r', runbook, runbooks, ticket: T('a'), code: { c: () => ++n, r: () => 'ok' } });
+  assert.equal(res.state, 'done');
+  assert.equal(n, 2);
+  assert.deepEqual(res.outputs['3-build'], { c: 2 });
+});
+
 test('questions run over many rounds; a follow-up question keeps it open', async () => {
   const db = fresh();
   db.upsertTicket(T('a'));

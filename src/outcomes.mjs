@@ -5,6 +5,7 @@
 //   closeOutcome   the review said met: close the gates and release the blocks the outcome holds on other tickets.
 //   reviewRounds   the review rounds that wrote work since the owner last said go on (the round cap counts them).
 import { isGate, settled } from './router.mjs';
+import { choiceOf } from './questions.mjs';
 
 export const REVIEW_JOB = 'review';
 // The review rounds an outcome may write before it asks its owner whether to go on.
@@ -89,9 +90,16 @@ export async function closeOutcome(db, outcome, { tracker } = {}) {
 }
 
 // The review runs (other than `run`) that wrote work on the outcome since the owner answered the last round-cap question.
+// What the owner decided on the last round-cap question: 'Go on', 'Stop', or null (unanswered, or an answer that matches neither).
+export function capDecision(db, outcomeId) {
+  const cap = db.entries(outcomeId, 'question').filter(q => q.body?.cap).at(-1);
+  const a = cap && db.entries(outcomeId, 'answer').find(x => x.round === cap.round);
+  return a ? choiceOf(cap.body, a.body) : null;
+}
+
 export function reviewRounds(db, outcomeId, run) {
   const cap = db.entries(outcomeId, 'question').filter(q => q.body?.cap).at(-1);
-  const answered = cap && db.entries(outcomeId, 'answer').some(a => a.round === cap.round);
+  const answered = cap && capDecision(db, outcomeId) === 'Go on';
   const from = answered ? db.raw.prepare('SELECT rowid FROM entries WHERE key=?').get(cap.key)?.rowid ?? 0 : 0;
   const runs = new Set();
   for (const { key } of db.raw.prepare(`SELECT key FROM entries WHERE ticket=? AND kind='made' AND rowid > ?`).all(outcomeId, from)) {

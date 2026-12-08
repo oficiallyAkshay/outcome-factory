@@ -28,3 +28,37 @@ test('the docs name no wave line the router cannot produce', () => {
   for (const f of ['docs/api.md', 'docs/changelog.md']) assert.ok(!/Wave \d+ in/.test(read(f)), `${f} shows a wave line`);
   assert.ok(!/minimum, maximum and rank/.test(read('docs/reference/lanes.md')), 'lanes.md names the old lane fields');
 });
+
+test('the README states auto-update is on by default and keeps outcome lanes in the migration table', () => {
+  const readme = read('README.md');
+  assert.ok(!/❌ updates itself/.test(readme), 'README says the engine does not update itself');
+  assert.ok(/updates itself by default/.test(readme) && readme.includes('"auto": false'), 'README does not say auto-update is on and how to turn it off');
+  assert.ok(!/\| `rank`, `min`, `outcomeMax`, `aging`, `outcomes` \| Dropped/.test(readme), 'README drops rank, min and outcomes for outcome lanes');
+  assert.ok(/lists `outcomes`[^\n]*`rank` and `min`/.test(readme), 'README migration table does not keep rank and min for outcome lanes');
+});
+
+test('the docs state the kernel rules of claims, event retries, step guards and end reasons', () => {
+  const api = read('docs/api.md'), log = read('docs/changelog.md');
+  assert.ok(/5 s, 30 s, 2 min and 10 min/.test(api), 'api.md has no event retry schedule');
+  assert.ok(/marked handled/.test(api) && /`finding` entry/.test(api), 'api.md does not say a dead event is marked handled and recorded');
+  assert.ok(/`epoch`/.test(api) && /`end_reason`/.test(api) && /`keep_open`/.test(api) && /`withdrawn`/.test(api), 'api.md misses epoch or end_reason');
+  assert.ok(/steps_run_open/.test(log) && /dead-letter/.test(log) && /epoch/.test(log) && /end_reason/.test(log), 'the changelog misses a kernel rule');
+  assert.ok(!/a failed event is logged and the tick carries on/.test(log), 'the 0.3.0 line on failed events is stale');
+});
+
+test('the docs list every error code the engine emits, and the README size matches site/facts.json', () => {
+  const emitted = new Set(['internal', 'error']);
+  const table = read('src/integrations.mjs').match(/const CODES = \{([^}]*)\}/)[1];
+  for (const m of table.matchAll(/'([a-z_]+)'/g)) emitted.add(m[1]);
+  // router.mjs is skipped: its codes are hold reasons of a ticket, not API error codes.
+  for (const f of readdirSync(join(root, 'src')).filter(f => f !== 'router.mjs'))  for (const m of read(`src/${f}`).matchAll(/code: '([a-z_]+)'/g)) emitted.add(m[1]);
+  const spec = JSON.parse(read('docs/openapi.json')).components.schemas.Error.properties.code.description;
+  for (const c of emitted) {
+    assert.ok(read('docs/api.md').includes(`\`${c}\``), `docs/api.md does not list error code ${c}`);
+    assert.ok(spec.includes(c), `openapi.json Error.code does not list ${c}`);
+  }
+  const facts = JSON.parse(read('site/facts.json'));
+  const m = read('README.md').match(/About ([\d,]+) lines in (\d+) files/);
+  assert.equal(Number(m[2]), facts.files, 'README file count differs from site/facts.json');
+  assert.ok(Math.abs(Number(m[1].replace(',', '')) - facts.lines) <= 100, 'README line count is not within 100 of site/facts.json');
+});

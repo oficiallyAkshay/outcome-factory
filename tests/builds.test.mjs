@@ -258,6 +258,29 @@ test('a paused run ends as superseded when a new run starts for its ticket, and 
   assert.ok(gone.some(([r]) => r === 'T-12#1'), 'the cancelled run gives its worktree back');
 });
 
+test('a worktree removal that failed is retried on a later sweep, and a done run whose removal never ran is swept too', async () => {
+  const db = open(':memory:');
+  const calls = [];
+  let fail = true;
+  const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { calls.push(run); if (fail && run === 'T-21#1') throw new Error('index.lock'); } };
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  for (const [id, state] of [['T-21', 'failed'], ['T-22', 'done']]) {
+    db.upsertTicket({ id, source: 'test', job: 'build', outcome: 'a', stage: 'stopped' });
+    db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
+    db.moveRun(`${id}#1`, ['running'], state);
+  }
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent } });
+  await c.tick(); await c.settle();
+  assert.ok(calls.includes('T-22#1'), 'a done run is swept');
+  fail = false;
+  calls.length = 0;
+  await c.tick(); await c.settle();
+  assert.ok(calls.includes('T-21#1'), 'the failed removal is tried again');
+  calls.length = 0;
+  await c.tick(); await c.settle();
+  assert.deepEqual(calls, [], 'a removal that worked is not repeated');
+});
+
 test('the controller names the next deadline, so a retry, a lapsed claim and a pause each get a timer of their own', async () => {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
@@ -281,6 +304,20 @@ test('the controller names the next deadline, so a retry, a lapsed claim and a p
   t = res.retryAt + 1;
   db.moveRun('r1', ['waiting'], 'cancelled');
   assert.equal(ctl.nextDue(), db.run('r2').claim_until - t);
+});
+
+test("the controller's next deadline includes a failed event's retry, so a retried note does not wait for a slow poll", () => {
+  let t = 2_000_000;
+  const db = open(':memory:', { now: () => t });
+  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {}, recheck: 600_000 });
+  assert.equal(ctl.nextDue(), null);
+  db.addEvent({ key: 'e1', source: 'test', type: 'note', payload: {} });
+  db.failEvent('e1'); // first failure: retry in 5 s
+  assert.equal(ctl.nextDue(), 5_000);
+  t += 5_001;
+  assert.equal(ctl.nextDue(), 0, 'a retry that is due is due now');
+  db.markHandled('e1');
+  assert.equal(ctl.nextDue(), null, 'a handled event holds no timer');
 });
 
 test('a billing refusal stops new claims for its repository and tells once, with no agent round', async () => {

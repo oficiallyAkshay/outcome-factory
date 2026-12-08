@@ -30,3 +30,17 @@ test('a pull request with no live run is adopted when the config says adopt: an 
   assert.deepEqual(g.closed.map(c => c.number), [4]); // no ticket here can adopt it
   assert.match(db.entries('T-2', 'finding').at(-1).body.error, /adopted pull request 2/);
 });
+
+test('the live-run test of a stray sweep reads OPEN_RUN, so a new open state keeps its pull request', async () => {
+  const { OPEN_RUN } = await import('../src/stage.mjs');
+  const { readFileSync } = await import('node:fs');
+  assert.doesNotMatch(readFileSync(new URL('../src/strays.mjs', import.meta.url), 'utf8'), /'waiting'/, 'strays.mjs must not list run states again');
+  for (const state of OPEN_RUN) {
+    const db = open(':memory:'), g = hub([{ number: 1, head: 'of/T-1' }]);
+    db.upsertTicket({ id: 'T-1', source: 'tracker', job: 'build', intent: 'open' });
+    db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
+    db.raw.prepare('UPDATE runs SET state=? WHERE id=?').run(state, 'r1');
+    await settleStrays(db, [g]);
+    assert.deepEqual(g.closed, [], `a run in ${state} keeps its pull request`);
+  }
+});

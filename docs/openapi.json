@@ -53,7 +53,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate or internal."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, busy (the 429 answer), internal (any 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them (the cutover gate is a Gate)."
@@ -369,6 +369,13 @@
               "null"
             ],
             "description": "The process that holds the run's claim."
+          },
+          "runbook_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The hash of the runbook the run started with (a blob); a resume runs those steps, not the edited live runbook. Null for a run made before this."
           }
         }
       },
@@ -1117,7 +1124,7 @@
     },
     "/api/tickets/{id}/restart": {
       "post": {
-        "summary": "Restart a stopped ticket: it becomes 'ready', so a new run can start. A ticket the tracker cancelled is open again.",
+        "summary": "Restart a stopped ticket: it becomes 'ready', so a new run can start. A ticket the tracker cancelled is open again. A repeat on an open ticket answers 200 with it; 409 when it is done.",
         "parameters": [
           {
             "name": "id",
@@ -1323,7 +1330,7 @@
     },
     "/api/runs/{id}/cancel": {
       "post": {
-        "summary": "Cancel a run. A running job is stopped and the run ends 'cancelled'; a waiting or interrupted run ends now.",
+        "summary": "Cancel a run. A running job is stopped and the run ends 'cancelled'; a waiting or interrupted run ends now. A repeat on a cancelling or cancelled run answers 200 with its state.",
         "parameters": [
           {
             "name": "id",

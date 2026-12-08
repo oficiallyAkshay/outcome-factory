@@ -159,9 +159,11 @@ export function linear({
         outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
         ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
     },
-    async pull() {
+    // With the work database (the engine passes it) the read position lives there, beside the push cursor, so a
+    // restored or recreated database never trusts a file left beside it. Without one, the cursor file is used.
+    async pull(db) {
       const events = [];
-      const since = cursor.since ?? null;
+      const since = db ? db.kv('linear:since') : cursor.since ?? null;
       let after = null, newest = since;
       do {
         const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };
@@ -185,7 +187,10 @@ export function linear({
       } while (after);
       // The read position moves only once the caller has stored these events (commit), so a crash between the read
       // and the store reads them again; their keys make a repeat harmless.
-      events.commit = () => { if (newest !== cursor.since) { cursor.since = newest; save(); } };
+      events.commit = () => {
+        if (db) { if (newest && newest !== db.kv('linear:since')) db.kv('linear:since', newest); }
+        else if (newest !== cursor.since) { cursor.since = newest; save(); }
+      };
       return events;
     },
     // A webhook on each team for issues and comments, signed with secret (webhooks register).
@@ -263,7 +268,7 @@ export function linear({
       const pushed = stored !== undefined ? Number(stored) : cursor.pushed ?? (pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m);
       const keep = n => db.kv('linear:pushed', n);
       if (stored === undefined) keep(pushed);
-      const owe = id => rows(`INSERT INTO intake (name,value) VALUES (?,'1') ON CONFLICT(name) DO NOTHING`).run(`linear:owed:${id}`);
+      const owe = id => { if (db.kv(`linear:owed:${id}`) === null) db.kv(`linear:owed:${id}`, 1); };
       const list = rows(`SELECT e.rowid AS seq, e.key, e.ticket, e.kind, e.body FROM entries e JOIN tickets t ON t.id=e.ticket
         WHERE t.source='linear' AND e.kind='stage' AND e.rowid > ? ORDER BY e.rowid`).all(pushed);
       for (const e of list) {
@@ -291,7 +296,7 @@ export function linear({
       }
       // Level check: a ticket whose entry was given up is compared with Linear as it is now. The desired state is the
       // derived stage (its latest stage entry) mapped through map.out; the ticket moves only when the two differ.
-      for (const { name } of rows(`SELECT name FROM intake WHERE name LIKE 'linear:owed:%'`).all()) {
+      for (const name of db.kvKeys('linear:owed:')) {
         const id = name.slice('linear:owed:'.length);
         try {
           const stage = db.entries(id, 'stage').at(-1)?.body?.stage;
@@ -300,7 +305,7 @@ export function linear({
             const seen = (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name;
             if (seen !== want) await api.moveTo(id, want);
           }
-          rows(`DELETE FROM intake WHERE name=?`).run(name);
+          db.kvDelete(name);
         } catch { /* still owed: the next push checks again */ }
       }
       return list.length;

@@ -4,14 +4,13 @@
 // as each ticket has one branch. A pull request no open ticket can take is closed either way.
 import { branchFor } from '../adapters/agent/worktree.mjs';
 
-const LIVE = `state IN ('running','waiting','interrupted','cancelling')`;
-
 export async function settleStrays(db, hubs, { strays = 'close', prefix = 'of/' } = {}) {
+  const open = new Set(db.openRuns().map(r => r.ticket)); // OPEN_RUN, the one list of live states
   const byBranch = new Map(db.tickets().map(t => [branchFor(t.id, prefix), t]));
   for (const hub of hubs) {
     for (const pr of await hub.openPrs(prefix)) {
       const t = byBranch.get(pr.head);
-      if (t && db.runs(`ticket=? AND ${LIVE}`, t.id).length) continue;
+      if (t && open.has(t.id)) continue;
       if (t && db.runs('ticket=? ORDER BY started DESC LIMIT 1', t.id)[0]?.state === 'done') continue;
       const note = error => t && db.addEntry({ ticket: t.id, kind: 'finding', body: { error }, key: `stray:${pr.head}:${pr.number}:${strays}` });
       if (strays === 'adopt' && t?.intent === 'open') { db.reopen(t.id); note(`adopted pull request ${pr.number}: it had no live run`); continue; }

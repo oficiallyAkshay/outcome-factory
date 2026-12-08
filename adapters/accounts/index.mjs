@@ -5,6 +5,8 @@
 //   unit: what limit counts, 'runs' (default) or a field of the proof entry's usage (tokens, cost_usd ...).
 // The pool picks the account with the most headroom, records usage per run, marks an account exhausted on a
 // limit error and retries on another, and adds a `capacity` event when every account is exhausted.
+import { open } from '../../src/db.mjs';
+
 const KINDS = ['subscription', 'api-key'];
 const LIMIT = /rate.?limit|usage limit|limit reached|quota|too many requests|\b429\b|credit balance|overloaded_error/i;
 
@@ -17,12 +19,11 @@ function check(a) {
   return a;
 }
 
-export function accountPool({ accounts = [], db, now = db?.now ?? Date.now, environ = process.env, resetMs = 60 * 60_000 } = {}) {
+export function accountPool({ accounts = [], db: given, now = given?.now ?? Date.now, environ = process.env, resetMs = 60 * 60_000 } = {}) {
   const list = accounts.map(check);
   const byName = Object.fromEntries(list.map(a => [a.name, a]));
-  const raw = db?.raw;
-  // Without a work database the pool keeps its state in memory.
-  const mem = { usage: new Map(), until: {} };
+  // Without a work database the pool keeps its state in a database of its own in memory: one code path for both.
+  const db = given ?? open(':memory:', { now });
   let seq = 0;
   let lastCapacity = null;
 
@@ -30,22 +31,17 @@ export function accountPool({ accounts = [], db, now = db?.now ?? Date.now, envi
   const used = a => {
     if (a.usedNow !== undefined) return a.usedNow; // measured by the tool that holds the login (cswap)
     const since = now() - windowMs(a);
-    if (raw) return raw.prepare('SELECT COALESCE(SUM(amount),0) s FROM account_usage WHERE account=? AND at>?').get(a.name, since).s;
-    let s = 0;
-    for (const u of mem.usage.values()) if (u.account === a.name && u.at > since) s += u.amount;
-    return s;
+    return db.accountUsage(a.name, since);
   };
-  const until = a => (raw ? raw.prepare('SELECT exhausted_until u FROM account_state WHERE account=?').get(a.name)?.u : mem.until[a.name]) ?? 0;
-  const setUntil = (a, t) => (raw
-    ? raw.prepare('INSERT INTO account_state (account,exhausted_until) VALUES (?,?) ON CONFLICT(account) DO UPDATE SET exhausted_until=excluded.exhausted_until').run(a.name, t)
-    : (mem.until[a.name] = t));
+  const until = a => db.accountUntil(a.name);
+  const setUntil = (a, t) => db.setAccountUntil(a.name, t);
   const headroom = a => (a.limit - used(a)) / a.limit;
   const live = a => until(a) <= now() && headroom(a) > 0;
 
   function capacity(state, extra = {}) {
     if (lastCapacity === state) return;
     lastCapacity = state;
-    db?.addEvent?.({ key: `capacity:${state}:${now()}:${++seq}`, source: 'accounts', type: 'capacity', payload: { state, ...extra } });
+    given?.addEvent?.({ key: `capacity:${state}:${now()}:${++seq}`, source: 'accounts', type: 'capacity', payload: { state, ...extra } });
   }
 
   const pool = {
@@ -71,8 +67,7 @@ export function accountPool({ accounts = [], db, now = db?.now ?? Date.now, envi
     },
     record(name, amount, { key } = {}) {
       const k = key ?? `${name}:${now()}:${++seq}`;
-      if (raw) raw.prepare('INSERT OR IGNORE INTO account_usage (key,account,amount,at) VALUES (?,?,?,?)').run(k, name, amount, now());
-      else if (!mem.usage.has(k)) mem.usage.set(k, { account: name, amount, at: now() });
+      db.addAccountUsage(k, name, amount, now());
     },
     exhaust(name, ms = resetMs) { setUntil(byName[name], now() + ms); },
     // How much a run used: the field of the proof entry's usage that the account counts, else one run.
