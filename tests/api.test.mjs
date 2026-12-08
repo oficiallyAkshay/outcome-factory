@@ -861,3 +861,26 @@ test('a replay and the outcomes list build the board view once per batch, not on
 
   } finally { srv.close(); }
 });
+
+test('the stream sends a config event then board after a pause, a lane edit or a lane mode change, and board when a run changes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-cfgstream-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }] }));
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't' });
+  const { srv, base } = await serve(db, { ...LANES, configFile: file });
+  try {
+    const post = (path, body, method = 'POST') => fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const count = (text, ev) => text.split(`event: ${ev}\n`).length - 1;
+    const both = t => count(t, 'config') >= 1 && count(t, 'board') >= 1;
+    const pause = await readStream(base, {}, both, { act: () => post('/api/config', { paused: true }) });
+    assert.match(pause, /id: (\d+)\nevent: config\ndata: \{"change":\1\}\n\nid: \1\nevent: board/);
+    const mode = await readStream(base, {}, both, { act: () => post('/api/lanes/web', { mode: 'off' }) });
+    assert.match(mode, /event: config\n/);
+    const lanes = await readStream(base, {}, both, { act: () => post('/api/lanes', { key: 'repo', lanes: [{ id: 'web', values: ['web-app'], slots: 1 }, { id: 'rest', values: [], slots: 1, catchAll: true }] }, 'PUT') });
+    assert.match(lanes, /event: config\n/);
+    const run = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' }) });
+    assert.match(run, /event: run\n/);
+    assert.match(run, /event: board\n/);
+  } finally { srv.close(); }
+});

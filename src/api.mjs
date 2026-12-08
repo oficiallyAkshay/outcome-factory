@@ -59,7 +59,7 @@ function since(url, order) {
 // process, or from another one through the wake file) reads the rows changed after the last change number read and
 // pushes them, oldest change first. Every message's id: is its row's change number, from the one counter all those
 // rows share, so a client that reconnects with Last-Event-ID (or ?since=) gets what it missed. Nothing reads the
-// database while nothing changes. A ticket, outcome or line message also sends a `board` signal: the explain, lane and
+// database while nothing changes. A ticket, run, outcome or line message also sends a `board` signal: the explain, lane and
 // order of other tickets depend on it, so a client reloads the lists (their rows carry those) on it.
 // maxBuffered: a client whose buffer passes it is too slow and is closed (it reconnects with its last change number);
 // maxClients: a new stream past it is refused with a 503.
@@ -76,7 +76,7 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
     outcome: src('outcomes', ({ ord, ...r }) => ({ ...r, order: ord })),
     line: src('lines', r => r),
   };
-  const BOARD = new Set(['ticket', 'outcome', 'line']);
+  const BOARD = new Set(['ticket', 'run', 'outcome', 'line']);
   const clients = new Set();
   const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   // The messages for every row of the given kinds changed after the marks, oldest change first, then one board signal.
@@ -123,6 +123,18 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
   return {
     // `from` is a change number (Last-Event-ID or ?since=): replay every change after it before going live; null starts at the newest.
     full: () => clients.size >= maxClients,
+    // State that is no row (pause, lane layout or mode, a config reload) changed: send `config` with a new number from the one
+    // counter, then `board`, so a client reloads the views that depend on it. Rows already waiting go first, so the ids stay in order.
+    config() {
+      if (!clients.size) return;
+      try {
+        if (dirty.size) read();
+        db.raw.prepare(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
+        const change = Number(db.raw.prepare(`SELECT value FROM meta WHERE key='change'`).get().value);
+        const text = frame(change, 'config', { change }) + frame(change, 'board', { change });
+        for (const c of clients) if (c.writableLength > maxBuffered) c.destroy(); else c.write(text);
+      } catch { /* a busy database: the client's next poll or the next change covers it */ }
+    },
     add(res, from = null) {
       if (!clients.size) {
         mark = top(); db.on('change', onChange);
@@ -268,6 +280,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       L = saveLanes(configFile, await body(req));
+      watcher.config();
       json(res, 200, laneView());
     } },
     // Set one lane's or pool's mode (live, plan-only, off) in the config file. Body: { mode, force? }.
@@ -281,6 +294,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const d = decideLaneMode(db, lane, mode, { cutover, force: force === true, by: 'api' });
       if (!d.ok) throw httpError(409, `lane ${lane.id} has not met its cutover gate: ${d.gate.why.join('; ')}`, { code: 'cutover_gate', details: d.gate });
       lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
+      watcher.config();
       json(res, 200, laneView());
     } },
     // Every outcome (a head ticket) with its state, in lane order. Read one with GET /api/outcomes/:id.
@@ -385,7 +399,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // Change some of them ({ paused?, companions? }); the engine reloads the file without a restart.
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      json(res, 200, saveSettings(configFile, await body(req)));
+      const saved = saveSettings(configFile, await body(req));
+      watcher.config();
+      json(res, 200, saved);
     } },
     // The companion roles: each one's question, the tools that fill it and the one chosen; a POST records a choice.
     { method: 'GET', path: '/api/roles', handler: async ({ res, signal }) => {
@@ -536,7 +552,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // A socket or parse error from one client must not reach the process: the API shares it with the controller.
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   // A config reload hands over new lanes and pools.
-  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); };
+  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
   server.close = cb => { watcher.close(); return close(cb); };
