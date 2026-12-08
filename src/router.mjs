@@ -156,7 +156,7 @@ const byTurn = (B, keep = new Set()) => (a, b) => {
 // The runs that hold a slot: running, except a run whose job only re-checks a wait (its wait step stays 'waiting'
 // while it looks). The planner and the API both count slots from this one list.
 export function workingRuns(db) {
-  const checking = new Set(db.raw.prepare(`SELECT DISTINCT s.run FROM steps s JOIN runs r ON r.id = s.run WHERE r.state = 'running' AND s.state = 'waiting'`).all().map(x => x.run));
+  const checking = db.checkingRuns();
   return db.runs(`state='running'`).filter(r => !checking.has(r.id));
 }
 

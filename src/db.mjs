@@ -1,4 +1,4 @@
-// The work database: 10 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status) and account_usage and account_state (the account pool) and a small intake key-value table (read and written only through db.kv), SQLite in WAL mode.
+// The work database: 10 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status) and account_usage and account_state (the account pool) and a small intake key-value table (read and written only through db.kv, db.kvKeys and db.kvDelete), SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
@@ -484,6 +484,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (reason) { set.push('end_reason=?'); args.push(reason); }
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
         .run(to, ...args, id, ...from).changes === 1;
+      if (moved && !['running', 'interrupted', 'cancelling', 'waiting'].includes(to)) st('DELETE FROM meta WHERE key=?').run(`startfails:${id}`);
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;
       });
@@ -535,6 +536,27 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
     },
+    // kvDelete(name) removes one key; kvKeys(prefix) lists the keys that start with it.
+    kvDelete: name => st('DELETE FROM intake WHERE name=?').run(name).changes === 1,
+    kvKeys: prefix => st(`SELECT name FROM intake WHERE substr(name,1,?)=? ORDER BY name`).all(prefix.length, prefix).map(x => x.name),
+    // The one accessor for the engine's own counters in meta (the pause until, a run's start failures): meta(name) reads,
+    // meta(name, value) writes, meta(name, null) deletes.
+    meta(name, value) {
+      if (value === undefined) return st('SELECT value FROM meta WHERE key=?').get(name)?.value ?? null;
+      if (value === null) st('DELETE FROM meta WHERE key=?').run(name);
+      else st('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(name, String(value));
+      return value;
+    },
+    // The step a waiting run holds: { output (parsed), at }, or undefined.
+    waitingStep(run) {
+      const h = st(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(run);
+      return h && { output: h.output ? JSON.parse(h.output) : null, at: h.at };
+    },
+    // The account pool's records: usage inside a window, the time an account is exhausted until.
+    accountUsage: (account, since) => st('SELECT COALESCE(SUM(amount),0) s FROM account_usage WHERE account=? AND at>?').get(account, since).s,
+    addAccountUsage: (key, account, amount, at) => st('INSERT OR IGNORE INTO account_usage (key,account,amount,at) VALUES (?,?,?,?)').run(key, account, amount, at),
+    accountUntil: account => st('SELECT exhausted_until u FROM account_state WHERE account=?').get(account)?.u ?? 0,
+    setAccountUntil: (account, t) => st('INSERT INTO account_state (account,exhausted_until) VALUES (?,?) ON CONFLICT(account) DO UPDATE SET exhausted_until=excluded.exhausted_until').run(account, t),
     close: () => { watcher?.close(); cache.clear(); db.close(); },
   };
   // A ticket stored before the line records (or whose text no write has read since) gets its lines read now.
