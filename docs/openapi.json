@@ -610,6 +610,44 @@
           }
         }
       },
+      "OutcomeView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Ticket"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "rounds": {
+                "type": "integer"
+              },
+              "released": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "children": {
+                "type": "object",
+                "properties": {
+                  "total": {
+                    "type": "integer"
+                  },
+                  "done": {
+                    "type": "integer"
+                  },
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
       "RunRecord": {
         "allOf": [
           {
@@ -649,7 +687,7 @@
                     },
                     "role": {
                       "type": "string",
-                      "description": "runbook, rules or brief."
+                      "description": "runbook, rules, brief, lessons, merges or command."
                     },
                     "hash": {
                       "type": "string",
@@ -1349,23 +1387,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Cancel taken: 'cancelling' while the job stops, 'cancelled' when the run ended at once.",
+            "description": "Cancel taken: the run, as GET /api/runs/{id} gives it. Its state is 'cancelling' while the job stops, 'cancelled' when the run ended at once.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "ok": {
-                      "type": "boolean"
-                    },
-                    "state": {
-                      "type": "string",
-                      "enum": [
-                        "cancelling",
-                        "cancelled"
-                      ]
-                    }
-                  }
+                  "$ref": "#/components/schemas/RunRecord"
                 }
               }
             }
@@ -1604,42 +1630,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "allOf": [
-                      {
-                        "$ref": "#/components/schemas/Ticket"
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "rounds": {
-                            "type": "integer"
-                          },
-                          "released": {
-                            "type": "array",
-                            "items": {
-                              "type": "object"
-                            }
-                          },
-                          "children": {
-                            "type": "object",
-                            "properties": {
-                              "total": {
-                                "type": "integer"
-                              },
-                              "done": {
-                                "type": "integer"
-                              },
-                              "ids": {
-                                "type": "array",
-                                "items": {
-                                  "type": "string"
-                                }
-                              }
-                            }
-                          }
-                        }
-                      }
-                    ]
+                    "$ref": "#/components/schemas/OutcomeView"
                   }
                 }
               }
@@ -1707,11 +1698,11 @@
         },
         "responses": {
           "200": {
-            "description": "The outcome with its lane and order.",
+            "description": "The outcome, the same view GET /api/outcomes/{id} gives.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Ticket"
+                  "$ref": "#/components/schemas/OutcomeView"
                 }
               }
             }
@@ -2546,7 +2537,22 @@
         },
         "responses": {
           "200": {
-            "description": "Result.",
+            "description": "The same key was added before; nothing changed ({ added: false }).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "added": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The event was added ({ added: true }).",
             "content": {
               "application/json": {
                 "schema": {
