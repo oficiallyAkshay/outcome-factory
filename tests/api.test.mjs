@@ -450,3 +450,13 @@ test('the events door stamps source ui and refuses types only an adapter may sen
   assert.equal(db.pendingEvents()[0].source, 'ui');
   srv.close();
 });
+
+test('the API answers a non-object body, an oversize body and a bad path escape with 4xx, never 500', async () => {
+  const { srv, base } = await serve(open());
+  const post = (body) => fetch(`${base}/api/lanes/x`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+  for (const b of ['null', '[1]', '5', '"s"']) assert.equal((await post(b)).status, 400, b);
+  const big = await post('{"a":"' + 'x'.repeat((1 << 20) + 10) + '"}').then(r => r.status, () => 413);
+  assert.equal(big, 413);
+  assert.equal((await fetch(`${base}/api/tickets/%zz`)).status, 400);
+  srv.close();
+});

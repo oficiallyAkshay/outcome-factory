@@ -9,7 +9,7 @@ import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs
 import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
 import { compareLane } from './compare.mjs';
 import { cancelRun } from './runner.mjs';
-import { createHooks, trackerHealth } from './intake.mjs';
+import { createHooks, trackerHealth, readRaw } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { answer } from './questions.mjs';
@@ -118,7 +118,16 @@ function parseUrl(target) {
 export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations(), cutover = {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
-  const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
+  // The body is a plain JSON object, at most 1 MiB; anything else is a 400 (413 when too large).
+  const decodeParam = v => { try { return decodeURIComponent(v); } catch { throw httpError(400, 'bad path encoding'); } };
+  const body = async req => {
+    const raw = await readRaw(req);
+    if (!raw) return {};
+    let v;
+    try { v = JSON.parse(raw); } catch { throw httpError(400, 'body is not JSON'); }
+    if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
+    return v;
+  };
   const watcher = createWatcher(db);
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
@@ -383,7 +392,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (req.method !== 'GET' && req.headers.origin && !origin) return json(res, 403, { error: 'origin' });
         // With a token set, every /api/ route needs it, reads included; only the version probe is open.
         if (token && !(req.method === 'GET' && p === '/api/version') && !tokenOk(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : ''))) return json(res, 401, { error: 'token' });
-        const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
+        const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeParam(v)]));
         return await hit.r.handler({ req, res, url, params });
       }
       if (!web) return json(res, 404, { error: 'no web' });
