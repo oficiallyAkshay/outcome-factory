@@ -17,6 +17,7 @@ import { reviewRounds } from './outcomes.mjs';
 import { integrations, httpError, roles, choose } from './integrations.mjs';
 import { VERSION } from './update.mjs';
 import { settings, saveSettings } from './config.mjs';
+import { assertValid } from './schema.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -29,6 +30,7 @@ const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !runs.length || runs.includes('planner') ? 'you' : 'review';
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
+const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note', 'restart', 'place', 'goal'];
 export const API_VERSION = '0.5.0';
 
@@ -206,7 +208,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const b = await body(req);
       if (typeof b.text !== 'string' || !b.text.trim()) throw httpError(400, 'text is required');
-      const key = typeof b.key === 'string' && b.key ? b.key : `ui:note:${randomUUID()}`;
+      const key = `ui:${typeof b.key === 'string' && b.key ? b.key : `note:${randomUUID()}`}`;
       const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
     } },
@@ -392,7 +394,19 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => {
       const ev = await body(req);
       if (!UI_EVENT_TYPES.includes(ev?.type)) throw httpError(400, `type must be one of: ${UI_EVENT_TYPES.join(', ')}`);
-      json(res, 200, { added: db.addEvent({ ...ev, source: 'ui' }) });
+      // Its key is namespaced, so it cannot collide with a tracker event's key (linear:ID:ts) and swallow it, and its
+      // payload is checked per type, so a bad one is refused here, not dead-lettered by the controller later.
+      if (typeof ev.key !== 'string' || !ev.key) throw httpError(400, 'key is required');
+      const p = ev.payload;
+      if (ev.type === 'ticket.upsert') {
+        if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.id !== 'string' || !p.id) throw httpError(400, 'payload.id is required');
+        const bad = Object.keys(p).filter(k => !UI_TICKET_FIELDS.includes(k));
+        if (bad.length) throw httpError(400, `payload may not set: ${bad.join(', ')}`);
+        try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message); }
+      }
+      if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
+      if (ev.type === 'place' && !Number.isInteger(p?.order)) throw httpError(400, 'place needs an integer order');
+      json(res, 200, { added: db.addEvent({ ...ev, key: `ui:${ev.key}`, source: 'ui' }) });
     } },
   ];
   // The routes that call a model or start a process: each has a deadline (504 when it passes), an abort signal that
