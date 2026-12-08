@@ -27,20 +27,21 @@ import { privateWords, screenHistory } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
-import { compareLane, formatCompare, guardReload } from '../src/compare.mjs';
+import { compareLane, formatCompare, guardReload, guardBoot, decideLaneMode } from '../src/compare.mjs';
 import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, lane: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, lane: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, force: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 async function boot() {
-  const cfg = loadConfig(o.config);
-  mkdirSync(dirname(cfg.db), { recursive: true });
-  const db = open(cfg.db);
+  const cfg0 = loadConfig(o.config);
+  mkdirSync(dirname(cfg0.db), { recursive: true });
+  const db = open(cfg0.db);
+  const cfg = guardBoot(db, cfg0); // a lane the file turns live against a held cutover decision stays held
   let b;
   const { adapters, code, waits } = await buildEngine(cfg, { db });
   // Each job runs in its own process, built from the same config.
@@ -54,7 +55,7 @@ async function boot() {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | webhooks register | compare [--lane <id>] [--since <date>] [--json] | screen history <repo> | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> [--force] | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | webhooks register | compare [--lane <id>] [--since <date>] [--json] | screen history <repo> | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -303,8 +304,16 @@ const commands = {
   },
   lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|plan-only|off>');
+    const cfg = loadConfig(o.config), lane = [...cfg.lanes, ...cfg.pools].find(l => l.id === id);
+    if (!lane) throw new Error(`no lane or pool ${id}`);
+    // Going live goes through the same cutover gate as the API: a decision is recorded; --force overrides it.
+    const db = open(cfg.db);
+    let d;
+    try { d = decideLaneMode(db, lane, mode, { cutover: cfg.cutover, force: o.force === true, by: 'cli' }); } finally { db.close(); }
+    if (d.gate) console.log(formatCompare(d.gate));
+    if (!d.ok) { console.log(`lane ${id} stays ${lane.mode ?? 'live'}: the cutover gate is not met (use --force to override)`); process.exitCode = 1; return; }
     setLaneMode(o.config, id, mode);
-    console.log(`lane ${id} is ${mode}`);
+    console.log(`lane ${id} is ${mode}${d.forced ? ' (forced)' : ''}`);
   },
 };
 

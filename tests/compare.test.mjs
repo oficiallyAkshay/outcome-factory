@@ -126,3 +126,26 @@ test('a lane set live in the config file goes through the cutover gate too: a re
     assert.equal(db.entries('lane:web', 'cutover').at(-1).body.decision, 'forced');
   } finally { db.close(); }
 });
+
+test('the lane command goes through the cutover gate, and a boot keeps a held lane held', async () => {
+  const dir = fixture(), file = join(dir, 'outcome-factory.json');
+  const mode = () => JSON.parse(readFileSync(file, 'utf8')).lanes.find(l => l.id === 'web').mode;
+  const run = (...a) => { try { return { code: 0, out: cli(dir, ...a) }; } catch (e) { return { code: e.status, out: String(e.stdout) }; } };
+  const r = run('lane', 'web', 'live', '--config', file);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /gate: not met/);
+  assert.equal(mode(), 'plan-only'); // the file is not written
+  const { open: openDb } = await import('../src/db.mjs');
+  const db = openDb(join(dir, 'state/work.db'));
+  assert.equal(db.entries('lane:web', 'cutover').at(-1).body.decision, 'held');
+  // A file edited to live behind the engine's back: boot runs the gate again and holds the lane.
+  const { guardBoot } = await import('../src/compare.mjs');
+  const { loadConfig } = await import('../src/config.mjs');
+  const cfg = loadConfig(file), edited = { ...cfg, lanes: cfg.lanes.map(l => (l.id === 'web' ? { ...l, mode: 'live' } : l)) };
+  assert.equal(guardBoot(db, edited).lanes.find(l => l.id === 'web').mode, 'plan-only');
+  db.close();
+  const f = run('lane', 'web', 'live', '--force', '--config', file);
+  assert.equal(f.code, 0);
+  assert.match(f.out, /forced/);
+  assert.equal(mode(), 'live');
+});
