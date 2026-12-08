@@ -103,3 +103,67 @@ test('a catch-all plan-only lane does not take tickets of another lane', async (
   await ctl.tick();
   assert.equal(planDecisions(db).length, 0);
 });
+
+test('a running build whose lane goes off stops at once and is ready again when the lane is live', async () => {
+  // Live 2026-12-08: an outcome moved to an off lane kept six builds running and held every slot from the outcome moved ahead of it.
+  const db = open(':memory:', { now: clock() });
+  db.upsertTicket(T('w1', { outcome: 'x' }));
+  let release;
+  const slow = { ok: () => new Promise(ok => { release = () => ok({ ok: true }); }) };
+  const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code: slow });
+  assert.equal(await ctl.tick(), 1);
+  assert.ok(await until(() => release));
+  ctl.configure({ lanes: [lane('x', 'off')] });
+  await ctl.tick();
+  assert.equal(db.runs()[0].state, 'cancelling', 'the build of an off lane is told to stop on the next tick');
+  release();
+  await ctl.settle();
+  assert.equal(db.runs()[0].state, 'cancelled');
+  ctl.configure({ lanes: [lane('x', 'live')] });
+  release = null;
+  assert.equal(await ctl.tick(), 1, 'the withdrawn ticket starts again once its lane is live');
+  release && release();
+  await ctl.settle();
+  assert.equal(db.ticket('w1').stage, 'done');
+});
+
+test('a running build whose ticket the tracker stops ends at once and stays stopped', async () => {
+  const db = open(':memory:', { now: clock() });
+  db.upsertTicket(T('w2', { outcome: 'x' }));
+  let release;
+  const slow = { ok: () => new Promise(ok => { release = () => ok({ ok: true }); }) };
+  const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code: slow });
+  assert.equal(await ctl.tick(), 1);
+  assert.ok(await until(() => release));
+  db.setStage('w2', 'stopped');
+  await ctl.tick();
+  assert.equal(db.runs()[0].state, 'cancelling');
+  release();
+  await ctl.settle();
+  assert.equal(await ctl.tick(), 0, 'a ticket the tracker stopped is not started again');
+  assert.equal(db.ticket('w2').stage, 'stopped');
+});
+
+test('work that moves ahead takes the slot at once: the build behind it stops and is ready again; equal work never swaps', async () => {
+  // Owner, 2026-12-08: any ticket or ordering change at once leaves running only what should run.
+  const db = open(':memory:', { now: clock() });
+  db.upsertTicket(T('low', { outcome: 'b' }));
+  const rel = {};
+  const slow = { ok: (ctx) => new Promise(ok => { rel[ctx?.ticket?.id ?? Object.keys(rel).length] = () => ok({ ok: true }); }) };
+  const lanes = [lane('a', 'live', { rank: 9 }), lane('b', 'live', { rank: 1 })];
+  const ctl = createController(db, { lanes, slots: 1, runbooks, code: slow });
+  assert.equal(await ctl.tick(), 1);
+  assert.equal(db.runs()[0].ticket, 'low');
+  db.upsertTicket(T('peer', { outcome: 'b' }));
+  await ctl.tick();
+  assert.equal(db.runs()[0].state, 'running', 'equal work arriving never stops a running build');
+  db.upsertTicket(T('high', { outcome: 'a' }));
+  await ctl.tick();
+  assert.equal(db.run(db.runs().find(r => r.ticket === 'low').id).state, 'cancelling', 'the build behind the new work stops on the same tick');
+  for (const f of Object.values(rel)) f();
+  await ctl.settle();
+  for (let i = 0; i < 20 && db.ticket('high').stage !== 'done'; i++) { await ctl.tick(); await new Promise(r => setTimeout(r, 10)); for (const f of Object.values(rel)) f(); await ctl.settle(); }
+  assert.equal(db.ticket('high').stage, 'done');
+  await ctl.tick(); // the next tick puts the stopped build back in line
+  assert.ok(['ready', 'running', 'done'].includes(db.ticket('low').stage), `the stopped build is not left stopped: ${db.ticket('low').stage}`);
+});
