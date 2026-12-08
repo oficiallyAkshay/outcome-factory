@@ -21,7 +21,7 @@ import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
-import { running, claim, release, readClaim, newToken } from '../src/claim.mjs';
+import { running, lock, claim, release, readClaim, newToken } from '../src/claim.mjs';
 import { importLessons, learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
@@ -126,20 +126,27 @@ const commands = {
   },
   async serve() {
     // One engine per Mac: when one already answers, this start is a no-op. A planned restart names the engine it replaces.
-    const other = await running({ except: [Number(process.env.OF_REPLACES_PID)].filter(Boolean) });
+    const except = [Number(process.env.OF_REPLACES_PID)].filter(Boolean);
+    const other = await running({ except });
     if (other) return console.log(`Outcome Factory already runs on port ${other.port} (pid ${other.pid})`);
+    // The probe can miss an engine that is still booting or has a blocked loop; the lock cannot.
+    if (!lock({ except })) return console.log('Outcome Factory already starts or runs on this Mac (engine.lock is held by a live process)');
+    process.once('exit', () => release());
+    const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); release(); process.exit(1); };
     if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
     const b = await boot();
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover, limits: b.cfg.apiLimits });
+    api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
     api.listen(port, '127.0.0.1', () => {
-      const bound = api.address().port;
-      claim({ port: bound, version: VERSION, token });
-      console.log(`api on http://127.0.0.1:${bound}`);
+      try {
+        const bound = api.address().port;
+        claim({ port: bound, version: VERSION, token });
+        console.log(`api on http://127.0.0.1:${bound}`);
+      } catch (e) { fatal(e); }
     });
-    process.once('exit', () => release());
     // A stray failure in an event callback is logged; the serve loop stays up.
     process.on('uncaughtException', e => console.error('uncaught:', e?.stack ?? e));
     process.on('unhandledRejection', e => console.error('unhandled rejection:', e?.stack ?? e));

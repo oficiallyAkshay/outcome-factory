@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { claim, release, running, readClaim, claimFile, engineHome } from '../src/claim.mjs';
+import { claim, release, running, readClaim, claimFile, lock, lockFile, engineHome } from '../src/claim.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-claim-'));
@@ -106,4 +106,44 @@ test('of tick refuses to run a second controller while an engine runs, and ticks
     await first.exited;
     assert.equal(cli('tick').status, 0);
   } finally { first.kill('SIGKILL'); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('the engine lock is exclusive while its pid lives, and stale when the pid is dead or replaced', () => {
+  const home = tmp();
+  assert.equal(lock({ home, pid: process.pid }), true);
+  assert.equal(lock({ home, pid: process.pid + 1 }), false, 'a live holder refuses a second start');
+  assert.equal(lock({ home, pid: process.pid + 1, except: [process.pid] }), true, 'a planned restart takes over from the engine it replaces');
+  assert.equal(release({ home, pid: process.pid }), false, 'the old engine never removes the new lock');
+  assert.ok(existsSync(lockFile(home)));
+  assert.equal(release({ home, pid: process.pid + 1 }), true);
+  writeFileSync(lockFile(home), `${deadPid()}\n`);
+  assert.equal(lock({ home }), true, 'a dead holder is stale');
+  assert.equal(release({ home }), true);
+  assert.ok(!existsSync(lockFile(home)));
+});
+
+test('serve stands down when the lock is held by a live process, even with no claim and no API', async () => {
+  const home = tmp(), work = tmp();
+  assert.equal(spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'init', '.'], { cwd: work, env: { ...process.env, OF_HOME: home } }).status, 0);
+  writeFileSync(lockFile(home), `${process.pid}\n`); // a booting engine: it holds the lock, nothing answers yet
+  const p = serve(work, { OF_HOME: home, OF_PORT: '0' });
+  try {
+    assert.equal(await p.exited, 0);
+    assert.match(p.out, /already starts or runs/);
+    assert.equal(readClaim(home), null);
+  } finally { p.kill('SIGKILL'); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('serve exits non-zero and frees its lock when the port cannot be bound', async () => {
+  const home = tmp(), work = tmp();
+  assert.equal(spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'init', '.'], { cwd: work, env: { ...process.env, OF_HOME: home } }).status, 0);
+  const squatter = createServer((q, r) => r.end('x'));
+  const port = await listen(squatter);
+  const p = serve(work, { OF_HOME: home, OF_PORT: String(port) });
+  try {
+    const code = await Promise.race([p.exited, new Promise(r => setTimeout(() => r('still running'), 15000))]);
+    assert.equal(code, 1, p.out);
+    assert.equal(readClaim(home), null);
+    assert.ok(!existsSync(lockFile(home)));
+  } finally { p.kill('SIGKILL'); await new Promise(ok => squatter.close(ok)); rmSync(home, { recursive: true, force: true }); }
 });
