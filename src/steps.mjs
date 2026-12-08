@@ -4,7 +4,7 @@ import { raise } from './questions.mjs';
 import { NO_CHANGE, MERGE_LATER, summarizeChecks } from '../adapters/github.mjs';
 import { childTicket } from '../adapters/tracker/local.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { closeOutcome, reviewRounds, REVIEW_ROUNDS } from './outcomes.mjs';
+import { closeOutcome, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 
 // A build whose branch held no new commits opened no pull request: the PR steps pass through.
 const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
@@ -74,6 +74,12 @@ export function builtins(adapters) {
 // its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner instead of writing more.
 async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW_ROUNDS } = {}) {
   const r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
+  // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
+  db.tx(() => {
+    const open = (r.lines?.length ? db.judgeLines(ticket.id, run, r.lines) : db.lines(ticket.id)).filter(l => l.state !== 'met').map(l => l.line);
+    if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
+  });
+  await tickMet(db, ticket, adapters);
   if (r.verdict === 'met') {
     const { gates, released } = await closeOutcome(db, ticket, adapters);
     return { verdict: 'met', closed: gates, released };

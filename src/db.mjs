@@ -1,4 +1,4 @@
-// The work database: 7 tables (tickets, entries, runs, steps, events, outcomes, blobs) and a small intake key-value table, SQLite in WAL mode.
+// The work database: 9 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons) and a small intake key-value table, SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
@@ -8,6 +8,7 @@ import { mkdirSync, existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, intentOfStage } from './stage.mjs';
+import { doneWhen } from './outcomes.mjs';
 
 
 // Append only: never edit a shipped migration; add the next number.
@@ -82,8 +83,37 @@ const MIGRATIONS = [
   CREATE INDEX IF NOT EXISTS entries_kind ON entries(kind, ticket);
   CREATE INDEX IF NOT EXISTS tickets_parent ON tickets(parent);
   CREATE INDEX IF NOT EXISTS tickets_updated ON tickets(updated);`,
-  // 13: blobs, a question's attachments: each file stored once by the SHA-256 of its bytes, served by /api/blobs/:hash.
-  `CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL, at INTEGER NOT NULL);`,
+  // 13: an outcome's Done-when lines. The text comes from the tracker; state, value, evidence and the judging run
+  // come from the review. A state outside open, met and not met is refused.
+  `CREATE TABLE IF NOT EXISTS lines (outcome TEXT NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','met','not met')), value TEXT, evidence TEXT, run TEXT, at INTEGER,
+    PRIMARY KEY (outcome, line));`,
+  // 14: a change counter on tickets and runs, so a list returns only the rows changed after a counter (?since=).
+  // Each insert or update of a row takes the next number of one counter in meta. Rows from before keep 0.
+  `ALTER TABLE tickets ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE runs ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX IF NOT EXISTS tickets_change ON tickets(change);
+  CREATE INDEX IF NOT EXISTS runs_change ON runs(change);
+  INSERT OR IGNORE INTO meta (key,value) VALUES ('change','0');
+  ${['tickets', 'runs'].flatMap(t => [['insert', 'INSERT', ''], ['update', 'UPDATE', 'WHEN NEW.change IS OLD.change']].map(([n, on, when]) =>
+    `CREATE TRIGGER IF NOT EXISTS ${t}_change_${n} AFTER ${on} ON ${t} ${when} BEGIN
+      UPDATE meta SET value=value+1 WHERE key='change';
+      UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`)).join('\n  ')}`,
+  // 15: the run record. Each run's model, account, cost, tokens and the repository commit it started from; each input
+  // (runbook, rules, brief) by the hash of its content, a new row only when the content changed; blobs hold each
+  // content once (the same table as a question's attachments). Existing runs keep their rows, with the new facts empty.
+  `CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL, at INTEGER NOT NULL);
+  ALTER TABLE runs ADD COLUMN model TEXT;
+  ALTER TABLE runs ADD COLUMN account TEXT;
+  ALTER TABLE runs ADD COLUMN cost REAL;
+  ALTER TABLE runs ADD COLUMN tokens INTEGER;
+  ALTER TABLE runs ADD COLUMN repo_commit TEXT;
+  CREATE TABLE IF NOT EXISTS run_inputs (run TEXT NOT NULL, step TEXT NOT NULL, role TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS run_inputs_run ON run_inputs(run);`,
+  // 16: lessons. One row per lesson text (its id is a hash of the text); scope is all, repo:<name> or board:<name>;
+  // the kernel refuses any status but proposed, kept and retired. runs: the runs (or files) it came from.
+  `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, text TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'all',
+    status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','kept','retired')), runs TEXT NOT NULL DEFAULT '[]', at INTEGER NOT NULL);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -154,6 +184,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, updated=excluded.updated`)
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, now());
+      if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
       api.refreshStage(t.id);
       // A new outcome takes the next order, so outcomes start in the order they were made.
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
@@ -211,6 +242,27 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const t = api.ticket(id);
       if (t) api.upsertTicket({ ...t, ...extra, intent: intentOfStage(stage) });
     },
+    // An outcome's Done-when lines in order: { line, text, state, value, evidence, run, at }. line counts from 1.
+    lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
+    // The line texts as the tracker has them: a new or changed text is an open line, a line past the end is gone.
+    readLines(outcome, texts) {
+      api.tx(() => {
+        texts.forEach((text, i) => st(`INSERT INTO lines (outcome,line,text) VALUES (?,?,?) ON CONFLICT(outcome,line) DO UPDATE
+          SET text=excluded.text, state='open', value=NULL, evidence=NULL, run=NULL, at=NULL WHERE text IS NOT excluded.text`).run(outcome, i + 1, text));
+        st('DELETE FROM lines WHERE outcome=? AND line>?').run(outcome, texts.length);
+      });
+    },
+    // The review's verdict on each line ({ line, met, value, evidence }), all in one transaction; an unknown line is refused.
+    judgeLines(outcome, run, verdicts) {
+      api.tx(() => {
+        for (const v of verdicts) {
+          const r = st('UPDATE lines SET state=?, value=?, evidence=?, run=?, at=? WHERE outcome=? AND line=?')
+            .run(v.met ? 'met' : 'not met', v.value == null ? null : String(v.value), v.evidence == null ? null : String(v.evidence), run, now(), outcome, v.line);
+          if (r.changes !== 1) throw new Error(`${outcome} has no Done-when line ${v.line}`);
+        }
+      });
+      return api.lines(outcome);
+    },
     addEntry(e) {
       assertValid('entry', e);
       const key = e.key ?? `${e.ticket}:${e.kind}:${e.round ?? 0}:${JSON.stringify(e.body)}`;
@@ -227,6 +279,31 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       return hash;
     },
     blob: hash => st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash),
+    // Fingerprint a run step's inputs ({ role: text }): each text is a blob, and a role gets a new row only when its
+    // hash differs from the one last recorded for the step, so a resumed run with changed inputs records the change.
+    recordInputs(run, step, inputs) {
+      api.tx(() => {
+        for (const [role, text] of Object.entries(inputs)) {
+          if (text == null) continue;
+          const hash = api.putBlob(String(text), 'text/plain');
+          const last = st('SELECT hash FROM run_inputs WHERE run=? AND step=? AND role=? ORDER BY rowid DESC LIMIT 1').get(run, step, role);
+          if (last?.hash !== hash) st('INSERT INTO run_inputs (run,step,role,hash,at) VALUES (?,?,?,?,?)').run(run, step, role, hash, now());
+        }
+      });
+    },
+    runInputs: run => st('SELECT step, role, hash, at FROM run_inputs WHERE run=? ORDER BY rowid').all(run),
+    // A run's record: the run, the inputs each step used last, and each input that changed when the run resumed.
+    runRecord(id) {
+      const r = api.run(id);
+      if (!r) return null;
+      const last = new Map(), changed = [];
+      for (const i of api.runInputs(id)) {
+        const k = `${i.step}\0${i.role}`, prev = last.get(k);
+        if (prev) changed.push({ step: i.step, role: i.role, from: prev.hash, to: i.hash, at: i.at });
+        last.set(k, i);
+      }
+      return { ...r, inputs: [...last.values()], changed };
+    },
     addEvent(ev) {
       assertValid('event', ev);
       const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at) VALUES (?,?,?,?,?,?)')
@@ -263,6 +340,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       return st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
         .run(to, ...args, id, ...from).changes === 1;
     },
+    // What an agent call of a run used: the latest model and account, its cost and tokens added up, and the repository
+    // commit the run started from (the first one kept).
+    noteRun(id, { model, account, cost, tokens, commit } = {}) {
+      st(`UPDATE runs SET model=coalesce(?,model), account=coalesce(?,account), cost=coalesce(cost,0)+?, tokens=coalesce(tokens,0)+?,
+        repo_commit=coalesce(repo_commit,?) WHERE id=?`).run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, id);
+    },
     endRun: (id, state) => st('UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=?').run(state, now(), id),
     step: (run, id) => {
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);
@@ -273,6 +356,24 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         ON CONFLICT(run,id) DO UPDATE SET state=excluded.state, attempts=steps.attempts+(excluded.state='running'),
         output=excluded.output, at=excluded.at`).run(run, id, state, state === 'running' ? 1 : 0, output === undefined ? null : JSON.stringify(output), now());
     },
+    // Keep a lesson: a new text is proposed; a text seen before only gains the source. Returns its id.
+    keepLesson({ text, scope = 'all', status = 'proposed', source = null }) {
+      const id = createHash('sha256').update(text.trim().toLowerCase().replace(/\s+/g, ' ')).digest('hex').slice(0, 12);
+      st(`INSERT INTO lessons (id,text,scope,status,runs,at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        runs=CASE WHEN ? IS NULL OR EXISTS (SELECT 1 FROM json_each(lessons.runs) WHERE value=?) THEN lessons.runs ELSE json_insert(lessons.runs,'$[#]',?) END`)
+        .run(id, text.trim(), scope, status, JSON.stringify(source ? [source] : []), now(), source, source, source);
+      return id;
+    },
+    lessons: ({ scope, status } = {}) => st('SELECT * FROM lessons WHERE (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR status=?2) ORDER BY at DESC, id')
+      .all(scope ?? null, status ?? null).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
+    // Keep or retire a lesson, or change its text; null when there is none.
+    setLesson(id, status, text = null) {
+      st('UPDATE lessons SET status=coalesce(?,status), text=coalesce(?,text) WHERE id=?').run(status ?? null, text, id);
+      return api.lessons().find(l => l.id === id) ?? null;
+    },
+    // The kept lessons a ticket's run reads: those for all, its repository and its board (its team, else its source).
+    lessonsFor: t => st(`SELECT * FROM lessons WHERE status='kept' AND scope IN ('all', ?, ?) ORDER BY at, id`)
+      .all(`repo:${t.repo ?? ''}`, `board:${t.team ?? t.source ?? ''}`).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
     version: () => Number(st(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0),
     // A consistent copy of the live database, safe while other processes write. Refuses to overwrite.
     backup(to) {
@@ -283,5 +384,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     close: () => { cache.clear(); db.close(); },
   };
+  // A ticket stored before the line records (or whose text no write has read since) gets its lines read now.
+  for (const t of st(`SELECT id, body FROM tickets t WHERE (body LIKE '%done when%' OR body LIKE '%kept true when%')
+    AND NOT EXISTS (SELECT 1 FROM lines WHERE outcome=t.id)`).all()) api.readLines(t.id, doneWhen(t.body));
   return api;
 }

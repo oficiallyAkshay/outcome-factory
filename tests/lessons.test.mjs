@@ -1,0 +1,152 @@
+// Lessons: the kernel's lesson store, its routes, the planner and review keep, the run package, import and the learning pass.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { open } from '../src/db.mjs';
+import { loadConfig } from '../src/config.mjs';
+import { createApi } from '../src/api.mjs';
+import { importLessons, learn } from '../src/lessons.mjs';
+import { runJob } from '../src/runner.mjs';
+import { cliAgent } from '../adapters/agent/cli.mjs';
+
+async function serve(db, opts = {}) {
+  const srv = createApi(db, opts).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  return { srv, base: `http://127.0.0.1:${srv.address().port}`, close: () => new Promise(r => srv.close(r)) };
+}
+const post = (base, path, body) => fetch(`${base}${path}`, { method: 'POST', body: JSON.stringify(body) });
+
+test('the lesson store keeps one row per text, adds each new source, and refuses an unknown status', () => {
+  const db = open();
+  const id = db.keepLesson({ text: 'Run the tests  before a push', source: 'run-1' });
+  assert.equal(db.keepLesson({ text: 'run the tests before a push', source: 'run-2' }), id, 'the same text (case and spaces aside) is the same lesson');
+  const [l] = db.lessons();
+  assert.deepEqual({ ...l, at: 0 }, { id, text: 'Run the tests  before a push', scope: 'all', status: 'proposed', runs: ['run-1', 'run-2'], at: 0 });
+  assert.equal(db.setLesson(id, 'kept').status, 'kept');
+  assert.equal(db.keepLesson({ text: 'Run the tests before a push', source: 'run-2' }), id);
+  assert.equal(db.lessons()[0].status, 'kept', 'a lesson proposed again keeps its status');
+  assert.throws(() => db.setLesson(id, 'maybe'));
+  assert.equal(db.setLesson('nope', 'kept'), null);
+  db.keepLesson({ text: 'Name the repository in each ticket', scope: 'repo:web' });
+  assert.deepEqual(db.lessons({ scope: 'repo:web' }).map(l => l.text), ['Name the repository in each ticket']);
+  assert.deepEqual(db.lessons({ status: 'kept' }).map(l => l.id), [id]);
+});
+
+test('a run reads the kept lessons of its scope: all, its repository and its board', () => {
+  const db = open();
+  const keep = (text, scope) => db.setLesson(db.keepLesson({ text, scope }), 'kept');
+  keep('Everywhere', 'all'); keep('In web', 'repo:web'); keep('In api', 'repo:api'); keep('On board A', 'board:A');
+  db.keepLesson({ text: 'Only proposed' });
+  db.setLesson(db.keepLesson({ text: 'Retired one' }), 'retired');
+  assert.deepEqual(db.lessonsFor({ repo: 'web', team: 'A' }).map(l => l.text).sort(), ['Everywhere', 'In web', 'On board A']);
+  assert.deepEqual(db.lessonsFor({ source: 'local' }).map(l => l.text), ['Everywhere']);
+});
+
+test('GET /api/lessons lists lessons by scope and status, and POST /api/lessons/:id keeps or retires one', async () => {
+  const db = open();
+  const a = db.keepLesson({ text: 'Lesson A', source: 'run-1' });
+  db.keepLesson({ text: 'Lesson B', scope: 'repo:web' });
+  const { base, close } = await serve(db);
+  try {
+    assert.deepEqual((await (await fetch(`${base}/api/lessons`)).json()).map(l => l.text).sort(), ['Lesson A', 'Lesson B']);
+    assert.deepEqual((await (await fetch(`${base}/api/lessons?scope=repo:web`)).json()).map(l => l.text), ['Lesson B']);
+    const kept = await post(base, `/api/lessons/${a}`, { status: 'kept' });
+    assert.equal(kept.status, 200);
+    assert.deepEqual((({ id, status, sources }) => ({ id, status, sources }))(await kept.json()), { id: a, status: 'kept', sources: ['run-1'] });
+    assert.deepEqual((await (await fetch(`${base}/api/lessons?status=kept`)).json()).map(l => l.id), [a]);
+    assert.equal((await post(base, `/api/lessons/${a}`, { status: 'retired' })).status, 200);
+    assert.equal((await post(base, `/api/lessons/${a}`, { status: 'maybe' })).status, 400);
+    assert.equal((await post(base, '/api/lessons/none', { status: 'kept' })).status, 404);
+  } finally { await close(); }
+});
+
+test('the planner keeps the lessons the model returns as proposed lessons', async () => {
+  const db = open();
+  const agent = { complete: async () => JSON.stringify({ reply: 'ok', lessons: ['Ask before you spend money'] }) };
+  const { base, close } = await serve(db, { agent, jobs: ['build'] });
+  try {
+    const r = await post(base, '/api/planner', { message: 'plan it' });
+    assert.deepEqual((await r.json()).lessons, ['Ask before you spend money']);
+    assert.deepEqual(db.lessons().map(l => [l.text, l.status, l.scope, l.runs]), [['Ask before you spend money', 'proposed', 'all', ['planner']]]);
+  } finally { await close(); }
+});
+
+test('lessons import reads each list item and each heading with no list as one kept lesson, once', () => {
+  const db = open();
+  const dir = new URL('./fixtures/lessons/', import.meta.url).pathname;
+  assert.deepEqual(importLessons(db, dir, { scope: 'board:A' }), { found: 5, added: 5 });
+  assert.deepEqual(db.lessons().map(l => l.text).sort(), [
+    'Name each test after the behaviour.',
+    'Run the whole suite before a push.',
+    'Ship behind a flag first: A change people can see goes to a test link before it goes live.',
+    'Tag each release.',
+    'Write the failing test first, then the change. A nested point stays with its item.',
+  ]);
+  assert.ok(db.lessons().every(l => l.status === 'kept' && l.scope === 'board:A' && l.runs[0].startsWith('file:')));
+  assert.deepEqual(importLessons(db, dir), { found: 5, added: 0 }, 'a second import adds nothing');
+});
+
+test('a run package carries the kept lessons of its scope, and an agent step that returns lessons keeps them for its run', async () => {
+  const db = open();
+  const ticket = { id: 'L-1', source: 'test', job: 'review', repo: 'web' };
+  db.upsertTicket(ticket);
+  db.setLesson(db.keepLesson({ text: 'Kept for web', scope: 'repo:web' }), 'kept');
+  db.keepLesson({ text: 'Still proposed', scope: 'repo:web' });
+  let seen;
+  const agent = { run: async a => { seen = a.lessons; return { status: 'done', result: 'ok', verdict: 'met', lessons: ['Check the evidence, not the stage'] }; } };
+  const res = await runJob(db, { run: 'L-1#1', runbook: { id: 'review', steps: [{ id: 'review', kind: 'agent', index: 'review.md' }] }, ticket: db.ticket('L-1'), adapters: { agent } });
+  assert.equal(res.state, 'done');
+  assert.deepEqual(seen, ['Kept for web']);
+  assert.deepEqual(db.lessons({ status: 'proposed', scope: 'repo:web' }).map(l => [l.text, l.runs]).sort(),
+    [['Check the evidence, not the stage', ['L-1#1']], ['Still proposed', []]]);
+});
+
+test('the agent prompt lists the kept lessons it is given', async () => {
+  let input;
+  const agent = cliAgent({ preset: 'codex', run: async (cmd, args, o) => { input = o.input; return 'RESULT: done'; } });
+  await agent.run({ ticket: { id: 'L-2', title: 'x' }, outputs: {}, lessons: ['Run the tests before a push'] });
+  assert.match(input, /Lessons kept from earlier work[^\n]*\n- Run the tests before a push\n/);
+});
+
+test('the learning pass reads the runs finished since the last pass and keeps the lessons the agent proposes', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'P-1', source: 'test', job: 'build', title: 'Add a page' });
+  db.startRun({ id: 'P-1#1', ticket: 'P-1', job: 'build' });
+  db.setStep('P-1#1', 'build', 'failed', { error: 'tests failed: page.test' });
+  db.moveRun('P-1#1', ['running'], 'failed');
+  const prompts = [];
+  const agent = { complete: async p => { prompts.push(p); return JSON.stringify({ lessons: [{ text: 'Run the page tests before a push', runs: ['P-1#1', 'other'] }] }); } };
+  assert.deepEqual(await learn(db, agent), { runs: 1, proposed: 1 });
+  assert.match(prompts[0], /P-1#1[\s\S]*tests failed: page\.test/);
+  assert.deepEqual(db.lessons().map(l => [l.text, l.status, l.runs]), [['Run the page tests before a push', 'proposed', ['P-1#1']]]);
+  assert.deepEqual(await learn(db, agent), { runs: 0, proposed: 0 }, 'a run is read once');
+  assert.equal(prompts.length, 1, 'no finished run, no agent call');
+});
+
+test('the learning schedule is off unless the config sets learn.everyHours', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-learn-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = join(dir, 'c.json');
+  writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1 }] }));
+  assert.equal(loadConfig(f).learn.everyHours, undefined);
+  writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1 }], learn: { everyHours: 24 } }));
+  assert.equal(loadConfig(f).learn.everyHours, 24);
+  writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1 }], learn: { every: 24 } }));
+  assert.throws(() => loadConfig(f), /every/);
+});
+
+test('the lesson route answers in the shape the app reads and takes a changed text', async () => {
+  const db = open();
+  const id = db.keepLesson({ text: 'Name the repository', scope: 'repo:web', source: 'run-9' });
+  const { base, close } = await serve(db);
+  try {
+    const [l] = await (await fetch(`${base}/api/lessons?scope=repo`)).json();
+    assert.deepEqual({ ...l, at: 0 }, { id, text: 'Name the repository', scope: 'repo', repo: 'web', status: 'proposed', sources: ['run-9'], at: 0 });
+    const changed = await (await post(base, `/api/lessons/${id}`, { text: '  Name the repository in the title  ' })).json();
+    assert.deepEqual([changed.text, changed.status], ['Name the repository in the title', 'proposed']);
+    await post(base, `/api/lessons/${id}`, { text: '   ', status: 'kept' });
+    assert.deepEqual([db.lessons()[0].text, db.lessons()[0].status], ['Name the repository in the title', 'kept']);
+  } finally { await close(); }
+});

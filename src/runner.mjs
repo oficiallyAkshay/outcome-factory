@@ -94,7 +94,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
           const instructions = takeInstructions(db, ticket.id, run, sid);
-          out = await adapters.agent.run({ db, step, index: step.index, ticket, run, outputs, instructions });
+          // The run package carries the kept lessons of the ticket's scope; lessons the agent returns are proposed for its repository.
+          out = await adapters.agent.run({ db, runbook, step, index: step.index, ticket, run, outputs, instructions, lessons: db.lessonsFor(ticket).map(l => l.text) });
+          for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
+            db.keepLesson({ text: text.slice(0, 300), scope: ticket.repo ? `repo:${ticket.repo}` : 'all', source: run });
         } else if (step.kind === 'workflow') {
           const child = runbooks[step.workflow];
           if (!child) throw new Error(`no runbook: ${step.workflow}`);

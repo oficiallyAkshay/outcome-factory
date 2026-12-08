@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,7 @@ import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { ask } from '../src/questions.mjs';
 import { openQuestion } from '../src/router.mjs';
+import { loadConfig } from '../src/config.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -163,8 +164,8 @@ test('GET /api/lanes gives the key, each lane and pool, its slots and how many r
   const { srv, base } = await serve(db, LANES);
   try {
     assert.deepEqual(await (await fetch(`${base}/api/lanes`)).json(), { key: 'repo',
-      lanes: [{ id: 'web', values: ['web-app'], slots: 2, used: 1 }, { id: 'rest', values: [], slots: 1, used: 0, catchAll: true }],
-      pools: [{ id: 'checks', jobs: ['review'], slots: 1, used: 0 }] });
+      lanes: [{ id: 'web', values: ['web-app'], slots: 2, used: 1, mode: 'live' }, { id: 'rest', values: [], slots: 1, used: 0, mode: 'live', catchAll: true }],
+      pools: [{ id: 'checks', jobs: ['review'], slots: 1, used: 0, mode: 'live' }] });
   } finally { srv.close(); }
 });
 
@@ -287,4 +288,92 @@ test('a typed answer is recorded through the answer route with no agent in betwe
   assert.equal(again.status, 200);
   assert.deepEqual(await again.json(), { round: 1, added: false });
   srv.close();
+});
+
+test('the version route reports the engine version and the API version that openapi.json describes', async () => {
+  const { srv, base } = await serve(open());
+  try {
+    const v = await (await fetch(`${base}/api/version`)).json();
+    assert.equal(v.version, JSON.parse(readFileSync(`${root}package.json`, 'utf8')).version);
+    assert.equal(v.api, JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8')).info.version);
+  } finally { srv.close(); }
+});
+
+test('the app sets a lane mode: POST /api/lanes/:id writes it to the config file and GET /api/lanes shows it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-mode-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify(LANES));
+  const { srv, base } = await serve(open(), { ...JSON.parse(JSON.stringify(LANES)), configFile: file });
+  const post = (id, body) => fetch(`${base}/api/lanes/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await post('web', { mode: 'off' })).status, 200);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).lanes[0].mode, 'off');
+    const view = await (await fetch(`${base}/api/lanes`)).json();
+    assert.deepEqual([...view.lanes, ...view.pools].map(l => `${l.id}:${l.mode}`), ['web:off', 'rest:live', 'checks:live']);
+    assert.equal((await post('web', { mode: 'sometimes' })).status, 400);
+    assert.equal((await post('nowhere', { mode: 'off' })).status, 404);
+  } finally { srv.close(); }
+});
+
+// The page's calls come from the app repository: its scripts/api-routes.mjs writes tests/fixtures/app-routes.json.
+test('every route the app calls is in docs/openapi.json, unless the app marks it pending', () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  const shape = p => p.replace(/\{\w+\}/g, '{}');
+  const documented = new Set(Object.entries(spec.paths).flatMap(([p, ops]) => Object.keys(ops).map(m => `${m.toUpperCase()} ${shape(p)}`)));
+  const { routes } = JSON.parse(readFileSync(`${root}tests/fixtures/app-routes.json`, 'utf8'));
+  assert.ok(routes.length > 10);
+  assert.deepEqual(routes.filter(r => !r.pending && !documented.has(`${r.method} ${shape(r.path)}`)).map(r => `${r.method} ${r.path}`), []);
+});
+
+test('the engine serves the app pages on its own port, fresh on each page load', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-pages-'));
+  for (const v of ['1', '2']) { mkdirSync(join(dir, v)); writeFileSync(join(dir, v, 'index.html'), `page ${v}`); writeFileSync(join(dir, v, 'app.js'), `js ${v}`); }
+  symlinkSync(join(dir, '1'), join(dir, 'current'));
+  const { srv, base } = await serve(open(), { web: join(dir, 'current') });
+  try {
+  const r = await fetch(`${base}/`);
+  assert.deepEqual([r.status, r.headers.get('content-type'), r.headers.get('cache-control'), await r.text()], [200, 'text/html', 'no-cache', 'page 1']);
+  // A new page version installed while the engine runs: its scripts wait for the next page load, so one load never mixes two.
+  rmSync(join(dir, 'current')); symlinkSync(join(dir, '2'), join(dir, 'current'));
+  assert.equal(await (await fetch(`${base}/app.js`)).text(), 'js 1');
+  assert.equal(await (await fetch(`${base}/`)).text(), 'page 2');
+  assert.equal(await (await fetch(`${base}/app.js`)).text(), 'js 2');
+  } finally { srv.close(); }
+});
+
+test('an app-managed engine serves the pages installed beside it by default', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-home-'));
+  writeFileSync(join(dir, 'c.json'), '{}');
+  const was = process.env.OF_ENGINE_HOME;
+  try {
+    process.env.OF_ENGINE_HOME = join(dir, 'engine');
+    assert.equal(loadConfig(join(dir, 'c.json')).web, join(dir, 'web', 'current'));
+    writeFileSync(join(dir, 'c.json'), '{"web":"site"}');
+    assert.equal(loadConfig(join(dir, 'c.json')).web, join(dir, 'site'));
+    delete process.env.OF_ENGINE_HOME;
+    writeFileSync(join(dir, 'c.json'), '{}');
+    assert.equal(loadConfig(join(dir, 'c.json')).web, null);
+  } finally { if (was === undefined) delete process.env.OF_ENGINE_HOME; else process.env.OF_ENGINE_HOME = was; }
+});
+
+test('the ticket and run lists take since and return only the rows changed after it', async () => {
+  const db = open();
+  for (const id of ['T-1', 'T-2', 'T-3']) db.upsertTicket({ id, source: 't' });
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
+  const { srv, base } = await serve(db);
+  try {
+    const get = async path => { const r = await fetch(`${base}${path}`); return { total: r.headers.get('x-total-count'), rows: await r.json() }; };
+    const all = await get('/api/tickets');
+    const last = Math.max(...all.rows.map(t => t.change), ...(await get('/api/runs')).rows.map(r => r.change));
+    assert.ok(Number.isInteger(last) && last > 0);
+    assert.deepEqual(await get(`/api/tickets?since=${last}`), { total: '0', rows: [] });
+    db.upsertTicket({ ...db.ticket('T-2'), title: 'new title' });
+    db.moveRun('r1', ['running'], 'done');
+    const tickets = await get(`/api/tickets?since=${last}`);
+    assert.deepEqual([tickets.total, tickets.rows.map(t => [t.id, t.title])], ['1', [['T-2', 'new title']]]);
+    assert.ok(tickets.rows[0].change > last && 'explain' in tickets.rows[0]);
+    const runs = await get(`/api/runs?since=${last}`);
+    assert.deepEqual([runs.total, runs.rows.map(r => [r.id, r.state])], ['1', [['r1', 'done']]]);
+    assert.equal((await fetch(`${base}/api/runs?since=x`)).status, 400);
+  } finally { srv.close(); }
 });

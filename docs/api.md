@@ -7,23 +7,28 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/api/tickets` | Tickets, highest rank first. Paged. Each ticket carries `explain` (its waiting reason) and `team` when the tracker gives one. An outcome ticket also carries its `lane` and `order` (its position from 0 inside its lane). |
-| GET | `/api/tickets/:id` | One ticket with its entries and runs. |
+| GET | `/api/version` | `{ version, api }`: the engine version and the API version (`info.version` in openapi.json). The API version goes up when a route is added or changes. A page names the lowest API version it needs, and the app checks it against the engine that answers. |
+| GET | `/api/tickets` | Tickets, highest rank first. Paged. Each ticket carries `explain` (its waiting reason) and `team` when the tracker gives one. An outcome ticket also carries its `lane` and `order` (its position from 0 inside its lane). Each ticket carries `lines`: its Done-when lines (see below). |
+| GET | `/api/tickets/:id` | One ticket with its Done-when `lines`, entries and runs. |
 | GET | `/api/tickets/:id/why` | `{ ticket, why, explain }`: one plain line on why the ticket is not starting, such as `3rd in web, 2 slots`, `Wave 2 in web: waits on ABC-12, ABC-15`, `Blocked by ABC-9` or `Waits for your answer`. |
 | POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
 | POST | `/api/tickets/:id/restart` | Restart a stopped ticket: it becomes `ready`, so a new run can start (`outcome-factory restart <id>` does the same). Answers the ticket. 409 when it is not stopped. |
 | POST | `/api/tickets/:id/answer` | Answer an open question: `{ round, choice, text }`. Recorded as it is, with no agent reading it. See [Questions](#questions). |
 | GET | `/api/blobs/:hash` | One stored file, such as a picture on a question, by the SHA-256 of its bytes. Served with its content type; the bytes never change. 404 when there is none. |
 | GET | `/api/runs` | Runs, newest first. Paged. |
+| GET | `/api/runs/:id` | One run's record: the run with `model`, `account`, `cost` (US dollars), `tokens` and `repo_commit` (the commit it started from); `inputs`, the content hash each step used last for each input (`runbook`, `rules`, `brief`); and `changed`, each input whose hash changed when the run resumed (`{ step, role, from, to, at }`). 404 for an unknown run. |
 | POST | `/api/runs/:id/cancel` | Cancel a run: a running job stops and the run ends `cancelled`. 409 when it already ended. |
-| GET | `/api/lanes` | `{ key, lanes: [{ id, values, slots, used, catchAll? }], pools: [{ id, jobs, slots, used }] }`. `key` is `repo` or `team`. |
+| GET | `/api/lanes` | `{ key, lanes: [{ id, values, slots, used, mode, catchAll? }], pools: [{ id, jobs, slots, used, mode }] }`. `key` is `repo` or `team`. `mode` is `live`, `plan-only` or `off`. |
 | PUT | `/api/lanes` | Save lanes and pools to the config file. The body is the GET answer without `used`. `400` with a reason on a value in two lanes, mixed key kinds or two catch-all lanes. |
+| POST | `/api/lanes/:id` | Set one lane's or pool's mode: `{ mode }`, written to the config file. `400` on another word, `404` on no such lane or pool, `409` when the engine has no config file. |
 | PUT | `/api/outcomes/:id/place` | Place an outcome: `{ order }`, the position from 0 inside its lane; renumber the lane after a move. Answers the outcome with its `lane` and `order`. `400` when `order` is missing or not a whole number, or when the body has a `wave` (waves are removed). |
 | GET | `/api/next` | What the router would start next. |
 | GET | `/api/stats` | Counts by stage, slots used per lane and pool, claim-to-done times, and `tracker` (last success, last error and failures in a row for the tracker pull and push). |
 | GET | `/api/stream` | Live changes as Server-Sent Events. |
 | POST | `/api/goals` | Type a goal (`{ text, repo? }`). It becomes a ticket `G-<n>` that runs the outcome review. |
-| POST | `/api/planner` | Plan an outcome in chat (`{ outcome, message, history }`). One agent call answers with a reply, follow-up questions, new done-when lines, a plan and lessons. 501 with no agent; 502 when the agent fails. |
+| POST | `/api/planner` | Plan an outcome in chat (`{ outcome, message, history }`). One agent call answers with a reply, follow-up questions, new done-when lines, a plan and lessons. The lessons are kept as proposed lessons (source `planner`). 501 with no agent; 502 when the agent fails. |
+| GET | `/api/lessons` | Lessons, newest first: `[{ id, text, scope, repo?, board?, status, sources, at }]`. `scope` is `all`, `repo` or `board`, with the name in `repo` or `board`; `status` is `proposed`, `kept` or `retired`; `sources` names the runs or files it came from. `?scope=` (`repo` or `repo:<name>`) and `?status=` filter. |
+| POST | `/api/lessons/:id` | Keep or retire a lesson, or change its text: `{ status?, text? }` (an empty text is ignored). A kept lesson goes into every run of its scope. 400 on another status; 404 when there is no such lesson. |
 | GET | `/api/integrations` | The companion tools this machine can use, and whether each is installed. |
 | POST | `/api/integrations/:id/install` | Install one tool with its fixed command. Refused from another origin. |
 | POST | `/api/events` | Add an event. The same key twice adds it once. A `ticket.upsert` with source `ui` or `cli`, no `parent` and no `job` (or a job no runbook names) is an outcome: it gets the `review` job, like a typed goal. A ticket may carry `kind`: `work` (the default) or `gate`. |
@@ -61,6 +66,11 @@ GET requests need no token: the server listens on 127.0.0.1 only.
 Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a plain array;
 the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 500 and runs 200.
 
+Tickets and runs also take `?since=<change>`. Every ticket and run carries `change`, a number from one counter that
+grows on each write of a row. With `since`, a list returns only the rows changed after that number, oldest change
+first, so a client that polls keeps the highest `change` it has seen and asks for what is newer. Rows written before
+the counter existed carry `change: 0`.
+
 ## Runs
 
 A run's `state` is `running`, `waiting`, `interrupted`, `cancelling`, `cancelled`, `paused`, `superseded`, `done` or `failed`.
@@ -87,6 +97,12 @@ holds on a ticket outside it is released on the tracker. Each release is a `rele
 The review rounds that write work have a cap (3 by default; `with.rounds` on the `outcome.apply` step). At the cap
 the outcome asks its owner (a question with `cap: true`, choices `Go on` and `Stop`) instead of writing more. An
 answer starts the count again.
+
+Each Done-when line of an outcome's text is a record (`lines` on the ticket): `line` (from 1), `text`, `state`
+(`open`, `met` or `not met`), `value`, `evidence` and the `run` that judged it. The text comes from the tracker; a
+changed line is open again, and a tick on the tracker is not a result. The review's RESULT gives one entry per line
+(`lines: [{ line, met, value, evidence }]`), written in one transaction. A `met` verdict is refused while any line is
+not met. Each met line's checkbox is then ticked on the tracker once (a `ticked` entry); nothing else in the text changes.
 
 ## Notes
 
@@ -170,6 +186,12 @@ Preflight `OPTIONS` answers `204`. The `x-total-count` header is exposed.
 
 Add one line to the `routes` table in `src/api.mjs` (`{ method, path, handler }`, with `:name` for a path part)
 and the same path to `docs/openapi.json`. The test `docs/openapi.json describes exactly the routes the API serves` fails until both agree.
+Raise `API_VERSION` in `src/api.mjs` and `info.version` in `docs/openapi.json` together; `GET /api/version` reports it.
+
+The page's calls are a contract too. `tests/fixtures/app-routes.json` lists every route the page in
+the app repository calls; that repository's `scripts/api-routes.mjs` writes it. The test `every route the app calls
+is in docs/openapi.json` fails when the page calls a route this file does not list, unless the page marks it pending
+(a route still being built). Regenerate the fixture after the page changes its calls.
 
 ## Webhooks
 
