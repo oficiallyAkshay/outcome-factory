@@ -225,11 +225,23 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       return p ? { ...out, order: p.pos } : out;
     });
   };
-  // An outcome as the app reads it: its head ticket with lane, order, done-when lines, review rounds, releases and children.
-  const outcomeView = (t, ctx) => {
-    const kids = db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE parent=?').all(t.id);
-    return { ...placed([t], ctx)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
+  // An outcome as the app reads it, by its outcome key (the project name under outcomeFrom 'project'): lane, order, member
+  // count, review rounds, releases and children. head is its head ticket (a goal, or a parent with no parent), or null.
+  const outcomeView = (key, ctx) => {
+    const p = ctx.B.place.get(key);
+    if (!p) return null;
+    const head = p.tickets.find(t => ctx.isHead(t) && outcomeKey(t) === key) ?? null;
+    const kids = head ? db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE parent=?').all(head.id) : p.tickets.filter(t => t.id !== key).map(t => ({ id: t.id, stage: t.stage }));
+    return { id: key, head: head?.id ?? null, lane: p.lane ?? null, order: p.pos ?? 0, members: p.tickets.length, done: p.done,
+      ...(head ? placed([head], ctx)[0] : {}), id: key, lane: p.lane ?? null, order: p.pos ?? 0,
+      lines: head ? db.lines(head.id) : [], rounds: head ? reviewRounds(db, head.id, null) : 0, released: head ? db.entries(head.id, 'released').map(e => e.body) : [],
       children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
+  };
+  // The outcome key a path id names: an outcome row, else a head ticket's outcome key (the old way to name one); null when none.
+  const outcomeKeyOf = (id, ctx) => {
+    if (ctx.B.place.has(id) && db.outcome(id)) return id;
+    const t = db.ticket(id);
+    return t && ctx.isHead(t) ? outcomeKey(t) : null;
   };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
 
@@ -348,35 +360,31 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       watcher.config();
       json(res, 200, laneView());
     } },
-    // Every outcome (a head ticket) with its state, in rank order (rank DESC, id). Read one with GET /api/outcomes/:id.
-    // Paged like every list (?limit=&offset=, default 100; x-total-count). The head test and the explainer are built once per request.
+    // Every outcome (a row of the outcomes table that has tickets), in its order. Read one with GET /api/outcomes/:id.
+    // Paged like every list (?limit=&offset=, default 100; x-total-count). The board and the explainer are built once per request.
     { method: 'GET', path: '/api/outcomes', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100);
       const ctx = placeCtx();
-      // The head test in SQL (the same as headTest): only the page's tickets are read.
-      const where = `(COALESCE(outcome, parent, id)=id OR (parent IS NULL AND id IN (SELECT parent FROM tickets WHERE parent IS NOT NULL)))`;
-      const ids = db.raw.prepare(`SELECT id FROM tickets WHERE ${where} ORDER BY rank DESC, id LIMIT ? OFFSET ?`).all(limit, offset);
-      json(res, 200, ids.map(r => outcomeView(db.ticket(r.id), ctx)), { 'x-total-count': count('tickets', where) });
+      const all = db.outcomes().filter(o => ctx.B.place.has(o.id));
+      json(res, 200, all.slice(offset, offset + limit).map(o => outcomeView(o.id, ctx)), { 'x-total-count': all.length });
     } },
+    // The id is the outcome key; a head ticket's id reads its outcome too.
     { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
-      const t = db.ticket(params.id);
-      if (!t || !headTest()(t)) throw httpError(404, 'no outcome');
-      json(res, 200, outcomeView(t, placeCtx()));
+      const ctx = placeCtx(), key = outcomeKeyOf(params.id, ctx);
+      if (key === null) throw httpError(404, 'no outcome');
+      json(res, 200, outcomeView(key, ctx));
     } },
     // Place an outcome in its lane: its order there. Body: { order }. Waves are gone: a body with wave is refused.
     { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {
       const b = await body(req);
       if (b.wave !== undefined) throw httpError(400, 'waves are removed; send { order } only');
       if (b.order === undefined) throw httpError(400, 'order is required');
-      if (b.order !== undefined && !Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
+      if (!Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
       if (b.order < 0 || b.order > 9999) throw httpError(400, 'order must be 0 to 9999');
-      // The id in the path is a head ticket; its order row is keyed by its outcome key (the project name under outcomeFrom 'project').
-      const head = db.ticket(params.id);
-      const key = head && headTest()(head) ? outcomeKey(head) : params.id;
-      if (!db.placeOutcome(key, { order: b.order })) throw httpError(404, 'no outcome');
+      const key = outcomeKeyOf(params.id, placeCtx());
+      if (key === null || !db.placeOutcome(key, { order: b.order })) throw httpError(404, 'no outcome');
       db.wake();
-      const ctx = placeCtx(), t = db.ticket(params.id);
-      json(res, 200, t ? outcomeView(t, ctx) : { id: params.id, lane: null, order: 0 }); // the same view GET /api/outcomes/:id gives
+      json(res, 200, outcomeView(key, placeCtx())); // the same view GET /api/outcomes/:id gives
     } },
     { method: 'GET', path: '/api/next', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 1000);

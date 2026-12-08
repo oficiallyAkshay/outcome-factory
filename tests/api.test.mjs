@@ -1244,3 +1244,24 @@ test('a capacity pause shows in stats, why and next; a guard reason shows in sta
     assert.equal(typeof srv.changed, 'function');
   } finally { srv.close(); }
 });
+
+test('an outcome grouped by project is listed, read and placed by its outcome key, with the head ticket as an optional field', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'WEB-1', source: 't', job: 'build', repo: 'web-app', outcome: 'Web' });
+  db.upsertTicket({ id: 'WEB-2', source: 't', job: 'build', repo: 'web-app', outcome: 'Web' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const list = await (await fetch(`${base}/api/outcomes`)).json();
+    assert.deepEqual(list.map(o => o.id), ['Web']);
+    assert.equal(list[0].lane, 'web');
+    assert.equal(list[0].members, 2);
+    assert.equal(list[0].head, null);
+    assert.equal((await (await fetch(`${base}/api/outcomes/Web`)).json()).id, 'Web');
+    const r = await put(base, '/api/outcomes/Web/place', { order: 4 });
+    assert.equal(r.status, 200);
+    const o = await r.json();
+    assert.deepEqual([o.id, o.lane, o.members], ['Web', 'web', 2]);
+    assert.equal(db.outcome('Web').order, 4);
+    assert.equal((await put(base, '/api/outcomes/Nope/place', { order: 0 })).status, 404);
+  } finally { srv.close(); }
+});
