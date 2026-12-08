@@ -6,6 +6,7 @@
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { watch as watchFile } from 'node:fs';
 import { open } from './db.mjs';
 import { executeRun } from './runner.mjs';
 
@@ -30,23 +31,26 @@ const killAgents = () => {
   // Each agent runs in a process group of its own, which a kill of this group does not reach.
   for (const pid of globalThis[Symbol.for('outcome-factory.agent-groups')] ?? []) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
 };
-let delay = 1000;
-let watch;
-const poll = () => {
+// The cancel check runs when the wake file beside the database changes (every committed write of another process
+// touches it), so a cancel is seen at once. A slow poll stays as a safety net for a lost notification. The job does
+// not listen through db.on: a listening handle stops touching the wake file, and the engine must see this job's writes.
+let watch, fileWatch, cancelSeen = false;
+const check = () => {
+  if (cancelSeen) return;
   try {
     if (db.run(o.run)?.state === 'cancelling') {
+      cancelSeen = true;
       stopping = true;
       killAgents();
+      clearTimeout(watch); fileWatch?.close();
       const hard = setTimeout(() => { killAgents(); try { process.kill(-process.pid, 'SIGKILL'); } catch {} }, GRACE);
       hard.unref();
-      return;
     }
   } catch {}
-  delay = Math.min(delay * 1.5, 5000);
-  watch = setTimeout(poll, delay);
-  watch.unref();
 };
-watch = setTimeout(poll, delay);
+const poll = () => { check(); if (!cancelSeen) { watch = setTimeout(poll, 30_000); watch.unref(); } };
+try { fileWatch = watchFile(`${o.db}.wake`, check); fileWatch.unref(); } catch {}
+watch = setTimeout(poll, 1000);
 watch.unref();
 try {
   const mod = await import(pathToFileURL(resolve(o.engine)).href);
