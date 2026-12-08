@@ -236,19 +236,19 @@ export function createController(db, cfg) {
   }
 
   // Disarm the pull request of each armed merge in the given run states. A step of an ended run cannot be written
-  // (migration 25), so its disarm is recorded under a meta key that the query leaves out: it is never repeated.
+  // (migration 25), so its disarm is recorded under a meta key that the loop skips: it is never repeated.
   // A live run's arm step reads MERGE_LATER.
   async function disarmArmed(states, why) {
-    const armed = db.raw.prepare(`SELECT s.run, s.id, r.state FROM steps s JOIN runs r ON r.id=s.run WHERE r.state IN (${states.map(() => '?').join(',')}) AND s.output='"armed"'
-      AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='disarmed:' || s.run || ':' || s.id)`).all(...states);
+    const armed = db.raw.prepare(`SELECT s.run, s.id, r.state FROM steps s JOIN runs r ON r.id=s.run WHERE r.state IN (${states.map(() => '?').join(',')}) AND s.output='"armed"'`).all(...states);
     for (const { run, id, state } of armed) {
+      if (db.meta(`disarmed:${run}:${id}`)) continue;
       const ticket = db.ticket(db.run(run).ticket);
       try {
         let n = null;
         try { n = prNumber(Object.fromEntries(db.runSteps(run).map(x => [x.id, x.output]))); } catch { /* no pull request */ }
         if (n !== null) await bounded(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(n)));
         if (OPEN_RUN.includes(state)) db.setStep(run, id, 'done', MERGE_LATER);
-        else db.raw.prepare(`INSERT OR IGNORE INTO meta (key,value) VALUES (?,?)`).run(`disarmed:${run}:${id}`, '1');
+        else db.meta(`disarmed:${run}:${id}`, 1);
         log(`${ticket.id} merge disarmed: ${why}`);
       } catch (e) { log(`${ticket.id} merge not disarmed: ${e.message ?? e}`); }
     }
