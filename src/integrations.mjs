@@ -18,7 +18,10 @@ export const TOOLS = [
     install: [['npm', ['install', '-g', 'poolshark']]] },
 ];
 
-export const httpError = (status, message) => Object.assign(new Error(message), { status });
+// The one typed API error: { status, code, message, details? }. The code is a machine word; it defaults from the status.
+const CODES = { 400: 'bad_request', 401: 'unauthorized', 403: 'forbidden', 404: 'not_found', 405: 'method_not_allowed', 409: 'conflict', 413: 'payload_too_large', 501: 'not_implemented' };
+export const httpError = (status, message, { code, details } = {}) =>
+  Object.assign(new Error(message), { status, code: code ?? CODES[status] ?? (status >= 500 ? 'internal' : 'error'), ...(details === undefined ? {} : { details }), apiError: true });
 
 export function integrations({ run = exec, os = process.platform } = {}) {
   const here = TOOLS.filter(t => !t.os || t.os.includes(os));

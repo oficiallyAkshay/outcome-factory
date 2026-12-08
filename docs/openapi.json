@@ -21,9 +21,8 @@
     "schemas": {
       "Gate": {
         "type": "object",
-        "description": "A lane's cutover gate: the engine's and the incumbent's numbers, and why it is not met.",
+        "description": "A lane's cutover gate: the engine's and the incumbent's numbers, and why it is not met. It sits in details of the Error body.",
         "properties": {
-          "error": { "type": "string" },
           "lane": { "type": "string" },
           "engine": { "$ref": "#/components/schemas/GateSide" },
           "incumbent": { "$ref": "#/components/schemas/GateSide" },
@@ -45,11 +44,19 @@
       "Error": {
         "type": "object",
         "required": [
-          "error"
+          "error",
+          "code"
         ],
         "properties": {
           "error": {
             "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate or internal."
+          },
+          "details": {
+            "description": "Extra fields where a route has them (the cutover gate is a Gate)."
           }
         }
       },
@@ -1372,7 +1379,7 @@
           "200": { "description": "The lanes and pools, with the new mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lanes" } } } },
           "400": { "description": "Not a mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No lane or pool with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "The engine runs with no config file, or the lane's cutover gate is not met: the body carries both sides' gates.", "content": { "application/json": { "schema": { "oneOf": [{ "$ref": "#/components/schemas/Error" }, { "$ref": "#/components/schemas/Gate" }] } } } }
+          "409": { "description": "The engine runs with no config file, or the lane's cutover gate is not met: details carries both sides' gates (code cutover_gate).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
