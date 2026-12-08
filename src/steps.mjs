@@ -52,8 +52,8 @@ export function builtins(adapters) {
     'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], patient(async ({ ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const n = prNumber(outputs);
-      const { state, mergeable, mergeStateStatus, statusCheckRollup } = await hub(ticket).pr(n);
-      if (state === 'MERGED') return true;
+      const { state, mergeable, mergeStateStatus, statusCheckRollup, headRefName } = await hub(ticket).pr(n);
+      if (state === 'MERGED') { if (headRefName) await hub(ticket).deleteBranch?.(headRefName); return true; }
       if (state === 'CLOSED') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
       if (mergeable === 'CONFLICTING') throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).

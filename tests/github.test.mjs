@@ -247,3 +247,13 @@ test('a merge is pinned to the head the engine pushed and refuses a fork or a mo
   await assert.rejects(gh([head({ isCrossRepository: true }), ours]).g.merge(4), e => e.kind === 'refused' && /fork/.test(e.message));
   await assert.rejects(gh([head({ headRefOid: 'zzz' }), ours]).g.merge(4), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
 });
+
+test('a merged pull request has its branch deleted', async () => {
+  const { g, calls } = gh([['git/refs', new Error('gh: Reference does not exist (HTTP 422)')]]);
+  await g.deleteBranch('of/T-1'); // already gone: not an error
+  assert.ok(calls.includes('gh api -X DELETE repos/o/r/git/refs/heads/of/T-1'), calls.join('\n'));
+  const gone = [];
+  const w = builtins({ github: fakeHub({ pr: async () => ({ state: 'MERGED', headRefName: 'of/T-1' }), deleteBranch: async b => gone.push(b) }) }).waits['github.pr.merged'];
+  assert.equal(await w(ctx()), true);
+  assert.deepEqual(gone, ['of/T-1']);
+});

@@ -85,7 +85,8 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
   const gh = async (...a) => {
     for (let i = 0; ; i++) {
       await guard.before(run);
-      try { return await run('gh', [...a, ...(repo ? ['--repo', repo] : [])], cwd ? { cwd } : undefined); }
+      // gh api takes the repository in its path, never as --repo.
+      try { return await run('gh', [...a, ...(repo && a[0] !== 'api' ? ['--repo', repo] : [])], cwd ? { cwd } : undefined); }
       catch (e) {
         if (isRateError(e)) guard.exhausted();
         if (!isServerError(e) || i >= SERVER_TRIES.length) throw withKind(e);
@@ -94,6 +95,7 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
     }
   };
   const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
+  const api = `repos/${repo ?? '{owner}/{repo}'}`;
   return {
     name: 'github',
     // Idempotent and safe: read the remote branch first, then push with that value as the lease. A remote branch that
@@ -141,7 +143,12 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
       return out.trim().split('\n').at(-1);
     },
     async pr(number) {
-      return json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,url');
+      return json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,url,headRefName');
+    },
+    // Deletes a merged branch on GitHub; one that is already gone is no error.
+    async deleteBranch(branch) {
+      try { await gh('api', '-X', 'DELETE', `${api}/git/refs/heads/${branch}`); }
+      catch (e) { if (!/reference does not exist|HTTP 422|HTTP 404/i.test(String(e.message))) throw e; }
     },
     // pass: all done and none failed; fail: any failed (named); pending: some still run; none: no checks yet.
     async checks(number) {
