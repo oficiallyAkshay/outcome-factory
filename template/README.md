@@ -46,6 +46,9 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `companions` | none | The helper program chosen for each role: `agent`, `logins`, `cleanup`, `resources`. The web page writes it. |
 | `update` | `{}` | `auto` (default true) installs a newer release; `everyHours` (default 6) is the check interval. |
 | `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
+| `strays` | `{}` | `everyHours` (default 1): the interval of the stray pull request sweep. |
+| `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
+| `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |
 | `screen` | `{}` | The outbound screen: `protected` paths, `maxDeletions`, known `hosts`, and `wordsFile`, the private word list. |
 | `cutover` | `{}` | `incumbent`: the results file of the worker this engine replaces; `minDone`: how many done tickets each side needs. With `incumbent` set, a lane goes live only when its gate is met. |
 | `cors` | `[]` | Origins that may call the API from a browser. |
