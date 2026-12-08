@@ -23,6 +23,12 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `push(db)` | no | Sends what the engine did since the last push (stage changes, questions) back to the tracker. Returns how many entries it sent. |
 | `marker` | yes, if `comment` | The text that marks a comment as the engine's own. `pull()` skips any comment that holds it, so the engine never reads its own words back as a note. |
 | `toTicket(item)` | no | Maps one tracker item to an engine ticket. Exported so tests and tools can use it. |
+| `create({ title, body, parent, blockers, job, kind })` | yes, for the review | Files a ticket under an outcome. `kind: 'gate'` files a gate. |
+| `unblock(blocker, blocked)` | no | Removes the block of `blocker` on `blocked`. A closed outcome calls it for each ticket it held. |
+
+A child is `work` or a `gate` (a closing ticket, a round review). The adapter says which from a config rule (a
+title pattern or label list, empty by default) and sends `kind` on the ticket. A gate never runs, never holds its
+outcome's review, and closes with its outcome. A parent ticket gets the review job by default.
 
 `bin/of.mjs` calls `pull()` before each tick and `push(db)` after it.
 

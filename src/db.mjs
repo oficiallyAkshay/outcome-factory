@@ -44,6 +44,9 @@ const MIGRATIONS = [
   INSERT OR IGNORE INTO outcomes (id, wave, ord, created)
     SELECT k, 1, row_number() OVER (ORDER BY first), at FROM
     (SELECT coalesce(outcome, parent, id) k, min(rowid) first, min(updated) at FROM tickets GROUP BY k);`,
+  // 8: a ticket's kind under its outcome: work, or gate (a closing ticket, a round review). A gate never holds the
+  // outcome's review and closes with it. Every ticket from before is work.
+  `ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'work';`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -94,12 +97,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     upsertTicket(t) {
       assertValid('ticket', t);
       const cur = api.ticket(t.id) ?? {};
-      const m = { stage: 'new', rank: 0, blockers: [], parent: null, lane: null, job: null, ...cur, ...t };
-      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,stage,lane,job,updated)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
+      const m = { stage: 'new', rank: 0, blockers: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
+      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,stage,lane,job,kind,updated)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, stage=excluded.stage,
-        lane=excluded.lane, job=excluded.job, updated=excluded.updated`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.stage, m.lane, m.job, now());
+        lane=excluded.lane, job=excluded.job, kind=excluded.kind, updated=excluded.updated`)
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.stage, m.lane, m.job, m.kind ?? 'work', now());
       // A new outcome takes wave 1 and the next order, so outcomes start in the order they were made.
       st(`INSERT OR IGNORE INTO outcomes (id,wave,ord,created) SELECT ?,1,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());

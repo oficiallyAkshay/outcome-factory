@@ -4,6 +4,7 @@ import { raise } from './questions.mjs';
 import { NO_CHANGE, MERGE_LATER, summarizeChecks } from '../adapters/github.mjs';
 import { childTicket } from '../adapters/tracker/local.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
+import { closeOutcome, reviewRounds, REVIEW_ROUNDS } from './outcomes.mjs';
 
 // A build whose branch held no new commits opened no pull request: the PR steps pass through.
 const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
@@ -27,8 +28,10 @@ export function builtins(adapters) {
     'github.pr.merge': async ({ ticket, outputs, step }) => hub(ticket).merge(prNumber(outputs), { auto: !!step.auto }),
     'github.pr.conflicts': async ({ ticket, outputs }) => ({ conflicting: await hub(ticket).conflicts(prNumber(outputs)) }),
     // The outcome review. children: what the review reads. apply: act on its verdict (met, more or ask).
-    'outcome.children': ({ db, ticket }) => db.tickets('parent=?', ticket.id).map(t => ({ id: t.id, title: t.title, stage: t.stage, blockers: t.blockers })),
-    'outcome.apply': ({ db, run, ticket, outputs }) => applyReview(db, run, ticket, outputs, adapters),
+    // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome).
+    'outcome.children': ({ db, ticket }) => db.tickets('parent=?', ticket.id).map(t => ({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, blockers: t.blockers })),
+    // with.rounds: the review rounds that may write work before the outcome asks its owner (default 3).
+    'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, { rounds: step.rounds ?? REVIEW_ROUNDS }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
   };
   const waits = {
@@ -66,11 +69,15 @@ export function builtins(adapters) {
   return { code, waits };
 }
 
-// met: the outcome closes. ask: the question goes on the outcome. more: each ticket is made once per run
-// (a retry reuses what it made), under the outcome, with its blockers ("#2" is the second new ticket).
-async function applyReview(db, run, ticket, outputs, adapters) {
+// met: the outcome closes, with its gates, and the blocks it holds on other tickets are released. ask: the question
+// goes on the outcome. more: each ticket is made once per run (a retry reuses what it made), under the outcome, with
+// its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner instead of writing more.
+async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW_ROUNDS } = {}) {
   const r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
-  if (r.verdict === 'met') return { verdict: 'met' };
+  if (r.verdict === 'met') {
+    const { gates, released } = await closeOutcome(db, ticket, adapters);
+    return { verdict: 'met', closed: gates, released };
+  }
   if (r.verdict === 'ask') {
     const q = r.question ?? {};
     await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], suggestion: q.suggestion ?? null }, adapters);
@@ -78,6 +85,13 @@ async function applyReview(db, run, ticket, outputs, adapters) {
   }
   if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more or ask');
   if (!r.tickets?.length) throw new Error('the review wants more work but wrote no ticket');
+  const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
+  if (!made && reviewRounds(db, ticket.id, run) >= rounds) {
+    const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
+    await raise(db, ticket.id, { text: `This outcome has had ${rounds} review rounds and is not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`,
+      choices: ['Go on', 'Stop'], suggestion: null, cap: true }, adapters);
+    return { verdict: 'ask', capped: rounds, keepOpen: true };
+  }
   const ids = [];
   for (const [i, t] of r.tickets.entries()) {
     const key = `made:${run}:${i}`;
@@ -85,8 +99,8 @@ async function applyReview(db, run, ticket, outputs, adapters) {
     if (had) { ids.push(had.body.id); continue; }
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);
     const made = adapters.tracker?.create
-      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build' })
-      : childTicket(db, { title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build' });
+      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) })
+      : childTicket(db, { title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) });
     db.upsertTicket({ stage: 'new', ...made, source: adapters.tracker?.name ?? ticket.source });
     db.addEntry({ ticket: ticket.id, kind: 'made', key, body: { id: made.id } });
     ids.push(made.id);

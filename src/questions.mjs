@@ -3,11 +3,12 @@
 import { openQuestion } from './router.mjs';
 
 // Record a question. While one is open, a new ask adds nothing and returns the open round.
-export function ask(db, ticket, { text, choices = [], suggestion = null }) {
+// cap: the question an outcome asks at its review round cap; its answer starts the round count again.
+export function ask(db, ticket, { text, choices = [], suggestion = null, cap = false }) {
   const open = openQuestion(db, ticket);
   if (open) return open.round;
   const round = db.entries(ticket, 'question').length + 1;
-  db.addEntry({ ticket, kind: 'question', round, body: { text, choices, suggestion }, key: `q:${ticket}:${round}` });
+  db.addEntry({ ticket, kind: 'question', round, body: { text, choices, suggestion, ...(cap ? { cap: true } : {}) }, key: `q:${ticket}:${round}` });
   db.setStage(ticket, 'waiting');
   return round;
 }

@@ -23,7 +23,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | POST | `/api/planner` | Plan an outcome in chat (`{ outcome, message, history }`). One agent call answers with a reply, follow-up questions, new done-when lines, a plan and lessons. 501 with no agent; 502 when the agent fails. |
 | GET | `/api/integrations` | The companion tools this machine can use, and whether each is installed. |
 | POST | `/api/integrations/:id/install` | Install one tool with its fixed command. Refused from another origin. |
-| POST | `/api/events` | Add an event. The same key twice adds it once. |
+| POST | `/api/events` | Add an event. The same key twice adds it once. A `ticket.upsert` with source `ui` or `cli`, no `parent` and no `job` (or a job no runbook names) is an outcome: it gets the `review` job, like a typed goal. A ticket may carry `kind`: `work` (the default) or `gate`. |
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
 Errors are JSON: `{ "error": "..." }`.
@@ -48,6 +48,22 @@ and the next run of the ticket pushes to the same branch, so it updates the same
 A failed step's output, and the `finding` entry of a failed run, carry `kind`: `transient`, `conflict`, `checks-failed`,
 `refused` (a push the remote turned away) or `fatal`. A `transient` error (network, a GitHub 5xx or GraphQL error, a rate limit)
 does not fail a wait step: the step stays `waiting` with `{ retryAt, tries, kind, error }` and is checked again after a backoff.
+
+## Outcomes
+
+An outcome is a head ticket that runs the `review` job. It is made the same way however it comes in: a typed goal
+(`POST /api/goals`, `outcome-factory goal`), a head from the app (`POST /api/events`, see above), or a tracker parent.
+
+Its children are `work` or `gate`. A gate is a closing ticket or a round review: it never runs and never holds the
+review. The review starts once every work child is done or stopped. A ticket that waits shows `waits for 2 open child
+tickets` (gates not counted); a gate shows `a gate: it closes with its outcome`.
+
+When the review says met, the outcome is done, its gates are done, and every block the outcome (or one of its gates)
+holds on a ticket outside it is released on the tracker. Each release is a `released` entry on the outcome.
+
+The review rounds that write work have a cap (3 by default; `with.rounds` on the `outcome.apply` step). At the cap
+the outcome asks its owner (a question with `cap: true`, choices `Go on` and `Stop`) instead of writing more. An
+answer starts the count again.
 
 ## Notes
 
