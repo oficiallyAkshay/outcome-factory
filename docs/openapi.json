@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -436,6 +436,28 @@
     }
   },
   "paths": {
+    "/api/version": {
+      "get": {
+        "summary": "The engine version and the API version. A page names the lowest API version it needs.",
+        "responses": {
+          "200": {
+            "description": "Versions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["version", "api"],
+                  "properties": {
+                    "version": { "type": "string", "description": "The engine package version." },
+                    "api": { "type": "string", "description": "The API version: info.version of this file." }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tickets": {
       "get": {
         "summary": "List tickets, highest rank first.",

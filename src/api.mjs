@@ -11,10 +11,14 @@ import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { integrations, httpError } from './integrations.mjs';
+import { VERSION } from './update.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
 const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+// The API version: raise it when a route is added or changes, with info.version in docs/openapi.json. A page names
+// the lowest API it needs, and the app reads this from the engine that answers.
+export const API_VERSION = '0.4.0';
 
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
@@ -105,6 +109,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
 
   // The route table. Add a route here and in docs/openapi.json.
   const routes = [
+    { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 500);
       const ids = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id LIMIT ? OFFSET ?').all(limit, offset).map(r => r.id);

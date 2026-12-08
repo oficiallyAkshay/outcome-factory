@@ -231,3 +231,12 @@ test('order is a 0-based position inside a lane, and a renumbered lane reads bac
     assert.deepEqual(await orders(), { 'ABC-1': ['web', 1], 'ABC-2': ['web', 2], 'ABC-3': ['web', 0], 'XYZ-1': ['rest', 0] });
   } finally { srv.close(); }
 });
+
+test('the version route reports the engine version and the API version that openapi.json describes', async () => {
+  const { srv, base } = await serve(open());
+  try {
+    const v = await (await fetch(`${base}/api/version`)).json();
+    assert.equal(v.version, JSON.parse(readFileSync(`${root}package.json`, 'utf8')).version);
+    assert.equal(v.api, JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8')).info.version);
+  } finally { srv.close(); }
+});
