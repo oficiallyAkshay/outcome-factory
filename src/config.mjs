@@ -1,7 +1,8 @@
 // Load an install's config: settings, lanes, and the runbook slots (runbooks/*.json from the config repository).
 // The engine ships no runbooks of its own.
-import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join, dirname, resolve, isAbsolute } from 'node:path';
+import { createHash } from 'node:crypto';
 import { assertValid } from './schema.mjs';
 import { layoutOf } from './lanes.mjs';
 
@@ -11,7 +12,8 @@ const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(pro
 export function loadConfig(file) {
   const path = resolve(file);
   const base = dirname(path);
-  const cfg = assertValid('config', JSON.parse(readFileSync(path, 'utf8')));
+  const text = readFileSync(path, 'utf8');
+  const cfg = assertValid('config', JSON.parse(text));
   const runbooks = {};
   const dir = join(base, cfg.runbooks ?? 'runbooks');
   if (existsSync(dir)) for (const f of readdirSync(dir).filter(f => f.endsWith('.json'))) {
@@ -32,11 +34,28 @@ export function loadConfig(file) {
   }
   // Lanes by jobs (min, max, rank) are migrated to rows and pools here; a value in two lanes or mixed key kinds refuse the file.
   const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? 2, cfg.pools ?? []);
-  return { base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: cfg.port ?? 7420, web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, adapters: cfg.adapters ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows };
+  return { text, base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: cfg.port ?? 7420, web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, adapters: cfg.adapters ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows };
 }
 
 // The settings the app's page reads and writes: paused, slots and the companions (the helper program chosen for each
 // role; null when none is set).
+// The config text the engine validated, saved under a name of its content hash beside the config file (so the
+// relative paths in it mean the same), and its path. A job loads this copy, never the live file: an edit that is
+// half done, or one the engine has not accepted, then cannot fail or change a job. Older copies go after an hour.
+export function pinConfig(file, text) {
+  const base = dirname(resolve(file));
+  const hash = createHash('sha256').update(text).digest('hex').slice(0, 16);
+  const path = join(base, `.config-${hash}.json`);
+  if (!existsSync(path)) { const tmp = `${path}.${process.pid}.tmp`; writeFileSync(tmp, text); renameSync(tmp, path); }
+  try {
+    for (const f of readdirSync(base)) {
+      const q = join(base, f);
+      if (/^\.config-[0-9a-f]{16}\.json$/.test(f) && q !== path && Date.now() - statSync(q).mtimeMs > 3600_000) unlinkSync(q);
+    }
+  } catch {}
+  return { path, hash };
+}
+
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));

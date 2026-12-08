@@ -285,3 +285,16 @@ test('run-package-reads-merges-on-named-paths: an agent step gets the merges on 
   assert.deepEqual(asked, ['src/parse.mjs', 'lib/util/']);
   assert.deepEqual(got, [{ number: 11, title: 'Change the parser' }]);
 });
+
+test('a job loads the config the engine validated, not the live file an edit left half written', async t => {
+  const { loadConfig, pinConfig } = await import('../src/config.mjs');
+  const { dir, config } = install(t);
+  writeFileSync(config, JSON.stringify({ paused: true }));
+  const good = loadConfig(config);
+  const pinned = pinConfig(config, good.text);
+  writeFileSync(config, '{ "paused": '); // an editor mid-save
+  assert.throws(() => loadConfig(config));
+  assert.equal(loadConfig(pinned.path).paused, true);
+  assert.equal(pinned.path, pinConfig(config, good.text).path); // same content, same copy
+  assert.equal(dirname(pinned.path), dir);
+});

@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { loadConfig } from '../src/config.mjs';
+import { loadConfig, pinConfig } from '../src/config.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { plan } from '../src/router.mjs';
@@ -41,11 +41,11 @@ async function boot() {
   const db = open(cfg.db);
   const { adapters, code, waits } = await buildEngine(cfg, { db });
   // Each job runs in its own process, built from the same config.
-  const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: resolve(o.config) };
+  const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
   const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
     guard: () => platform.busy(cfg.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
-  return { cfg, db, adapters, ctl, hooks, hooked: !!hooks };
+  return { cfg, db, adapters, ctl, proc, hooks, hooked: !!hooks };
 }
 
 const commands = {
@@ -164,7 +164,7 @@ const commands = {
     const learnHours = Number(b.cfg.learn.everyHours ?? 0);
     if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent)), learnHours * 3600_000).unref();
     // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
-    watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
+    watchConfig(o.config, cfg => { b.cfg = cfg; b.proc.config = pinConfig(o.config, cfg.text).path; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
   },
   async update() {
     const r = await update({ install: !o.check });
