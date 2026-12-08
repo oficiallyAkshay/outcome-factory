@@ -151,7 +151,7 @@ const commands = {
       if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(ms + 5, 2 ** 31 - 1)); dueTimer.unref?.(); }
     };
     const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); arm(); });
-    const wake = one(async () => { if (!b.cfg.paused) await b.ctl.tick(); arm(); });
+    const wake = one(async () => { await b.ctl.tick(); arm(); }); // a paused tick is cheap and holds the sessions at once
     sched.listen(b.db, 'event', wake); // a new event wakes the controller at once
     loop();
     sched.interval(loop, Number(o.every) * 1000);
