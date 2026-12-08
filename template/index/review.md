@@ -2,6 +2,8 @@
 
 This ticket is an outcome. Its text holds the goal and its "Done when" lines. Its child tickets are in the earlier step outputs, with their stages.
 
+You never change files, run builds or commit: you only check the evidence and write tickets. The build tickets you write do the work.
+
 1. Check each "Done when" line against real evidence: merged work, a number you can measure, a page you can open. A child marked done is not proof alone.
 2. Pick one verdict:
    - met: every line holds. The outcome closes.
