@@ -155,7 +155,8 @@ test('the github.checks.green wait passes on green, waits on pending, and fails 
 test('the github waits fail on a merge conflict and wait while rate limited', async () => {
   const conflicted = builtins({ github: fakeHub({ conflicts: async () => true }) });
   await assert.rejects(conflicted.waits['github.checks.green'](ctx()), /merge conflict/);
-  await assert.rejects(conflicted.waits['github.pr.merged'](ctx()), /merge conflict/);
+  const conflictedPr = builtins({ github: fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'CONFLICTING' }) }) });
+  await assert.rejects(conflictedPr.waits['github.pr.merged'](ctx()), /merge conflict/);
   const limited = builtins({ github: fakeHub({ checks: async () => { throw new RateLimited(1); } }) });
   assert.equal(await limited.waits['github.checks.green'](ctx()), false);
 });
@@ -175,9 +176,17 @@ test('the github.pr.merged wait brings a pull request that is behind main up to 
 });
 
 test('the github.pr.merged wait sends failed checks back for a fix once every check has finished', async () => {
-  const w = c => builtins({ github: fakeHub({ checks: async () => c }) }).waits['github.pr.merged'](ctx());
-  assert.equal(await w({ state: 'fail', failing: ['gate'], pending: ['shard 2'] }), false);
-  await assert.rejects(w({ state: 'fail', failing: ['gate', 'shard 4'], pending: [] }), e => e.checksFailed && /checks failed on pull request 9: gate, shard 4/.test(e.message));
+  const w = rollup => builtins({ github: fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: rollup }) }) }).waits['github.pr.merged'](ctx());
+  const red = name => ({ name, status: 'COMPLETED', conclusion: 'FAILURE' });
+  assert.equal(await w([red('gate'), { name: 'shard 2', status: 'IN_PROGRESS' }]), false);
+  await assert.rejects(w([red('gate'), red('shard 4')]), e => e.checksFailed && /checks failed on pull request 9: gate, shard 4/.test(e.message));
+});
+
+test('one github.pr.merged check reads the pull request once', async () => {
+  const f = fake([plenty, ['pr view', JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [] })]]);
+  const hub = github({ repo: 'o/r', run: f.run, guard: rateGuard({ now: () => 0 }) });
+  assert.equal(await builtins({ github: hub }).waits['github.pr.merged'](ctx()), false);
+  assert.equal(f.calls.filter(c => c.includes('pr view')).length, 1);
 });
 
 test('the github code steps push, merge and release with the right arguments', async () => {
