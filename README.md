@@ -25,9 +25,20 @@
   <a href="https://github.com"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-1e1b4b?logo=github&logoColor=white"></a>
 </p>
 
-## No Linear needed
+## Get started on a Mac
 
-You need three things: Node 22.5 or newer, Claude Code signed in (`claude`), and the GitHub CLI signed in (`gh auth login`). The engine keeps its tickets in its own database.
+No terminal and no other accounts. You need a Claude account and a GitHub account.
+
+1. [Download Outcome Factory for Mac](../../releases/latest/download/OutcomeFactory.dmg) and drag it to Applications.
+2. Open it. The setup guide signs you in to Claude and to GitHub in your browser, and asks which project to work on.
+3. Type a goal and say when it is done, for example: "Add a dark mode. Done when every page reads well in dark mode."
+
+Outcome Factory splits the goal into pieces, builds each one, and merges it into your project. It asks you only when a choice is yours. When every piece is in, it checks the goal and closes it. Your goals stay on your Mac; no Linear or other tracker is needed.
+
+<details>
+<summary>From a terminal (for developers)</summary>
+
+Needs Node 22.5 or newer, Claude Code signed in, and the GitHub CLI signed in (`gh auth login`).
 
 ```bash
 npm install -g outcome-factory
@@ -42,9 +53,9 @@ outcome-factory serve
 outcome-factory goal "Add a dark mode. Done when: every page reads well in dark mode."
 ```
 
-`of` is a short name for `outcome-factory`: `of goal "..."` does the same. The goal becomes ticket `G-1`. Its review writes the build tickets (`G-1-1`, `G-1-2`, ...). Each one is built by Claude Code in its own worktree and merged as a pull request. When every piece is in, the review checks the goal and closes it. `outcome-factory status` shows the board, and `GET /api/tickets` lists it for a front end. A front end types a goal with `POST /api/goals`.
+`of` is a short name for `outcome-factory`. The goal becomes ticket `G-1`, and its review writes the build tickets `G-1-1`, `G-1-2` and so on. `outcome-factory status` shows the board. A front end lists it with `GET /api/tickets` and types a goal with `POST /api/goals`. To use Linear as the board, set `LINEAR_API_KEY` and run `init` with `--team <team key>`.
 
-To use Linear as the board instead, set `LINEAR_API_KEY` and run `init` with `--team <team key>`.
+</details>
 
 ## Features
 
@@ -69,7 +80,7 @@ Look elsewhere when:
 - You want to drive several coding agents by hand from one terminal: [smtg-ai/claude-squad](https://github.com/smtg-ai/claude-squad) does that.
 - You want a board to plan and review each agent's diff yourself: [BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban) does that.
 
-It needs Node 22.5 or newer on a Mac or a Linux machine. Install it from npm as the outcome-factory package, then follow [CONTRIBUTING](.github/CONTRIBUTING.md) to write your first config.
+On a Mac, the app is all you need. From a terminal, it needs Node 22.5 or newer on a Mac or a Linux machine: install it from npm as the outcome-factory package, then follow [CONTRIBUTING](.github/CONTRIBUTING.md) to write your first config.
 
 ## How it compares
 
