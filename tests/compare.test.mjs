@@ -62,3 +62,44 @@ test('compare prints, per lane, owner stops per 100 done, median time to merge a
   assert.equal(JSON.parse(cli(dir, 'compare', '--json')).find(x => x.lane === 'web').engine.done, 3);
   assert.match(cli(dir, 'compare'), /lane rest/);
 });
+
+test('a lane goes live only when its gates are at least as good as the incumbent\'s: POST /api/lanes/:id answers 409 with the gate numbers, unless force', async () => {
+  const { createApi } = await import('../src/api.mjs');
+  const { loadConfig } = await import('../src/config.mjs');
+  const serve = async dir => {
+    const file = join(dir, 'outcome-factory.json'), cfg = loadConfig(file);
+    const srv = createApi(open(cfg.db), { lanes: cfg.lanes, pools: cfg.pools, configFile: file, cutover: cfg.cutover }).listen(0);
+    await new Promise(r => srv.once('listening', r));
+    const post = (id, b) => fetch(`http://127.0.0.1:${srv.address().port}/api/lanes/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+    return { srv, post, mode: () => JSON.parse(readFileSync(file, 'utf8')).lanes[0].mode };
+  };
+  // The engine failed one ticket on checks; the incumbent never did: refused, with both sides' numbers.
+  let s = await serve(fixture());
+  try {
+    const r = await s.post('web', { mode: 'live' });
+    assert.equal(r.status, 409);
+    const g = await r.json();
+    assert.equal(g.ok, false);
+    assert.equal(g.engine.done, 3); // the gate reads every record, the older run too
+    assert.equal(g.engine.stopsPer100Done, 33.33);
+    assert.equal(g.incumbent.stopsPer100Done, 100);
+    assert.match(g.why.join(), /checks-failed/);
+    assert.equal(s.mode(), 'plan-only');
+    assert.equal((await s.post('web', { mode: 'off' })).status, 200); // only going live is gated
+    assert.equal((await s.post('web', { mode: 'live', force: true })).status, 200);
+    assert.equal(s.mode(), 'live');
+  } finally { s.srv.close(); }
+  // The incumbent failed on checks too and is slower with more stops: the lane goes live.
+  s = await serve(fixture({ incumbentKinds: ['conflict', 'checks-failed'] }));
+  try {
+    assert.equal((await s.post('web', { mode: 'live' })).status, 200);
+    assert.equal(s.mode(), 'live');
+  } finally { s.srv.close(); }
+  // Below the minimum done count the gate is not met.
+  s = await serve(fixture({ incumbentKinds: ['conflict', 'checks-failed'], minDone: 3 }));
+  try {
+    const r = await s.post('web', { mode: 'live' });
+    assert.equal(r.status, 409);
+    assert.match((await r.json()).why.join(), /needs 3/);
+  } finally { s.srv.close(); }
+});
