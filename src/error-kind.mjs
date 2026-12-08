@@ -9,12 +9,15 @@ const LOCAL_TEXT = /\bSQLITE_(BUSY|LOCKED|FULL|IOERR)\w*|database (table )?is lo
 // GitHub's and git's words for a fault on the way to the remote, or on the server's side.
 export const SERVER_TEXT = /something went wrong while executing your query|HTTP 50[0234]|50[234] (bad gateway|service unavailable|gateway time-?out)|connection reset|i\/o timeout|TLS handshake timeout|unexpected EOF/i;
 export const NETWORK_TEXT = /error connecting to|could not resolve host|dial tcp|connection (refused|timed out)|network is unreachable|unable to access|remote end hung up|early EOF|fetch failed|network error|socket hang up|temporary failure|HTTP 5\d\d|\b(ECONN\w+|ETIMEDOUT)\b/i;
+// Git's words for a lock another git process holds: runs of one repo contend for ref and config locks, and a retry clears it.
+export const GIT_LOCK_TEXT = /cannot lock ref|could not lock config file|Unable to create '[^']*\.lock': File exists|Another git process seems to be running/i;
 const RATE_TEXT = /rate limit/i;
 
 const msg = e => String(e?.message ?? e);
 const chain = e => { const out = []; for (let x = e, i = 0; x && typeof x === 'object' && i < 3; x = x.cause, i++) out.push(x); return out; };
 
-export const isLocalFault = e => chain(e).some(x => LOCAL_CODES.test(String(x.code ?? '')) || LOCAL_CODES.test(String(x.errstr ?? '')) || LOCAL_TEXT.test(msg(x)));
+export const isLocalFault = e => chain(e).some(x => LOCAL_CODES.test(String(x.code ?? '')) || LOCAL_CODES.test(String(x.errstr ?? '')) || (x.kind !== 'fatal' && LOCAL_TEXT.test(msg(x))));
+// An error tagged fatal at its call site (the work's own command output, an agent's result text) carries content, so its text is not read for local faults.
 export function isNetworkFault(e) {
   for (const x of chain(e)) {
     if (NET_CODES.test(String(x.code ?? ''))) return true;
@@ -28,7 +31,7 @@ export function isNetworkFault(e) {
 const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !/could not resolve to|not found|not exist|forbidden|unauthori[sz]ed|permission|invalid|validation/i.test(msg(e));
 
 // True when the error text or code names a short fault, with no flag read.
-export const isShortFault = e => !!e && (!!e.timedOut || RATE_TEXT.test(msg(e)) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e));
+export const isShortFault = e => !!e && (!!e.timedOut || RATE_TEXT.test(msg(e)) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
 
 // The text of a rate limit fault, and of a server fault, with no flag read.
 export const isRateFault = e => RATE_TEXT.test(msg(e));

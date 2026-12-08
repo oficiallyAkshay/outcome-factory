@@ -11,6 +11,7 @@ import { createApi } from '../src/api.mjs';
 import { ask } from '../src/questions.mjs';
 import { openQuestion } from '../src/router.mjs';
 import { loadConfig } from '../src/config.mjs';
+import { createController } from '../src/controller.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -1358,4 +1359,23 @@ test('the contract hash of docs/openapi.json is stored for the API version: a ch
   const stored = JSON.parse(readFileSync(`${root}tests/contract-hashes.json`, 'utf8'));
   assert.equal(stored[info.version], hash,
     `the routes or schemas changed under API ${info.version}: raise API_VERSION and info.version, say in docs/changelog.md what changed, then add "${info.version}": "${hash}" to tests/contract-hashes.json`);
+});
+
+test('the events door edits and cancels a local goal and a local child, and refuses a bad intent', async () => {
+  const db = open();
+  const { srv, base } = await serve(db, { token: undefined });
+  try {
+    const g = await (await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text: 'Ship it\n- [ ] Done when: tpyo' }) })).json();
+    db.upsertTicket({ id: `${g.id}-1`, source: 'local', parent: g.id, job: 'build', title: 'child' });
+    const post = ev => fetch(`${base}/api/events`, { method: 'POST', body: JSON.stringify(ev) });
+    assert.equal((await post({ key: 'e1', type: 'ticket.upsert', payload: { id: g.id, body: 'Ship it\n- [ ] Done when: typo' } })).status, 201, 'a local goal is app-owned: its text can be edited');
+    assert.equal((await post({ key: 'e2', type: 'ticket.upsert', payload: { id: `${g.id}-1`, blockers: [] } })).status, 201, 'a filed child can be edited');
+    assert.equal((await post({ key: 'e3', type: 'ticket.upsert', payload: { id: g.id, intent: 'bogus' } })).status, 400);
+    assert.equal((await post({ key: 'e4', type: 'ticket.upsert', payload: { id: g.id, intent: 'cancelled' } })).status, 201, 'a goal can be cancelled before it runs');
+    const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] }, review: { id: 'review', steps: [] } } });
+    await ctl.tick(); await ctl.settle();
+    assert.match(db.ticket(g.id).body, /typo/);
+    assert.equal(db.ticket(g.id).intent, 'cancelled');
+    assert.equal(db.ticket(g.id).stage, 'stopped');
+  } finally { srv.close(); }
 });

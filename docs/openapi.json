@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.6.0",
+    "version": "0.6.1",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2764,7 +2764,7 @@
     },
     "/api/events": {
       "post": {
-        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes). A note for a ticket that does not exist answers 404. A ticket.upsert for an id that another source owns answers 409 (ticket_owned).",
+        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes). A note for a ticket that does not exist answers 404. A ticket.upsert for an id that a source other than ui, cli or local owns answers 409; a ticket.upsert may set intent (open, held, closed or cancelled), so an owner can hold or cancel a goal or a filed child (ticket_owned).",
         "security": [
           {
             "bearer": []
