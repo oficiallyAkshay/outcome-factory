@@ -8,7 +8,8 @@ import { statfsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, openQuestion } from './router.mjs';
-import { executeRun, CLAIM_TTL } from './runner.mjs';
+import { executeRun } from './runner.mjs';
+import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead } from './outcomes.mjs';
@@ -16,13 +17,12 @@ import { intentOfStage } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 
 // A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
-export const RECHECK = 10 * 60_000;
 // A job that dies before any step writes is resumed with a growing wait, and fails the run after this many tries.
 export const START_FAILS = 5;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
 export function createController(db, cfg) {
-  let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? CLAIM_TTL, guard, awake, recheck = policy.recheck ?? RECHECK,
+  let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
     minFreeGb = 5, disk = () => { const s = statfsSync('.'); return s.bavail * s.bsize; } } = cfg;
   // Hot reload: swap lanes, pools, slots, paused and runbooks between ticks; a running job keeps what it started with.
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); }; // a reload (a cleared pause) wakes the tick

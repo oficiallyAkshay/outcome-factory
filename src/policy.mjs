@@ -11,6 +11,9 @@ export const DEFAULT_LIMITS = {
   stepTimeoutMinutes: 30,  // a code step's process is killed after this long (a step's own `timeout` wins)
 };
 
+// The one resolved default policy: code that runs without a policy object reads this, never a literal of its own.
+export const DEFAULT_POLICY = resolvePolicy(DEFAULT_LIMITS);
+
 export function resolvePolicy(limits = {}) {
   const l = { ...DEFAULT_LIMITS, ...limits };
   return Object.freeze({
