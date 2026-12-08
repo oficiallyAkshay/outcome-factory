@@ -320,3 +320,13 @@ test('the github.pr.merged wait reads a billing refusal in the failed checks', a
     checks: async () => { throw Object.assign(new Error('GitHub refused to run gate: spending limit'), { kind: 'billing' }); } });
   await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.kind === 'billing');
 });
+
+test('the GitHub adapter re-runs the failed jobs of a pull request, and failed checks name the head', async () => {
+  const red = (name, run) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/o/r/actions/runs/${run}/job/9${run}` });
+  const green = { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/o/r/actions/runs/7/job/97' };
+  const { g, calls } = gh([['pr view', { statusCheckRollup: [red('gate', 5), red('shard', 5), red('e2e', 6), green] }]]);
+  await g.rerunFailed(3);
+  assert.deepEqual(calls.filter(c => c.includes('run rerun')), ['gh run rerun 5 --failed --repo o/r', 'gh run rerun 6 --failed --repo o/r']);
+  const hub = fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'abc', statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' }] }) });
+  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.checksFailed && e.head === 'abc' && e.pr === 9);
+});

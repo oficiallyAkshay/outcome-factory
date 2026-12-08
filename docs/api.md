@@ -95,6 +95,9 @@ does not fail a wait step: the step stays `waiting` with `{ retryAt, tries, kind
 spending limit). The run stops with no fix round. The first one in a repository asks a question on its ticket (choice
 `Billing fixed`) and adds a `finding` entry keyed `alarm:billing:<repo>:<n>`; no ticket of that repository is claimed until
 the question is answered.
+A fix round after failed checks that leaves the pull request's head commit unchanged takes no new agent round: the engine
+re-runs the failed jobs once (`gh run rerun --failed`) and adds a `finding` entry `{ rerun, before, after }` with the pull
+request number and the head before and after the round. The same head failing again takes a fix round.
 
 ## Outcomes
 

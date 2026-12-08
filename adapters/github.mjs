@@ -165,7 +165,7 @@ export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, s
       return out.trim().split('\n').at(-1);
     },
     async pr(number) {
-      const p = await json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,url,headRefName');
+      const p = await json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,url,headRefName,headRefOid');
       return p && { ...p, statusCheckRollup: required(p.statusCheckRollup) };
     },
     // Deletes a merged branch on GitHub; one that is already gone is no error.
@@ -185,6 +185,13 @@ export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, s
         if (refusal) throw Object.assign(new Error(`GitHub refused to run ${c.name}: ${refusal.message}`), { kind: 'billing' });
       }
       return sum;
+    },
+    // Runs the failed jobs of the pull request's failed checks again (gh run rerun --failed), once per workflow run.
+    async rerunFailed(number) {
+      const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
+      const { failing } = summarizeChecks(rollup);
+      const runs = new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => /\/actions\/runs\/(\d+)/.exec(c.detailsUrl ?? '')?.[1]).filter(Boolean));
+      for (const id of runs) await gh('run', 'rerun', id, '--failed');
     },
     // true: conflicts with the base; false: merges cleanly; null: GitHub has not worked it out yet.
     async conflicts(number) {
