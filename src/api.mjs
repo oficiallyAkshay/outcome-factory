@@ -95,7 +95,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const parents = new Set(db.raw.prepare('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent));
     const why = explainer(db, L);
     return tickets.map(t => {
-      const out = { ...t, explain: why(t) };
+      const out = { ...t, explain: why(t), lines: db.lines(t.id) };
       if (outcomeKey(t) !== t.id && !(parents.has(t.id) && !t.parent)) return out;
       const p = B.place.get(outcomeKey(t));
       return p ? { ...out, lane: p.lane, order: p.pos } : out;
@@ -113,7 +113,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      json(res, 200, { ...t, entries: db.entries(params.id), runs: db.runs('ticket=?', params.id) });
+      json(res, 200, { ...t, lines: db.lines(params.id), entries: db.entries(params.id), runs: db.runs('ticket=?', params.id) });
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');

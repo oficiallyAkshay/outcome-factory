@@ -7,8 +7,8 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/api/tickets` | Tickets, highest rank first. Paged. Each ticket carries `explain` (its waiting reason) and `team` when the tracker gives one. An outcome ticket also carries its `lane` and `order` (its position from 0 inside its lane). |
-| GET | `/api/tickets/:id` | One ticket with its entries and runs. |
+| GET | `/api/tickets` | Tickets, highest rank first. Paged. Each ticket carries `explain` (its waiting reason) and `team` when the tracker gives one. An outcome ticket also carries its `lane` and `order` (its position from 0 inside its lane). Each ticket carries `lines`: its Done-when lines (see below). |
+| GET | `/api/tickets/:id` | One ticket with its Done-when `lines`, entries and runs. |
 | GET | `/api/tickets/:id/why` | `{ ticket, why, explain }`: one plain line on why the ticket is not starting, such as `3rd in web, 2 slots`, `Wave 2 in web: waits on ABC-12, ABC-15`, `Blocked by ABC-9` or `Waits for your answer`. |
 | POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
 | POST | `/api/tickets/:id/restart` | Restart a stopped ticket: it becomes `ready`, so a new run can start (`outcome-factory restart <id>` does the same). Answers the ticket. 409 when it is not stopped. |
@@ -85,6 +85,12 @@ holds on a ticket outside it is released on the tracker. Each release is a `rele
 The review rounds that write work have a cap (3 by default; `with.rounds` on the `outcome.apply` step). At the cap
 the outcome asks its owner (a question with `cap: true`, choices `Go on` and `Stop`) instead of writing more. An
 answer starts the count again.
+
+Each Done-when line of an outcome's text is a record (`lines` on the ticket): `line` (from 1), `text`, `state`
+(`open`, `met` or `not met`), `value`, `evidence` and the `run` that judged it. The text comes from the tracker; a
+changed line is open again, and a tick on the tracker is not a result. The review's RESULT gives one entry per line
+(`lines: [{ line, met, value, evidence }]`), written in one transaction. A `met` verdict is refused while any line is
+not met. Each met line's checkbox is then ticked on the tracker once (a `ticked` entry); nothing else in the text changes.
 
 ## Notes
 

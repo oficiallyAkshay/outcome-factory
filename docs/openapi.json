@@ -30,6 +30,20 @@
           }
         }
       },
+      "Line": {
+        "type": "object",
+        "description": "One Done-when line of an outcome. The text comes from the tracker; state, value, evidence and run come from the review that judged it.",
+        "required": ["line", "text", "state"],
+        "properties": {
+          "line": { "type": "integer", "description": "Its place in the Done-when list, from 1." },
+          "text": { "type": "string" },
+          "state": { "type": "string", "enum": ["open", "met", "not met"] },
+          "value": { "type": ["string", "null"] },
+          "evidence": { "type": ["string", "null"] },
+          "run": { "type": ["string", "null"], "description": "The review run that judged it." },
+          "at": { "type": ["integer", "null"] }
+        }
+      },
       "Ticket": {
         "type": "object",
         "required": [
@@ -41,6 +55,11 @@
           "updated"
         ],
         "properties": {
+          "lines": {
+            "type": "array",
+            "description": "The Done-when lines of the ticket's text, in order. An outcome is met only when every line is met.",
+            "items": { "$ref": "#/components/schemas/Line" }
+          },
           "id": {
             "type": "string"
           },
