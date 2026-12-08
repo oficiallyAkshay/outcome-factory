@@ -74,13 +74,15 @@ test('a resume of an interrupted run never moves a done ticket back to running',
   db.moveRun('T-1#1', ['running'], 'interrupted');
   // The tracker closes it (its pull request merged) while no job holds the run.
   db.addEvent({ key: 'close', source: 'tracker', type: 'ticket.upsert', ticket: 'T-1', payload: ticket('T-1', { stage: 'done' }) });
+  const running = () => db.entries('T-1', 'stage').filter(e => e.body.stage === 'running').length;
+  const before = running(); // the run's own start wrote one
   await c.tick();
   assert.equal(db.run('T-1#1').state, 'running', 'the run resumes');
   assert.equal(db.ticket('T-1').stage, 'done');
   await new Promise(ok => setTimeout(ok, 20));
   assert.equal(db.ticket('T-1').stage, 'done', 'its step starting again does not mark it running');
   release?.('ok'); await c.settle();
-  assert.ok(!db.entries('T-1', 'stage').some(e => e.body.stage === 'running'));
+  assert.equal(running(), before, 'no running stage after the close');
 });
 
 test('a run left waiting on a ticket the tracker stopped or closed is cancelled', async () => {

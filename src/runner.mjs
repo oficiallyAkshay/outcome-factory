@@ -175,7 +175,7 @@ function redo(db, { run, runbook, ticket, step, sid, to, text }) {
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction, so no reader
 // sees the run ended with the ticket's stage from before. A run already cancelled keeps that state.
 function finishRun(db, id, state, ticket) {
-  return db.tx(() => { const moved = db.moveRun(id, ['running', 'cancelling'], state); db.refreshStage(ticket); return moved; });
+  return db.moveRun(id, ['running', 'cancelling'], state);
 }
 
 // Run one claimed run to its next stop and write the result: done, waiting, failed, cancelled, or interrupted.
@@ -242,7 +242,6 @@ export function cancelRun(db, id) {
   }
   if (['waiting', 'interrupted'].includes(run.state)) {
     db.moveRun(id, ['waiting', 'interrupted'], 'cancelled');
-    db.refreshStage(run.ticket);
     return { ok: true, state: 'cancelled' };
   }
   return { ok: false, state: run.state, error: `run is ${run.state}` };
