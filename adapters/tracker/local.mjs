@@ -62,7 +62,10 @@ export function addGoal(db, { text, repo = null } = {}, { repos = null, source =
   if (!repo && names.length > 1) throw Object.assign(new Error(`name a repo with --repo: ${names.join(', ')}`), { status: 400 });
   const body = text.trim();
   const title = body.split('\n')[0].trim().slice(0, 200);
-  const t = createOutcome(db, { id: nextId(db, 'G'), source: 'local', title, body, blockers: [], stage: 'ready', repo: repo ?? names[0] ?? null });
-  db.addEvent({ key: key ?? `goal:${t.id}`, source, type: 'goal', ticket: t.id, payload: {} }); // wakes the controller
-  return t;
+  // The goal and its keyed event are one transaction: a retry finds both or neither. The payload keeps the request, so a reused key can be told from a replay.
+  return db.tx(() => {
+    const t = createOutcome(db, { id: nextId(db, 'G'), source: 'local', title, body, blockers: [], stage: 'ready', repo: repo ?? names[0] ?? null });
+    db.addEvent({ key: key ?? `goal:${t.id}`, source, type: 'goal', ticket: t.id, payload: { text: body, repo: repo ?? null } }); // wakes the controller
+    return t;
+  });
 }

@@ -425,9 +425,13 @@ test('a typed answer is recorded through the answer route with no agent in betwe
   assert.deepEqual([a[0].round, a[0].body.choice, a[0].body.text], [1, 'Green', 'and a thin border']);
   assert.equal(db.pendingEvents().length, 0, 'no note for an agent to read');
   assert.equal(openQuestion(db, 'A-1'), null);
-  const again = await post('A-1', { round: 1, choice: 'Blue' });
+  const again = await post('A-1', { round: 1, choice: 'Green', text: 'and a thin border' });
   assert.equal(again.status, 200);
-  assert.deepEqual(await again.json(), { round: 1, added: false });
+  const ab = await again.json();
+  assert.deepEqual([ab.round, ab.added, ab.answer.choice, ab.answer.text], [1, false, 'Green', 'and a thin border']);
+  const other = await post('A-1', { round: 1, choice: 'Blue' });
+  assert.equal(other.status, 409, 'a different answer to an answered round is not dropped in silence');
+  assert.equal((await other.json()).code, 'answer_conflict');
   srv.close();
 });
 
@@ -1075,5 +1079,27 @@ test('an alarm is a stream message with a board signal and is listed at GET /api
     const c = await readStream(base, {}, t => t.includes('event: board'), { act: () => db.clearAlarm('tick:G-1:1') });
     assert.match(c, /"count":0/);
     assert.equal((await (await fetch(`${base}/api/alarms`)).json()).length, 0);
+  } finally { srv.close(); }
+});
+
+test('a client key reused for another request answers 409 idempotency_conflict, and a true replay answers 200', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'A-1', source: 't' }); db.upsertTicket({ id: 'B-1', source: 't' });
+  const { srv, base } = await serve(db, { token: undefined });
+  try {
+    const post = (path, b) => fetch(`${base}${path}`, { method: 'POST', body: JSON.stringify(b) });
+    assert.equal((await post('/api/tickets/A-1/notes', { key: 'n1', text: 'a' })).status, 201);
+    assert.equal((await post('/api/tickets/A-1/notes', { key: 'n1', text: 'a' })).status, 200);
+    const other = await post('/api/tickets/B-1/notes', { key: 'n1', text: 'a' });
+    assert.equal(other.status, 409);
+    assert.equal((await other.json()).code, 'idempotency_conflict');
+    assert.equal((await post('/api/tickets/A-1/notes', { key: 'n1', text: 'changed' })).status, 409);
+    assert.equal((await post('/api/goals', { key: 'g1', text: 'first goal' })).status, 201);
+    assert.equal((await post('/api/goals', { key: 'g1', text: 'first goal' })).status, 200);
+    const g = await post('/api/goals', { key: 'g1', text: 'another goal' });
+    assert.equal(g.status, 409);
+    assert.equal((await g.json()).code, 'idempotency_conflict');
+    assert.equal((await post('/api/events', { key: 'e1', type: 'note', ticket: 'A-1', payload: { text: 'x' } })).status, 201);
+    assert.equal((await post('/api/events', { key: 'e1', type: 'note', ticket: 'B-1', payload: { text: 'x' } })).status, 409);
   } finally { srv.close(); }
 });

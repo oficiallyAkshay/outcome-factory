@@ -11,7 +11,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/tickets` | Tickets, highest rank first. Paged. Each ticket carries `explain` (its waiting reason), `priority` (the tracker's: 0 none, 1 urgent, 2 high, 3 normal, 4 low) and `team` when the tracker gives one. Every ticket carries its computed `lane` (null when none takes it) and `run_lane`, the lane or pool stamped at its last run start; `GET /api/tickets/:id` and the stream send the same shape. An outcome ticket also carries its `order` (its position from 0 inside its lane). Each ticket carries `lines`: its Done-when lines (see below). |
 | GET | `/api/tickets/:id` | One ticket with its Done-when `lines`, entries and runs. |
 | GET | `/api/tickets/:id/why` | `{ ticket, why, explain }`: one plain line on why the ticket is not starting, such as `3rd in web, 2 slots`, `Blocked by ABC-9, ABC-12`, `Blocked by ABC-9` or `Waits for your answer`. |
-| POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
+| POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. A key used again for another ticket or text answers `409` `idempotency_conflict`; the same request answers `200`. The same holds for `POST /api/events` and `POST /api/goals`. |
 | POST | `/api/tickets/:id/restart` | Restart a stopped ticket: it becomes `ready`, so a new run can start (`outcome-factory restart <id>` does the same). Answers the ticket; a repeat on an already open ticket answers it again (200). 409 when it is done. |
 | GET | `/api/questions` | Questions as records, oldest first: one row per ticket and round with the typed body (`text`, `choices`, `class`, `suggestion`, `evidence`, `attachments`), `at`, `answered` and `answer` (`{ choice, text, at }`, or null). `?state=open\|answered\|all` (default `all`), `?ticket=<id>`, paged (`limit` default 100, `offset`, total in `x-total-count`). 400 on another state. |
 | POST | `/api/tickets/:id/answer` | Answer an open question: `{ round, choice, text }`. Recorded as it is, with no agent reading it. See [Questions](#questions). |
@@ -70,7 +70,7 @@ a closed or cancelled ticket to an open state, or a restart lifts a stop, the ru
 makes the ticket `done` or `stopped`.
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
-Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `cutover_gate`, `busy`, `unavailable`, `internal`, `error`); `unavailable` is the `503` answer of a hook that has no secret; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a `503` or `504` carries `internal` with its own message. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
+Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `cutover_gate`, `idempotency_conflict`, `answer_conflict`, `busy`, `unavailable`, `internal`, `error`); `unavailable` is the `503` answer of a hook that has no secret; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a `503` or `504` carries `internal` with its own message. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
 
 ## Token
 
@@ -192,7 +192,8 @@ POST /api/tickets/T-1/answer
 ```
 
 Answers `201 { round, added: true }`; the round's answer entry has `body: { choice, text }`. A round that already
-has its answer adds nothing (`200`, `added: false`). `409` when the ticket has no question in that round, `400` for a
+has its answer adds nothing when the request repeats the stored answer (`200`, `added: false`, with the stored `answer`); a different
+choice or text answers `409` with code `answer_conflict`. `409` when the ticket has no question in that round, `400` for a
 choice the question does not offer or for neither a choice nor text. A free note still goes to `/notes`.
 
 ## Stats

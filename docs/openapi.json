@@ -53,7 +53,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, busy (the 429 answer), unavailable (the 503 answer of a hook with no secret), internal (any 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, idempotency_conflict, answer_conflict, busy (the 429 answer), unavailable (the 503 answer of a hook with no secret), internal (any 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them (the cutover gate is a Gate)."
@@ -1259,10 +1259,10 @@
           "text": { "type": "string", "description": "Free text; needed when there is no choice." } } } } } },
         "responses": {
           "201": { "description": "Answer recorded.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" } } } } } },
-          "200": { "description": "That round already has its answer; nothing added.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" } } } } } },
+          "200": { "description": "That round already has this same answer; nothing added. The stored answer is returned.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" }, "answer": { "type": "object", "properties": { "choice": { "type": ["string", "null"] }, "text": { "type": "string" }, "at": { "type": "integer" } } } } } } } },
           "400": { "description": "A choice the question does not offer, or neither a choice nor text.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No such ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "No question in that round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "409": { "description": "No question in that round, or the round already has a different answer (code answer_conflict).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
