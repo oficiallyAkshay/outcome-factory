@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { open } from './db.mjs';
-import { executeRun, CLAIM_TTL } from './runner.mjs';
+import { executeRun } from './runner.mjs';
 
 const { values: o } = parseArgs({ options: {
   db: { type: 'string' }, run: { type: 'string' }, engine: { type: 'string' }, config: { type: 'string' }, ttl: { type: 'string' } } });
@@ -51,7 +51,7 @@ watch.unref();
 try {
   const mod = await import(pathToFileURL(resolve(o.engine)).href);
   const engine = await (mod.default ?? mod.engine)({ config: o.config, db });
-  const res = await executeRun(db, o.run, engine, { ttl: Number(o.ttl ?? CLAIM_TTL), stopping: () => stopping });
+  const res = await executeRun(db, o.run, engine, { ...(o.ttl != null ? { ttl: Number(o.ttl) } : {}), stopping: () => stopping });
   process.exitCode = res.state === 'failed' ? 1 : 0;
 } catch (e) {
   // The job could not even load: resuming would fail the same way, so the run fails now.

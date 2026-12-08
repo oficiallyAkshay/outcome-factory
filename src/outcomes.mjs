@@ -5,10 +5,11 @@
 //   closeOutcome   the review said met: close the gates and release the blocks the outcome holds on other tickets.
 //   reviewRounds   the review rounds that wrote work since the owner last said go on (the round cap counts them).
 import { isGate, settled } from './router.mjs';
+import { DEFAULT_POLICY } from './policy.mjs';
 
 export const REVIEW_JOB = 'review';
 // The review rounds an outcome may write before it asks its owner whether to go on.
-export const REVIEW_ROUNDS = 3;
+export const REVIEW_ROUNDS = DEFAULT_POLICY.reviewRounds; // the policy default, not a second literal
 
 // Make (or update) an outcome head: no parent, work, and the review job. A new one is ready unless a stage is given;
 // an update keeps the stage it has.
