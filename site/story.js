@@ -272,7 +272,7 @@
   const addBtn = el('span', 'tbtn add', '+ Add work');
   const views = el('span', 'tseg');
   views.append(el('span', 'on', 'Graph'), el('span', null, 'List'), el('span', null, 'Timeline'));
-  tools.append(addBtn, views, el('span', 'tsp'), el('span', 'tbtn', 'Fit'), el('span', 'tzoom', '100%'));
+  tools.append(addBtn, views, el('span', 'tsp'), el('span', 'tbtn tfit', 'Fit'), el('span', 'tzoom', '100%'));
   const body = el('div', 'wbody');
   const canvas = el('div', 'canvas');
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
