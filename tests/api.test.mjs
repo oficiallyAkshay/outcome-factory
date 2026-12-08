@@ -321,6 +321,19 @@ test('PUT /api/outcomes/:id/place sets the order and refuses a wave; tickets car
   } finally { srv.close(); }
 });
 
+test('a parent ticket in a project outcome can be placed by its own id', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'P-1', source: 't', job: 'review', outcome: 'Foo', repo: 'web-app' });
+  db.upsertTicket({ id: 'P-2', source: 't', job: 'build', parent: 'P-1', outcome: 'Foo', repo: 'web-app' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const r = await put(base, '/api/outcomes/P-1/place', { order: 3 });
+    assert.equal(r.status, 200);
+    assert.equal(db.outcome('Foo').order, 3);
+    assert.equal((await put(base, '/api/outcomes/P-2/place', { order: 1 })).status, 404); // a child is not an outcome head
+  } finally { srv.close(); }
+});
+
 test('order is a 0-based position inside a lane, and a renumbered lane reads back as sent', async () => {
   const db = open();
   for (const id of ['ABC-1', 'ABC-2', 'ABC-3']) db.upsertTicket({ id, source: 't', job: 'review', repo: 'web-app' });

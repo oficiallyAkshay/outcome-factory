@@ -343,7 +343,10 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (b.order === undefined) throw httpError(400, 'order is required');
       if (b.order !== undefined && !Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
       if (b.order < 0 || b.order > 9999) throw httpError(400, 'order must be 0 to 9999');
-      if (!db.placeOutcome(params.id, { order: b.order })) throw httpError(404, 'no outcome');
+      // The id in the path is a head ticket; its order row is keyed by its outcome key (the project name under outcomeFrom 'project').
+      const head = db.ticket(params.id);
+      const key = head && headTest()(head) ? outcomeKey(head) : params.id;
+      if (!db.placeOutcome(key, { order: b.order })) throw httpError(404, 'no outcome');
       db.wake();
       const ctx = placeCtx(), t = db.ticket(params.id);
       json(res, 200, t ? outcomeView(t, ctx) : { id: params.id, lane: null, order: 0 }); // the same view GET /api/outcomes/:id gives
