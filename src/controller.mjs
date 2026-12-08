@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { plan, ideal, openQuestion } from './router.mjs';
 import { executeRun, CLAIM_TTL } from './runner.mjs';
-import { takeNote } from './questions.mjs';
+import { takeNote, repost } from './questions.mjs';
 import { modeOf, layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead } from './outcomes.mjs';
 import { intentOfStage } from './stage.mjs';
@@ -189,6 +189,8 @@ export function createController(db, cfg) {
       if (h?.child) { h.cancelAt ??= Date.now(); if (Date.now() - h.cancelAt > 15_000) signal(h.child, 'SIGKILL', true); }
       else if (!h && (r.claim_until ?? 0) < db.now()) settleCancel(r);
     }
+    // A question whose tracker post failed is posted again, paused or not: the owner still has to see it.
+    await repost(db, adapters);
     if (stopping || db.now() < pausedUntil) return 0;
     let started = 0;
     // A run whose job died, or that a shutdown stopped between steps, resumes under the same id.
