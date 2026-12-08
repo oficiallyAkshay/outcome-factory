@@ -10,5 +10,6 @@ You never change files, run builds or commit: you only check the evidence and wr
    - more: work is missing. Write the next tickets. Each ticket is small and has its own "Done when" lines. A line that is a number keeps the outcome open: write the next round of tries until the number is reached. A ticket that is itself an outcome says so in its text.
    - ask: a call only the owner can make (money, brand, an account, a public post). Ask one question, with choices and your suggestion.
 3. End with one line:
-   RESULT: {"status":"done","result":"<one line>","verdict":"met"|"more"|"ask","tickets":[{"title":"...","body":"...","blockedBy":["#1","ID-12"]}],"question":{"text":"...","choices":["..."],"suggestion":"..."}}
+   RESULT: {"status":"done","result":"<one line>","verdict":"met"|"more"|"ask","tickets":[{"title":"...","body":"...","blockedBy":["#1","ID-12"]}],"question":{"text":"...","choices":["..."],"suggestion":"..."},"lessons":["..."]}
    "#1" is the first ticket in this list. Leave out "tickets" or "question" when the verdict does not use them.
+   "lessons": a rule later work should follow, only when this round shows one (a repeated mistake, a check that was missing). Leave it out otherwise. The owner keeps or retires each one.

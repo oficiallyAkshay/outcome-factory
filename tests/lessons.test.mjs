@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { importLessons } from '../src/lessons.mjs';
+import { runJob } from '../src/runner.mjs';
+import { cliAgent } from '../adapters/agent/cli.mjs';
 
 async function serve(db, opts = {}) {
   const srv = createApi(db, opts).listen(0);
@@ -80,4 +82,26 @@ test('lessons import reads each list item and each heading with no list as one k
   ]);
   assert.ok(db.lessons().every(l => l.status === 'kept' && l.scope === 'board:A' && l.runs[0].startsWith('file:')));
   assert.deepEqual(importLessons(db, dir), { found: 5, added: 0 }, 'a second import adds nothing');
+});
+
+test('a run package carries the kept lessons of its scope, and an agent step that returns lessons keeps them for its run', async () => {
+  const db = open();
+  const ticket = { id: 'L-1', source: 'test', job: 'review', repo: 'web' };
+  db.upsertTicket(ticket);
+  db.setLesson(db.keepLesson({ text: 'Kept for web', scope: 'repo:web' }), 'kept');
+  db.keepLesson({ text: 'Still proposed', scope: 'repo:web' });
+  let seen;
+  const agent = { run: async a => { seen = a.lessons; return { status: 'done', result: 'ok', verdict: 'met', lessons: ['Check the evidence, not the stage'] }; } };
+  const res = await runJob(db, { run: 'L-1#1', runbook: { id: 'review', steps: [{ id: 'review', kind: 'agent', index: 'review.md' }] }, ticket: db.ticket('L-1'), adapters: { agent } });
+  assert.equal(res.state, 'done');
+  assert.deepEqual(seen, ['Kept for web']);
+  assert.deepEqual(db.lessons({ status: 'proposed', scope: 'repo:web' }).map(l => [l.text, l.runs]).sort(),
+    [['Check the evidence, not the stage', ['L-1#1']], ['Still proposed', []]]);
+});
+
+test('the agent prompt lists the kept lessons it is given', async () => {
+  let input;
+  const agent = cliAgent({ preset: 'codex', run: async (cmd, args, o) => { input = o.input; return 'RESULT: done'; } });
+  await agent.run({ ticket: { id: 'L-2', title: 'x' }, outputs: {}, lessons: ['Run the tests before a push'] });
+  assert.match(input, /Lessons kept from earlier work[^\n]*\n- Run the tests before a push\n/);
 });
