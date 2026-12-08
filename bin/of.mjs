@@ -13,7 +13,7 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { plan } from '../src/router.mjs';
 import { setLaneMode, watchConfig, modeOf } from '../src/lanes.mjs';
-import { serial } from '../src/intake.mjs';
+import { serial, pullAndTick } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -39,15 +39,6 @@ async function boot() {
   const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
     guard: () => platform.busy(cfg.raw.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   return { cfg, db, adapters, ctl };
-}
-
-
-async function pullAndTick({ cfg, db, adapters, ctl }) {
-  if (cfg.paused) return 0; // paused: read and serve only, start no job
-  if (adapters.tracker) for (const ev of await adapters.tracker.pull()) db.addEvent(ev);
-  const started = await ctl.tick();
-  if (adapters.tracker?.push) await adapters.tracker.push(db); // stage changes and questions back to the tracker
-  return started;
 }
 
 const commands = {
