@@ -20,7 +20,7 @@ import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
-import { running, claim, release, readClaim } from '../src/claim.mjs';
+import { running, claim, release, readClaim, newToken } from '../src/claim.mjs';
 import { importLessons, learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
@@ -118,11 +118,12 @@ const commands = {
     if (other) return console.log(`Outcome Factory already runs on port ${other.port} (pid ${other.pid})`);
     const b = await boot();
     const port = Number(o.port ?? process.env.OF_PORT ?? b.cfg.port);
-    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
+    const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
+    const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover });
     api.listen(port, '127.0.0.1', () => {
       const bound = api.address().port;
-      claim({ port: bound, version: VERSION });
+      claim({ port: bound, version: VERSION, token });
       console.log(`api on http://127.0.0.1:${bound}`);
     });
     process.once('exit', () => release());
