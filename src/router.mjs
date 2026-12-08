@@ -268,7 +268,7 @@ export function explainer(db, L, { paused = false } = {}) {
     if (!at) return 'no lane accepts it';
     const mode = modeOf([...L.lanes, ...L.pools].find(x => x.id === at) ?? {});
     if (mode !== 'live') return `${at} is ${mode}: it starts nothing`;
-    if (paused) return 'starts are paused';
+    if (paused) return typeof paused === 'string' ? paused : 'starts are paused';
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}`;
     const line = st.ready.filter(x => st.B.route(x) === at);
     const n = line.findIndex(x => x.id === t.id) + 1;
