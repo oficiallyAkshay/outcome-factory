@@ -4,7 +4,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
-import { takeInstructions, raise, classOf } from './questions.mjs';
+import { takeInstructions, giveInstructions, raise, classOf } from './questions.mjs';
 import { httpError } from './integrations.mjs';
 import { settleGenerated } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
@@ -156,7 +156,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           } finally { clearTimeout(stuck); }
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
-          const instructions = takeInstructions(db, ticket.id, run, sid);
+          const taken = [];
+          const instructions = takeInstructions(db, ticket.id, run, sid, taken);
           // The run package carries the kept lessons of the ticket's scope and the recent merges on the paths its text
           // names (a failed read leaves them out; the run goes on); lessons the agent returns are proposed for its repository.
           const hub = adapters.githubFor?.(ticket) ?? adapters.github;
@@ -165,6 +166,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket, run, outputs, instructions, lessons: db.lessonsFor(ticket).map(l => l.text), merges }), agentLimit > 0 ? agentLimit + AGENT_EXTRA_MS : 0, `agent step ${step.id}`);
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
             db.keepLesson({ text: text.slice(0, 300), scope: ticket.repo ? `repo:${ticket.repo}` : 'all', source: run });
+          giveInstructions(db, ticket.id, run, sid, taken);
         } else if (step.kind === 'workflow') {
           const child = runbooks[step.workflow];
           if (!child) throw new Error(`no runbook: ${step.workflow}`);

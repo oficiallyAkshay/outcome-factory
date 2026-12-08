@@ -405,3 +405,20 @@ test('a post failure that updates the stored question entry publishes the entry 
   assert.equal(db.entries('pub', 'note').find(e => e.key === 'qf:pub:1')?.body.error, 'tracker down');
   assert.ok(seen.includes('entry'), 'the stream sees the new error text');
 });
+
+test('an instruction an agent step never finished with is given again to the next run', async () => {
+  // Round 5: a redo instruction was marked given when taken; a run withdrawn before the step ended left the new run without it.
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  db.addEntry({ ticket: 'a', kind: 'instruction', body: { text: 'fix the failing check' }, key: 'redo:r1:b/s1:1' });
+  const runbook = { id: 'b', steps: [{ id: 's1', kind: 'agent', index: 'i.md' }] };
+  const seen = [];
+  const dies = { run: async args => { seen.push(args.instructions); throw Object.assign(new Error('stopped'), { rateLimited: true }); } };
+  await runJob(db, { run: 'r1', runbook, ticket: db.ticket('a'), adapters: { agent: dies } });
+  const ok = { run: async args => { seen.push(args.instructions); return { result: 'ok' }; } };
+  await runJob(db, { run: 'r2', runbook, ticket: db.ticket('a'), adapters: { agent: ok } });
+  assert.deepEqual(seen, [['fix the failing check'], ['fix the failing check']]);
+  const again = [];
+  await runJob(db, { run: 'r3', runbook, ticket: db.ticket('a'), adapters: { agent: { run: async args => { again.push(args.instructions); return { result: 'ok' }; } } } });
+  assert.deepEqual(again, [[]], 'once a step finished with it, it is given for good');
+});
