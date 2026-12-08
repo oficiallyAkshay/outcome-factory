@@ -901,3 +901,23 @@ test('the events door namespaces its key and refuses a ticket.upsert that sets t
   assert.equal(db.addEvent({ key: 'linear:ABC-1:5', source: 'linear', type: 'ticket.upsert', payload: { id: 'ABC-1' } }), true);
   srv.close();
 });
+
+test('a stream read that fails keeps its marks: the rows it missed go out with the next change', async () => {
+  const db = open();
+  const real = db.raw;
+  let fail = false;
+  db.raw = new Proxy(real, { get: (t, p) => p !== 'prepare' ? (typeof t[p] === 'function' ? t[p].bind(t) : t[p]) : sql => {
+    const st = t.prepare(sql);
+    if (/FROM tickets WHERE change/.test(sql)) { const all = st.all.bind(st); st.all = (...a) => { if (fail) { fail = false; throw new Error('SQLITE_BUSY'); } return all(...a); }; }
+    return st;
+  } });
+  const logged = [];
+  const { srv, base } = await serve(db, { log: m => logged.push(m) });
+  const text = await readStream(base, {}, t => t.includes('"id":"B"'), { act: () => {
+    fail = true; db.upsertTicket({ id: 'A', source: 't' });
+    setTimeout(() => db.upsertTicket({ id: 'B', source: 't' }), 100);
+  } });
+  assert.match(text, /"id":"A"/);
+  assert.ok(logged.some(m => /SQLITE_BUSY/.test(m)));
+  await new Promise(r => srv.close(r));
+});

@@ -63,7 +63,7 @@ function since(url, order) {
 // order of other tickets depend on it, so a client reloads the lists (their rows carry those) on it.
 // maxBuffered: a client whose buffer passes it is too slow and is closed (it reconnects with its last change number);
 // maxClients: a new stream past it is refused with a 503.
-function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClients = 100 } = {}) {
+function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClients = 100, log = () => {} } = {}) {
   const q = sql => db.raw.prepare(sql);
   // batch (optional) maps all the shaped rows of one read at once, so a view that builds shared state builds it once per batch.
   const src = (table, shape, batch = null) => ({ shape, batch, sql: q(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`),
@@ -115,7 +115,7 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
   const schedule = () => {
     if (scheduled) return;
     scheduled = true;
-    setImmediate(() => { scheduled = false; try { read(); } catch { /* a busy database; the kinds stay dirty and the next change or catchup reads again */ } });
+    setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); /* a busy database; the kinds stay dirty and the next change or catchup reads again */ } });
   };
   const onChange = kind => {
     for (const k of kind && sources[kind] ? [kind] : Object.keys(sources)) dirty.add(k);
@@ -176,7 +176,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
     return v;
   };
-  const watcher = createWatcher(db, { ...stream, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)) }); // the stream sends the same ticket view as the list
+  const watcher = createWatcher(db, { ...stream, log, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)) }); // the stream sends the same ticket view as the list
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
