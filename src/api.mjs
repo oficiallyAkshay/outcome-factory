@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { readFile, realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
-import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
+import { plan, explain, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
 import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
 import { compareLane } from './compare.mjs';
 import { cancelRun } from './runner.mjs';
@@ -319,13 +319,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
 
   function stats() {
     const stages = Object.fromEntries(db.raw.prepare('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n]));
-    const running = db.runs(`state='running'`);
-    const used = usage(db, L);
+    const running = workingRuns(db);
+    const used = usage(db, L, undefined, running);
     const done = db.raw.prepare(`SELECT ended - started ms FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT 10`).all().map(r => r.ms);
     const group = ms => ({ ms, avg_ms: ms.length ? Math.round(ms.reduce((a, b) => a + b, 0) / ms.length) : null });
     return {
       stages,
-      lanes: [...L.lanes, ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, max: l.slots })),
+      lanes: [...L.lanes, ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, slots: l.slots })),
       slots: { used: running.length, total: L.total },
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       ...(trackerHealth(db) && { tracker: trackerHealth(db) }),

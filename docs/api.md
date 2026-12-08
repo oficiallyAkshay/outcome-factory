@@ -167,7 +167,7 @@ choice the question does not offer or for neither a choice nor text. A free note
 ```json
 {
   "stages": { "done": 2, "new": 1 },
-  "lanes": [{ "id": "main", "used": 1, "max": 2 }],
+  "lanes": [{ "id": "main", "used": 1, "slots": 2 }],
   "slots": { "used": 1, "total": 3 },
   "claim_to_done": {
     "last5": { "ms": [100, 90, 80, 70, 60], "avg_ms": 80 },
@@ -175,6 +175,8 @@ choice the question does not offer or for neither a choice nor text. A free note
   }
 }
 ```
+
+`used` counts the runs that do work, the same count the planner and `/api/lanes` use: a run that only re-checks a wait holds no slot.
 
 Claim-to-done is `ended - started` of runs that ended `done`, newest first: the last 5, then the 5 before.
 
