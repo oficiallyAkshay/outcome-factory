@@ -1,5 +1,6 @@
 // Run a command and collect its output. Every adapter that calls a CLI uses this one function.
 import { spawn } from 'node:child_process';
+import { trackGroup } from './group-track.mjs';
 
 export function exec(cmd, args, { input, cwd, env, timeout = 30 * 60_000, grace = 5000, signal } = {}) {
   return new Promise((resolve, reject) => {
@@ -7,6 +8,7 @@ export function exec(cmd, args, { input, cwd, env, timeout = 30 * 60_000, grace 
     // Its own process group, so a timeout stops what the command started: SIGTERM to the group, then SIGKILL after
     // a grace period, and the call settles even if a child that ignores both or an orphan holds the pipes.
     const p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    trackGroup(p); // a kill of the job group, or the job's death, must reach this group too
     let out = '', err = '', settled = false, hard;
     const group = sig => { try { process.kill(-p.pid, sig); } catch {} };
     const timer = setTimeout(() => {
