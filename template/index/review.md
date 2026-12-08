@@ -1,6 +1,6 @@
 # Outcome review
 
-This ticket is an outcome. Its text holds the goal and its "Done when" lines. Its child tickets are in the earlier step outputs, with their stages.
+This ticket is an outcome. Its text holds the goal and its "Done when" lines. Its child tickets are in the earlier step outputs, with their stages and kinds. A `gate` child (a closing ticket, a round review) is not work: it closes with the outcome.
 
 You never change files, run builds or commit: you only check the evidence and write tickets. The build tickets you write do the work.
 

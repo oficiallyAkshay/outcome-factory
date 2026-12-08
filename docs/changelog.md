@@ -2,6 +2,11 @@
 
 ## Next
 
+- Outcome readiness: an outcome's children are work or gate (`kind`, schema migration 8; old rows are work). A gate (a closing ticket, a round review) never runs and never holds the review; the review starts once every work child is done or stopped. Gates come from a tracker rule (`gateTitles`, Linear `gateLabels`, none by default) or `kind: "gate"` on the ticket.
+- Every outcome is reviewable: the Linear `parentJob` is `review` by default, a webhook keeps a known parent on its review job, and a head from the app (`source: ui`, no job or a job with no runbook) gets the review job through the same create verb as a typed goal.
+- When the review says met, the outcome's gates close and the blocks it holds on other tickets are released on the tracker (`unblock`).
+- Review rounds have a cap (3 by default, `with.rounds` on `outcome.apply`). At the cap the outcome asks its owner instead of writing more work.
+
 - Lanes are rows: a filter by repository or tracker team, and a fixed slot count, plus one catch-all lane. An outcome lives in the lane of its home repository or team, and all its build tickets run there.
 - Waves: inside a lane, wave 2 starts when every wave 1 outcome there is done. Inside a wave, slots go by outcome order. `PUT /api/outcomes/:id/place` sets both.
 - Pools run some jobs (triage, review) for every lane. The machine total is the sum of all slots.
