@@ -40,14 +40,28 @@ export function importLessons(db, dir, { scope = 'all' } = {}) {
   return { found, added: db.lessons().length - before };
 }
 
+// Why a proposed lesson is refused, or null: too short or too long, a private word in it (config learn.privateWords,
+// matched as whole words, case aside), or a text the store already holds (case and spaces aside).
+export function checkLesson(db, text, { privateWords = [], min = 12, max = 300 } = {}) {
+  if (text.length < min) return 'too short';
+  if (text.length > max) return 'too long';
+  const word = privateWords.find(w => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text));
+  if (word) return 'private word';
+  const norm = t => t.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (db.lessons().some(l => norm(l.text) === norm(text))) return 'duplicate';
+  return null;
+}
+
 // The learning pass: one agent call over the runs that ended since the last pass (at most `max`), each with its ticket
 // and the errors of its failed steps. The lessons it returns are proposed, with the runs they came from as sources.
+// Each lesson is checked first (checkLesson); a refused one is returned with its reason, never stored.
 // The cursor moves only when the call succeeds, so a failed pass reads the same runs again.
-export async function learn(db, agent, { max = 30 } = {}) {
-  const since = Number(cursor(db, 'learn') ?? 0);
-  const runs = db.raw.prepare(`SELECT r.id, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
-    WHERE r.ended > ? AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, max);
-  if (!runs.length) return { runs: 0, proposed: 0 };
+export async function learn(db, agent, { max = 30, privateWords = [] } = {}) {
+  // The cursor is `ended:rowid` of the last run read, so two runs that end in the same millisecond are each read once.
+  const [since, seen] = String(cursor(db, 'learn') ?? '0').split(':').map(Number);
+  const runs = db.raw.prepare(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
+    WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen ?? 0, max);
+  if (!runs.length) return { runs: 0, proposed: 0, refused: [] };
   const errors = db.raw.prepare(`SELECT id, output FROM steps WHERE run=? AND state='failed'`);
   const facts = runs.map(r => ({ run: r.id, ticket: r.ticket, title: r.title, job: r.job, state: r.state,
     errors: errors.all(r.id).map(s => `${s.id}: ${String(JSON.parse(s.output ?? '{}')?.error ?? '').slice(0, 400)}`) }));
@@ -61,15 +75,18 @@ export async function learn(db, agent, { max = 30 } = {}) {
   const raw = JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1)).lessons;
   const ids = new Set(runs.map(r => r.id));
   let proposed = 0;
+  const refused = [];
   db.tx(() => {
     for (const l of (Array.isArray(raw) ? raw : []).slice(0, 3)) {
-      const text = typeof l?.text === 'string' ? l.text.trim().slice(0, 300) : '';
+      const text = typeof l?.text === 'string' ? l.text.trim() : '';
       if (!text) continue;
+      const why = checkLesson(db, text, { privateWords });
+      if (why) { refused.push({ text, why }); continue; }
       const from = (Array.isArray(l.runs) ? l.runs : []).filter(r => ids.has(r));
       for (const source of from.length ? from : [null]) db.keepLesson({ text, source });
       proposed++;
     }
-    cursor(db, 'learn', runs.at(-1).ended);
+    cursor(db, 'learn', `${runs.at(-1).ended}:${runs.at(-1).rid}`);
   });
-  return { runs: runs.length, proposed };
+  return { runs: runs.length, proposed, refused };
 }

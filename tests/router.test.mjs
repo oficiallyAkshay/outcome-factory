@@ -107,7 +107,7 @@ test('a ticket on a blocker or a question holds no slot; blockers cross lanes', 
   const db = fresh();
   goal(db, 'XYZ-1', { repo: 'api-svc' }); kid(db, 'XYZ-2', 'XYZ-1');
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1', { blockers: ['XYZ-2'] }); kid(db, 'ABC-3', 'ABC-1'); kid(db, 'ABC-4', 'ABC-1'); kid(db, 'ABC-5', 'ABC-1');
-  ask(db, 'ABC-3', { text: 'which?' });
+  ask(db, 'ABC-3', { suggestion: 'yes', evidence: 'a test', text: 'which?' });
   assert.deepEqual(ids(plan(db, L())), ['XYZ-2@api', 'ABC-4@web', 'ABC-5@web']);
   assert.equal(explain(db, 'ABC-2', L()), 'Blocked by XYZ-2');
   assert.equal(explain(db, 'ABC-3', L()), 'Waits for your answer');
@@ -145,9 +145,9 @@ test('explain names the open blocker', () => {
 test('explain says when the ticket waits for an answer', () => {
   const db = fresh();
   db.upsertTicket(T('a'));
-  ask(db, 'a', { text: 'which?' });
+  ask(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'which?' });
   db.addEntry({ ticket: 'a', kind: 'answer', round: 1, body: { text: 'this' } });
-  ask(db, 'a', { text: 'and?' });
+  ask(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'and?' });
   db.setStage('a', 'ready');
   assert.equal(explain(db, 'a', ALL, 1), 'Waits for your answer');
 });

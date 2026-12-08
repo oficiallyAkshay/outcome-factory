@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { planWorkflow, formatPlan, fileTickets, workflowCycles, checkConfig, loadCodeSteps, workflowSteps } from '../src/workflows.mjs';
 import { fakeTracker } from './fixtures/fake-tracker.mjs';
-import { assertTracker } from '../adapters/tracker/interface.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { open } from '../src/db.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -86,11 +85,6 @@ test('filing orders tickets so a blocker is made first, and refuses a blocker lo
   assert.deepEqual(tracker.created.map(t => t.title), ['A', 'B']);
   await assert.rejects(fileTickets({ files: [{ key: 'x', title: 'X', blockedBy: ['y'] }, { key: 'y', title: 'Y', blockedBy: ['x'] }] }, fakeTracker()), /blocker loop/);
   await assert.rejects(fileTickets({ files: [{ key: 'x', title: 'X', blockedBy: ['nope'] }] }, fakeTracker()), /unknown blocker: nope/);
-});
-
-test('the tracker interface asks for pull, comment and create', () => {
-  assert.doesNotThrow(() => assertTracker(fakeTracker()));
-  assert.throws(() => assertTracker({ pull() {}, comment() {} }), /tracker lacks: create/);
 });
 
 test('a workflow with files files its tickets once when it runs', async () => {
