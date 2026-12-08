@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { createApi } from '../src/api.mjs';
+import { createApi, machineName } from '../src/api.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -232,4 +232,12 @@ test('order is a 0-based position inside a (lane, wave) cell, and a renumbered c
     const moved = await (await put(base, '/api/outcomes/ABC-2/place', { wave: 2, order: 0 })).json();
     assert.deepEqual([moved.lane, moved.wave, moved.order], ['web', 2, 0]);
   } finally { srv.close(); }
+});
+
+test('stats name the machine the engine runs on', async () => {
+  const { srv, base } = await serve(open(':memory:'), { machine: 'Studio' });
+  assert.equal((await (await fetch(`${base}/api/stats`)).json()).machine, 'Studio');
+  srv.close();
+  const name = machineName();
+  assert.ok(name.length > 0 && !name.endsWith('.local'), name);
 });

@@ -3,6 +3,8 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { hostname } from 'node:os';
 import { join, extname, normalize } from 'node:path';
 import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
 import { layoutOf, saveLanes } from './lanes.mjs';
@@ -77,7 +79,15 @@ function createWatcher(db, every) {
   };
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000, hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations() } = {}) {
+// The name a person knows this computer by: the macOS computer name, else the host name without its .local ending.
+export function machineName() {
+  if (process.platform === 'darwin') {
+    try { const n = execFileSync('scutil', ['--get', 'ComputerName'], { encoding: 'utf8', timeout: 2000 }).trim(); if (n) return n; } catch {}
+  }
+  return hostname().replace(/\.local$/, '') || 'this computer';
+}
+
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000, hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations(), machine = machineName() } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
@@ -197,6 +207,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       slots: { used: running.length, total: L.total },
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       ...(trackerHealth(db) && { tracker: trackerHealth(db) }),
+      machine,
     };
   }
 

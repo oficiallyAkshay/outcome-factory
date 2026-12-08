@@ -17,7 +17,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | PUT | `/api/lanes` | Save lanes and pools to the config file. The body is the GET answer without `used`. `400` with a reason on a value in two lanes, mixed key kinds or two catch-all lanes. |
 | PUT | `/api/outcomes/:id/place` | Place an outcome: `{ wave, order }`, where `order` is the position from 0 inside the (lane, wave) cell; renumber the cell after a move. Answers the outcome with its `lane`, `wave` and `order`. `400` on a wave below 1. |
 | GET | `/api/next` | What the router would start next. |
-| GET | `/api/stats` | Counts by stage, slots used per lane and pool, claim-to-done times, and `tracker` (last success, last error and failures in a row for the tracker pull and push). |
+| GET | `/api/stats` | Counts by stage, slots used per lane and pool, claim-to-done times, `tracker` (last success, last error and failures in a row for the tracker pull and push), and `machine` (the computer's name). |
 | GET | `/api/stream` | Live changes as Server-Sent Events. |
 | POST | `/api/goals` | Type a goal (`{ text, repo? }`). It becomes a ticket `G-<n>` that runs the outcome review. |
 | POST | `/api/planner` | Plan an outcome in chat (`{ outcome, message, history }`). One agent call answers with a reply, follow-up questions, new done-when lines, a plan and lessons. 501 with no agent; 502 when the agent fails. |
