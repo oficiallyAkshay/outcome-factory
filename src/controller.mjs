@@ -86,6 +86,7 @@ export function createController(db, cfg) {
       return;
     }
     const args = ['--disable-warning=ExperimentalWarning', JOB_PROCESS, '--db', proc.db, '--run', runId, '--engine', proc.engine, '--ttl', String(ttl)];
+    if (policy.jobKill != null) args.push('--kill-grace', String(policy.jobKill));
     if (proc.config) args.push('--config', proc.config);
     // Its own process group, so a cancel also stops what the step started (an agent, a shell).
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
@@ -103,7 +104,7 @@ export function createController(db, cfg) {
         const n = progressed ? 0 : Number(db.raw.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value ?? 0) + 1;
         if (n) db.raw.prepare('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(n));
         else db.raw.prepare('DELETE FROM meta WHERE key=?').run(key);
-        if (n >= START_FAILS) {
+        if (n >= (policy.startFails ?? START_FAILS)) {
           const error = `job ${runId} died ${n} times before any step wrote (${signal ?? code})`;
           if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
           log(error);
@@ -207,7 +208,7 @@ export function createController(db, cfg) {
       // also kills its agents); one that has not stopped after 15 s is killed.
       if (h?.child) {
         if (!h.cancelAt) { h.cancelAt = Date.now(); signal(h.child, 'SIGTERM', false); }
-        else if (Date.now() - h.cancelAt > 15_000) signal(h.child, 'SIGKILL', true);
+        else if (Date.now() - h.cancelAt > (policy.cancelKill ?? 15_000)) signal(h.child, 'SIGKILL', true);
       }
       else if (!h && (r.claim_until ?? 0) < db.now()) settleCancel(r);
     }
@@ -221,7 +222,7 @@ export function createController(db, cfg) {
     const failed = (ev, e) => {
       log(`event ${ev.key} failed: ${e.message ?? e}`);
       try {
-        if (!db.failEvent(ev.key)) return;
+        if (!db.failEvent(ev.key, policy.eventTries ?? 5, policy.eventRetry)) return;
         const p = ev.payload ?? {};
         if (ev.ticket && db.ticket(ev.ticket))
           db.addEntry(ev.type === 'note'

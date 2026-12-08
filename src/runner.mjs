@@ -44,7 +44,7 @@ function isNetworkFault(e) {
 }
 
 // The wait before try n+1 after n short faults in a row: 15 s, doubled each time, at most 15 minutes.
-export const backoff = n => Math.min(15_000 * 2 ** Math.max(0, n - 1), 15 * 60_000);
+export const backoff = (n, base = 15_000, max = 15 * 60_000) => Math.min(base * 2 ** Math.max(0, n - 1), max);
 
 // A step output larger than the cap is kept as its first part, marked as cut.
 export function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
@@ -73,7 +73,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       catch (e) {
         // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
         // checks again after a backoff that grows with each fault in a row.
-        if (kindOf(e) === 'transient') return holdTransient(db, { run, sid, prior, e });
+        if (kindOf(e) === 'transient') return holdTransient(db, { run, sid, prior, e, policy });
         // A billing refusal is no fault of the branch: no agent round. One alarm per repository tells the owner once.
         if (kindOf(e) === 'billing') {
           if (!billingHold(db, ticket.repo)) {
@@ -86,7 +86,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // Failed checks go back the same way, with the failing checks named.
         // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
         const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
-        if (cwd && (await settleGenerated({ cwd, generated: adapters.generated }).catch(() => false))) return holdTransient(db, { run, sid, prior, e });
+        if (cwd && (await settleGenerated({ cwd, generated: adapters.generated }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
         // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
         // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
         if (e?.checksFailed && e.head) {
@@ -175,7 +175,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         // A short fault waits and tries again, a bounded number of times in a row; earlier steps stay done.
         if (kindOf(e) === 'transient' && (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1)
-          return holdTransient(db, { run, sid, prior, e });
+          return holdTransient(db, { run, sid, prior, e, policy });
         if (tries++ < (step.retries ?? 0)) continue;
         // A code step the repository refuses (a push its hooks reject) goes back to the agent with the reason (onFail).
         if (step.kind === 'code' && step.onFail) {
@@ -191,9 +191,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
 }
 
 // The step waits out a short fault: the controller resumes the run once retryAt has passed.
-function holdTransient(db, { run, sid, prior, e }) {
+function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const tries = (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) + 1;
-  const retryAt = e?.retryAt ?? db.now() + backoff(tries);
+  const retryAt = e?.retryAt ?? db.now() + backoff(tries, policy.stepBackoff, policy.stepBackoffMax);
   db.setStep(run, sid, 'waiting', { retryAt, tries, kind: 'transient', error: String(e?.message ?? e) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
