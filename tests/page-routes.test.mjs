@@ -44,3 +44,27 @@ test('POST /api/config writes a partial change to the config file and refuses an
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).slots, 3, 'a refused change writes nothing');
   } finally { srv.close(); }
 });
+
+test('GET /api/roles lists each companion role with its tools, and POST /api/roles/:role records the choice', async () => {
+  const file = configFile({ tools: 'tools.json' });
+  writeFileSync(join(file, '..', 'tools.json'), JSON.stringify([
+    { name: 'gh', check: ['gh', '--version'] },
+    { name: 'some-agent', role: 'agent', recommended: true, install: 'npm install -g some-agent' },
+  ]));
+  const run = async cmd => { if (cmd === 'cswap' || cmd === 'some-agent') return 'ok'; throw new Error('missing'); };
+  const { srv, base } = await serve(open(), { configFile: file, tools: integrations({ run, os: 'linux' }) });
+  try {
+    const roles = await (await fetch(`${base}/api/roles`)).json();
+    assert.deepEqual(roles.map(r => r.role), ['agent', 'logins', 'cleanup', 'resources']);
+    assert.ok(roles.every(r => r.name && r.question && r.chosen === null));
+    assert.deepEqual(roles[0].tools, [{ id: 'some-agent', name: 'some-agent', recommended: true, installed: true, install: 'npm install -g some-agent' }]);
+    assert.deepEqual(roles[1].tools, [{ id: 'claude-swap', name: 'claude-swap', recommended: true, installed: true, install: 'uv tool install claude-swap' }]);
+    assert.deepEqual(roles[2].tools, [], 'a tool for another platform is not offered');
+    const r = await post(base, '/api/roles/logins', { tool: 'claude-swap' });
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).chosen, 'claude-swap');
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).companions.logins, 'claude-swap');
+    assert.equal((await post(base, '/api/roles/logins', { tool: 'some-agent' })).status, 400, 'a tool of another role');
+    assert.equal((await post(base, '/api/roles/nothing', { tool: 'x' })).status, 404);
+  } finally { srv.close(); }
+});

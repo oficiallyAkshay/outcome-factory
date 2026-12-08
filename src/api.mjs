@@ -13,7 +13,7 @@ import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { answer } from './questions.mjs';
-import { integrations, httpError } from './integrations.mjs';
+import { integrations, httpError, roles, choose } from './integrations.mjs';
 import { VERSION } from './update.mjs';
 import { settings, saveSettings } from './config.mjs';
 
@@ -295,6 +295,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       json(res, 200, saveSettings(configFile, await body(req)));
+    } },
+    // The companion roles: each one's question, the tools that fill it and the one chosen; a POST records a choice.
+    { method: 'GET', path: '/api/roles', handler: async ({ res }) => {
+      if (!configFile) throw httpError(409, 'no config file');
+      json(res, 200, await roles(tools, configFile));
+    } },
+    { method: 'POST', path: '/api/roles/:role', handler: async ({ params, req, res }) => {
+      if (!configFile) throw httpError(409, 'no config file');
+      json(res, 200, await choose(tools, configFile, params.role, (await body(req)).tool ?? null));
     } },
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => json(res, 200, { added: db.addEvent(await body(req)) }) },
   ];

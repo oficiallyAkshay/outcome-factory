@@ -608,6 +608,30 @@
           }
         }
       },
+      "Role": {
+        "type": "object",
+        "required": ["role", "name", "question", "tools", "chosen"],
+        "properties": {
+          "role": { "type": "string", "enum": ["agent", "logins", "cleanup", "resources"] },
+          "name": { "type": "string" },
+          "question": { "type": "string" },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "name", "recommended", "installed", "install"],
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "recommended": { "type": "boolean" },
+                "installed": { "type": "boolean" },
+                "install": { "type": ["string", "null"], "description": "How to install it; null when there is no fixed way." }
+              }
+            }
+          },
+          "chosen": { "type": ["string", "null"] }
+        }
+      },
       "Lesson": {
         "type": "object",
         "required": [
@@ -2015,6 +2039,78 @@
           },
           "400": {
             "description": "An unknown key, or a value the config schema refuses. Nothing is written."
+          },
+          "409": {
+            "description": "The engine runs without a config file."
+          }
+        }
+      }
+    },
+    "/api/roles": {
+      "get": {
+        "summary": "The companion roles (agent, logins, cleanup, resources): each one's question, the tools that can fill it (the engine's own and the config's tools file entries that name the role), whether each is installed, and the one chosen.",
+        "responses": {
+          "200": {
+            "description": "The roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Role"
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The engine runs without a config file."
+          }
+        }
+      }
+    },
+    "/api/roles/{role}": {
+      "post": {
+        "summary": "Record the tool chosen for a role ({ tool }, null clears it) in the config's companions.",
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": ["agent", "logins", "cleanup", "resources"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tool": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The role with its new choice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Role"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The tool is not one this role offers."
+          },
+          "404": {
+            "description": "No such role."
           },
           "409": {
             "description": "The engine runs without a config file."
