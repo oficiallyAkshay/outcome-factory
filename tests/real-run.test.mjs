@@ -311,7 +311,7 @@ test('a repo without auto-merge: arming with pending checks waits, and the merge
   const { builtins } = await import('../src/steps.mjs');
   let checks = 'PENDING', merged = false;
   const run = async (cmd, args) => {
-    if (args.includes('title,headRefName,headRefOid,isCrossRepository')) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
+    if (args.includes('title,headRefName,headRefOid,baseRefName,isCrossRepository')) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
     if (args.includes('rev-parse')) return 'abc';
     if (args.includes('merge')) {
       if (args.includes('--auto')) throw GH.autoOff();

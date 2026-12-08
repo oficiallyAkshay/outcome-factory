@@ -173,11 +173,18 @@ export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, s
     // branch tip, and GitHub itself refuses the merge if the head moves after this read (--match-head-commit).
     async merge(number, { auto = false, method } = {}) {
       method ??= (await allowed())[0];
-      const p = await json('pr', 'view', String(number), '--json', 'title,headRefName,headRefOid,isCrossRepository');
-      const refuse = why => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), { kind: 'refused' }); };
+      const p = await json('pr', 'view', String(number), '--json', 'title,headRefName,headRefOid,baseRefName,isCrossRepository');
+      const refuse = (why, more = { kind: 'refused' }) => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), more); };
       if (p?.isCrossRepository) refuse('it comes from a fork');
       const ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`);
+      // Held while the required check's newest run on the base branch failed: a merge would land on a red main.
+      if (requiredCheck && p?.baseRefName) {
+        const runs = (await json('api', `${api}/commits/${p.baseRefName}/check-runs?check_name=${encodeURIComponent(requiredCheck)}`))?.check_runs ?? [];
+        const last = runs.sort((a, b) => b.id - a.id)[0];
+        if (last && String(last.status).toLowerCase() === 'completed' && !['success', 'neutral', 'skipped'].includes(String(last.conclusion).toLowerCase()))
+          refuse(`${requiredCheck} is red on ${p.baseRefName}`, { kind: 'transient', mainRed: true });
+      }
       // A squash commit is the title and number only: GitHub's default message adds the pull request text and every
       // commit message, which can carry a tracker id into a public history.
       const msg = method === 'squash' ? ['--subject', p.title ? `${p.title} (#${number})` : `Pull request #${number}`, '--body', ''] : [];
@@ -185,8 +192,8 @@ export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, s
       return auto ? 'armed' : 'merged';
     },
     // Arms auto-merge, trying each method the repository allows in turn: a ruleset can refuse one the flags allow.
-    // Without auto-merge it merges now when the checks pass, or answers MERGE_LATER while they run. A conflict also
-    // answers MERGE_LATER: the merged wait sees it and sends the run back to rebase.
+    // Without auto-merge it merges now when the checks pass, or answers MERGE_LATER while they run. A conflict or a
+    // red main also answers MERGE_LATER: the merged wait looks again (and sends a conflict back to rebase).
     async armMerge(number, method) {
       // A conflict, or a race with another merge (the base moved): the merged wait looks again and retries.
       const conflict = m => /not mergeable|cannot be cleanly created|base branch was modified/i.test(m);
@@ -197,6 +204,7 @@ export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, s
           last = e;
           const msg = String(e.message);
           if (isRateError(e)) throw e;
+          if (e.mainRed) return MERGE_LATER;
           if (NOT_ALLOWED.test(msg)) continue;
           if (conflict(msg)) return MERGE_LATER;
           if (!/auto.?merge/i.test(msg)) throw e;

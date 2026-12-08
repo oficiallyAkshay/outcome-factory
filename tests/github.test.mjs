@@ -277,3 +277,15 @@ test('only the one required check named in config decides', async () => {
   assert.deepEqual((await run([gate('SUCCESS'), lint], 'gate').pr(3)).statusCheckRollup, [gate('SUCCESS')]);
   assert.equal((await run([gate('SUCCESS'), lint]).checks(3)).state, 'fail', 'no name: every check counts');
 });
+
+test('a merge is held while the required check is red on main', async () => {
+  const head = ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false }];
+  const main = conclusion => ['commits/main/check-runs', { check_runs: [{ id: 2, status: 'COMPLETED', conclusion }, { id: 1, status: 'completed', conclusion: 'success' }] }];
+  const red = gh([head, main('failure')], { requiredCheck: 'gate' });
+  assert.equal(await red.g.armMerge(3), 'merge-when-green');
+  await assert.rejects(red.g.merge(3), e => e.mainRed && e.kind === 'transient' && /gate is red on main/.test(e.message));
+  assert.ok(!red.calls.some(c => c.includes('pr merge')), 'nothing merged or armed');
+  assert.ok(red.calls.includes('gh api repos/o/r/commits/main/check-runs?check_name=gate'));
+  const green = gh([head, main('success')], { requiredCheck: 'gate' });
+  assert.equal(await green.g.armMerge(3), 'armed');
+});
