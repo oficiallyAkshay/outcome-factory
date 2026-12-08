@@ -74,12 +74,14 @@ GET requests need no token: the server listens on 127.0.0.1 only.
 ## Paging
 
 Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a plain array;
-the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 500 and runs 200.
+the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 100 and runs 200.
 
-Tickets and runs also take `?since=<change>`. Every ticket and run carries `change`, a number from one counter that
+Tickets and runs also take `?since=<change>` (or `?after=<change>`, the same). Every ticket and run carries `change`, a number from one counter that
 grows on each write of a row. With `since`, a list returns only the rows changed after that number, oldest change
 first, so a client that polls keeps the highest `change` it has seen and asks for what is newer. Rows written before
 the counter existed carry `change: 0`.
+To read a long list without skipping or repeating a row, page with the cursor: send `?after=<change>&limit=<n>`, then send the
+highest `change` you read as the next `after`. Do not page with `offset` while rows change: the order shifts.
 
 ## Runs
 
