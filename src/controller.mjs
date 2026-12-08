@@ -243,31 +243,41 @@ export function createController(db, cfg) {
     await disarmArmed([...OPEN_RUN, 'cancelled'], 'paused');
   }
 
-  // Disarm the pull request of each armed merge in the given run states. A step of an ended run cannot be written
-  // (migration 25), so its disarm is recorded under a meta key that the loop skips: it is never repeated.
-  // A live run's arm step reads MERGE_LATER.
+  // Disarm the pull request of each run that has one, in the given run states. The pull request number is the fact
+  // (the arm step's output is not: a redo erases it, a MERGE_LATER wait arms on its own, a killed arm step stores
+  // nothing), and disarmMerge is safe on a pull request that is not armed. A run of an ended state is disarmed once
+  // (recorded under a meta key, since its steps cannot be written, migration 25); a live run once per pause.
+  // A live run's arm step then reads MERGE_LATER.
+  const disarmedHold = new Set();
   async function disarmArmed(states, why) {
-    const armed = db.raw.prepare(`SELECT s.run, s.id, r.state FROM steps s JOIN runs r ON r.id=s.run WHERE r.state IN (${states.map(() => '?').join(',')}) AND s.output='"armed"'`).all(...states);
-    for (const { run, id, state } of armed) {
-      if (db.meta(`disarmed:${run}:${id}`)) continue;
+    const runs = db.raw.prepare(`SELECT r.id, r.state FROM runs r WHERE r.state IN (${states.map(() => '?').join(',')}) AND EXISTS (SELECT 1 FROM steps s WHERE s.run=r.id AND s.output LIKE '%/pull/%')`).all(...states);
+    for (const { id: run, state } of runs) {
+      const live = OPEN_RUN.includes(state);
+      if (disarmedHold.has(run) || (!live && db.meta(`disarmed:${run}`))) continue;
       const ticket = db.ticket(db.run(run).ticket);
+      const steps = db.runSteps(run);
+      let n = null;
+      try { n = prNumber(Object.fromEntries(steps.map(x => [x.id, x.output]))); } catch { /* no pull request */ }
+      if (n === null) continue;
+      // The arm step names the alarm: the one that reads armed or MERGE_LATER, else the one that is called arm.
+      const armId = (steps.find(x => x.output === 'armed' || x.output === MERGE_LATER) ?? steps.find(x => /(^|\/)arm$/.test(x.id)))?.id ?? 'arm';
+      const done = () => {
+        if (live) { disarmedHold.add(run); for (const x of steps) if (x.output === 'armed') db.setStep(run, x.id, 'done', MERGE_LATER); }
+        else db.meta(`disarmed:${run}`, 1);
+      };
       try {
-        let n = null;
-        try { n = prNumber(Object.fromEntries(db.runSteps(run).map(x => [x.id, x.output]))); } catch { /* no pull request */ }
-        if (n !== null) await bound(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(n)));
-        if (OPEN_RUN.includes(state)) db.setStep(run, id, 'done', MERGE_LATER);
-        else db.meta(`disarmed:${run}:${id}`, 1);
+        await bound(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(n)));
+        done();
         log(`${ticket.id} merge disarmed: ${why}`);
       } catch (e) {
         log(`${ticket.id} merge not disarmed: ${e.message ?? e}`);
         // A disarm that keeps failing (a repository no longer mapped) is tried a few times, then given up with one alarm,
         // so the scan does not call the tracker on every tick for ever.
-        const tries = Number(db.meta(`disarmfail:${run}:${id}`) ?? 0) + 1;
-        if (tries < 5) db.meta(`disarmfail:${run}:${id}`, tries);
+        const tries = Number(db.meta(`disarmfail:${run}`) ?? 0) + 1;
+        if (tries < 5) db.meta(`disarmfail:${run}`, tries);
         else {
-          db.alarm({ key: `disarm:${run}:${id}`, ticket: ticket.id, text: `gave up disarming the merge of ${run} after ${tries} tries: ${e.message ?? e}` });
-          if (OPEN_RUN.includes(state)) db.setStep(run, id, 'done', MERGE_LATER);
-          else db.meta(`disarmed:${run}:${id}`, 1);
+          db.alarm({ key: `disarm:${run}:${armId}`, ticket: ticket.id, text: `gave up disarming the merge of ${run} after ${tries} tries: ${e.message ?? e}` });
+          done();
         }
       }
     }
@@ -288,6 +298,7 @@ export function createController(db, cfg) {
   }
 
   async function tick() {
+    if (!paused) disarmedHold.clear();
     if (paused) { await hold(); endCancels(); await sweep(); return 0; }
     // One event that throws (an agent that is down, a payload the schema refuses, a locked database) must not stop the
     // tick, or it is retried first on every tick and nothing else ever runs. It is tried again after a back-off; after
