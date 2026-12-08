@@ -27,10 +27,10 @@ export function builtins(adapters) {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id } })).trim().slice(-2000);
     },
-    'tracker.comment': async ({ db, run, ticket, outputs }) => {
+    'tracker.comment': async ({ db, run, ticket, outputs, step }) => {
       const text = report(outputs);
       say(db, ticket, { comment: text });
-      return adapters.tracker?.comment?.(ticket.id, text, `report:${run}`);
+      return adapters.tracker?.comment?.(ticket.id, text, `report:${run}${step?.id ? `:${step.id}` : ''}`);
     },
     // A push passes the screen first: the branch name, and the diff against the base.
     'github.push': async ({ db, ticket, outputs, step }) => {
