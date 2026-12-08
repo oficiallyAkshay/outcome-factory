@@ -91,3 +91,19 @@ test('serve claims the real port, a second serve exits 0 without starting, and t
     assert.ok(!existsSync(claimFile(home)));
   } finally { first.kill('SIGKILL'); rmSync(home, { recursive: true, force: true }); }
 });
+
+test('of tick refuses to run a second controller while an engine runs, and ticks once the engine is gone', async () => {
+  const home = tmp(), work = tmp();
+  const cli = (...a) => spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: work, env: { ...process.env, OF_HOME: home, OF_PORT: '0' }, encoding: 'utf8' });
+  assert.equal(cli('init', '.').status, 0);
+  const first = serve(work, { OF_HOME: home, OF_PORT: '0' });
+  try {
+    const c = await until(() => readClaim(home));
+    const t = cli('tick');
+    assert.equal(t.status, 1);
+    assert.match(t.stderr, new RegExp(`already runs on port ${c.port} \\(pid ${first.pid}\\)`));
+    first.kill('SIGTERM');
+    await first.exited;
+    assert.equal(cli('tick').status, 0);
+  } finally { first.kill('SIGKILL'); rmSync(home, { recursive: true, force: true }); }
+});
