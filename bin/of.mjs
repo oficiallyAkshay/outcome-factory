@@ -155,8 +155,8 @@ const commands = {
       const ms = b.ctl.nextDue?.();
       if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(ms + 5, 2 ** 31 - 1)); dueTimer.unref?.(); }
     };
-    const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); arm(); });
-    const wake = one(async () => { await b.ctl.tick(); arm(); }); // a paused tick is cheap and holds the sessions at once
+    const loop = one(async () => { try { platform.rotateLog(); await pullAndTick(b); } finally { arm(); } });
+    const wake = one(async () => { try { await pullAndTick(b, { pull: false }); } finally { arm(); } }); // tick, then push at once; a paused tick is cheap and holds the sessions at once
     sched.listen(b.db, 'event', wake); // a new event wakes the controller at once
     loop();
     sched.interval(loop, Number(o.every) * 1000);
