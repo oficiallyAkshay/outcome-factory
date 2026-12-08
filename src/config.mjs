@@ -1,6 +1,6 @@
 // Load an install's config: settings, lanes, and the runbook slots (runbooks/*.json from the config repository).
 // The engine ships no runbooks of its own.
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync } from 'node:fs';
 import { join, dirname, resolve, isAbsolute } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { layoutOf } from './lanes.mjs';
@@ -41,4 +41,24 @@ export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
   return { paused: raw.paused === true, slots: raw.slots ?? 2, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
+}
+
+// Change paused, slots or companions in the config file: checked against the config schema first, then written whole
+// through a rename, so the engine's reload never reads half a file. Any other key is refused (status 400).
+export function saveSettings(file, change) {
+  const bad = m => { throw Object.assign(new Error(m), { status: 400 }); };
+  if (!change || typeof change !== 'object' || Array.isArray(change)) bad('body must be an object');
+  const other = Object.keys(change).filter(k => !['paused', 'slots', 'companions'].includes(k));
+  if (other.length) bad(`unknown key: ${other.join(', ')}`);
+  const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
+  const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }) };
+  try { assertValid('config', next); } catch (e) { bad(e.message); }
+  writeConfig(file, next);
+  return settings(file);
+}
+
+export function writeConfig(file, raw) {
+  const tmp = `${resolve(file)}.tmp`;
+  writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n');
+  renameSync(tmp, resolve(file));
 }

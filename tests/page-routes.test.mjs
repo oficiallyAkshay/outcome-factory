@@ -27,3 +27,20 @@ test('GET /api/config returns paused, slots and the configured companions', asyn
       { paused: true, slots: 3, companions: { agent: null, logins: 'claude-swap', cleanup: null, resources: null } });
   } finally { srv.close(); }
 });
+
+test('POST /api/config writes a partial change to the config file and refuses an unknown key', async () => {
+  const file = configFile({ port: 7999 });
+  const { srv, base } = await serve(open(), { configFile: file });
+  try {
+    const r = await post(base, '/api/config', { paused: true, companions: { cleanup: 'trash-panda' } });
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { paused: true, slots: 3, companions: { agent: null, logins: null, cleanup: 'trash-panda', resources: null } });
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(raw.port, 7999, 'the rest of the file is kept');
+    assert.equal(raw.paused, true);
+    assert.equal((await post(base, '/api/config', { colour: 'red' })).status, 400);
+    assert.equal((await post(base, '/api/config', { slots: 0 })).status, 400);
+    assert.equal((await post(base, '/api/config', { companions: { other: 'x' } })).status, 400);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).slots, 3, 'a refused change writes nothing');
+  } finally { srv.close(); }
+});

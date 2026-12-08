@@ -1984,6 +1984,42 @@
             "description": "The engine runs without a config file."
           }
         }
+      },
+      "post": {
+        "summary": "Change some settings: { paused?, slots?, companions? }. The file is checked against the config schema and written whole; the engine reloads it without a restart.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "paused": { "type": "boolean" },
+                  "slots": { "type": "integer", "minimum": 1 },
+                  "companions": { "type": "object" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown key, or a value the config schema refuses. Nothing is written."
+          },
+          "409": {
+            "description": "The engine runs without a config file."
+          }
+        }
       }
     },
     "/api/events": {
