@@ -23,8 +23,10 @@ function fake(replies) {
   return { run, calls };
 }
 const plenty = ['api rate_limit', { resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } }];
+// The head the engine pushed: a merge reads the pull request's head and the local branch tip, and pins to it.
+const pushed = [['headRefOid', { headRefName: 'b', headRefOid: 'abc', isCrossRepository: false }], ['rev-parse --verify refs/heads/b', 'abc\n']];
 const gh = (replies, opts = {}) => {
-  const f = fake([plenty, ...replies]);
+  const f = fake([plenty, ...replies, ...pushed]);
   return { ...f, g: github({ repo: 'o/r', run: f.run, guard: rateGuard(), ...opts }) };
 };
 
@@ -63,17 +65,17 @@ test('the GitHub adapter merges with squash now, or arms auto-merge', async () =
   const { g, calls } = gh([]);
   await g.merge(4);
   await g.merge(5, { auto: true });
-  assert.ok(calls.includes('gh pr merge 4 --squash --subject Pull request #4 --body  --repo o/r'));
-  assert.ok(calls.includes('gh pr merge 5 --auto --squash --subject Pull request #5 --body  --repo o/r'));
+  assert.ok(calls.includes('gh pr merge 4 --squash --match-head-commit abc --subject Pull request #4 --body  --repo o/r'));
+  assert.ok(calls.includes('gh pr merge 5 --auto --squash --match-head-commit abc --subject Pull request #5 --body  --repo o/r'));
 });
 
 test('the GitHub adapter merges now when the repository does not allow auto-merge and checks pass', async () => {
   const { g, calls } = gh([
     ['--auto', GH.autoOff()],
-    ['pr view', { statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
+    ['--json statusCheckRollup', { statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
   ]);
   assert.equal(await g.armMerge(4), 'merged');
-  assert.ok(calls.includes('gh pr merge 4 --squash --subject Pull request #4 --body  --repo o/r'));
+  assert.ok(calls.includes('gh pr merge 4 --squash --match-head-commit abc --subject Pull request #4 --body  --repo o/r'));
 });
 
 test('armMerge answers each recorded gh refusal the way the merged wait expects', async () => {
@@ -215,7 +217,7 @@ test('the rate guard lets calls through when the limit cannot be read', async ()
 });
 
 test('a squash merge writes only the title and number as its commit message, so no tracker id or pull request text reaches the history', async () => {
-  const { g, calls } = gh([['pr view 9 --json title', { title: 'Fix the bin link' }]]);
+  const { g, calls } = gh([['pr view 9 --json title', { title: 'Fix the bin link', headRefName: 'b', headRefOid: 'abc' }]]);
   await g.merge(9, { auto: true, method: 'squash' });
   const m = calls.find(c => c.includes('pr merge 9'));
   assert.ok(m.includes('--subject Fix the bin link (#9)'), m);
@@ -234,4 +236,14 @@ test('a GitHub server error is tried again and the call goes on; any other error
   const bad = gh([['pr list', new Error('gh exited 1: no such repository')]], { sleep: async () => {} });
   await assert.rejects(() => bad.g.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), /no such repository/);
   assert.equal(bad.calls.filter(c => c.includes('pr list')).length, 1, 'an error that is not a server fault is not tried again');
+});
+
+test('a merge is pinned to the head the engine pushed and refuses a fork or a moved head', async () => {
+  const head = (over = {}) => ['pr view', { title: 't', headRefName: 'of/T-1', headRefOid: 'abc', isCrossRepository: false, ...over }];
+  const ours = ['rev-parse', 'abc\n'];
+  const { g, calls } = gh([head(), ours]);
+  await g.merge(4);
+  assert.ok(calls.includes('gh pr merge 4 --squash --match-head-commit abc --subject t (#4) --body  --repo o/r'));
+  await assert.rejects(gh([head({ isCrossRepository: true }), ours]).g.merge(4), e => e.kind === 'refused' && /fork/.test(e.message));
+  await assert.rejects(gh([head({ headRefOid: 'zzz' }), ours]).g.merge(4), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
 });

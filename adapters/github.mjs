@@ -152,12 +152,18 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
       const { mergeable } = await json('pr', 'view', String(number), '--json', 'mergeable,mergeStateStatus');
       return mergeable === 'CONFLICTING' ? true : mergeable === 'MERGEABLE' ? false : null;
     },
+    // Merges only the head the engine pushed: never a fork's pull request, never a head that moved past the local
+    // branch tip, and GitHub itself refuses the merge if the head moves after this read (--match-head-commit).
     async merge(number, { auto = false, method = 'squash' } = {}) {
+      const p = await json('pr', 'view', String(number), '--json', 'title,headRefName,headRefOid,isCrossRepository');
+      const refuse = why => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), { kind: 'refused' }); };
+      if (p?.isCrossRepository) refuse('it comes from a fork');
+      const ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
+      if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`);
       // A squash commit is the title and number only: GitHub's default message adds the pull request text and every
       // commit message, which can carry a tracker id into a public history.
-      const title = method === 'squash' ? (await json('pr', 'view', String(number), '--json', 'title'))?.title : null;
-      const msg = method === 'squash' ? ['--subject', title ? `${title} (#${number})` : `Pull request #${number}`, '--body', ''] : [];
-      await gh('pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`, ...msg);
+      const msg = method === 'squash' ? ['--subject', p.title ? `${p.title} (#${number})` : `Pull request #${number}`, '--body', ''] : [];
+      await gh('pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`, '--match-head-commit', ours, ...msg);
       return auto ? 'armed' : 'merged';
     },
     // Arms auto-merge; where the repository does not allow it, merges now if the checks pass.
