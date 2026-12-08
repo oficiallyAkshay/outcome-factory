@@ -151,6 +151,24 @@ test('a merge conflict sends the run back to its build step with a rebase instru
   assert.match(seen.join(' '), /rebase this branch on origin\/main/);
 });
 
+test('failed checks send the run back to its build step with the failing checks named, then it finishes', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  let made = 0, checked = 0;
+  const seen = [];
+  const runbooks = { build: { id: 'build', steps: [
+    { id: 'make', kind: 'agent', index: '/i.md' },
+    { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] } };
+  const agent = { run: async ({ instructions }) => { made++; seen.push(...instructions); return { status: 'done', result: 'ok' }; } };
+  const waits = { merged: () => { if (++checked === 1) throw Object.assign(new Error('checks failed on pull request 7: gate'), { checksFailed: true }); return true; } };
+  const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks, waits, adapters: { agent } });
+  db.upsertTicket({ id: 'C-3', source: 's', job: 'build', stage: 'ready' });
+  for (let i = 0; i < 3 && db.ticket('C-3').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
+  assert.equal(db.ticket('C-3').stage, 'done');
+  assert.equal(made, 2);
+  assert.match(seen.join(' '), /checks failed on pull request 7: gate/);
+});
+
 test('a conflict with no onConflict still stops the ticket', async () => {
   const { createController } = await import('../src/controller.mjs');
   const db = open(':memory:');

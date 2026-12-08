@@ -30,9 +30,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       try { met = await (waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); }))(ctx); }
       catch (e) {
         // A conflict sends the run back to an earlier step (onConflict), with an instruction to rebase.
-        if (e?.conflict && step.onConflict) {
+        // Failed checks go back the same way, with the failing checks named.
+        if ((e?.conflict || e?.checksFailed) && step.onConflict) {
           const r = redo(db, { run, runbook, ticket, step, sid, to: step.onConflict,
-            text: `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run the tests again and commit. ${String(e.message ?? e)}` });
+            text: e.conflict
+              ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run the tests again and commit. ${String(e.message ?? e)}`
+              : `The pull request's checks failed. Read each failing check's log (gh pr checks, gh run view --log-failed), fix the cause in this branch, run those tests again and commit. ${String(e.message ?? e)}` });
           if (r) return r;
         }
         db.setStep(run, sid, 'failed', { error: String(e.message ?? e) }); return { state: 'failed', step: sid, error: String(e.message ?? e) };
