@@ -159,14 +159,14 @@ const commands = {
     const work = tracker(); // the periodic chains below: a stop or a restart waits for them (bounded) before the database closes
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
-    // reports; the --every beat is only the safety net (and the intake pull).
+    // reports, never sooner than 1 s so no condition can spin the loop; the --every beat is only the safety net (and the intake pull).
     let dueTimer = null;
     sched.own({ close: () => clearTimeout(dueTimer) });
     const arm = () => {
       clearTimeout(dueTimer); dueTimer = null;
       if (sched.closed) return;
       const ms = b.ctl.nextDue?.();
-      if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(ms + 5, 2 ** 31 - 1)); dueTimer.unref?.(); }
+      if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(Math.max(ms + 5, 1000), 2 ** 31 - 1)); dueTimer.unref?.(); }
     };
     const loop = one(async () => { try { platform.rotateLog(); await pullAndTick(b); } finally { arm(); } });
     const wake = one(async () => { try { await pullAndTick(b, { pull: false }); } finally { arm(); } }); // tick, then push at once; a paused tick is cheap and holds the sessions at once
