@@ -240,10 +240,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const ids = db.raw.prepare(`SELECT id FROM tickets WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset).map(r => r.id);
       json(res, 200, placed(ids.map(db.ticket)), { 'x-total-count': count('tickets', where, ...args) });
     } },
-    { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
+    // The entries and runs are paged like every list (?limit=&offset= apply to both; default 1000 each); their totals are in
+    // x-entries-count and x-runs-count.
+    { method: 'GET', path: '/api/tickets/:id', handler: ({ url, params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      json(res, 200, { ...placed([t])[0], entries: db.entries(params.id), runs: db.runs('ticket=?', params.id) });
+      const pg = page(url, 1000);
+      json(res, 200, { ...placed([t])[0], entries: db.entries(params.id, undefined, pg), runs: db.runs('ticket=? ORDER BY started, id LIMIT ? OFFSET ?', params.id, pg.limit, pg.offset) },
+        { 'x-entries-count': count('entries', 'ticket=?', params.id), 'x-runs-count': count('runs', 'ticket=?', params.id) });
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -345,8 +349,10 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/outcomes', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100);
       const ctx = placeCtx();
-      const heads = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id').all().map(r => db.ticket(r.id)).filter(ctx.isHead);
-      json(res, 200, heads.slice(offset, offset + limit).map(t => outcomeView(t, ctx)), { 'x-total-count': heads.length });
+      // The head test in SQL (the same as headTest): only the page's tickets are read.
+      const where = `(COALESCE(outcome, parent, id)=id OR (parent IS NULL AND id IN (SELECT parent FROM tickets WHERE parent IS NOT NULL)))`;
+      const ids = db.raw.prepare(`SELECT id FROM tickets WHERE ${where} ORDER BY rank DESC, id LIMIT ? OFFSET ?`).all(limit, offset);
+      json(res, 200, ids.map(r => outcomeView(db.ticket(r.id), ctx)), { 'x-total-count': count('tickets', where) });
     } },
     { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
@@ -368,8 +374,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const ctx = placeCtx(), t = db.ticket(params.id);
       json(res, 200, t ? outcomeView(t, ctx) : { id: params.id, lane: null, order: 0 }); // the same view GET /api/outcomes/:id gives
     } },
-    { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, schedule(db, L, { paused: isPaused() }).live.map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
-    { method: 'GET', path: '/api/alarms', handler: ({ res }) => json(res, 200, db.alarms()) },
+    { method: 'GET', path: '/api/next', handler: ({ url, res }) => {
+      const { limit, offset } = page(url, 1000);
+      const all = schedule(db, L, { paused: isPaused() }).live.map(x => ({ ticket: x.ticket.id, lane: x.lane }));
+      json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
+    } },
+    { method: 'GET', path: '/api/alarms', handler: ({ url, res }) => {
+      const { limit, offset } = page(url, 1000);
+      const all = db.alarms();
+      json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
+    } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
     { method: 'GET', path: '/api/stream', handler: ({ req, res }) => {
       if (watcher.full()) throw httpError(503, 'too many stream clients');
