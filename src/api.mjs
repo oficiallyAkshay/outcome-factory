@@ -61,7 +61,7 @@ function since(url, order) {
 // order of other tickets depend on it, so a client reloads the lists (their rows carry those) on it.
 // maxBuffered: a client whose buffer passes it is too slow and is closed (it reconnects with its last change number);
 // maxClients: a new stream past it is refused with a 503.
-function createWatcher(db, { view = r => r, maxBuffered = 1 << 20, maxClients = 100 } = {}) {
+function createWatcher(db, { view = r => r, maxBuffered = 1 << 20, maxClients = 100, log = () => {} } = {}) {
   const q = sql => db.raw.prepare(sql);
   const src = (table, shape) => ({ shape, sql: q(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`),
     top: q(`SELECT max(change) m FROM ${table}`) });
@@ -91,8 +91,11 @@ function createWatcher(db, { view = r => r, maxBuffered = 1 << 20, maxClients = 
   function read() {
     const kinds = [...dirty]; dirty.clear();
     const from = mark;
-    mark = top();
-    for (const text of replay(kinds, from, mark)) for (const c of clients) {
+    const to = top();
+    let texts;
+    try { texts = replay(kinds, from, to); } catch (e) { mark = from; throw e; } // the marks move only after a good replay
+    mark = to;
+    for (const text of texts) for (const c of clients) {
       // A client whose buffer passes the bound is too slow: close it; it reconnects with its last change number and gets what it missed.
       if (c.writableLength > maxBuffered) c.destroy(); else c.write(text);
     }
@@ -100,7 +103,7 @@ function createWatcher(db, { view = r => r, maxBuffered = 1 << 20, maxClients = 
   // Changes in one turn of the event loop are read once.
   let catchup = null;
   const onChange = kind => {
-    if (!dirty.size) setImmediate(() => { try { read(); } catch { dirty.clear(); /* a busy database; the next change reads again */ } });
+    if (!dirty.size) setImmediate(() => { try { read(); } catch (e) { dirty.clear(); /* a busy database: read() put the marks back, so the next change reads those rows again */ log(`stream read failed: ${e?.message ?? e}`); } });
     for (const k of kind && sources[kind] ? [kind] : Object.keys(sources)) dirty.add(k);
   };
   return {
@@ -146,7 +149,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
     return v;
   };
-  const watcher = createWatcher(db, { ...stream, view: t => placed([db.ticket(t.id) ?? t])[0] }); // the stream sends the same ticket view as the list
+  const watcher = createWatcher(db, { ...stream, log, view: t => placed([db.ticket(t.id) ?? t])[0] }); // the stream sends the same ticket view as the list
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
