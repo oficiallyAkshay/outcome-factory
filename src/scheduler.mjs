@@ -22,6 +22,6 @@ export function scheduler() {
 export function pullSeconds(flag, cfg) {
   if (flag == null) return cfg?.pullEverySeconds ?? 30;
   const n = Number(flag);
-  if (!(String(flag).trim() !== '' && Number.isFinite(n) && n > 0)) throw new Error(`--every must be a positive number of seconds, not "${flag}"`);
+  if (!(String(flag).trim() !== '' && Number.isFinite(n) && n > 0 && n <= 2_000_000)) throw new Error(`--every must be a positive number of seconds, at most 2000000, not "${flag}"`);
   return n;
 }
