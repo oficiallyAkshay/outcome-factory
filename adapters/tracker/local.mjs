@@ -26,6 +26,9 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
   if (!db) throw new Error('the local board needs the work database');
   const gates = gateTitles.map(x => new RegExp(x));
   return {
+    // The same board over another handle: a job builds its adapters on its fenced handle (db.forRun), so a board write
+    // from a run that was taken over is refused like every other write of that job.
+    forDb: h => local({ db: h, gateTitles, parentJob, defaultJob }),
     name: 'local', parentJob, defaultJob, // the config's job names; the controller, the review filing step and the goal command read them
     async pull() { return []; },
     async comment(id, text) { db.addEntry({ ticket: id, kind: 'finding', body: { text, by: 'engine' } }); },

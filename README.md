@@ -65,7 +65,7 @@ Outcome Factory takes the goals you rank and works each one to done, on your own
 - 🔁 **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts.
 - 🙋 **It asks, you decide.** A question comes with options and a recommendation. Only the branch that needs your answer waits.
 - 🧰 **Bring your own tools.** Your tracker, your code host, your coding agents, your chat, on your machine.
-- 📖 **Small enough to read.** About 7,100 lines in 50 files, no dependencies.
+- 📖 **Small enough to read.** About 7,200 lines in 50 files, no dependencies.
 
 ## Lanes
 
@@ -82,7 +82,7 @@ A config with the old lanes by jobs (`min`, `max`, `rank`) still loads, mapped l
 | A lane that lists `outcomes` | Stays a lane by outcomes: it keeps its id, outcomes, jobs, mode, `rank` and `min`. |
 | `outcomeMax`, `aging` | Dropped. |
 
-Save the lanes once from the web page, or by hand, to write the new form.
+Save the lanes once from the web page, or by hand, to write the new form. The page refuses to save over a lane by outcomes (it would drop the outcomes): edit the file by hand.
 
 ## Fit
 

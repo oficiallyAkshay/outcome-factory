@@ -95,7 +95,7 @@ A lane that lists `outcomes` stays a lane by outcomes: it keeps its id, outcomes
 (a higher lane goes first) and `min`, and its `max` (at most the old `slots`) as slots; these lanes share the old
 `slots` total. Every other lane folds into one catch-all lane, which keeps the first such lane's id and gets the
 old `slots` total less the pool slots (at least 1). Outcome caps and aging are dropped. Saving lanes from the web
-page writes the new form.
+page writes the new form, except over a lane by outcomes: the page refuses that, so edit the file by hand.
 
 An outcome is a parent ticket. On the local board (`"tracker": { "kind": "local" }`, the default) a typed goal
 (`outcome-factory goal "..."`) is one, and so is a head made in the app. With Linear, a parent gets the review job too

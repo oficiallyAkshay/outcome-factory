@@ -172,7 +172,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw Object.assign(new Error('bad request target'), { status: 400 }); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), cutover = {}, stream = {}, limits = {} } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), cutover = {}, stream = {}, limits = {}, paused: startPaused, onSettings = () => {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
@@ -193,7 +193,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   let L = layoutOf(lanes, slots, pools);
   // Why starts wait, or false: the config pause, else the capacity pause (every account exhausted) the controller keeps in meta.
   const capacityUntil = () => { const t = Number(db.meta('capacity_until') ?? 0); return t > db.now() ? t : null; };
-  const isPaused = () => (configFile && settings(configFile).paused) || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : false);
+  // One pause for the API and the controller: with `paused` given (the engine), the API holds the value the controller holds (a reload or a POST /api/config
+  // sets both), never a re-read of a file the watcher may have refused; without it (no controller) it reads the file, and a half-written file is not a pause.
+  let pausedNow = startPaused;
+  const filePaused = () => { try { return settings(configFile).paused; } catch { return false; } };
+  const guardReason = () => db.meta('guard_reason') || false; // busy (CPU or memory) or low disk: the controller starts nothing, so the answer says so
+  const isPaused = () => (pausedNow ?? (configFile && filePaused())) || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : guardReason());
   const laneView = () => {
     const used = usage(db, L);
     return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
@@ -225,11 +230,23 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       return p ? { ...out, order: p.pos } : out;
     });
   };
-  // An outcome as the app reads it: its head ticket with lane, order, done-when lines, review rounds, releases and children.
-  const outcomeView = (t, ctx) => {
-    const kids = db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE parent=?').all(t.id);
-    return { ...placed([t], ctx)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
+  // An outcome as the app reads it, by its outcome key (the project name under outcomeFrom 'project'): lane, order, member
+  // count, review rounds, releases and children. head is its head ticket (a goal, or a parent with no parent), or null.
+  const outcomeView = (key, ctx) => {
+    const p = ctx.B.place.get(key);
+    if (!p) return null;
+    const head = p.tickets.find(t => ctx.isHead(t) && outcomeKey(t) === key) ?? null;
+    const kids = head ? db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE parent=?').all(head.id) : p.tickets.filter(t => t.id !== key).map(t => ({ id: t.id, stage: t.stage }));
+    return { id: key, head: head?.id ?? null, lane: p.lane ?? null, order: p.pos ?? 0, members: p.tickets.length, done: p.done,
+      ...(head ? placed([head], ctx)[0] : {}), id: key, lane: p.lane ?? null, order: p.pos ?? 0,
+      lines: head ? db.lines(head.id) : [], rounds: head ? reviewRounds(db, head.id, null) : 0, released: head ? db.entries(head.id, 'released').map(e => e.body) : [],
       children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
+  };
+  // The outcome key a path id names: an outcome row, else a head ticket's outcome key (the old way to name one); null when none.
+  const outcomeKeyOf = (id, ctx) => {
+    if (ctx.B.place.has(id) && db.outcome(id)) return id;
+    const t = db.ticket(id);
+    return t && ctx.isHead(t) ? outcomeKey(t) : null;
   };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
 
@@ -348,35 +365,31 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       watcher.config();
       json(res, 200, laneView());
     } },
-    // Every outcome (a head ticket) with its state, in rank order (rank DESC, id). Read one with GET /api/outcomes/:id.
-    // Paged like every list (?limit=&offset=, default 100; x-total-count). The head test and the explainer are built once per request.
+    // Every outcome (a row of the outcomes table that has tickets), in its order. Read one with GET /api/outcomes/:id.
+    // Paged like every list (?limit=&offset=, default 100; x-total-count). The board and the explainer are built once per request.
     { method: 'GET', path: '/api/outcomes', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100);
       const ctx = placeCtx();
-      // The head test in SQL (the same as headTest): only the page's tickets are read.
-      const where = `(COALESCE(outcome, parent, id)=id OR (parent IS NULL AND id IN (SELECT parent FROM tickets WHERE parent IS NOT NULL)))`;
-      const ids = db.raw.prepare(`SELECT id FROM tickets WHERE ${where} ORDER BY rank DESC, id LIMIT ? OFFSET ?`).all(limit, offset);
-      json(res, 200, ids.map(r => outcomeView(db.ticket(r.id), ctx)), { 'x-total-count': count('tickets', where) });
+      const all = db.outcomes().filter(o => ctx.B.place.has(o.id));
+      json(res, 200, all.slice(offset, offset + limit).map(o => outcomeView(o.id, ctx)), { 'x-total-count': all.length });
     } },
+    // The id is the outcome key; a head ticket's id reads its outcome too.
     { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
-      const t = db.ticket(params.id);
-      if (!t || !headTest()(t)) throw httpError(404, 'no outcome');
-      json(res, 200, outcomeView(t, placeCtx()));
+      const ctx = placeCtx(), key = outcomeKeyOf(params.id, ctx);
+      if (key === null) throw httpError(404, 'no outcome');
+      json(res, 200, outcomeView(key, ctx));
     } },
     // Place an outcome in its lane: its order there. Body: { order }. Waves are gone: a body with wave is refused.
     { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {
       const b = await body(req);
       if (b.wave !== undefined) throw httpError(400, 'waves are removed; send { order } only');
       if (b.order === undefined) throw httpError(400, 'order is required');
-      if (b.order !== undefined && !Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
+      if (!Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
       if (b.order < 0 || b.order > 9999) throw httpError(400, 'order must be 0 to 9999');
-      // The id in the path is a head ticket; its order row is keyed by its outcome key (the project name under outcomeFrom 'project').
-      const head = db.ticket(params.id);
-      const key = head && headTest()(head) ? outcomeKey(head) : params.id;
-      if (!db.placeOutcome(key, { order: b.order })) throw httpError(404, 'no outcome');
+      const key = outcomeKeyOf(params.id, placeCtx());
+      if (key === null || !db.placeOutcome(key, { order: b.order })) throw httpError(404, 'no outcome');
       db.wake();
-      const ctx = placeCtx(), t = db.ticket(params.id);
-      json(res, 200, t ? outcomeView(t, ctx) : { id: params.id, lane: null, order: 0 }); // the same view GET /api/outcomes/:id gives
+      json(res, 200, outcomeView(key, placeCtx())); // the same view GET /api/outcomes/:id gives
     } },
     { method: 'GET', path: '/api/next', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 1000);
@@ -474,6 +487,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       const saved = saveSettings(configFile, await body(req));
+      if (pausedNow !== undefined) pausedNow = saved.paused;
+      onSettings(saved); // the controller takes the pause at once: a reload that fails on an unrelated file must not drop it
       watcher.config();
       json(res, 200, saved);
     } },
@@ -509,6 +524,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         const bad = Object.keys(p).filter(k => !UI_TICKET_FIELDS.includes(k));
         if (bad.length) throw httpError(400, `payload may not set: ${bad.join(', ')}`);
         try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
+        // A ticket a tracker (or any other source) owns is that source's truth: this door only makes and edits the app's own.
+        const own = db.ticket(p.id);
+        if (own && own.source !== 'ui' && own.source !== 'cli') throw httpError(409, `${p.id} is owned by ${own.source}`, { code: 'ticket_owned' });
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
       if (ev.type === 'note' && !db.ticket(ev.ticket)) throw httpError(404, 'no ticket');
@@ -634,7 +652,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   // A config reload hands over new lanes and pools.
   server.changed = () => watcher.config(); // the controller's pause or guard reason changed (it is a meta write: no row sends a frame)
-  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); watcher.config(); };
+  server.configure = next => { if (next.paused !== undefined) pausedNow = next.paused === true; L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
   server.close = cb => { watcher.close(); return close(cb); };

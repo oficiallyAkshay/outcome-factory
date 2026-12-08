@@ -53,7 +53,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, idempotency_conflict, answer_conflict, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, idempotency_conflict, answer_conflict, ticket_owned, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them (the cutover gate is a Gate)."
@@ -1490,7 +1490,7 @@
         }
       },
       "put": {
-        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. A new or renamed lane or pool id starts plan-only; go live with POST /api/lanes/{id}.",
+        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. A new or renamed lane or pool id starts plan-only; go live with POST /api/lanes/{id}. A value or pool job that joins a live lane or pool answers 409 cutover_gate. A file with a lane by outcomes answers 400.",
         "security": [
           {
             "bearer": []
@@ -2594,7 +2594,7 @@
     },
     "/api/events": {
       "post": {
-        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes). A note for a ticket that does not exist answers 404.",
+        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes). A note for a ticket that does not exist answers 404. A ticket.upsert for an id that another source owns answers 409 (ticket_owned).",
         "security": [
           {
             "bearer": []
