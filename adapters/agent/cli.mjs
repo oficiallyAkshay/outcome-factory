@@ -1,5 +1,6 @@
 // The coding-agent adapter for any CLI. Claude Code is the default: `claude -p --output-format stream-json`.
-// Another CLI: pick a preset (presets.mjs) or pass cmd, args ("{prompt}" marks the prompt) and output.
+// Another CLI: pick a preset (presets.mjs) or pass cmd, args and output. The prompt goes to the CLI on stdin, never on
+// the command line: a prompt of any size fits (a long one made the spawn fail with E2BIG).
 // An agent step starts from an index file: the prompt names that file and the ticket, and asks for the RESULT line.
 // With a repo set, each run works in its own git worktree on its ticket's branch (branchPrefix, default "of/"), made
 // from a fresh fetch of the remote's default branch (or base); finish({ run }) removes it when the run ends.
@@ -25,8 +26,8 @@ export function cliAgent(cfg = {}) {
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
   const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
 
-  function argv(prompt, { maxTurns, permissionMode }) {
-    const a = typeof spec.args === 'function' ? spec.args(prompt) : spec.args.map(x => (x === '{prompt}' ? prompt : x));
+  function argv({ maxTurns, permissionMode }) {
+    const a = [...spec.args];
     if (maxTurns && spec.maxTurns) a.push(spec.maxTurns, String(maxTurns));
     if (permissionMode && spec.permissionMode) a.push(spec.permissionMode, permissionMode);
     return a;
@@ -36,12 +37,12 @@ export function cliAgent(cfg = {}) {
   async function call(prompt, { dir, step = {}, vars, account } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = (set('timeout') ?? 30 * 60) * 1000;
-    const args = argv(prompt, { maxTurns: set('maxTurns'), permissionMode: set('permissionMode') });
+    const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode') });
     let raw;
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
     // An account may run the CLI through its own launcher (cswap run <n> --), which starts `claude` itself.
     const [cmd, ...head] = account?.wrap && spec.cmd === 'claude' ? account.wrap : [spec.cmd];
-    try { raw = await run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, env: vars }); }
+    try { raw = await run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, env: vars, input: prompt }); }
     catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) raw = e.out; else throw e; }
     if (spec.output !== 'stream-json') return { text: String(raw) };
     const s = parseStream(raw);

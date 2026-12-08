@@ -18,7 +18,7 @@ test('the agent prompt carries the index file text, so the agent never reads out
   mkdirSync(join(home, 'index'));
   writeFileSync(join(home, 'index', 'build.md'), '# Build\nUNIQUE-INDEX-LINE');
   let prompt;
-  const run = async (cmd, args) => { prompt = args[1]; return reply; };
+  const run = async (cmd, args, opts) => { prompt = opts.input; return reply; };
   await cliAgent({ run, home }).run({ index: 'index/build.md', ticket: { id: 'T-1', title: 't' }, outputs: {} });
   assert.match(prompt, /UNIQUE-INDEX-LINE/);
   assert.match(prompt, /index\/build\.md/);

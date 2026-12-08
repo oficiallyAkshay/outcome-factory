@@ -31,7 +31,7 @@ test('the API pages lists with limit and offset and gives the total', async () =
   assert.equal(r.headers.get('x-total-count'), '5');
   assert.deepEqual((await r.json()).map(t => t.id), ['T-1', 'T-2']);
   assert.equal((await fetch(`${base}/api/tickets?limit=-1`)).status, 400);
-  for (let i = 0; i < 3; i++) db.startRun({ id: `r${i}`, ticket: 'T-0', job: 'build' });
+  for (let i = 0; i < 3; i++) db.startRun({ id: `r${i}`, ticket: `T-${i}`, job: 'build' }); // one open run per ticket
   const runs = await fetch(`${base}/api/runs?limit=1`);
   assert.equal(runs.headers.get('x-total-count'), '3');
   assert.equal((await runs.json()).length, 1);
