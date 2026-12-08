@@ -409,6 +409,8 @@ test('a goal posted twice with the same key makes one goal', async () => {
   assert.equal((await d.json()).id, (await c.json()).id);
   assert.equal(db.raw.prepare("SELECT count(*) n FROM tickets WHERE id GLOB 'G-*'").get().n, 2);
   srv.close();
+});
+
 test('the ticket list pages by an after cursor that never skips a row while ranks change, and defaults to 100', async () => {
   const db = open();
   for (let i = 0; i < 150; i++) db.upsertTicket({ id: `P-${String(i).padStart(3, '0')}`, source: 't', rank: i });
@@ -428,6 +430,8 @@ test('the ticket list pages by an after cursor that never skips a row while rank
     assert.equal(new Set(seen).size, 150);
     assert.equal((await fetch(`${base}/api/tickets?after=x`)).status, 400);
   } finally { srv.close(); }
+});
+
 test('the API refuses bad input at the edge: no config file, unknown ticket, bad status, bad order, paged lessons', async () => {
   const db = open();
   db.keepLesson({ text: 'one', source: 'planner' });
@@ -445,6 +449,8 @@ test('the API refuses bad input at the edge: no config file, unknown ticket, bad
   assert.equal((await fetch(`${base}/api/lessons?limit=0`)).status, 400);
   for (const order of [-1, 10000]) assert.equal((await put('/api/outcomes/x/place', { order })).status, 400);
   srv.close();
+});
+
 // ---- A slow adapter does not hold a request (finding api-health-A7) ----
 test('a slow planner answers 504 at its deadline and its adapter is told to stop', async () => {
   let seen;
