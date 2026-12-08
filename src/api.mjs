@@ -7,9 +7,10 @@ import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
 import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
 import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
+import { compareLane } from './compare.mjs';
 import { cancelRun } from './runner.mjs';
 import { createHooks, trackerHealth } from './intake.mjs';
-import { plan as planOutcome } from './planner.mjs';
+import { plan as planOutcome, intake } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { answer } from './questions.mjs';
 import { integrations, httpError } from './integrations.mjs';
@@ -105,7 +106,7 @@ function createWatcher(db) {
   };
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations() } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations(), cutover = {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
@@ -203,13 +204,18 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       L = saveLanes(configFile, await body(req));
       json(res, 200, laneView());
     } },
-    // Set one lane's or pool's mode (live, plan-only, off) in the config file. Body: { mode }.
+    // Set one lane's or pool's mode (live, plan-only, off) in the config file. Body: { mode, force? }.
+    // With an incumbent's results file configured, going live needs the lane's cutover gate met (or force: true).
     { method: 'POST', path: '/api/lanes/:id', handler: async ({ params, req, res }) => {
-      const { mode } = await body(req);
+      const { mode, force } = await body(req);
       if (!MODES.includes(mode)) throw httpError(400, `mode must be one of ${MODES.join(', ')}`);
       const lane = [...L.lanes, ...L.pools].find(l => l.id === params.id);
       if (!lane) throw httpError(404, 'no lane or pool');
       if (!configFile) throw httpError(409, 'no config file');
+      if (mode === 'live' && modeOf(lane) !== 'live' && cutover.incumbent && force !== true) {
+        const gate = compareLane(db, lane.id, cutover);
+        if (!gate.ok) return json(res, 409, { error: `lane ${lane.id} has not met its cutover gate: ${gate.why.join('; ')}`, ...gate });
+      }
       lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       json(res, 200, laneView());
     } },
@@ -246,6 +252,18 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const r = await planOutcome(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, message: b.message, history: b.history }, { jobs });
       for (const text of r.body.lessons ?? []) db.keepLesson({ text, source: 'planner' }); // proposed, for the owner to keep or retire
       json(res, r.status, r.body);
+    } },
+    // The intake chat of the New outcome page, as an AI SDK UI message stream (protocol v1). Body: { outcome, messages }
+    // (UI messages). The planner asks one question at a time (an askQuestion tool part) until the outcome is clear,
+    // then sends a proposeOutcome tool part with the title, done-when lines and plan.
+    { method: 'POST', path: '/api/planner/stream', handler: async ({ req, res }) => {
+      const b = await body(req);
+      const msgs = Array.isArray(b.messages) ? b.messages : [];
+      if (!msgs.some(m => m?.role === 'user')) throw httpError(400, 'a user message is required');
+      if (!agent?.complete) return json(res, 501, { error: 'no agent configured' });
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });
+      for (const c of await intake(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, messages: msgs }, { jobs })) res.write(`data: ${JSON.stringify(c)}\n\n`);
+      res.end('data: [DONE]\n\n');
     } },
     // Lessons, newest first, in the app's shape: scope is all, repo or board, with the repo or board name beside it;
     // sources are the runs (or files) it came from. ?scope= takes a kind (repo) or a kind and name (repo:web); ?status= filters.
