@@ -105,15 +105,18 @@ export function createController(db, cfg) {
     // The machine stays awake while any job runs (the platform adapter's sleep blocker).
     awake?.acquire();
     const launched = db.now();
+    const handle = {}; // this launch's own entry: an end acts on the run only while the entry is still this one
     if (!proc) {
       const done = executeRun(db, runId, { runbooks, code, waits, adapters, policy }, { ttl, stopping: () => stopping, log })
         .then(res => ({ lost: res?.state === 'lost' }), e => { log(`${runId} ${e.message ?? e}`); return { fault: true }; }) // a job process exits 2 on the same throw
         .then(({ lost, fault }) => {
-          live.delete(runId); awake?.release();
-          if (!lost) settleExit(runId, launched, fault ? 2 : 0, null); // the same settle as a job process that ended
+          const mine = live.get(runId) === handle;
+          if (mine) live.delete(runId);
+          awake?.release();
+          if (mine && !lost) settleExit(runId, launched, fault ? 2 : 0, null); // the same settle as a job process that ended
           db.wake(); // the slot is free: wake the tick
         });
-      live.set(runId, { done });
+      handle.done = done; live.set(runId, handle);
       return;
     }
     const args = ['--disable-warning=ExperimentalWarning', JOB_PROCESS, '--db', proc.db, '--run', runId, '--engine', proc.engine, '--ttl', String(ttl)];
@@ -127,9 +130,10 @@ export function createController(db, cfg) {
       const onEnd = (code, signal) => {
         if (ended) return;
         ended = true;
-        live.delete(runId);
+        const mine = live.get(runId) === handle;
+        if (mine) live.delete(runId);
         awake?.release();
-        try { settleExit(runId, launched, code, signal); }
+        try { if (mine) settleExit(runId, launched, code, signal); }
         catch (e) { log(`${runId} job end not recorded: ${e.message ?? e}`); } // a locked or full database must not escape an event callback
         try { db.wake(); } catch {} // the slot is free and the claim has lapsed: the engine's own writes do not touch the wake file
         ok({ code, signal });
@@ -137,7 +141,7 @@ export function createController(db, cfg) {
       child.on('exit', onEnd);
       child.on('error', e => { log(`${runId} job did not start: ${e.message ?? e}`); onEnd(e.code ?? 'spawn-error', null); });
     });
-    live.set(runId, { done, child });
+    handle.done = done; handle.child = child; live.set(runId, handle);
   }
 
   // One settle for a job that ended, in a child process or in this one: a cancel completes; a run left 'running'
@@ -373,7 +377,7 @@ export function createController(db, cfg) {
     // event woke is checked again after `recheck`. Its finished steps are skipped.
     let wanted; // the tickets a fresh plan picks, read once and only when a run with no wait left needs it
     for (const r of db.runs(`state='waiting'`)) {
-      if (openQuestion(db, r.ticket)) continue;
+      if (openQuestion(db, r.ticket) || live.has(r.id)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       // No step left to wait on (a redo after failed checks): the run goes back to agent work, which needs a slot.
       // It resumes only when the planner would pick its ticket, so withdraw() never cancels it on the next tick.
