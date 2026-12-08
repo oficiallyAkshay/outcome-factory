@@ -5,6 +5,9 @@ import { join, dirname, resolve, isAbsolute } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { layoutOf } from './lanes.mjs';
 
+// The app's pages: an app-managed engine (OF_ENGINE_HOME) serves the page build the app installs beside it.
+const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
+
 export function loadConfig(file) {
   const path = resolve(file);
   const base = dirname(path);
@@ -29,5 +32,5 @@ export function loadConfig(file) {
   }
   // Lanes by jobs (min, max, rank) are migrated to rows and pools here; a value in two lanes or mixed key kinds refuse the file.
   const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? 2, cfg.pools ?? []);
-  return { base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: cfg.port ?? 7420, web: cfg.web ? resolve(base, cfg.web) : null, paused: cfg.paused === true, adapters: cfg.adapters ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, cors: cfg.cors ?? [], runbooks, workflows };
+  return { base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: cfg.port ?? 7420, web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, adapters: cfg.adapters ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, cors: cfg.cors ?? [], runbooks, workflows };
 }

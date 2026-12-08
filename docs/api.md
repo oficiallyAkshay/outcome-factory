@@ -61,6 +61,11 @@ GET requests need no token: the server listens on 127.0.0.1 only.
 Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a plain array;
 the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 500 and runs 200.
 
+Tickets and runs also take `?since=<change>`. Every ticket and run carries `change`, a number from one counter that
+grows on each write of a row. With `since`, a list returns only the rows changed after that number, oldest change
+first, so a client that polls keeps the highest `change` it has seen and asks for what is newer. Rows written before
+the counter existed carry `change: 0`.
+
 ## Runs
 
 A run's `state` is `running`, `waiting`, `interrupted`, `cancelling`, `cancelled`, `paused`, `superseded`, `done` or `failed`.

@@ -87,6 +87,17 @@ const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS lines (outcome TEXT NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','met','not met')), value TEXT, evidence TEXT, run TEXT, at INTEGER,
     PRIMARY KEY (outcome, line));`,
+  // 14: a change counter on tickets and runs, so a list returns only the rows changed after a counter (?since=).
+  // Each insert or update of a row takes the next number of one counter in meta. Rows from before keep 0.
+  `ALTER TABLE tickets ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE runs ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX IF NOT EXISTS tickets_change ON tickets(change);
+  CREATE INDEX IF NOT EXISTS runs_change ON runs(change);
+  INSERT OR IGNORE INTO meta (key,value) VALUES ('change','0');
+  ${['tickets', 'runs'].flatMap(t => [['insert', 'INSERT', ''], ['update', 'UPDATE', 'WHEN NEW.change IS OLD.change']].map(([n, on, when]) =>
+    `CREATE TRIGGER IF NOT EXISTS ${t}_change_${n} AFTER ${on} ON ${t} ${when} BEGIN
+      UPDATE meta SET value=value+1 WHERE key='change';
+      UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`)).join('\n  ')}`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
