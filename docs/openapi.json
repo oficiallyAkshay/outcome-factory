@@ -53,7 +53,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, busy (the 429 answer), unavailable (the 503 answer of a hook with no secret), internal (any 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, idempotency_conflict, answer_conflict, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them (the cutover gate is a Gate)."
@@ -376,6 +376,20 @@
               "null"
             ],
             "description": "The hash of the runbook the run started with (a blob); a resume runs those steps, not the edited live runbook. Null for a run made before this."
+          },
+          "job_pid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The process id of the job process that holds the run; a takeover stops that process group when its start time still matches. Null before a job starts."
+          },
+          "job_started": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The start time of that process, as ps reports it, so a reused process id is never stopped."
           }
         }
       },
@@ -952,6 +966,9 @@
               "type": "string"
             }
           }
+,
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }, "description": "Most entries and runs to return, each (default 1000); totals in x-entries-count and x-runs-count." },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 }, "description": "Entries and runs to skip." }
         ],
         "responses": {
           "200": {
@@ -1259,10 +1276,10 @@
           "text": { "type": "string", "description": "Free text; needed when there is no choice." } } } } } },
         "responses": {
           "201": { "description": "Answer recorded.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" } } } } } },
-          "200": { "description": "That round already has its answer; nothing added.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" } } } } } },
+          "200": { "description": "That round already has this same answer; nothing added. The stored answer is returned.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" }, "answer": { "type": "object", "properties": { "choice": { "type": ["string", "null"] }, "text": { "type": "string" }, "at": { "type": "integer" } } } } } } } },
           "400": { "description": "A choice the question does not offer, or neither a choice nor text.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No such ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "No question in that round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "409": { "description": "No question in that round, or the round already has a different answer (code answer_conflict).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -1770,6 +1787,10 @@
     "/api/next": {
       "get": {
         "summary": "What the router would start next.",
+        "parameters": [
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }, "description": "Most items to return (default 1000)." },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 }, "description": "Items to skip." }
+        ],
         "responses": {
           "200": {
             "description": "Plan.",
@@ -1798,6 +1819,10 @@
     "/api/alarms": {
       "get": {
         "summary": "The open engine alarms, newest first.",
+        "parameters": [
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }, "description": "Most items to return (default 1000)." },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 }, "description": "Items to skip." }
+        ],
         "responses": {
           "200": {
             "description": "Alarms: key, ticket, text, count, first, last, change.",
@@ -1896,7 +1921,7 @@
     "/api/stream": {
       "get": {
         "summary": "Server-Sent Events: ticket, run, step, entry, outcome and line changes.",
-        "description": "Each message has `event:` ticket, run, step, entry, outcome or line, `id:` the row's change number and `data:` the changed row as JSON (an `outcome` row sends its stored sort key as `sort_key`, never `order`, which is the lane position); a `board` signal follows a ticket, run, outcome, line or alarm change, or an entry of kind question or answer or keyed alarm:billing: (reload the ticket list); an `alarm` message carries an alarm row (`count` 0: cleared). A `config` event (`{ change }`, then `board`) follows a settings or lane write or a config reload (pause, lane layout or mode): reload config, lanes and stats; it is not replayed. Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds. A client with more than 1 MiB buffered is closed (it reconnects with `Last-Event-ID`); more than 100 stream clients at once get a 503.",
+        "description": "Each message has `event:` ticket, run, step, entry, outcome, line, alarm or lesson, `id:` the row's change number and `data:` the changed row as JSON (an `outcome` row sends its stored sort key as `sort_key`, never `order`, which is the lane position); a `board` signal follows a ticket, run, outcome, line or alarm change, or an entry of kind question or answer or keyed alarm:billing: (reload the ticket list); an `alarm` message carries an alarm row (`count` 0: cleared). A `lesson` message carries a lesson row (no `board` signal; reload the lessons list). A `config` event (`{ change }`, then `board`) follows a settings or lane write or a config reload (pause, lane layout or mode): reload config, lanes and stats; it is not replayed. Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database, or one more than 5000 changed rows behind, sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds. A client with more than 1 MiB buffered is closed (it reconnects with `Last-Event-ID`); more than 100 stream clients at once get a 503.",
         "parameters": [{ "name": "since", "in": "query", "required": false, "description": "A change number: replay the changes after it, then go live.", "schema": { "type": "integer", "minimum": 0 } }],
         "responses": {
           "200": {
@@ -2557,7 +2582,7 @@
     },
     "/api/events": {
       "post": {
-        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes).",
+        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes). A note for a ticket that does not exist answers 404.",
         "security": [
           {
             "bearer": []

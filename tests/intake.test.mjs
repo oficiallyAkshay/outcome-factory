@@ -213,3 +213,12 @@ test('an event wake ticks and pushes at once, without pulling', async () => {
   assert.deepEqual(order, ['tick', 'push']);
   db.close();
 });
+
+test('a Linear remove webhook becomes a cancelled upsert with its own key', () => {
+  const db = open(':memory:', { now: () => NOW });
+  const ev = fromLinear(linearIssue({ action: 'remove' }), { db });
+  assert.equal(ev.payload.intent, 'cancelled');
+  assert.equal(ev.key, 'linear:ENG-12:2026-12-07T11:59:59.000Z:removed');
+  const arch = fromLinear(linearIssue({ data: { ...linearIssue().data, archivedAt: '2026-12-07T11:59:59.000Z' } }), { db });
+  assert.equal(arch.payload.intent, 'cancelled');
+});

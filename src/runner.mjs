@@ -4,11 +4,11 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
-import { takeInstructions, raise, classOf } from './questions.mjs';
+import { takeInstructions, giveInstructions, raise, classOf } from './questions.mjs';
 import { httpError } from './integrations.mjs';
 import { settleGenerated } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
-import { isShortFault, isLocalFault } from './error-kind.mjs';
+import { classify, isLocalFault } from './error-kind.mjs';
 export { isLocalFault };
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
@@ -24,16 +24,10 @@ export const TRANSIENT_TRIES = DEFAULT_POLICY.transientTries; // a name for call
 // repository takes no new work until the owner answers), refused (a push the remote turned away), silent (a process
 // alive with no output past its limit: stopped as hung), or fatal. An adapter sets the kind on its error; an error
 // with none is fatal.
-export function kindOf(e) {
-  if (['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'silent', 'fatal'].includes(e?.kind)) return e.kind;
-  if (e?.rateLimited || e?.retryAt || e?.timedOut) return 'transient';
-  if (e?.conflict) return 'conflict';
-  if (e?.checksFailed) return 'checks-failed';
-  return isShortFault(e) ? 'transient' : 'fatal';
-}
+export const kindOf = classify;
 
-// The wait before try n+1 after n short faults in a row: 15 s, doubled each time, at most 15 minutes.
-export const backoff = (n, base = 15_000, max = 15 * 60_000) => Math.min(base * 2 ** Math.max(0, n - 1), max);
+// The wait before try n+1 after n short faults in a row: base, doubled each time, at most max (the policy values by default).
+export const backoff = (n, base = DEFAULT_POLICY.stepBackoff, max = DEFAULT_POLICY.stepBackoffMax) => Math.min(base * 2 ** Math.max(0, n - 1), max);
 
 // A step output larger than the cap is kept as its first part, marked as cut.
 export function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
@@ -56,6 +50,18 @@ export function bundleOf(runbooks, job) {
   return Object.keys(children).length ? { ...top, children } : top;
 }
 
+// A call that never settles must not hold its lane slot for ever (the heartbeat keeps its claim alive): past `limit` ms
+// it fails with a transient error, so the step waits and tries again. No limit (0 or none) leaves the call as it is.
+async function withDeadline(call, limit, what) {
+  if (!(limit > 0)) return call();
+  let stuck;
+  try {
+    return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind: 'transient' })), limit); })]);
+  } finally { clearTimeout(stuck); }
+}
+// An agent adapter has its own timeouts (the CLI agent's 30 minutes); this cap is the step's time plus that, a last bound.
+const AGENT_EXTRA_MS = 35 * 60_000;
+
 export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '' }) {
   assertValid('runbook', (({ children, ...rb }) => rb)(runbook)); // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field
   const outputs = {};
@@ -70,16 +76,18 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (step.kind === 'wait') {
       const check = waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); });
       let met;
-      try { met = await check(ctx); }
+      try { met = await withDeadline(() => check(ctx), step.timeout ? step.timeout * 1000 : policy.stepTimeout, `wait ${step.until}`); }
       catch (e) {
         if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
         // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
         // checks again after a backoff that grows with each fault in a row.
-        if (kindOf(e) === 'transient') return holdTransient(db, { run, sid, prior, e, policy });
+        // A run of them longer than limits.transientTries fails the step, as a code step does.
+        if (kindOf(e) === 'transient') return transientLeft(prior, policy) ? holdTransient(db, { run, sid, prior, e, policy }) : failStep(db, run, sid, e, adapters.classes);
         // A billing refusal is no fault of the branch: no agent round. One alarm per repository tells the owner once.
         if (kindOf(e) === 'billing') {
           if (!billingHold(db, ticket.repo)) {
             const round = await raise(db, ticket.id, { text: `GitHub would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: ['Billing fixed'], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters);
+            db.alarm({ key: `billing:${ticket.repo ?? ''}`, ticket: ticket.id, text: `GitHub would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}` });
             db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
           }
           return failStep(db, run, sid, e, adapters.classes);
@@ -88,7 +96,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // Failed checks go back the same way, with the failing checks named.
         // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
         const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
-        if (cwd && (await settleGenerated({ cwd, generated: adapters.generated }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
+        if (cwd && transientLeft(prior, policy) && (await settleGenerated({ cwd, generated: adapters.generated, base: adapters.agentBase, remote: adapters.agentRemote }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
         // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
         // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
         if (e?.checksFailed && e.head) {
@@ -149,14 +157,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           } finally { clearTimeout(stuck); }
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
-          const instructions = takeInstructions(db, ticket.id, run, sid);
+          const taken = [];
+          const instructions = takeInstructions(db, ticket.id, run, sid, taken);
           // The run package carries the kept lessons of the ticket's scope and the recent merges on the paths its text
           // names (a failed read leaves them out; the run goes on); lessons the agent returns are proposed for its repository.
           const hub = adapters.githubFor?.(ticket) ?? adapters.github;
           const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${ticket.title ?? ''}\n${ticket.body ?? ''}`))).catch(() => []) ?? [];
-          out = await adapters.agent.run({ db, runbook, step, index: step.index, ticket, run, outputs, instructions, lessons: db.lessonsFor(ticket).map(l => l.text), merges });
+          const agentLimit = step.timeout ? step.timeout * 1000 : policy.stepTimeout;
+          out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket, run, outputs, instructions, lessons: db.lessonsFor(ticket).map(l => l.text), merges }), agentLimit > 0 ? agentLimit + AGENT_EXTRA_MS : 0, `agent step ${step.id}`);
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
             db.keepLesson({ text: text.slice(0, 300), scope: ticket.repo ? `repo:${ticket.repo}` : 'all', source: run });
+          giveInstructions(db, ticket.id, run, sid, taken);
         } else if (step.kind === 'workflow') {
           const child = runbooks[step.workflow];
           if (!child) throw new Error(`no runbook: ${step.workflow}`);
@@ -186,7 +197,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return { state: 'waiting', step: sid, asked: round };
         }
         // A short fault waits and tries again, a bounded number of times in a row; earlier steps stay done.
-        if (kindOf(e) === 'transient' && (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1)
+        if (kindOf(e) === 'transient' && transientLeft(prior, policy))
           return holdTransient(db, { run, sid, prior, e, policy });
         if (tries++ < (step.retries ?? 0)) continue;
         // A code step the repository refuses (a push its hooks reject) goes back to the agent with the reason (onFail).
@@ -200,6 +211,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     }
   }
   return { state: 'done', outputs };
+}
+
+// True while the step may wait out one more short fault in a row (limits.transientTries counts them).
+function transientLeft(prior, policy = {}) {
+  return (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1;
 }
 
 // The step waits out a short fault: the controller resumes the run once retryAt has passed.
@@ -258,22 +274,32 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   const epoch = run.epoch ?? 0;
   // The job's own handle: its step and entry writes are fenced by the epoch it holds, so a job that lost its run
   // (a sleep, a freeze) cannot write over the job that took it. onLost aborts the step in flight.
-  db = { ...raw,
-    setStep: (r, id, state, output) => raw.setStep(r, id, state, output, epoch),
-    moveRun: (id, from, to, o = {}) => raw.moveRun(id, from, to, { ...o, epoch }), // an end move is fenced too
-    addEntry: e => { if (raw.run(runId)?.epoch !== epoch) throw Object.assign(new Error(`run ${runId} was taken over`), { kind: 'fatal', lost: true }); return raw.addEntry(e); } };
+  db = raw.forRun(runId, epoch);
   const check = () => {
     if (raw.run(runId)?.state === 'cancelling') cancelled = true;
     else if (!raw.renewClaim(runId, epoch, ttl)) { if (!lost) { lost = true; try { onLost(); } catch {} } } // another controller took this run: stop, write nothing more
   };
   check();
-  const timer = setInterval(() => { try { check(); } catch {} }, beat);
+  // A beat that cannot reach the database (busy, locked) is not a lost claim yet; one that stays failed for a whole ttl
+  // is: by then the claim has lapsed and another controller may hold the run.
+  let failedSince = null;
+  const timer = setInterval(() => {
+    try { check(); failedSince = null; }
+    catch {
+      failedSince ??= Date.now();
+      if (!lost && Date.now() - failedSince > ttl) { lost = true; try { onLost(); } catch {} }
+    }
+  }, beat);
   timer.unref?.();
   let res;
   try {
     res = await runJob(db, { run: runId, runbook, ticket, runbooks: runbook.children ?? engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, policy: engine.policy, shouldStop: () => cancelled || lost || stopping() });
   } catch (e) {
-    if (isLocalFault(e)) throw e; // a locked or full database or disk: the claim lapses and the run starts again
+    if (isLocalFault(e)) {
+      // The cut-off step is marked interrupted, as a planned stop does, so the fault does not use up its resume budget.
+      try { raw.interruptSteps(runId); } catch {}
+      throw e; // a locked or full database or disk: the claim lapses and the run starts again
+    }
     res = { state: 'failed', error: String(e.message ?? e) };
   } finally {
     clearInterval(timer);

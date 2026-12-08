@@ -12,8 +12,8 @@ import { loadConfig, pinConfig } from '../src/config.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { schedule } from '../src/router.mjs';
-import { setLaneMode, watchConfig, modeOf, restartKeys, layoutOf } from '../src/lanes.mjs';
-import { scheduler } from '../src/scheduler.mjs';
+import { setLaneMode, watchConfig, bootView, modeOf, restartKeys, layoutOf } from '../src/lanes.mjs';
+import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { serial, periodic, pullAndTick, trackerHealth } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
@@ -21,12 +21,13 @@ import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
-import { running, claim, release, readClaim, newToken } from '../src/claim.mjs';
+import { running, lock, claim, release, readClaim, newToken } from '../src/claim.mjs';
 import { importLessons, learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { settleStrays } from '../src/strays.mjs';
-import { restartEngine } from '../src/restart.mjs';
+import { restartEngine, stopEngine } from '../src/restart.mjs';
+import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
 import { compareLane, formatCompare, guardReload, guardBoot, decideLaneMode } from '../src/compare.mjs';
 import { spawn } from 'node:child_process';
@@ -34,7 +35,7 @@ import { spawn } from 'node:child_process';
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
-  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
+  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
   dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, lane: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, force: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
@@ -45,13 +46,16 @@ async function boot() {
   const cfg = guardBoot(db, cfg0); // a lane the file turns live against a held cutover decision stays held
   let b;
   const { adapters, code, waits } = await buildEngine(cfg, { db });
+  // A runbook that names a missing step, a wait check or a fix target is refused at boot, not found by a run halfway.
+  const problems = checkConfig(cfg, { code, waits });
+  if (problems.length) throw new Error(`runbooks refused:\n${problems.join('\n')}`);
   // Each job runs in its own process, built from the same config.
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
   const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, policy: cfg.policy, process: proc,
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
-  b = { cfg, pinned: cfg, db, adapters, ctl, proc, hooks, hooked: !!hooks };
+  b = { cfg, pinned: cfg, code, waits, db, adapters, ctl, proc, hooks, hooked: !!hooks };
   return b;
 }
 
@@ -90,7 +94,7 @@ const commands = {
     const cfg = loadConfig(o.config);
     const db = open(cfg.db);
     try {
-      const t = addGoal(db, { text, repo: o.repo?.[0] ?? null }, { repos: cfg.adapters.repos });
+      const t = addGoal(db, { text, repo: o.repo?.[0] ?? null }, { repos: cfg.adapters.repos, job: cfg.adapters.tracker?.parentJob });
       console.log(`goal ${t.id} added: ${t.title}${t.repo ? ` (repo ${t.repo})` : ''}. outcome-factory serve runs it.`);
     } catch (e) { console.error(e.message); process.exitCode = 1; } finally { db.close(); }
   },
@@ -125,25 +129,34 @@ const commands = {
     console.log(`started ${await pullAndTick(b)}`); await b.ctl.settle();
   },
   async serve() {
+    try { pullSeconds(o.every); } catch (e) { console.error(e.message); process.exitCode = 1; return; } // a bad --every stops here, before any engine work
     // One engine per Mac: when one already answers, this start is a no-op. A planned restart names the engine it replaces.
-    const other = await running({ except: [Number(process.env.OF_REPLACES_PID)].filter(Boolean) });
+    const except = [Number(process.env.OF_REPLACES_PID)].filter(Boolean);
+    const other = await running({ except });
     if (other) return console.log(`Outcome Factory already runs on port ${other.port} (pid ${other.pid})`);
+    // The probe can miss an engine that is still booting or has a blocked loop; the lock cannot.
+    if (!lock({ except })) return console.log('Outcome Factory already starts or runs on this Mac (engine.lock is held by a live process)');
+    process.once('exit', () => release());
+    const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); release(); process.exit(1); };
     if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
     const b = await boot();
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
-    const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
+    const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob,
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover, limits: b.cfg.apiLimits });
+    api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
     api.listen(port, '127.0.0.1', () => {
-      const bound = api.address().port;
-      claim({ port: bound, version: VERSION, token });
-      console.log(`api on http://127.0.0.1:${bound}`);
+      try {
+        const bound = api.address().port;
+        claim({ port: bound, version: VERSION, token });
+        console.log(`api on http://127.0.0.1:${bound}`);
+      } catch (e) { fatal(e); }
     });
-    process.once('exit', () => release());
     // A stray failure in an event callback is logged; the serve loop stays up.
     process.on('uncaughtException', e => console.error('uncaught:', e?.stack ?? e));
     process.on('unhandledRejection', e => console.error('unhandled rejection:', e?.stack ?? e));
     const one = serial(e => console.error(e.message)); // one tick at a time
+    const work = tracker(); // the periodic chains below: a stop or a restart waits for them (bounded) before the database closes
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
     // reports; the --every beat is only the safety net (and the intake pull).
@@ -159,15 +172,17 @@ const commands = {
     const wake = one(async () => { try { await pullAndTick(b, { pull: false }); } finally { arm(); } }); // tick, then push at once; a paused tick is cheap and holds the sessions at once
     sched.listen(b.db, 'event', wake); // a new event wakes the controller at once
     loop();
-    sched.interval(loop, Number(o.every) * 1000);
+    // The pull beat re-reads the live config each time, so a changed pullEverySeconds applies at the next beat.
+    const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg) * 1000);
+    beat();
     // Shut down gracefully: running steps finish (or are recorded for resume), then the process exits.
-    const stop = async () => { sched.close(); api.close(); await b.ctl.shutdown(); b.db.close(); process.exit(0); };
+    const stop = () => stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) });
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
     // are handed over, not stopped and not waited for. Off with "update": { "auto": false } in the config.
     const auto = () => b.cfg.update.auto !== false;
-    const restart = version => restartEngine({ sched, api, ctl: b.ctl, db: b.db, release, version, supervised: process.env.OF_SUPERVISED,
+    const restart = version => restartEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain({ except: ['update'] }), version, supervised: process.env.OF_SUPERVISED,
       spawnNew: () => spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true, env: { ...process.env, OF_REPLACES_PID: String(process.pid) } }).unref(),
       exit: code => process.exit(code) });
     const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick
@@ -183,15 +198,15 @@ const commands = {
     // with "github": { "strays": "adopt" }; once an hour ("strays": { "everyHours": n } changes it), never inside the tick.
     const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix }));
     const due = periodic({
-      update: { hours: () => b.cfg.update.everyHours ?? 6, first: 60_000, run: check },
-      learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: learnOne },
-      strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: straysOne },
+      update: { hours: () => b.cfg.update.everyHours ?? 6, first: 60_000, run: work.track('update', check) },
+      learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: work.track('learn', learnOne) },
+      strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
     }, { paused: () => b.cfg.paused });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
     // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
-    sched.own(watchConfig(o.config, cfg => { cfg = guardReload(b.db, b.cfg, cfg); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
-      if (!restartKeys(b.pinned, cfg, ['boot']).length) { b.proc.config = pinConfig(o.config, cfg.text).path; b.pinned = cfg; } b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m)));
+    sched.own(watchConfig(o.config, cfg => { cfg = bootView(b.pinned, guardReload(b.db, b.cfg, cfg, b.pinned.cutover)); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
+      if (!restartKeys(b.pinned, cfg, ['boot']).length) { b.proc.config = pinConfig(o.config, cfg.text).path; b.pinned = cfg; } b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }) }));
   },
   async update() {
     const r = await update({ install: !o.check });

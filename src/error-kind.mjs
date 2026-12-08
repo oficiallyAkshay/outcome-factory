@@ -29,3 +29,18 @@ const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !/could not resolve to|no
 
 // True when the error text or code names a short fault, with no flag read.
 export const isShortFault = e => !!e && (!!e.timedOut || RATE_TEXT.test(msg(e)) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e));
+
+// The text of a rate limit fault, and of a server fault, with no flag read.
+export const isRateFault = e => RATE_TEXT.test(msg(e));
+export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
+
+// The one list of error kinds, and the one ladder that sorts an error into them. A kind set on the error wins; the
+// runner and the GitHub adapter both call this, so a kind added here is read the same way by both.
+export const KINDS = ['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'silent', 'fatal'];
+export function classify(e) {
+  if (KINDS.includes(e?.kind)) return e.kind;
+  if (e?.rateLimited || e?.retryAt || e?.timedOut) return 'transient';
+  if (e?.conflict) return 'conflict';
+  if (e?.checksFailed) return 'checks-failed';
+  return isShortFault(e) ? 'transient' : 'fatal';
+}

@@ -181,6 +181,8 @@ export function checkConfig(cfg, { code = {}, waits = {} } = {}) {
   const known = n => n in runbooks || n in workflows;
   for (const rb of Object.values(runbooks)) for (const s of rb.steps ?? []) {
     const at = `${rb.id}/${s.id}`;
+    if ((rb.steps ?? []).filter(x => x.id === s.id).length > 1) problems.push(`${at}: duplicate step id`);
+    for (const k of ['onFail', 'onConflict']) if (s[k] != null && !(rb.steps ?? []).some(x => x.id === s[k])) problems.push(`${at}: ${k} names no step in this runbook: ${s[k]}`);
     if (s.kind === 'code' && !(s.run in code) && s.run !== 'workflow.file') problems.push(`${at}: no code step: ${s.run}`);
     if (s.kind === 'wait' && !(s.until in waits)) problems.push(`${at}: no wait check: ${s.until}`);
     if (s.kind === 'workflow' && !known(s.workflow)) problems.push(`${at}: no runbook or workflow: ${s.workflow}`);

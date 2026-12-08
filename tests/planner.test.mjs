@@ -55,7 +55,9 @@ test('the planner answers 502 when the agent sends bad JSON or fails', async () 
   const boom = await serve({ agent: { complete: async () => { throw new Error('timed out'); } } });
   const b = await ask(boom.base, input);
   assert.equal(b.status, 502);
-  assert.match((await b.json()).error, /timed out/);
+  const bj = await b.json();
+  assert.match(bj.error, /timed out/);
+  assert.equal(bj.code, 'bad_gateway');
   await new Promise(r => boom.srv.close(r));
 });
 
@@ -63,7 +65,7 @@ test('the planner answers 501 with no agent and 400 with no message', async () =
   const { srv, base } = await serve({});
   const r = await ask(base, input);
   assert.equal(r.status, 501);
-  assert.deepEqual(await r.json(), { error: 'no agent configured' });
+  assert.deepEqual(await r.json(), { error: 'no agent configured', code: 'not_implemented' }); // changed: the body now carries the documented code
   await new Promise(r => srv.close(r));
   const ok = await serve({ agent: { complete: async () => '{}' } });
   assert.equal((await ask(ok.base, { outcome: {} })).status, 400);

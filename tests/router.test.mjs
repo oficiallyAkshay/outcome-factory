@@ -293,3 +293,16 @@ test('explain names a held intent and an open billing question, never a queue po
   assert.match(explain(db, 'B-1', lx.lanes, 1, lx.pools), /billing/);
   assert.equal(isReady(db, db.ticket('B-1')), false);
 });
+
+test('a billing hold shows in the alarm list and clears once the owner answers', async () => {
+  const { runJob } = await import('../src/runner.mjs');
+  const db = fresh();
+  db.upsertTicket(T('B-1', { repo: 'api-svc', stage: 'ready' }));
+  const runbook = { id: 'b', steps: [{ id: 'checks', kind: 'wait', until: 'c' }] };
+  const waits = { c: () => { throw Object.assign(new Error('checks refused: payments failed'), { kind: 'billing' }); } };
+  await runJob(db, { run: 'r1', runbook, ticket: db.ticket('B-1'), waits, adapters: { tracker: { comment: async () => {} } } });
+  assert.deepEqual(db.alarms().filter(a => a.count > 0).map(a => a.key), ['billing:api-svc'], 'the hold is an alarm');
+  db.addEntry({ ticket: 'B-1', kind: 'answer', round: 1, body: { choice: 'Billing fixed' } });
+  ideal(db, L());
+  assert.deepEqual(db.alarms().filter(a => a.count > 0), [], 'answered: the alarm clears');
+});

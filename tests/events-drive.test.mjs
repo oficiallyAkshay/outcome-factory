@@ -262,3 +262,17 @@ test('an outcome stream message names its stored sort key sort_key, never the la
   assert.ok(!('order' in o), 'order is the lane position on the API, so the stream does not reuse it');
   srv.close();
 });
+
+test('an event that fails for good with no stored ticket leaves an alarm', async () => {
+  const db = open();
+  const c = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {} });
+  const real = db.upsertTicket.bind(db);
+  db.upsertTicket = t => { if (t.id === 'NOPE') throw new Error('SQLITE_BUSY'); return real(t); };
+  db.addEvent({ key: 'ui:dead', source: 't', type: 'ticket.upsert', payload: { id: 'NOPE', job: 'build', title: 'x' } });
+  for (let i = 0; i < 6; i++) { db.raw.prepare(`UPDATE events SET retry_at=0 WHERE key='ui:dead'`).run(); await c.tick(); }
+  assert.equal(db.raw.prepare(`SELECT handled FROM events WHERE key='ui:dead'`).get().handled, 1);
+  const a = db.alarms().find(x => x.key === 'event:ui:dead');
+  assert.ok(a, 'the dead event raised an alarm');
+  assert.equal(a.ticket, null);
+  assert.match(a.text, /SQLITE_BUSY/);
+});
