@@ -296,13 +296,12 @@ export async function executeRun(db, runId, engine, { ttl = engine.policy?.claim
 export function cancelRun(db, id) {
   const run = db.run(id);
   if (!run) throw httpError(404, 'no run');
-  if (run.state === 'running') {
-    db.moveRun(id, ['running'], 'cancelling');
-    return { ok: true, state: 'cancelling' };
-  }
-  if (['waiting', 'interrupted'].includes(run.state)) {
-    db.moveRun(id, ['waiting', 'interrupted'], 'cancelled');
-    return { ok: true, state: 'cancelled' };
-  }
-  throw httpError(409, `run is ${run.state}`, { details: { state: run.state } });
+  // A repeat of a cancel (a lost response, a retry) is the same success: the run is already going or gone that way.
+  if (['cancelling', 'cancelled'].includes(run.state)) return { ok: true, state: run.state };
+  const to = run.state === 'running' ? 'cancelling' : ['waiting', 'interrupted'].includes(run.state) ? 'cancelled' : null;
+  if (to && db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to)) return { ok: true, state: to };
+  // The run moved between the read and the write (the controller won the race): report where it is now.
+  const now = db.run(id).state;
+  if (['cancelling', 'cancelled'].includes(now)) return { ok: true, state: now };
+  throw httpError(409, `run is ${now}`, { details: { state: now } });
 }
