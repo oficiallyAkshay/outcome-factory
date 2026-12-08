@@ -338,6 +338,8 @@ export function cancelRun(db, id) {
   const run = db.run(id);
   if (!run) throw httpError(404, 'no run');
   // A repeat of a cancel (a lost response, a retry) is the same success: the run is already going or gone that way.
+  // An owner's cancel is authoritative: a run the engine is withdrawing ends as a plain cancel (stopped), not as a withdrawal the planner restarts.
+  if (run.state === 'cancelling' && run.end_reason === 'withdrawn') db.moveRun(id, ['cancelling'], 'cancelling', { reason: null });
   if (['cancelling', 'cancelled'].includes(run.state)) return { ok: true, state: run.state };
   const to = run.state === 'running' ? 'cancelling' : ['waiting', 'interrupted'].includes(run.state) ? 'cancelled' : null;
   if (to && db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to)) { db.wake(); return { ok: true, state: to }; } // the job gets its SIGTERM now
