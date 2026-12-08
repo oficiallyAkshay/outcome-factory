@@ -194,3 +194,10 @@ test('schema: every keyword a schema file uses is one the walker implements', ()
   for (const [id, s] of Object.entries(SCHEMAS)) scan(s, id, false);
   assert.deepEqual(bad, []);
 });
+
+test('schema: a tracker states.in value that is no intent or stage name is refused at load', () => {
+  const cfg = v => ({ adapters: { tracker: { kind: 'linear', states: { in: { Shipped: v } } } } });
+  assert.ok(validate('config', cfg('Done')).length > 0, 'a typo is refused');
+  assert.equal(validate('config', cfg('closed')).length, 0);
+  assert.equal(validate('config', cfg('done')).length, 0);
+});
