@@ -226,11 +226,15 @@ export function createController(db, cfg) {
       db.addEntry({ ticket: r.ticket, kind: 'withdrawn', body: { run: r.id, paused: true }, key: `withdrawn:${r.id}` });
       log(`${r.ticket} withdrawn: paused`);
     }
-    // The live states are OPEN_RUN plus 'cancelled' (its merge may still be armed). A step of an ended run cannot be
-    // written (migration 25), so its disarm is recorded under a meta key that the query leaves out.
-    const live = [...OPEN_RUN, 'cancelled'];
-    const armed = db.raw.prepare(`SELECT s.run, s.id, r.state FROM steps s JOIN runs r ON r.id=s.run WHERE r.state IN (${live.map(() => '?').join(',')}) AND s.output='"armed"'
-      AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='disarmed:' || s.run || ':' || s.id)`).all(...live);
+    await disarmArmed([...OPEN_RUN, 'cancelled'], 'paused');
+  }
+
+  // Disarm the pull request of each armed merge in the given run states. A step of an ended run cannot be written
+  // (migration 25), so its disarm is recorded under a meta key that the query leaves out: it is never repeated.
+  // A live run's arm step reads MERGE_LATER.
+  async function disarmArmed(states, why) {
+    const armed = db.raw.prepare(`SELECT s.run, s.id, r.state FROM steps s JOIN runs r ON r.id=s.run WHERE r.state IN (${states.map(() => '?').join(',')}) AND s.output='"armed"'
+      AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='disarmed:' || s.run || ':' || s.id)`).all(...states);
     for (const { run, id, state } of armed) {
       const ticket = db.ticket(db.run(run).ticket);
       try {
@@ -239,7 +243,7 @@ export function createController(db, cfg) {
         if (n !== null) await bounded(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(n)));
         if (OPEN_RUN.includes(state)) db.setStep(run, id, 'done', MERGE_LATER);
         else db.raw.prepare(`INSERT OR IGNORE INTO meta (key,value) VALUES (?,?)`).run(`disarmed:${run}:${id}`, '1');
-        log(`${ticket.id} merge disarmed: paused`);
+        log(`${ticket.id} merge disarmed: ${why}`);
       } catch (e) { log(`${ticket.id} merge not disarmed: ${e.message ?? e}`); }
     }
   }
@@ -294,6 +298,8 @@ export function createController(db, cfg) {
       log(`${r.ticket} waiting run ${r.id} cancelled: the tracker ${t.intent === 'closed' ? 'closed' : 'stopped'} the ticket`);
     }
     endCancels();
+    // A cancelled run must not leave its pull request armed: it would merge while the tracker says stopped.
+    await disarmArmed(['cancelled'], 'cancelled');
     // A question whose tracker post failed is posted again, paused or not: the owner still has to see it.
     await bounded(repost(db, adapters)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     if (stopping || db.now() < pausedUntil()) return 0;
