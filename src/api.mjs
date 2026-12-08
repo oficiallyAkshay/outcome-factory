@@ -109,9 +109,11 @@ function createWatcher(db) {
   };
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations(), cutover = {} } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], tools = integrations(), cutover = {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
+  // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
+  const fail = (res, e, headers = {}) => json(res, e.status, { error: e.message, code: e.code, ...(e.details === undefined ? {} : { details: e.details }) }, headers);
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
   const watcher = createWatcher(db);
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
@@ -198,8 +200,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, r);
     } },
     { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
-      const r = cancelRun(db, params.id);
-      json(res, r.ok ? 200 : r.error === 'no run' ? 404 : 409, r);
+      json(res, 200, cancelRun(db, params.id));
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     // Save the lanes and pools: the body is GET /api/lanes without used. A value in two lanes or mixed key kinds is a 400.
@@ -217,7 +218,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!configFile) throw httpError(409, 'no config file');
       if (mode === 'live' && modeOf(lane) !== 'live' && cutover.incumbent && force !== true) {
         const gate = compareLane(db, lane.id, cutover);
-        if (!gate.ok) return json(res, 409, { error: `lane ${lane.id} has not met its cutover gate: ${gate.why.join('; ')}`, ...gate });
+        if (!gate.ok) throw httpError(409, `lane ${lane.id} has not met its cutover gate: ${gate.why.join('; ')}`, { code: 'cutover_gate', details: gate });
       }
       lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       json(res, 200, laneView());
@@ -263,7 +264,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const b = await body(req);
       const msgs = Array.isArray(b.messages) ? b.messages : [];
       if (!msgs.some(m => m?.role === 'user')) throw httpError(400, 'a user message is required');
-      if (!agent?.complete) return json(res, 501, { error: 'no agent configured' });
+      if (!agent?.complete) return fail(res, httpError(501, 'no agent configured'));
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });
       for (const c of await intake(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, messages: msgs }, { jobs })) res.write(`data: ${JSON.stringify(c)}\n\n`);
       res.end('data: [DONE]\n\n');
@@ -358,25 +359,28 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
           res.writeHead(204); return res.end();
         }
         const matches = compiled.map(r => ({ r, m: r.re.exec(p) })).filter(x => x.m);
-        if (!matches.length) return json(res, 404, { error: 'no route' });
+        if (!matches.length) return fail(res, httpError(404, 'no route'));
         const hit = matches.find(x => x.r.method === req.method);
-        if (!hit) return json(res, 405, { error: 'method' }, { allow: matches.map(x => x.r.method).join(', ') });
+        if (!hit) return fail(res, httpError(405, 'method not allowed'), { allow: matches.map(x => x.r.method).join(', ') });
         // A write from a page on another origin is refused, not only unanswered: CORS hides the reply, the request would still run.
-        if (req.method !== 'GET' && req.headers.origin && !origin) return json(res, 403, { error: 'origin' });
-        if (req.method !== 'GET' && token && req.headers.authorization !== `Bearer ${token}`) return json(res, 401, { error: 'token' });
+        if (req.method !== 'GET' && req.headers.origin && !origin) return fail(res, httpError(403, 'origin not allowed'));
+        if (req.method !== 'GET' && token && req.headers.authorization !== `Bearer ${token}`) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         return await hit.r.handler({ req, res, url, params });
       }
-      if (!web) return json(res, 404, { error: 'no web' });
+      if (!web) return fail(res, httpError(404, 'no web'));
       if (p === '/' || !root) root = await realpath(web);
       const file = normalize(join(root, p === '/' ? 'index.html' : p));
-      if (!file.startsWith(root)) return json(res, 403, { error: 'path' });
-      const data = await readFile(file);
+      if (!file.startsWith(root)) return fail(res, httpError(403, 'path outside the web folder'));
+      const data = await readFile(file).catch(e => { throw e.code === 'ENOENT' ? httpError(404, 'no such file') : e; });
       res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
       res.end(data);
     } catch (e) {
+      // A thrown error with a 4xx status (a config check, an upload limit) is a client error; anything else is a 500 whose text stays in the log.
+      const api = e.apiError ? e : e.status >= 400 && e.status < 500 ? httpError(e.status, e.message) : null;
+      if (!api) log('api error', req.method, p, e);
       if (res.headersSent) return res.end();
-      json(res, e.status ?? (e.code === 'ENOENT' ? 404 : e.errors ? 400 : 500), { error: String(e.message ?? e) });
+      fail(res, api ?? httpError(500, 'internal error'));
     }
   });
   // A config reload hands over new lanes and pools.

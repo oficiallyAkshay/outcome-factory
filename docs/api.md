@@ -17,10 +17,10 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/blobs/:hash` | One stored file, such as a picture on a question, by the SHA-256 of its bytes. Served with its content type; the bytes never change. 404 when there is none. |
 | GET | `/api/runs` | Runs, newest first. Paged. |
 | GET | `/api/runs/:id` | One run's record: the run with `model`, `account`, `cost` (US dollars), `tokens` and `repo_commit` (the commit it started from); `inputs`, the content hash each step used last for each input (`runbook`, `rules`, `brief`, `lessons`, `merges`: the pull requests merged in the last 14 days on the paths the ticket names; `command`: a code step's supplied command); and `changed`, each input whose hash changed when the run resumed (`{ step, role, from, to, at }`). 404 for an unknown run. |
-| POST | `/api/runs/:id/cancel` | Cancel a run: a running job stops and the run ends `cancelled`. 409 when it already ended. |
+| POST | `/api/runs/:id/cancel` | Cancel a run: a running job stops and the run ends `cancelled`. 409 when it already ended, 404 when there is no such run; both use the error shape. |
 | GET | `/api/lanes` | `{ key, lanes: [{ id, values, slots, used, mode, catchAll? }], pools: [{ id, jobs, slots, used, mode }] }`. `key` is `repo` or `team`. `mode` is `live`, `plan-only` or `off`. |
 | PUT | `/api/lanes` | Save lanes and pools to the config file. The body is the GET answer without `used`. `400` with a reason on a value in two lanes, mixed key kinds or two catch-all lanes. |
-| POST | `/api/lanes/:id` | Set one lane's or pool's mode: `{ mode, force? }`, written to the config file. `400` on another word, `404` on no such lane or pool, `409` when the engine has no config file. With `cutover.incumbent` in the config, going `live` needs the lane's cutover gate met (see `outcome-factory compare`); otherwise `409` with `{ error, lane, engine, incumbent, minDone, ok, why }`, unless `force: true`. |
+| POST | `/api/lanes/:id` | Set one lane's or pool's mode: `{ mode, force? }`, written to the config file. `400` on another word, `404` on no such lane or pool, `409` when the engine has no config file. With `cutover.incumbent` in the config, going `live` needs the lane's cutover gate met (see `outcome-factory compare`); otherwise `409` with code `cutover_gate` and `details` `{ lane, engine, incumbent, minDone, ok, why }`, unless `force: true`. |
 | PUT | `/api/outcomes/:id/place` | Place an outcome: `{ order }`, the position from 0 inside its lane; renumber the lane after a move. Answers the outcome with its `lane` and `order`. `400` when `order` is missing or not a whole number, or when the body has a `wave` (waves are removed). |
 | GET | `/api/next` | What the router would start next. |
 | GET | `/api/stats` | Counts by stage, slots used per lane and pool, claim-to-done times, and `tracker` (last success, last error and failures in a row for the tracker pull and push). |
@@ -64,7 +64,7 @@ a closed or cancelled ticket to an open state, or a restart lifts a stop, the ru
 makes the ticket `done` or `stopped`.
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
-Errors are JSON: `{ "error": "..." }`.
+Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `cutover_gate`, `internal`); `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
 
 ## Token
 

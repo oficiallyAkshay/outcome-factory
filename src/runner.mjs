@@ -4,6 +4,7 @@ import { assertValid } from './schema.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { takeInstructions, raise } from './questions.mjs';
+import { httpError } from './integrations.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -242,7 +243,7 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
 // Ask a run to stop. A run with a live job is marked 'cancelling' and its job stops; any other run ends now.
 export function cancelRun(db, id) {
   const run = db.run(id);
-  if (!run) return { ok: false, error: 'no run' };
+  if (!run) throw httpError(404, 'no run');
   if (run.state === 'running') {
     db.moveRun(id, ['running'], 'cancelling');
     return { ok: true, state: 'cancelling' };
@@ -251,5 +252,5 @@ export function cancelRun(db, id) {
     db.moveRun(id, ['waiting', 'interrupted'], 'cancelled');
     return { ok: true, state: 'cancelled' };
   }
-  return { ok: false, state: run.state, error: `run is ${run.state}` };
+  throw httpError(409, `run is ${run.state}`, { details: { state: run.state } });
 }
