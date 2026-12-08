@@ -135,7 +135,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
-  const fail = (res, e, headers = {}) => json(res, e.status, { error: e.message, code: e.code, ...(e.details === undefined ? {} : { details: e.details }) }, headers);
+  const fail = (res, e, headers = {}) => json(res, e.status, { error: e.message, code: e.code, ...(e.details === undefined ? {} : { details: e.details }) }, e.close ? { connection: 'close', ...headers } : headers);
   // The body is a plain JSON object, at most 1 MiB; anything else is a 400 (413 when too large).
   const decodeParam = v => { try { return decodeURIComponent(v); } catch { throw httpError(400, 'bad path encoding'); } };
   const body = async req => {
