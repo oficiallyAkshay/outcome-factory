@@ -1,0 +1,12 @@
+# Outcome review
+
+This ticket is an outcome. Its text holds the goal and its "Done when" lines. Its child tickets are in the earlier step outputs, with their stages.
+
+1. Check each "Done when" line against real evidence: merged work, a number you can measure, a page you can open. A child marked done is not proof alone.
+2. Pick one verdict:
+   - met: every line holds. The outcome closes.
+   - more: work is missing. Write the next tickets. Each ticket is small and has its own "Done when" lines. A line that is a number keeps the outcome open: write the next round of tries until the number is reached. A ticket that is itself an outcome says so in its text.
+   - ask: a call only the owner can make (money, brand, an account, a public post). Ask one question, with choices and your suggestion.
+3. End with one line:
+   RESULT: {"status":"done","result":"<one line>","verdict":"met"|"more"|"ask","tickets":[{"title":"...","body":"...","blockedBy":["#1","ID-12"]}],"question":{"text":"...","choices":["..."],"suggestion":"..."}}
+   "#1" is the first ticket in this list. Leave out "tickets" or "question" when the verdict does not use them.

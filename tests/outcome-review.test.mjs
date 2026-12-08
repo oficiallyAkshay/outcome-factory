@@ -1,0 +1,154 @@
+// The outcome review: a parent ticket's job. Its open children hold it; when they settle, the review
+// closes the outcome, writes the next tickets, or asks. Each review is one run, so the loop needs no loop step.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { isReady } from '../src/router.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { takeNote } from '../src/questions.mjs';
+import { linear } from '../adapters/tracker/linear.mjs';
+
+const REVIEW = { id: 'review', steps: [
+  { id: 'children', kind: 'code', run: 'outcome.children' },
+  { id: 'review', kind: 'agent', index: '/review.md' },
+  { id: 'apply', kind: 'code', run: 'outcome.apply' }] };
+const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/build.md' }] };
+const LANES = [{ id: 'l', outcomes: [], min: 1, max: 2, rank: 1 }];
+
+// A tracker that makes tickets in memory, as Linear would.
+function fakeTracker() {
+  let n = 0;
+  const made = [];
+  return { made, name: 'fake', create: async ({ title, body, parent, blockers }) => {
+    const t = { id: `N-${++n}`, title, body, parent, blockers, job: 'build', outcome: parent, stage: 'new' };
+    made.push(t);
+    return t;
+  } };
+}
+
+async function drive(c, db, id, until, max = 12) {
+  for (let i = 0; i < max && !until(db.ticket(id)); i++) { await c.tick(); await c.settle(); }
+}
+
+test('a parent with open children is not ready; once they settle it is', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', job: 'build', stage: 'running' });
+  db.upsertTicket({ id: 'C2', source: 's', parent: 'G', job: 'build', stage: 'done' });
+  assert.equal(isReady(db, db.ticket('G')), false);
+  db.setStage('C1', 'stopped');
+  assert.equal(isReady(db, db.ticket('G')), true);
+});
+
+test('a goal is reviewed, writes its tickets in dependency order, they build, and a second review closes it', async () => {
+  const db = open(':memory:');
+  const tracker = fakeTracker();
+  const order = [];
+  let reviews = 0;
+  const agent = { run: async ({ ticket, step }) => {
+    if (step.id === 'make') { order.push(ticket.id); return { status: 'done', result: 'built' }; }
+    reviews++;
+    if (reviews === 1) return { status: 'done', result: 'two pieces', verdict: 'more',
+      tickets: [{ title: 'Draft the looks' }, { title: 'Redo every drawing', blockedBy: ['#1'] }] };
+    return { status: 'done', result: 'every line met', verdict: 'met' };
+  } };
+  const adapters = { agent, tracker };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship the game', job: 'review', stage: 'ready' });
+  await drive(c, db, 'G', t => t.stage === 'done');
+  assert.equal(db.ticket('G').stage, 'done');
+  assert.equal(reviews, 2);
+  assert.deepEqual(tracker.made.map(t => [t.id, t.blockers]), [['N-1', []], ['N-2', ['N-1']]]);
+  assert.deepEqual(order, ['N-1', 'N-2']);
+});
+
+test('an open outcome keeps writing rounds until its review says met', async () => {
+  const db = open(':memory:');
+  const tracker = fakeTracker();
+  let reviews = 0;
+  const agent = { run: async ({ step }) => {
+    if (step.id === 'make') return { status: 'done', result: 'built' };
+    reviews++;
+    return reviews < 4 ? { status: 'done', result: `round ${reviews}`, verdict: 'more', tickets: [{ title: `Try ${reviews}` }] }
+      : { status: 'done', result: '100 reached', verdict: 'met' };
+  } };
+  const adapters = { agent, tracker };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  await drive(c, db, 'G', t => t.stage === 'done', 20);
+  assert.equal(db.ticket('G').stage, 'done');
+  assert.equal(tracker.made.length, 3);
+});
+
+test('a review that asks puts the question on the outcome; the answer starts the next review', async () => {
+  const db = open(':memory:');
+  let reviews = 0;
+  const agent = { run: async () => {
+    reviews++;
+    return reviews === 1 ? { status: 'done', result: 'needs a call', verdict: 'ask', question: { text: 'Easier or keep it?', choices: ['Easier', 'Keep it'] } }
+      : { status: 'done', result: 'met', verdict: 'met' };
+  } };
+  const adapters = { agent, tracker: fakeTracker() };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: LANES, slots: 1, runbooks: { review: REVIEW }, code, waits, adapters });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  await c.tick(); await c.settle();
+  assert.equal(db.ticket('G').stage, 'waiting');
+  assert.equal(db.entries('G', 'question')[0].body.text, 'Easier or keep it?');
+  await c.tick(); await c.settle();
+  assert.equal(reviews, 1);
+  await takeNote(db, 'G', { id: 'n1', text: 'Easier' });
+  await drive(c, db, 'G', t => t.stage === 'done');
+  assert.equal(db.ticket('G').stage, 'done');
+  assert.equal(reviews, 2);
+});
+
+test('a review that wants more but writes no ticket stops, so it never loops on nothing', async () => {
+  const db = open(':memory:');
+  const agent = { run: async () => ({ status: 'done', result: 'hmm', verdict: 'more', tickets: [] }) };
+  const adapters = { agent, tracker: fakeTracker() };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: LANES, slots: 1, runbooks: { review: REVIEW }, code, waits, adapters });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  await c.tick(); await c.settle();
+  assert.equal(db.ticket('G').stage, 'stopped');
+});
+
+test('outcome.apply run twice for one run makes each ticket once', async () => {
+  const db = open(':memory:');
+  const tracker = fakeTracker();
+  const { code } = builtins({ tracker });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'running' });
+  const ctx = { db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'more', tickets: [{ title: 'A' }, { title: 'B', blockedBy: ['#1'] }] } } };
+  await code['outcome.apply'](ctx);
+  await code['outcome.apply'](ctx);
+  assert.equal(tracker.made.length, 2);
+});
+
+test('Linear: a parent gets parentJob, and create makes an issue under its parent with its blockers', async () => {
+  const calls = [];
+  const node = { id: 'uuid-new', identifier: 'T-9', title: 'A', description: 'b', sortOrder: 1, updatedAt: '2026-12-01T00:00:00.000Z',
+    state: { name: 'Todo', type: 'unstarted' }, parent: { identifier: 'T-1' }, project: null, labels: { nodes: [] }, children: { nodes: [] },
+    inverseRelations: { nodes: [{ type: 'blocks', issue: { identifier: 'T-2' } }] } };
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    let data;
+    if (/teams\(/.test(body.query)) data = { teams: { nodes: [{ id: 'team-uuid' }] } };
+    else if (/issueCreate/.test(body.query)) data = { issueCreate: { issue: { id: 'uuid-new', identifier: 'T-9' } } };
+    else if (/issueRelationCreate/.test(body.query)) data = { issueRelationCreate: { success: true } };
+    else if (/issue\(id/.test(body.query)) data = { issue: body.variables.id === 'T-9' ? node : { id: `uuid-${body.variables.id}` } };
+    return new Response(JSON.stringify({ data }), { status: 200 });
+  };
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, parentJob: 'review', outcomeFrom: 'parent' });
+  assert.equal(t.toTicket({ ...node, identifier: 'T-1', parent: null, children: { nodes: [{ id: 'x' }] }, inverseRelations: { nodes: [] } }).job, 'review');
+  const made = await t.create({ title: 'A', body: 'b', parent: 'T-1', blockers: ['T-2'] });
+  assert.deepEqual([made.id, made.parent, made.blockers, made.job, made.outcome], ['T-9', 'T-1', ['T-2'], 'build', 'T-1']);
+  const create = calls.find(c => /issueCreate/.test(c.query));
+  assert.deepEqual(create.variables.input, { teamId: 'team-uuid', title: 'A', description: 'b', parentId: 'uuid-T-1' });
+  const rel = calls.find(c => /issueRelationCreate/.test(c.query));
+  assert.deepEqual(rel.variables, { a: 'uuid-T-2', b: 'uuid-new' });
+});
