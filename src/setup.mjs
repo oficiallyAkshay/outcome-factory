@@ -43,12 +43,16 @@ function linkDotfiles(dir, map, home) {
 }
 
 // Check each tool: [{ "name": "gh", "check": ["gh", "--version"], "install": "how to get it" }].
+// "optional": true never fails the install; "os" keeps a tool to one platform.
 async function checkTools(list, run) {
   const out = [];
-  for (const t of list) {
+  for (const t of list.filter(x => !x.os || x.os === process.platform)) {
     const [cmd, ...args] = t.check ?? [t.name, '--version'];
     try { await run(cmd, args); out.push({ name: t.name, ok: true }); }
-    catch { out.push({ name: t.name, ok: false, fix: t.install ? `install it: ${t.install}` : `install ${t.name}` }); }
+    catch {
+      const fix = t.install ? `install it: ${t.install}` : `install ${t.name}`;
+      out.push(t.optional ? { name: t.name, ok: true, missing: true, fix } : { name: t.name, ok: false, fix });
+    }
   }
   return out;
 }
