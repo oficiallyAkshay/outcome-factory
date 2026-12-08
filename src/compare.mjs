@@ -87,10 +87,23 @@ export function guardReload(db, prev, next, cutover = next.cutover ?? {}) {
     if (!was.has(l.id) || was.get(l.id) === 'live' || (l.mode ?? 'live') !== 'live') return l;
     // The API wrote this change a moment ago and has decided it (met or forced): the reload brings the same.
     const last = db.entries(`lane:${l.id}`, 'cutover').at(-1), b = last?.body;
-    if (b?.by === 'api' && b.decision !== 'held' && db.now() - last.at < 30_000) return l;
+    if ((b?.by === 'api' || b?.by === 'cli') && b.decision !== 'held' && db.now() - last.at < 30_000) return l;
     return decideLaneMode(db, { id: l.id, mode: was.get(l.id) }, 'live', { cutover, by: 'config' }).ok ? l : { ...l, mode: was.get(l.id) };
   };
   return { ...next, lanes: (next.lanes ?? []).map(hold), pools: (next.pools ?? []).map(hold) };
+}
+
+// At boot there is no previous in-memory config, so the record stands in for it: a lane or pool that is live in the file
+// but whose last cutover entry is a 'held' decision was never let through (the file was edited, or the lane command ran
+// before the gate existed). The gate is run again; unless it is met, the lane boots in the mode the held entry came from.
+export function guardBoot(db, cfg, cutover = cfg.cutover ?? {}) {
+  const hold = l => {
+    const b = db.entries(`lane:${l.id}`, 'cutover').at(-1)?.body;
+    if ((l.mode ?? 'live') !== 'live' || b?.decision !== 'held') return l;
+    const from = b.from ?? 'plan-only';
+    return decideLaneMode(db, { id: l.id, mode: from }, 'live', { cutover, by: 'boot' }).ok ? l : { ...l, mode: from };
+  };
+  return { ...cfg, lanes: (cfg.lanes ?? []).map(hold), pools: (cfg.pools ?? []).map(hold) };
 }
 
 const hours = ms => (ms == null ? '-' : (ms / 3600_000).toFixed(1));
