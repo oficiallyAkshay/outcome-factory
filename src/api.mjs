@@ -203,6 +203,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // ticket (a goal: its own outcome, or a parent with no parent) also carries its order: its position from 0 inside its lane.
   // The shared state of a batch: the board, the head test and the explainer, built once and passed to every row.
   const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }) });
+  // A repeated client key replays only the same request: the stored event must hold the same type, ticket and payload, else 409.
+  const canon = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : 1)) : x);
+  const sameEvent = (key, ev) => {
+    const r = db.raw.prepare('SELECT type, ticket, payload FROM events WHERE key=?').get(key);
+    if (r && (r.type !== ev.type || (r.ticket ?? null) !== (ev.ticket ?? null) || canon(JSON.parse(r.payload)) !== canon(ev.payload ?? {})))
+      throw httpError(409, 'that key was used for another request', { code: 'idempotency_conflict' });
+  };
   const placed = (tickets, { B, isHead, why } = placeCtx()) => {
     return tickets.map(t => {
       const { lane: run_lane, ...rest } = t;
@@ -245,6 +252,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (typeof b.text !== 'string' || !b.text.trim()) throw httpError(400, 'text is required');
       const key = `ui:${typeof b.key === 'string' && b.key ? b.key : `note:${randomUUID()}`}`;
       const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
+      if (!added) sameEvent(key, { type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
     } },
     // Restart a stopped ticket: it becomes ready, so a new run can start. A repeat answers 200 again; 409 when it is done.
@@ -276,7 +284,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (choice !== null && !q.body.choices?.some(c => (c.label ?? c) === choice)) throw httpError(400, 'choice is not one the question offers');
       if (typeof text !== 'string' || (choice === null && !text.trim())) throw httpError(400, 'a choice or text is required');
       const added = answer(db, params.id, { round, choice, text });
-      json(res, added ? 201 : 200, { round, added });
+      if (added) return json(res, 201, { round, added });
+      // The round has its answer: the same request is a replay (200, with the stored answer); another answer is 409, not dropped in silence.
+      const a = db.entries(params.id, 'answer').find(e => e.round === round);
+      if (a && (a.body.choice ?? null) !== choice) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: { choice: a.body.choice ?? null, text: a.body.text ?? '' } } });
+      if (a && (a.body.text ?? '') !== text) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: { choice: a.body.choice ?? null, text: a.body.text ?? '' } } });
+      json(res, 200, { round, added, answer: a ? { choice: a.body.choice ?? null, text: a.body.text ?? '', at: a.at } : null });
     } },
     { method: 'GET', path: '/api/blobs/:hash', handler: ({ params, res }) => {
       const b = db.blob(params.hash);
@@ -370,7 +383,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const ck = typeof b.key === 'string' && b.key ? b.key : typeof hk === 'string' && hk ? hk : null;
       const evKey = ck ? `goal:key:${ck}` : null;
       const seen = evKey ? db.raw.prepare('SELECT ticket FROM events WHERE key=?').get(evKey) : null;
-      if (seen?.ticket && db.ticket(seen.ticket)) return json(res, 200, placed([db.ticket(seen.ticket)])[0]);
+      if (seen?.ticket && db.ticket(seen.ticket)) {
+        const then = db.raw.prepare('SELECT payload FROM events WHERE key=?').get(evKey);
+        const was = JSON.parse(then.payload);
+        // A goal made before the payload held its request has none to compare: that key replays as it did.
+        if (typeof was.text === 'string' && (was.text !== (typeof b.text === 'string' ? b.text.trim() : b.text) || (was.repo ?? null) !== (typeof b.repo === 'string' && b.repo ? b.repo : null))) throw httpError(409, 'that key was used for another goal', { code: 'idempotency_conflict' });
+        return json(res, 200, placed([db.ticket(seen.ticket)])[0]);
+      }
       const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos, source: 'ui', key: evKey });
       json(res, 201, placed([db.ticket(t.id) ?? t])[0]);
     } },
@@ -469,6 +488,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
       const added = db.addEvent({ ...ev, key: `ui:${ev.key}`, source: 'ui' });
+      if (!added) sameEvent(`ui:${ev.key}`, ev);
       json(res, added ? 201 : 200, { added });
     } },
   ];
