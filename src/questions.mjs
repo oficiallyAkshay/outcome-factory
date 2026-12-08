@@ -26,7 +26,7 @@ export async function raise(db, ticket, q, { tracker, chat, base = '' } = {}) {
   if (before) return round;
   const text = questionText(ticket, round, openQuestion(db, ticket).body, base);
   const [, posted] = await Promise.allSettled([
-    tracker?.comment?.(ticket, text),
+    tracker?.comment?.(ticket, text, `q:${ticket}:${round}`),
     chat?.post?.(`${ticket}: ${text}`),
   ]);
   const thread = posted.status === 'fulfilled' ? posted.value?.thread : undefined;
@@ -96,7 +96,7 @@ export async function replyJob(db, ticket, note, { agent, tracker, chat } = {}) 
   if (!text) return null;
   let where;
   if (note.source === 'chat') { await chat?.post?.(text, note.thread ? { thread: note.thread } : {}); where = 'chat'; }
-  else { await tracker?.comment?.(ticket, text); where = 'tracker'; }
+  else { await tracker?.comment?.(ticket, text, key); where = 'tracker'; }
   db.addEntry({ ticket, kind: 'reply', body: { text, to: note.text, where, thread: note.thread ?? null }, key });
   return text;
 }

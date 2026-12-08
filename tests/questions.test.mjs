@@ -313,3 +313,19 @@ test('a blocked agent result carries attachments as worktree file paths, and the
   assert.equal(Buffer.from(db.blob(hash).data).toString(), 'png bytes');
   assert.ok(f.comments[0].body.includes(`shot.png: http://engine.test/api/blobs/${hash}`));
 });
+
+test('a question posted to the tracker carries a stable key, so a retried write posts it once', async () => {
+  const db = fresh();
+  db.upsertTicket(T('k'));
+  const keys = [];
+  await raise(db, 'k', { text: 'Which size?', choices: ['S', 'M'] }, { tracker: { comment: async (id, body, key) => { keys.push(key); } } });
+  assert.deepEqual(keys, [db.entries('k', 'question')[0].key]);
+});
+
+test('a reply posted to the tracker carries a stable key, so a retried write posts it once', async () => {
+  const db = fresh();
+  db.upsertTicket(T('r'));
+  const keys = [];
+  await replyJob(db, 'r', { id: 'n1', text: 'Why?' }, { agent: { reply: async () => 'Because.' }, tracker: { comment: async (id, body, key) => { keys.push(key); } } });
+  assert.deepEqual(keys, ['r:r:n1']);
+});
