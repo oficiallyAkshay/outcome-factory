@@ -267,7 +267,16 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     else if (!raw.renewClaim(runId, epoch, ttl)) { if (!lost) { lost = true; try { onLost(); } catch {} } } // another controller took this run: stop, write nothing more
   };
   check();
-  const timer = setInterval(() => { try { check(); } catch {} }, beat);
+  // A beat that cannot reach the database (busy, locked) is not a lost claim yet; one that stays failed for a whole ttl
+  // is: by then the claim has lapsed and another controller may hold the run.
+  let failedSince = null;
+  const timer = setInterval(() => {
+    try { check(); failedSince = null; }
+    catch {
+      failedSince ??= Date.now();
+      if (!lost && Date.now() - failedSince > ttl) { lost = true; try { onLost(); } catch {} }
+    }
+  }, beat);
   timer.unref?.();
   let res;
   try {

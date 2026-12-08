@@ -2,6 +2,7 @@
 // A tick never waits on a job. Each job runs in its own process when `process` is set (in this process otherwise),
 // renews its claim with a heartbeat, and writes its own end state. A run whose job died resumes at its first
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
+import { reapJob } from './proc-start.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync } from 'node:fs';
@@ -332,6 +333,9 @@ export function createController(db, cfg) {
         ? db.moveRun(r.id, ['interrupted'], 'running', { claimUntil: db.now() + ttl, owner })
         : db.claim(r.id, { owner, ttl });
       if (!took) continue;
+      // The job of an earlier engine process (after a handoff or a restart) may still be alive and writing in the
+      // worktree: its group stops before the new job starts.
+      if (r.state === 'running' && reapJob(r)) log(`${r.id} earlier job killed on takeover`);
       // A shutdown stopped this run on purpose (a restart, an update): its cut-off step is not counted as a crash.
       if (r.state === 'interrupted') db.interruptSteps(r.id);
       db.refreshStage(r.ticket);

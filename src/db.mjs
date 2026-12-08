@@ -180,6 +180,9 @@ const MIGRATIONS = [
   CREATE TRIGGER IF NOT EXISTS alarms_change_update AFTER UPDATE ON alarms WHEN NEW.change IS OLD.change BEGIN
     UPDATE meta SET value=value+1 WHERE key='change';
     UPDATE alarms SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`,
+  // 29: the job process that holds a run: its pid and its start time, so a takeover can stop the old job's group.
+  `ALTER TABLE runs ADD COLUMN job_pid INTEGER;
+  ALTER TABLE runs ADD COLUMN job_started TEXT;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -482,6 +485,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // The job's heartbeat: renew the claim only while the run is still running at the job's epoch. False means the
     // run was taken over (or ended) and the job must stop.
     renewClaim: (id, epoch, ttl) => st(`UPDATE runs SET claim_until=? WHERE id=? AND state='running' AND epoch=?`).run(now() + ttl, id, epoch).changes === 1,
+    // A job records itself on its run when it starts (pid and process start time).
+    setJob: (id, pid, started) => st('UPDATE runs SET job_pid=?, job_started=? WHERE id=?').run(pid, started ?? null, id).changes === 1,
     run: id => st('SELECT * FROM runs WHERE id=?').get(id),
     // The runbook a run started with (parsed), or null for a run that stored none.
     runbookOf(id) {
