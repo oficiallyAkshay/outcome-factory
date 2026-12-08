@@ -86,6 +86,8 @@ export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
 export const settled = t => ['done', 'stopped'].includes(t.stage);
 // A ticket is work unless it says gate.
 export const isGate = t => t?.kind === 'gate';
+// Urgent: the tracker's priority 1. It goes before every other ready ticket, whatever its lane, outcome or rank.
+export const isUrgent = t => t.priority === 1;
 
 // The layout from the config's lanes, slots and pools; a layout object passes through.
 const asLayout = (lanes, slots, pools) => (lanes && !Array.isArray(lanes) && lanes.lanes ? lanes : layoutOf(lanes ?? [], slots, pools ?? []));
@@ -186,14 +188,15 @@ function planState(db, L, { fresh = false } = {}) {
   const rank = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.rank ?? 0]));
   const min = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.min ?? 0]));
   const turn = byTurn(B, inc);
-  const ready = all.filter(t => can(t) && B.route(t)).sort((a, b) => rank[B.route(b)] - rank[B.route(a)] || turn(a, b));
+  const ready = all.filter(t => can(t) && B.route(t)).sort((a, b) => isUrgent(b) - isUrgent(a) || rank[B.route(b)] - rank[B.route(a)] || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   let room = shared ? L.total - Object.values(used).reduce((n, x) => n + x, 0) : Infinity;
   const picks = [], taken = new Set();
-  for (const below of [at => used[at] < Math.min(min[at], cap[at]), at => used[at] < cap[at]]) for (const t of ready) {
+  // An Urgent ticket takes a free slot of its lane in the first pass, before any lane's minimum.
+  for (const below of [(at, t) => used[at] < (isUrgent(t) ? cap[at] : Math.min(min[at], cap[at])), at => used[at] < cap[at]]) for (const t of ready) {
     const at = B.route(t);
-    if (room <= 0 || taken.has(t.id) || !below(at)) continue;
+    if (room <= 0 || taken.has(t.id) || !below(at, t)) continue;
     picks.push({ ticket: t, lane: at }); used[at]++; room--; taken.add(t.id);
   }
   return { picks, ready, B, cap };

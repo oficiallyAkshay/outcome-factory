@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
+import { plan, ideal } from '../src/router.mjs';
+import { layoutOf } from '../src/lanes.mjs';
 
 const issue = (id, over = {}) => ({ id: `uuid-${id}`, identifier: id, title: `Title ${id}`, sortOrder: -1, updatedAt: '2026-12-01T00:00:00.000Z',
   state: { name: 'Todo', type: 'unstarted' }, parent: null, project: null, labels: { nodes: [] },
@@ -32,4 +34,30 @@ test('the-priority-comes-from-the-tracker-and-is-stored-on-the-ticket', async ()
   // A later update that does not say the priority keeps the stored one.
   db.upsertTicket({ id: 'T-1', source: 'linear', title: 'renamed' });
   assert.equal(db.ticket('T-1').priority, 1);
+});
+
+const clock = (start = 1000) => { let t = start; return () => ++t; };
+const ids = picks => picks.map(p => `${p.ticket.id}@${p.lane}`);
+const goal = (db, id, o = {}) => db.upsertTicket({ id, source: 'test', job: 'review', stage: 'new', ...o });
+const kid = (db, id, parent, o = {}) => db.upsertTicket({ id, source: 'test', job: 'build', parent, outcome: parent, ...o });
+
+test('an-urgent-ticket-is-picked-before-every-other-ready-ticket', () => {
+  const db = open(':memory:', { now: clock() });
+  const lane = layoutOf([{ id: 'web', key: 'repo', values: ['web-app'], slots: 1 }], 0, []);
+  goal(db, 'A-1', { repo: 'web-app' }); kid(db, 'A-2', 'A-1', { rank: 9 });
+  goal(db, 'B-1', { repo: 'web-app' }); kid(db, 'B-2', 'B-1', { rank: 0, priority: 1 });
+  // B-1 is the later outcome and B-2 the lower rank: by the one order A-2 goes first, but B-2 is Urgent.
+  assert.deepEqual(ids(plan(db, lane)), ['B-2@web']);
+  // A build of A-2 that already runs gives its slot up to the Urgent ticket.
+  db.startRun({ id: 'A-2#1', ticket: 'A-2', job: 'build', lane: 'web' }); db.refreshStage('A-2');
+  assert.deepEqual(ids(ideal(db, lane)), ['B-2@web']);
+});
+
+test('an-urgent-ticket-goes-ahead-of-every-lane-order', () => {
+  const db = open(':memory:', { now: clock() });
+  // Lanes by outcomes share one machine slot; lane main ranks higher and keeps a minimum of one.
+  const lanes = layoutOf([{ id: 'main', outcomes: ['A-1'], min: 1, max: 1, rank: 10 }, { id: 'side', outcomes: ['B-1'], max: 1, rank: 0 }], 1);
+  goal(db, 'A-1'); kid(db, 'A-2', 'A-1');
+  goal(db, 'B-1'); kid(db, 'B-2', 'B-1', { priority: 1 });
+  assert.deepEqual(ids(plan(db, lanes)), ['B-2@side']);
 });
