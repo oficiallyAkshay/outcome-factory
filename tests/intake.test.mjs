@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
-import { verify, fromLinear, fromGithub, poll, serial, cursor, pullAndTick } from '../src/intake.mjs';
+import { verify, fromLinear, fromGithub, poll, serial, cursor, pullAndTick, trackerHealth } from '../src/intake.mjs';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
 const sign = (secret, raw) => createHmac('sha256', secret).update(raw).digest('hex');
@@ -168,5 +168,17 @@ test('a failing tracker pull or push still runs the tick, so a posted ui event b
   await ctl.settle();
   assert.ok(db.ticket('T-1'), 'the posted event became a ticket');
   assert.deepEqual(warned, ['tracker pull failed: LINEAR_API_KEY is not set', 'tracker push failed: Linear is down']);
+  const h = trackerHealth(db);
+  assert.equal(h.pull.error, 'LINEAR_API_KEY is not set');
+  assert.equal(h.push.error, 'Linear is down');
+  assert.equal(h.pull.failures, 1);
+  tracker.pull = async () => [];
+  await pullAndTick({ cfg: {}, db, adapters: { tracker }, ctl }, { warn: () => {} });
+  assert.equal(trackerHealth(db).pull.error, null, 'a good pull clears the error');
+  assert.ok(trackerHealth(db).pull.ok > 0);
+  const srv = createApi(db).listen(0);
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  assert.equal((await (await fetch(`${base}/api/stats`)).json()).tracker.push.error, 'Linear is down');
+  srv.close();
   db.close();
 });

@@ -724,6 +724,13 @@
                         "type": "integer"
                       }
                     },
+                    "tracker": {
+                      "type": "object",
+                      "description": "Present once a tracker call has run: per call (pull, push) the last success time in ms, the last error and the failures in a row.",
+                      "additionalProperties": {
+                        "type": "object"
+                      }
+                    },
                     "lanes": {
                       "type": "array",
                       "items": {
