@@ -170,12 +170,12 @@ export function ideal(db, lanes, slots, pools) {
 function planState(db, L, { fresh = false } = {}) {
   // A run whose job only re-checks a wait (its wait step stays 'waiting' while it looks) does no work: it holds no slot.
   // Otherwise every tick that re-checks more waiting runs than there are slots leaves no slot for new work.
-  const checking = new Set(db.raw.prepare(`SELECT DISTINCT s.run FROM steps s JOIN runs r ON r.id = s.run WHERE r.state = 'running' AND s.state = 'waiting'`).all().map(x => x.run));
+  const checking = db.checkingRuns();
   const working = db.runs(`state='running'`).filter(r => !checking.has(r.id));
   const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done') : working;
   const inc = new Set(fresh ? [...working, ...db.runs(`state='interrupted'`)].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
   // A ticket whose run is still open (a wait re-check, a resume) is never started twice.
-  const busy = new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM runs WHERE state IN ('running','waiting','interrupted','cancelling')`).all().map(x => x.ticket));
+  const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM entries WHERE kind='question'`).all().map(r => r.ticket)) };
   ctx.kids = new Map();

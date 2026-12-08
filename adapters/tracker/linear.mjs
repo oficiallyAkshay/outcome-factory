@@ -5,7 +5,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
-import { intentOfStage } from '../../src/stage.mjs';
+import { intentOf as intentOfState } from '../../src/stage.mjs';
 import { tickLine } from '../../src/outcomes.mjs';
 
 const API = 'https://api.linear.app/graphql';
@@ -24,7 +24,7 @@ const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'd
   out: { ready: 'Todo', running: 'In Progress', done: 'Done', stopped: 'Canceled' } };
 // A stable comment id (UUID v4 shape) from a write's key, so a retried write is the same comment.
 const idOf = key => { const h = createHash('sha256').update(key).digest('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${'89ab'[parseInt(h[16], 16) & 3]}${h.slice(17, 20)}-${h.slice(20, 32)}`; };
-const intentOf = v => (['open', 'held', 'closed', 'cancelled'].includes(v) ? v : v === 'new' ? 'held' : intentOfStage(v));
+const intentOf = v => (v === 'new' ? 'held' : intentOfState(v));
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
