@@ -195,6 +195,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // Its files (paths in its worktree) are stored as blobs; the question links them.
           const { files = [], ...q } = e.question;
           const attachments = files.map(f => ({ hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
+          // An agent may omit the recommendation or the evidence; its question is still asked, never dropped.
+          if (!q.suggestion) q.suggestion = 'The agent gave no recommendation';
+          if (!(Array.isArray(q.evidence) ? q.evidence.length : q.evidence)) q.evidence = `step ${sid}: ${q.text}`;
           const round = await raise(db, ticket.id, { ...q, attachments }, adapters);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };

@@ -496,3 +496,19 @@ test('an owner cancel on a run being withdrawn makes the stop stick', () => {
   assert.ok(db.moveRun('wd#1', ['cancelling'], 'cancelled'));
   assert.equal(db.ticket('wd').stage, 'stopped');
 });
+
+test('a blocked agent that gives no recommendation or evidence still asks its question', async () => {
+  const db = open(':memory:');
+  try {
+    db.upsertTicket({ id: 'T-1', source: 'test', title: 'Logo', body: 'x', job: 'build' });
+    db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+    const agent = { run: async () => { throw Object.assign(new Error('agent blocked: Which logo?'), { blocked: true, question: { text: 'Which logo?', choices: [], suggestion: null, evidence: null } }); } };
+    const runbook = { id: 'build', steps: [{ id: 'code', kind: 'agent', index: 'build.md' }] };
+    const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent } });
+    assert.equal(res.state, 'waiting');
+    const q = db.entries('T-1', 'question');
+    assert.equal(q.length, 1);
+    assert.equal(q[0].body.text, 'Which logo?');
+    assert.ok(q[0].body.suggestion && q[0].body.evidence);
+  } finally { db.close(); }
+});
