@@ -17,11 +17,18 @@ const DEFAULT_STATES = { in: { completed: 'done', canceled: 'stopped', duplicate
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
   jobLabels = {}, jobPrefix = 'job:', repoPrefix = 'repo:', defaultJob = 'build', jobFor, outcomeFrom = 'project', parentJob = null, // parentJob: the job a parent ticket runs (an outcome review); none by default // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
-  outcomeFor = i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? team : i.project?.name ?? team),
+  outcomeFor: outcomeOf = null,
   states = {}, cursorFile = null, pushFrom = 'now', repos = null, // repos: the known repo names; a ticket outside them is not work here
+  teamRepos = {}, // by team key: the repository a ticket with no repo: label lands in
+  skipTitles = [], // title patterns never built (a board's own closing tickets)
   outcomes = null, // outcomes: the outcome ids this install works; set, only those and their child tickets are read
   retries = 5, minRemaining = 5, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now(),
 } = {}) {
+  // team: one key, or a list: one install reads every team, and each ticket's team is the prefix of its identifier.
+  const teams = [team].flat().filter(Boolean);
+  function teamOfId(id) { const k = String(id ?? '').split('-')[0]; return teams.includes(k) ? k : teams[0]; }
+  const skips = skipTitles.map(x => new RegExp(x));
+  const outcomeFor = outcomeOf ?? (i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? teamOfId(i.identifier)));
   const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
   const limit = { remaining: null, reset: null };
   // Several processes read the cursor (the controller and each job): a save replaces the file whole (write, then
@@ -82,13 +89,13 @@ export function linear({
   }
   const stageFor = s => map.in[s?.name] ?? map.in[s?.type];
 
-  let stateIds = null, teamId = null;
-  async function stateId(name) {
-    if (!stateIds) {
-      const { workflowStates } = await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type}}}`, { team });
-      stateIds = Object.fromEntries(workflowStates.nodes.map(s => [s.name, s.id]));
+  const stateIds = {}, teamIds = {};
+  async function stateId(name, key = teams[0]) {
+    if (!stateIds[key]) {
+      const { workflowStates } = await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type}}}`, { team: key });
+      stateIds[key] = Object.fromEntries(workflowStates.nodes.map(s => [s.name, s.id]));
     }
-    return stateIds[name];
+    return stateIds[key][name];
   }
 
   const api = {
@@ -98,16 +105,16 @@ export function linear({
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
       const stage = stageFor(i.state);
-      const repo = i.labels?.nodes?.map(l => l.name).find(n => n.startsWith(repoPrefix))?.slice(repoPrefix.length);
+      const repo = i.labels?.nodes?.map(l => l.name).find(n => n.startsWith(repoPrefix))?.slice(repoPrefix.length) ?? teamRepos[teamOfId(i.identifier)];
       return { id: i.identifier, title: i.title, ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
-        outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : repos && !repos.includes(repo) ? null : pickJob(i), ...(stage ? { stage } : {}) };
+        outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i), ...(stage ? { stage } : {}) };
     },
     async pull() {
       const events = [];
       const since = cursor.since ?? null;
       let after = null, newest = since;
       do {
-        const filter = { team: { key: { eq: team } }, ...(since ? { updatedAt: { gte: since } } : {}) };
+        const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };
         const { issues } = await gql(ISSUES, { filter, after });
         for (const i of issues.nodes) {
           // On the first full pull, a canceled issue is not news: skip it unless the engine already knows it.
@@ -131,8 +138,9 @@ export function linear({
     // Make an issue under a parent, with its blockers; returns it as a ticket. The outcome review calls it.
     async create({ title, body, parent, blockers = [] }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
-      teamId ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: team })).teams.nodes[0]?.id;
-      if (!teamId) throw new Error(`linear: no team ${team}`);
+      const key = teamOfId(parent);
+      const teamId = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;
+      if (!teamId) throw new Error(`linear: no team ${key}`);
       const input = { teamId, title, ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
       const { issueCreate } = await gql(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input });
       for (const b of blockers)
@@ -145,7 +153,7 @@ export function linear({
       return gql(`mutation($i:String!,$b:String!){commentCreate(input:{issueId:$i,body:$b}){success}}`, { i: issueId, b: text });
     },
     async moveTo(issueId, stateName) {
-      const s = await stateId(stateName);
+      const s = await stateId(stateName, teamOfId(issueId));
       if (!s) throw new Error(`linear: no workflow state named ${stateName}`);
       return gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}`, { i: issueId, s });
     },

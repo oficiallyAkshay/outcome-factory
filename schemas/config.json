@@ -14,7 +14,7 @@
  "tools":{"type":"string","minLength":1,"maxLength":1000},
  "guard":{"type":"object","additionalProperties":false,"properties":{"maxLoad":{"type":"number","minimum":0},"minFree":{"type":"number","minimum":0,"maximum":1}}},
  "adapters":{"type":"object","additionalProperties":{"type":"object"},"properties":{
-  "tracker":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},"team":{"type":"string","maxLength":100}}},
+  "tracker":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},"team":{"anyOf":[{"type":"string","maxLength":100},{"type":"array","items":{"type":"string","maxLength":100},"maxItems":50}]}}},
   "github":{"type":"object","properties":{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}}},
   "agent":{"type":"object","properties":{"preset":{"type":"string","maxLength":100}}},
   "chat":{"type":"object"},
