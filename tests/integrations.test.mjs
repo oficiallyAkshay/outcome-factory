@@ -87,3 +87,12 @@ test('a job that only checks a wait reads no accounts', async () => {
   await adapters.agent.complete('hi').catch(() => {});
   assert.equal(reads, 1, 'the first agent call reads them, once');
 });
+
+test('every repository keeps its worktrees under one parent folder beside the database', async () => {
+  const db = join(tmpdir(), 'of-wt-parent', 'of.db');
+  const repos = { a: { path: '/repos/a' }, b: { path: '/repos/b' } };
+  const { adapters } = await buildEngine({ adapters: { repos, accounts: [] }, runbooks: {}, workflows: {}, base: process.cwd(), db }, { detect: async () => [] });
+  const parent = join(tmpdir(), 'of-wt-parent', 'worktrees.noindex');
+  assert.equal(adapters.agent.dir({ run: 'T-1#1', ticket: { repo: 'a' } }), join(parent, 'a', 'T-1-1'));
+  assert.equal(adapters.agent.dir({ run: 'T-2#1', ticket: { repo: 'b' } }), join(parent, 'b', 'T-2-1'));
+});

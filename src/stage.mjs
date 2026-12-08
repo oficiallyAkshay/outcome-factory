@@ -1,10 +1,8 @@
 // A ticket's stage, derived. The tracker owns intent: the ticket exists and is open (buildable), held (open in a
 // tracker state the config does not map, so never built), closed, or cancelled. The kernel owns execution: runs
 // and questions. The stage is a function of both, and stageOf below is the only place it is computed. The stored
-// tickets.stage column is a cache that db.refreshStage writes from it; each tick heals every row that differs.
+// tickets.stage column is a cache that db.refreshStage writes from it; the controller heals every row that differs when it starts.
 // The tracker never says 'running' or 'waiting': only a run does.
-
-export const INTENTS = ['open', 'held', 'closed', 'cancelled'];
 
 // Runs that are still open: a job holds them, or they wait. A cancelling run still works until its job stops.
 export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];

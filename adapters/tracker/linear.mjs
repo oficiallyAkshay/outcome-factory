@@ -22,7 +22,7 @@ const PUSH_TRIES = 3;
 // Linear also has a 'duplicate' state type: a duplicate is never work.
 const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'done', canceled: 'stopped', duplicate: 'stopped' },
   out: { ready: 'Todo', running: 'In Progress', done: 'Done', stopped: 'Canceled' } };
-// A stable comment id (UUID v4 shape) from a write's key, so a retried write is the same comment.
+// A stable id (UUID v4 shape) from a write's key, so a retried write is the same comment, issue or link.
 const idOf = key => { const h = createHash('sha256').update(key).digest('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${'89ab'[parseInt(h[16], 16) & 3]}${h.slice(17, 20)}-${h.slice(20, 32)}`; };
 const intentOf = v => (['open', 'held', 'closed', 'cancelled'].includes(v) ? v : v === 'new' ? 'held' : intentOfStage(v));
 
@@ -88,6 +88,17 @@ export function linear({
     return j.data;
   }
 
+  // A write with a stable id: when it fails because an earlier try already made it (its answer was lost), the
+  // lookup finds it and the write counts as done; any other failure stands.
+  async function once(mutation, variables, lookup, id) {
+    try { return await gql(mutation, variables); }
+    catch (e) {
+      const had = (await gql(`query($id:String!){${lookup}(id:$id){id}}`, { id }).catch(() => null))?.[lookup];
+      if (had) return null;
+      throw e;
+    }
+  }
+
   // With a cursor the pull asks only for issues updated at or after it (the overlap is harmless:
   // event keys carry updatedAt, so a repeat is ignored). Canceled issues come too, to map their stage.
   const FIELDS = `id identifier title description sortOrder priority updatedAt state{name type} parent{identifier} project{name}
@@ -122,7 +133,7 @@ export function linear({
     return scope.get(id);
   }
 
-  const stateIds = {}, teamIds = {}, failures = new Map();
+  const stateIds = {}, teamIds = {};
   async function stateId(name, key = teams[0]) {
     if (!stateIds[key]) {
       const { workflowStates } = await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type}}}`, { team: key });
@@ -138,12 +149,15 @@ export function linear({
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
       const stage = stageFor(i.state);
-      const repo = i.labels?.nodes?.map(l => l.name).find(n => n.startsWith(repoPrefix))?.slice(repoPrefix.length) ?? teamRepos[teamOfId(i.identifier)];
+      // Two repo labels name no one repository: the ticket is refused (never built), and the refusal is a finding.
+      const repoLabels = (i.labels?.nodes ?? []).map(l => l.name).filter(n => n.startsWith(repoPrefix)).map(n => n.slice(repoPrefix.length));
+      const refused = repoLabels.length > 1 ? `two repo labels: ${repoLabels.join(', ')}` : null;
+      const repo = refused ? undefined : repoLabels[0] ?? teamRepos[teamOfId(i.identifier)];
       // The kind is the tracker's to say: with a gate rule set, every child carries it, so a ticket that stops matching is work again.
       const gate = !i.children?.nodes?.length && !!i.parent && isGate(i);
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder, priority: i.priority ?? 0,
-        outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
-        ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}) };
+        outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
+        ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
     },
     async pull() {
       const events = [];
@@ -183,12 +197,13 @@ export function linear({
       }
     },
     // Make an issue under a parent, with its blockers; returns it as a ticket. The outcome review calls it.
+    // key: a stable key for the write; a retry with the same key makes no second issue and no second link.
     // kind 'gate': the issue carries the first gate label, so a pull reads it back as a gate.
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work' }) {
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work', key = null }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
-      const key = teamOfId(parent);
-      const teamId = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;
-      if (!teamId) throw new Error(`linear: no team ${key}`);
+      const team = teamOfId(parent);
+      const teamId = teamIds[team] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: team })).teams.nodes[0]?.id;
+      if (!teamId) throw new Error(`linear: no team ${team}`);
       const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
         ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
       // The runbook is a `job:` label (what a pull reads it back from); a default job needs none. A gate has no job.
@@ -196,10 +211,17 @@ export function linear({
       if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }
       else if (job && job !== defaultJob) labelIds = [await label(`${jobPrefix}${job}`)];
       const input = { teamId, title, ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
-      const { issueCreate } = await gql(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input });
-      for (const b of blockers)
-        await gql(`mutation($a:String!,$b:String!){issueRelationCreate(input:{issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, { a: await uuid(b), b: issueCreate.issue.id });
-      const { issue } = await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: issueCreate.issue.identifier });
+      const id = key ? idOf(key) : undefined;
+      const made = key ? await once(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input: { ...input, id } }, 'issue', id)
+        : await gql(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input });
+      const issueId = made?.issueCreate.issue.id ?? id;
+      for (const b of blockers) {
+        const rel = key ? idOf(`${key}:blocks:${b}`) : undefined;
+        const vars = { a: await uuid(b), b: issueId, ...(rel && { id: rel }) };
+        if (rel) await once(`mutation($id:String!,$a:String!,$b:String!){issueRelationCreate(input:{id:$id,issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, vars, 'issueRelation', rel);
+        else await gql(`mutation($a:String!,$b:String!){issueRelationCreate(input:{issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, vars);
+      }
+      const { issue } = await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: made?.issueCreate.issue.identifier ?? id });
       return { ...api.toTicket(issue), ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) };
     },
     // Release a block: delete the "blocks" relation from blocker to blocked. A closed outcome calls it.
@@ -214,14 +236,15 @@ export function linear({
       const body = tickLine(issue?.description, line, text);
       if (body !== null) await gql(`mutation($i:String!,$d:String!){issueUpdate(id:$i,input:{description:$d}){success}}`, { i: issueId, d: body });
     },
-    // key: a stable key for the write; a retry with the same key writes no second comment.
+    // key: a stable key for the write; a write with the same key is the same comment, updated to the newest text.
     async comment(issueId, body, key = null) {
       const text = body.startsWith(MARKER) ? body : `${MARKER} ${body}`;
       if (!key) return gql(`mutation($i:String!,$b:String!){commentCreate(input:{issueId:$i,body:$b}){success}}`, { i: issueId, b: text });
       const id = idOf(key);
       try { return await gql(`mutation($id:String!,$i:String!,$b:String!){commentCreate(input:{id:$id,issueId:$i,body:$b}){success}}`, { id, i: issueId, b: text }); }
       catch (e) {
-        if ((await gql(`query($id:String!){comment(id:$id){id}}`, { id }).catch(() => null))?.comment) return { commentCreate: { success: true } };
+        if ((await gql(`query($id:String!){comment(id:$id){id}}`, { id }).catch(() => null))?.comment)
+          return gql(`mutation($id:String!,$b:String!){commentUpdate(id:$id,input:{body:$b}){success}}`, { id, b: text });
         throw e;
       }
     },
@@ -245,18 +268,22 @@ export function linear({
       for (const e of list) {
         const body = JSON.parse(e.body);
         try {
-        // The state move says it; only a stop, which no state shows, gets a comment with its reason.
+        // The state move says it; only a stop, which no state shows, gets a comment with its reason: one alert per
+        // ticket and stop kind, so a repeat stop of the same kind updates it.
         if (map.out[body.stage]) await api.moveTo(e.ticket, map.out[body.stage]);
         if (body.stage === 'stopped') {
-          const why = db.entries(e.ticket, 'finding').at(-1)?.body?.error;
-          await api.comment(e.ticket, `The engine stopped work on this ticket${why ? `: ${String(why).slice(0, 500)}` : '.'}`, e.key);
+          const { error: why, kind = 'fatal', class: cls } = db.entries(e.ticket, 'finding').at(-1)?.body ?? {};
+          await api.comment(e.ticket, `The engine stopped work on this ticket (${kind}${cls ? `, ${cls}` : ''})${why ? `: ${String(why).slice(0, 500)}` : '.'}`, `stop:${e.ticket}:${kind}`);
         }
         } catch (err) {
           // An entry that keeps failing (a state the team lacks, a deleted issue) must not block every later one:
-          // after a few tries it is skipped and recorded on its ticket.
-          if ((failures.set(e.seq, (failures.get(e.seq) ?? 0) + 1).get(e.seq)) < PUSH_TRIES) throw err;
+          // each try is counted in entries, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
+          const tries = rows(`SELECT count(*) n FROM entries WHERE key LIKE ?`).get(`pf:${e.seq}:%`).n + 1;
+          if (tries < PUSH_TRIES) {
+            db.addEntry({ ticket: e.ticket, kind: 'note', body: { unpushed: e.kind, error: String(err.message ?? err) }, key: `pf:${e.seq}:${tries}` });
+            throw err;
+          }
           db.addEntry({ ticket: e.ticket, kind: 'finding', key: `push:${e.seq}`, body: { error: `linear: could not write ${e.kind} back: ${err.message ?? err}` } });
-          failures.delete(e.seq);
         }
         keep(e.seq); // saved per entry, so a failure part way resends nothing already sent
       }

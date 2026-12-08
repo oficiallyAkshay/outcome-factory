@@ -1,5 +1,5 @@
 // The derived stage: the tracker owns a ticket's intent (open, held, closed, cancelled); the kernel owns its runs and
-// questions. One function computes the stage from both; the stored stage is a cache it writes, healed every tick.
+// questions. One function computes the stage from both; the stored stage is a cache it writes, healed when the controller starts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -54,13 +54,12 @@ test('a ticket in a tracker state the config does not map is not buildable', asy
   assert.equal(db.runs(`ticket='T-2'`).length, 1, 'a ticket in a mapped open state starts');
 });
 
-test('each tick heals a cached stage that differs from the derived stage', async () => {
+test('a stage an older engine stored heals when the controller starts', () => {
   const db = open(':memory:');
-  const c = createController(db, { lanes: [], slots: 0 });
   db.upsertTicket(ticket('T-1'));
   // A stage an older engine stored: running with no run.
   db.raw.prepare(`UPDATE tickets SET stage='running' WHERE id='T-1'`).run();
-  await c.tick();
+  createController(db, { lanes: [], slots: 0 });
   assert.equal(db.ticket('T-1').stage, 'ready');
 });
 
@@ -113,7 +112,7 @@ test('a tracker reopen of a closed ticket the engine finished restarts it', asyn
   const c = createController(db, { lanes: [], slots: 0 });
   db.upsertTicket(ticket('T-1'));
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
-  db.endRun('T-1#1', 'done'); db.refreshStage('T-1');
+  db.moveRun('T-1#1', ['running'], 'done'); db.refreshStage('T-1');
   db.setIntent('T-1', 'closed');
   assert.equal(db.ticket('T-1').stage, 'done');
   db.addEvent({ key: 'r', source: 'tracker', type: 'ticket.upsert', ticket: 'T-1', payload: { id: 'T-1', intent: 'open' } });
@@ -125,7 +124,7 @@ test('restart makes a stopped ticket ready and leaves any other ticket as it is'
   const db = open(':memory:');
   db.upsertTicket(ticket('T-1'));
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
-  db.endRun('T-1#1', 'failed'); db.refreshStage('T-1');
+  db.moveRun('T-1#1', ['running'], 'failed'); db.refreshStage('T-1');
   db.upsertTicket(ticket('T-2', { intent: 'cancelled' }));
   db.upsertTicket(ticket('T-3', { intent: 'closed' }));
   assert.equal(db.reopen('T-1'), 'ready', 'a failed run no longer stops it');
