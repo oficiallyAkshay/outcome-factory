@@ -8,7 +8,8 @@ import { layoutOf } from './lanes.mjs';
 
 // A ticket is ready when the tracker holds it open (not in a state the config leaves unmapped), its stage allows
 // work, every blocker is done, and no question waits for an answer.
-// ctx (optional, from plan): byId, every ticket by id; asked, the ids with any question. Saves a query per ticket.
+// ctx (optional, from plan): byId, every ticket by id; asked, the ids with any question; billed, the repositories with
+// an open billing alarm. Saves a query per ticket.
 export function isReady(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage) || (t.intent ?? 'open') !== 'open') return false;
   if (!t.job || isGate(t)) return false; // a gate never runs: it closes with its outcome
@@ -17,6 +18,7 @@ export function isReady(db, t, ctx) {
   // A gate child (a closing ticket, a round review) never holds it.
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.tickets('parent=?', t.id);
   if (kids.some(k => !isGate(k) && !['done', 'stopped'].includes(k.stage))) return false;
+  if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return false;
   if (ctx && !ctx.asked.has(t.id)) return true;
   return openQuestion(db, t.id) === null;
 }
@@ -27,6 +29,14 @@ export function openQuestion(db, ticketId) {
   const last = qs.at(-1);
   const answered = db.entries(ticketId, 'answer').some(a => a.round === last.round);
   return answered ? null : last;
+}
+
+// The open billing alarm of a repository: GitHub refused its checks for the account's billing, and the owner has not
+// answered the question it raised yet. While it is open, no ticket of that repository is claimed.
+export const billingKey = repo => `alarm:billing:${repo ?? ''}:`;
+export function billingHold(db, repo) {
+  const a = db.keyed(billingKey(repo)).at(-1);
+  return a && !db.entries(a.ticket, 'answer').some(x => x.round === a.body.round) ? a : null;
 }
 
 // Blocker cycles among open tickets: each cycle is the list of its ticket ids. A cycle is reported, never followed.
@@ -178,6 +188,7 @@ function planState(db, L, { fresh = false } = {}) {
   const busy = new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM runs WHERE state IN ('running','waiting','interrupted','cancelling')`).all().map(x => x.ticket));
   const all = db.tickets();
   const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM entries WHERE kind='question'`).all().map(r => r.ticket)) };
+  ctx.billed = new Set([...new Set(db.keyed('alarm:billing:').map(a => a.body.repo ?? ''))].filter(r => billingHold(db, r)));
   ctx.kids = new Map();
   for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   // An open Urgent ticket's open blockers, and theirs, rank as Urgent too: the hold that keeps it waiting lifts first.

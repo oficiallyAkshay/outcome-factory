@@ -334,3 +334,32 @@ test('CI minutes and spend go into the run record once the checks finish', async
   assert.equal(db.run('T-1#1').ci_minutes, 4, 'the same head is counted once');
   assert.equal(db.run('T-1#1').ci_cost, 0.032);
 });
+
+test('a failed check whose annotations name a billing refusal is a billing error, not failed checks', async () => {
+  const red = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/11/job/22' };
+  const note = message => [{ annotation_level: 'failure', message }];
+  const billed = gh([['pr view', { statusCheckRollup: [red] }], ['check-runs/22/annotations', note('The job was not started because recent account payments have failed or your spending limit needs to be increased.')]]);
+  const e = await billed.g.checks(3).catch(x => x);
+  assert.equal(e.kind, 'billing');
+  assert.ok(billed.calls.some(c => c.includes('api repos/o/r/check-runs/22/annotations')));
+  // A failure with any other annotation stays failed checks.
+  const plain = gh([['pr view', { statusCheckRollup: [red] }], ['check-runs/22/annotations', note('Process completed with exit code 1.')]]);
+  assert.deepEqual(await plain.g.checks(3), { state: 'fail', failing: ['gate'], pending: [] });
+});
+
+test('the github.pr.merged wait reads a billing refusal in the failed checks', async () => {
+  const red = { name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' };
+  const hub = fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [red] }),
+    checks: async () => { throw Object.assign(new Error('GitHub refused to run gate: spending limit'), { kind: 'billing' }); } });
+  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.kind === 'billing');
+});
+
+test('the GitHub adapter re-runs the failed jobs of a pull request, and failed checks name the head', async () => {
+  const red = (name, run) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/o/r/actions/runs/${run}/job/9${run}` });
+  const green = { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/o/r/actions/runs/7/job/97' };
+  const { g, calls } = gh([['pr view', { statusCheckRollup: [red('gate', 5), red('shard', 5), red('e2e', 6), green] }]]);
+  await g.rerunFailed(3);
+  assert.deepEqual(calls.filter(c => c.includes('run rerun')), ['gh run rerun 5 --failed --repo o/r', 'gh run rerun 6 --failed --repo o/r']);
+  const hub = fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'abc', statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' }] }) });
+  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.checksFailed && e.head === 'abc' && e.pr === 9);
+});

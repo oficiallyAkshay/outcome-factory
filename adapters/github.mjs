@@ -51,8 +51,13 @@ const isNetworkError = e => /error connecting to|could not resolve host|dial tcp
 const isGraphqlError = e => /GraphQL:/i.test(String(e?.message ?? e)) && !/could not resolve to/i.test(String(e?.message ?? e));
 
 // The kind of a GitHub or git error, which decides retry or stop: transient (network, 5xx, GraphQL, a rate limit),
-// conflict, checks-failed, refused (the remote turned a push away) or fatal. A kind set on the error wins.
-export const KINDS = ['transient', 'conflict', 'checks-failed', 'refused', 'fatal'];
+// conflict, checks-failed, billing (GitHub would not run the checks: the account's payments or spending limit),
+// refused (the remote turned a push away) or fatal. A kind set on the error wins.
+export const KINDS = ['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'fatal'];
+// GitHub's words, in a failed check's annotations, when it would not run a job for the account's billing.
+const BILLING = /account payments have failed|spending limit/i;
+// The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
+const checkRunId = url => /\/(?:job|runs)\/(\d+)\/?$/.exec(url ?? '')?.[1];
 export function errorKind(e) {
   if (KINDS.includes(e?.kind)) return e.kind;
   if (e?.rateLimited || e?.retryAt) return 'transient';
@@ -169,7 +174,7 @@ export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, s
       return out.trim().split('\n').at(-1);
     },
     async pr(number) {
-      const p = await json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,url,headRefName');
+      const p = await json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,url,headRefName,headRefOid');
       return p && { ...p, statusCheckRollup: required(p.statusCheckRollup) };
     },
     // Deletes a merged branch on GitHub; one that is already gone is no error.
@@ -178,8 +183,24 @@ export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, s
       catch (e) { if (!/reference does not exist|HTTP 422|HTTP 404/i.test(String(e.message))) throw e; }
     },
     // pass: all done and none failed; fail: any failed (named); pending: some still run; none: no checks yet.
+    // A failed check whose annotations say GitHub would not run it for billing throws a billing error.
     async checks(number) {
-      return summarizeChecks(required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup));
+      const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
+      const sum = summarizeChecks(rollup);
+      for (const c of rollup ?? []) {
+        const id = sum.failing.includes(c.name ?? c.context) && checkRunId(c.detailsUrl);
+        const notes = id ? await json('api', `${api}/check-runs/${id}/annotations`) : [];
+        const refusal = (notes ?? []).find(a => BILLING.test(a.message));
+        if (refusal) throw Object.assign(new Error(`GitHub refused to run ${c.name}: ${refusal.message}`), { kind: 'billing' });
+      }
+      return sum;
+    },
+    // Runs the failed jobs of the pull request's failed checks again (gh run rerun --failed), once per workflow run.
+    async rerunFailed(number) {
+      const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
+      const { failing } = summarizeChecks(rollup);
+      const runs = new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => /\/actions\/runs\/(\d+)/.exec(c.detailsUrl ?? '')?.[1]).filter(Boolean));
+      for (const id of runs) await gh('run', 'rerun', id, '--failed');
     },
     // The CI a pull request's head used: the minutes of its finished workflow runs and their spend (billable minutes
     // at minuteCost by runner OS). { head, minutes, cost }.
