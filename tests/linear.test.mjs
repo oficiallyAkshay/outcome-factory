@@ -287,3 +287,30 @@ test('a question raised on a Linear ticket is posted once: the push never posts 
   assert.equal(asked.length, 1);
   assert.match(asked[0].variables.b, /Choices: a \/ b/);
 });
+
+test('a tracker create retried with the same key files one issue and one link', async () => {
+  // A fake Linear that keeps what it made by id and refuses a second write with the same id, as Linear does.
+  const made = new Map(), links = new Map();
+  let lost = true; // the first create's answer is lost on the way back, so the caller retries
+  const fetchImpl = async (url, init) => {
+    const { query, variables: v } = JSON.parse(init.body);
+    let data, errors;
+    if (/teams\(/.test(query)) data = { teams: { nodes: [{ id: 'team-uuid' }] } };
+    else if (/issueCreate/.test(query)) {
+      if (made.has(v.input.id)) errors = [{ message: 'duplicate id' }];
+      else { made.set(v.input.id, { ...issue(`T-${made.size + 2}`), id: v.input.id }); if (lost) { lost = false; errors = [{ message: 'socket hang up' }]; } else data = { issueCreate: { issue: made.get(v.input.id) } }; }
+    } else if (/issueRelationCreate/.test(query)) {
+      if (links.has(v.id)) errors = [{ message: 'duplicate id' }]; else { links.set(v.id, v); data = { issueRelationCreate: { success: true } }; }
+    } else if (/issueRelation\(/.test(query)) data = { issueRelation: links.has(v.id) ? { id: v.id } : null };
+    else if (/issue\(id:\$id\)/.test(query)) data = { issue: [...made.values()].find(i => i.id === v.id || i.identifier === v.id) ?? issue(v.id) };
+    return new Response(JSON.stringify(errors ? { errors } : { data }), { status: 200 });
+  };
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl });
+  const ask = { title: 'Child', parent: 'T-1', blockers: ['T-9'], key: 'made:run-1:0' };
+  const a = await t.create(ask); // the lost answer: the lookup by its id finds the issue it made
+  await t.create(ask);
+  const b = await t.create(ask);
+  assert.equal(made.size, 1, 'one issue for one key');
+  assert.equal(links.size, 1, 'one link for one key');
+  assert.equal(a.id, b.id);
+});

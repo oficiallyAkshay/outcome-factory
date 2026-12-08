@@ -27,10 +27,10 @@ export function builtins(adapters) {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id } })).trim().slice(-2000);
     },
-    'tracker.comment': async ({ db, ticket, outputs }) => {
+    'tracker.comment': async ({ db, run, ticket, outputs }) => {
       const text = report(outputs);
       say(db, ticket, { comment: text });
-      return adapters.tracker?.comment?.(ticket.id, text);
+      return adapters.tracker?.comment?.(ticket.id, text, `report:${run}`);
     },
     // A push passes the screen first: the branch name, and the diff against the base.
     'github.push': async ({ db, ticket, outputs, step }) => {
@@ -133,7 +133,7 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
     if (had) { ids.push(had.body.id); continue; }
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);
     const made = adapters.tracker?.create
-      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) })
+      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}), key })
       : childTicket(db, { title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) });
     db.upsertTicket({ stage: 'new', ...made, source: adapters.tracker?.name ?? ticket.source });
     db.addEntry({ ticket: ticket.id, kind: 'made', key, body: { id: made.id } });

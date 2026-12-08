@@ -22,7 +22,7 @@ const PUSH_TRIES = 3;
 // Linear also has a 'duplicate' state type: a duplicate is never work.
 const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'done', canceled: 'stopped', duplicate: 'stopped' },
   out: { ready: 'Todo', running: 'In Progress', done: 'Done', stopped: 'Canceled' } };
-// A stable comment id (UUID v4 shape) from a write's key, so a retried write is the same comment.
+// A stable id (UUID v4 shape) from a write's key, so a retried write is the same comment, issue or link.
 const idOf = key => { const h = createHash('sha256').update(key).digest('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${'89ab'[parseInt(h[16], 16) & 3]}${h.slice(17, 20)}-${h.slice(20, 32)}`; };
 const intentOf = v => (['open', 'held', 'closed', 'cancelled'].includes(v) ? v : v === 'new' ? 'held' : intentOfStage(v));
 
@@ -86,6 +86,17 @@ export function linear({
     if (j.errors) throw new Error(`linear: ${j.errors.map(e => e.message).join('; ')}`);
     if (r.ok === false) throw new Error(`linear: HTTP ${r.status}`);
     return j.data;
+  }
+
+  // A write with a stable id: when it fails because an earlier try already made it (its answer was lost), the
+  // lookup finds it and the write counts as done; any other failure stands.
+  async function once(mutation, variables, lookup, id) {
+    try { return await gql(mutation, variables); }
+    catch (e) {
+      const had = (await gql(`query($id:String!){${lookup}(id:$id){id}}`, { id }).catch(() => null))?.[lookup];
+      if (had) return null;
+      throw e;
+    }
   }
 
   // With a cursor the pull asks only for issues updated at or after it (the overlap is harmless:
@@ -182,12 +193,13 @@ export function linear({
       }
     },
     // Make an issue under a parent, with its blockers; returns it as a ticket. The outcome review calls it.
+    // key: a stable key for the write; a retry with the same key makes no second issue and no second link.
     // kind 'gate': the issue carries the first gate label, so a pull reads it back as a gate.
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work' }) {
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work', key = null }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
-      const key = teamOfId(parent);
-      const teamId = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;
-      if (!teamId) throw new Error(`linear: no team ${key}`);
+      const team = teamOfId(parent);
+      const teamId = teamIds[team] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: team })).teams.nodes[0]?.id;
+      if (!teamId) throw new Error(`linear: no team ${team}`);
       const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
         ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
       // The runbook is a `job:` label (what a pull reads it back from); a default job needs none. A gate has no job.
@@ -195,10 +207,17 @@ export function linear({
       if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }
       else if (job && job !== defaultJob) labelIds = [await label(`${jobPrefix}${job}`)];
       const input = { teamId, title, ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
-      const { issueCreate } = await gql(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input });
-      for (const b of blockers)
-        await gql(`mutation($a:String!,$b:String!){issueRelationCreate(input:{issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, { a: await uuid(b), b: issueCreate.issue.id });
-      const { issue } = await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: issueCreate.issue.identifier });
+      const id = key ? idOf(key) : undefined;
+      const made = key ? await once(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input: { ...input, id } }, 'issue', id)
+        : await gql(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input });
+      const issueId = made?.issueCreate.issue.id ?? id;
+      for (const b of blockers) {
+        const rel = key ? idOf(`${key}:blocks:${b}`) : undefined;
+        const vars = { a: await uuid(b), b: issueId, ...(rel && { id: rel }) };
+        if (rel) await once(`mutation($id:String!,$a:String!,$b:String!){issueRelationCreate(input:{id:$id,issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, vars, 'issueRelation', rel);
+        else await gql(`mutation($a:String!,$b:String!){issueRelationCreate(input:{issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, vars);
+      }
+      const { issue } = await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: made?.issueCreate.issue.identifier ?? id });
       return { ...api.toTicket(issue), ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) };
     },
     // Release a block: delete the "blocks" relation from blocker to blocked. A closed outcome calls it.
@@ -218,11 +237,8 @@ export function linear({
       const text = body.startsWith(MARKER) ? body : `${MARKER} ${body}`;
       if (!key) return gql(`mutation($i:String!,$b:String!){commentCreate(input:{issueId:$i,body:$b}){success}}`, { i: issueId, b: text });
       const id = idOf(key);
-      try { return await gql(`mutation($id:String!,$i:String!,$b:String!){commentCreate(input:{id:$id,issueId:$i,body:$b}){success}}`, { id, i: issueId, b: text }); }
-      catch (e) {
-        if ((await gql(`query($id:String!){comment(id:$id){id}}`, { id }).catch(() => null))?.comment) return { commentCreate: { success: true } };
-        throw e;
-      }
+      return (await once(`mutation($id:String!,$i:String!,$b:String!){commentCreate(input:{id:$id,issueId:$i,body:$b}){success}}`, { id, i: issueId, b: text }, 'comment', id))
+        ?? { commentCreate: { success: true } };
     },
     async moveTo(issueId, stateName) {
       const s = await stateId(stateName, teamOfId(issueId));
