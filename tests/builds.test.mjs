@@ -385,3 +385,19 @@ test('a fix round that leaves the head unchanged re-runs the failed jobs once in
   assert.equal((await go()).redo, 'build');
   assert.deepEqual(reruns, [4]);
 });
+
+test('a capacity pause lists no claim or wait deadline that its early return cannot settle, so the engine does not spin', async () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'pr' }] };
+  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 1000 });
+  db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', lane: 'm', rank: 1, parent: null, blockers: [] });
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'b', lane: 'm', ttl: 60_000, owner: 'o' });
+  const waits = { pr: () => { throw Object.assign(new Error('x'), { kind: 'transient' }); } };
+  await runJob(db, { run: 'r1', runbook, ticket: { id: 'T-1' }, waits });
+  db.moveRun('r1', ['running'], 'waiting', { keepStage: true });
+  t += 100_000;
+  db.addEvent({ key: 'cap', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: t + 3 * 3600_000 } });
+  await ctl.tick();
+  assert.equal(ctl.nextDue(), 3 * 3600_000, 'the only timer in a pause is its end');
+});
