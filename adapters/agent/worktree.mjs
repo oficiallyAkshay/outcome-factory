@@ -7,13 +7,21 @@ import { exec } from '../exec.mjs';
 export function worktrees({ repo, dir, base = 'HEAD', run = exec }) {
   const root = resolve(dir ?? join(repo, '.worktrees'));
   const name = id => String(id).replace(/[^\w.-]+/g, '-');
-  const branch = id => `of/${name(id)}`;
+  // A run id is <ticket>#<time>-<n>: its branch names the run only, so no tracker id reaches a public repository.
+  const runName = id => { const s = String(id), i = s.indexOf('#'); return i >= 0 ? `run-${name(s.slice(i + 1))}` : name(s); };
+  const branch = id => `of/${runName(id)}`;
   const git = (...a) => run('git', ['-C', repo, ...a]);
   const has = branch => git('rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).then(() => true, () => false);
   return {
     path: id => join(root, name(id)),
     // The branch a run's work is committed on: the push step pushes this one.
     branch,
+    // The branch the run's worktree is on: a worktree made under an older naming keeps its own.
+    async branchAt(id) {
+      const path = join(root, name(id));
+      if (!existsSync(path)) return branch(id);
+      return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id);
+    },
     async open(id) {
       const path = join(root, name(id));
       if (existsSync(path)) return path;

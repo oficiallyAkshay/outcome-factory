@@ -211,3 +211,16 @@ test('random graphs keep the router invariants', () => {
     db.close();
   }
 });
+
+test('a run that only re-checks its wait holds no slot, and a run that works does', () => {
+  const db = fresh();
+  db.upsertTicket(T('w', { stage: 'waiting' })); db.upsertTicket(T('x')); db.upsertTicket(T('y'));
+  // The controller marks a waiting run running while its job checks the wait; the wait step stays 'waiting'.
+  db.startRun({ id: 'w#1', ticket: 'w', job: 'build', ttl: 1000 });
+  db.setStep('w#1', 'build/make', 'done', 'ok');
+  db.setStep('w#1', 'build/merged', 'waiting');
+  assert.deepEqual(plan(db, ALL, 1).map(p => p.ticket.id), ['x']);
+  // Once the wait has passed and a later step works, the run holds its slot again.
+  db.setStep('w#1', 'build/merged', 'done', true);
+  assert.deepEqual(plan(db, ALL, 1), []);
+});
