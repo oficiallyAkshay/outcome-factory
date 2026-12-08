@@ -1,5 +1,6 @@
 [
   { "name": "git", "check": ["git", "--version"], "install": "https://git-scm.com/downloads" },
   { "name": "gh", "check": ["gh", "--version"], "install": "https://cli.github.com, then: gh auth login" },
-  { "name": "claude", "check": ["claude", "--version"], "install": "npm install -g @anthropic-ai/claude-code" }
+  { "name": "claude", "check": ["claude", "--version"], "install": "npm install -g @anthropic-ai/claude-code" },
+  { "name": "trash-panda", "optional": true, "os": "darwin", "install": "npm install -g @oficiallyakshay/trash-panda, then: trash-panda setup" }
 ]

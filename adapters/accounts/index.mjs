@@ -32,6 +32,7 @@ export function accountPool({ accounts = [], db, now = db?.now ?? Date.now, envi
 
   const windowMs = a => (a.windowHours ?? 24) * 3600_000;
   const used = a => {
+    if (a.usedNow !== undefined) return a.usedNow; // measured by the tool that holds the login (cswap)
     const since = now() - windowMs(a);
     if (raw) return raw.prepare('SELECT COALESCE(SUM(amount),0) s FROM account_usage WHERE account=? AND at>?').get(a.name, since).s;
     let s = 0;
