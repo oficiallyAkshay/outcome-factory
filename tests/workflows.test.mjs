@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { planWorkflow, formatPlan, fileTickets, findCycles, checkConfig, loadCodeSteps, workflowSteps } from '../src/workflows.mjs';
-import { fakeTracker } from '../adapters/tracker/fake.mjs';
+import { fakeTracker } from './fixtures/fake-tracker.mjs';
 import { assertTracker } from '../adapters/tracker/interface.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { open } from '../src/db.mjs';

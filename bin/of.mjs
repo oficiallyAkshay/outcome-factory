@@ -103,7 +103,7 @@ const commands = {
     const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks) });
     api.listen(b.cfg.port, '127.0.0.1', () => console.log(`api on http://127.0.0.1:${b.cfg.port}`));
     const one = serial(e => console.error(e.message)); // one tick at a time
-    const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); });
+    const loop = one(async () => { platform.rotateLog(); b.db.pruneEvents(); await pullAndTick(b); });
     b.db.on('event', one(() => (b.cfg.paused ? 0 : b.ctl.tick()))); // a new event wakes the controller at once
     loop();
     const timer = setInterval(loop, Number(o.every) * 1000);
