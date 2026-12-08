@@ -285,3 +285,32 @@ test('the stray sweep interval and the pull backoff cap load from the config', (
   assert.equal(cfg.strays.everyHours, 0.1);
   assert.equal(cfg.pullBackoffMaxMinutes, 2);
 });
+
+test('an edit to a runbook file alone reloads the config', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-'));
+  const f = join(dir, 'c.json');
+  mkdirSync(join(dir, 'runbooks'));
+  const rb = n => writeFileSync(join(dir, 'runbooks', 'a.json'), JSON.stringify({ id: 'a', steps: [{ id: 's', kind: 'code', run: 'x', with: { n } }] }));
+  rb(1);
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')] }));
+  const seen = [];
+  const w = watchConfig(f, cfg => seen.push(cfg), () => {}, { interval: 30, debounce: 20 });
+  try {
+    await new Promise(r => setTimeout(r, 100));
+    rb(2);
+    assert.ok(await until(() => seen.at(-1)?.runbooks.a.steps[0].with.n === 2), 'the new runbook is handed over');
+    writeFileSync(join(dir, 'runbooks', 'b.json'), JSON.stringify({ id: 'b', steps: [{ id: 's', kind: 'code', run: 'x' }] }));
+    assert.ok(await until(() => seen.at(-1)?.runbooks.b), 'a new runbook file is seen');
+  } finally { w.close(); }
+});
+
+test('changing the workflows folder key is live, not a restart', async () => {
+  const { restartKeys } = await import('../src/lanes.mjs');
+  assert.deepEqual(restartKeys({ workflows: 'a' }, { workflows: 'b' }), []);
+});
+
+test('restartKeys can list only the boot keys', async () => {
+  const { restartKeys } = await import('../src/lanes.mjs');
+  const a = { limits: { resumes: 1 }, companions: { agent: 'x' } }, b = { limits: { resumes: 2 }, companions: { agent: 'y' } };
+  assert.deepEqual(restartKeys(a, b, ['boot']), ['limits']);
+});
