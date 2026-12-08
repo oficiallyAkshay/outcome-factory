@@ -1,4 +1,4 @@
-// The work database: 9 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons) and a small intake key-value table, SQLite in WAL mode.
+// The work database: 10 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status) and a small intake key-value table, SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
@@ -114,6 +114,17 @@ const MIGRATIONS = [
   // the kernel refuses any status but proposed, kept and retired. runs: the runs (or files) it came from.
   `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, text TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'all',
     status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','kept','retired')), runs TEXT NOT NULL DEFAULT '[]', at INTEGER NOT NULL);`,
+  // 17: a ticket's priority from the tracker: 0 none, 1 urgent, 2 high, 3 normal, 4 low. Every ticket from before has none.
+  `ALTER TABLE tickets ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;`,
+  // 18: each lesson's status changes, written by the kernel on every insert and status change. A lesson stored
+  // before this keeps its current status as its one change.
+  `CREATE TABLE IF NOT EXISTS lesson_status (lesson TEXT NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS lesson_status_lesson ON lesson_status(lesson);
+  INSERT INTO lesson_status (lesson, status, at) SELECT id, status, at FROM lessons;
+  CREATE TRIGGER IF NOT EXISTS lesson_status_new AFTER INSERT ON lessons BEGIN
+    INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, NEW.at); END;
+  CREATE TRIGGER IF NOT EXISTS lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
+    INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -195,17 +206,17 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const cur = api.ticket(t.id) ?? {};
       // An update the tracker made before the one stored is old news: the ticket keeps the newer data.
       if (t.seen && cur.seen && t.seen < cur.seen) return api.ticket(t.id);
-      const m = { rank: 0, blockers: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
+      const m = { rank: 0, priority: 0, blockers: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
       const intent = t.intent ?? (t.stage !== undefined && t.stage !== cur.stage ? intentOfStage(t.stage) : cur.intent ?? 'open');
       // A reopen (closed or cancelled, then open) is a restart: a run that stopped before it no longer stops the ticket.
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
       const first = cur.stage ?? stageOf({ ...m, intent, opened }, stageFacts(db, [m.id]).get(m.id));
-      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,stage,lane,job,kind,intent,opened,seen,updated)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
-        title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank,
+      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,updated)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
+        title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, updated=excluded.updated`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, now());
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, now());
       if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
       api.refreshStage(t.id);
       // A new outcome takes the next order, so outcomes start in the order they were made.
@@ -403,8 +414,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         .run(id, text.trim(), scope, status, JSON.stringify(source ? [source] : []), now(), source, source, source);
       return id;
     },
-    lessons: ({ scope, status } = {}) => st('SELECT * FROM lessons WHERE (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR status=?2) ORDER BY at DESC, id')
-      .all(scope ?? null, status ?? null).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
+    // Each with its history: its status changes, oldest first ([{ at, status }]).
+    lessons: ({ scope, status } = {}) => st(`SELECT *, (SELECT json_group_array(json_object('at', at, 'status', status)) FROM
+        (SELECT at, status FROM lesson_status WHERE lesson=lessons.id ORDER BY rowid)) history
+      FROM lessons WHERE (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR status=?2) ORDER BY at DESC, id`)
+      .all(scope ?? null, status ?? null).map(l => ({ ...l, runs: JSON.parse(l.runs), history: JSON.parse(l.history) })),
     // Keep or retire a lesson, or change its text; null when there is none.
     setLesson(id, status, text = null) {
       st('UPDATE lessons SET status=coalesce(?,status), text=coalesce(?,text) WHERE id=?').run(status ?? null, text, id);

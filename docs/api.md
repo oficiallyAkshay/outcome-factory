@@ -8,7 +8,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | Method | Path | What it does |
 | --- | --- | --- |
 | GET | `/api/version` | `{ version, api }`: the engine version and the API version (`info.version` in openapi.json). The API version goes up when a route is added or changes. A page names the lowest API version it needs, and the app checks it against the engine that answers. |
-| GET | `/api/tickets` | Tickets, highest rank first. Paged. Each ticket carries `explain` (its waiting reason) and `team` when the tracker gives one. An outcome ticket also carries its `lane` and `order` (its position from 0 inside its lane). Each ticket carries `lines`: its Done-when lines (see below). |
+| GET | `/api/tickets` | Tickets, highest rank first. Paged. Each ticket carries `explain` (its waiting reason), `priority` (the tracker's: 0 none, 1 urgent, 2 high, 3 normal, 4 low) and `team` when the tracker gives one. An outcome ticket also carries its `lane` and `order` (its position from 0 inside its lane). Each ticket carries `lines`: its Done-when lines (see below). |
 | GET | `/api/tickets/:id` | One ticket with its Done-when `lines`, entries and runs. |
 | GET | `/api/tickets/:id/why` | `{ ticket, why, explain }`: one plain line on why the ticket is not starting, such as `3rd in web, 2 slots`, `Wave 2 in web: waits on ABC-12, ABC-15`, `Blocked by ABC-9` or `Waits for your answer`. |
 | POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
@@ -28,9 +28,14 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | POST | `/api/goals` | Type a goal (`{ text, repo? }`). It becomes a ticket `G-<n>` that runs the outcome review. |
 | POST | `/api/planner` | Plan an outcome in chat (`{ outcome, message, history }`). One agent call answers with a reply, follow-up questions, new done-when lines, a plan and lessons. The lessons are kept as proposed lessons (source `planner`). 501 with no agent; 502 when the agent fails. |
 | POST | `/api/planner/stream` | The intake chat of the New outcome page (`{ outcome, messages }`, AI SDK UI messages). Answers as an AI SDK UI message stream (protocol v1, header `x-vercel-ai-ui-message-stream: v1`): a text part, then an `askQuestion` tool part (`{ question, choices }`) while the outcome is unclear, or a `proposeOutcome` tool part (`{ title, lines, plan }`) once it is clear. An agent failure is an `error` chunk. 501 with no agent; 400 with no user message. |
-| GET | `/api/lessons` | Lessons, newest first: `[{ id, text, scope, repo?, board?, status, sources, at }]`. `scope` is `all`, `repo` or `board`, with the name in `repo` or `board`; `status` is `proposed`, `kept` or `retired`; `sources` names the runs or files it came from. `?scope=` (`repo` or `repo:<name>`) and `?status=` filter. |
+| GET | `/api/lessons` | Lessons, newest first: `[{ id, text, scope, repo?, board?, status, sources, level, history, at }]`. `level` is where it came from: `runbook` (imported from a file), `you` (the planner chat, or no source) or `review` (the runs that taught it); `history` is its status changes, oldest first: `[{ at, status }]`. `scope` is `all`, `repo` or `board`, with the name in `repo` or `board`; `status` is `proposed`, `kept` or `retired`; `sources` names the runs or files it came from. `?scope=` (`repo` or `repo:<name>`) and `?status=` filter. |
 | POST | `/api/lessons/:id` | Keep or retire a lesson, or change its text: `{ status?, text? }` (an empty text is ignored). A kept lesson goes into every run of its scope. 400 on another status; 404 when there is no such lesson. |
-| GET | `/api/integrations` | The companion tools this machine can use, and whether each is installed. |
+| GET | `/api/config` | The engine's settings from `outcome-factory.json`: `{ paused, slots, companions: { agent, logins, cleanup, resources } }`. A companion is the helper program chosen for that role; `null` when none is set. 409 when the engine runs without a config file. |
+| POST | `/api/config` | Change some settings: `{ paused?, slots?, companions? }` (a companion object changes only the roles it names). The file is checked against `schemas/config.json` and written whole; the engine reloads it without a restart. Answers the new settings. 400 on an unknown key or a refused value, and nothing is written. |
+| GET | `/api/roles` | The companion roles: `[{ role, name, question, tools: [{ id, name, recommended, installed, install }], chosen }]`, one per role (`agent`, `logins`, `cleanup`, `resources`). The tools are the engine's own companion tools and the entries of the config's tools file that name the role (`{ name, role, check?, install?, recommended? }`); `chosen` is the config's companion for the role. |
+| POST | `/api/roles/:role` | Record the tool chosen for a role: `{ tool }` (`null` clears it), written to the config's `companions`. 400 when the role does not offer that tool; 404 on an unknown role. |
+| GET | `/api/metrics?ticket=<id>` | The measured values of a ticket's done-when lines: `[{ line, text, value, at }]`, the newest value of each line that has one, in line order; `[]` when none is measured. 400 with no ticket. |
+| GET | `/api/integrations` | The companion tools this machine can use, the role each fills, and whether each is installed. |
 | POST | `/api/integrations/:id/install` | Install one tool with its fixed command. Refused from another origin. |
 | POST | `/api/events` | Add an event. The same key twice adds it once. A `ticket.upsert` with source `ui` or `cli`, no `parent` and no `job` (or a job no runbook names) is an outcome: it gets the `review` job, like a typed goal. A ticket may carry `kind`: `work` (the default) or `gate`. |
 
@@ -48,6 +53,10 @@ copied from the tracker:
 | `waiting` | It has an open run that waits, or an open question. |
 | `ready` | Open and buildable (it has a job and is not a gate), with no open run. |
 | `new` | Held, or open with nothing to build. |
+
+An Urgent ticket (`priority` 1) goes before every other ready ticket, whatever its lane, lane rank, outcome order or
+own rank, and takes a free slot of its lane before any lane's minimum; a build that is not Urgent gives its slot up to
+it. Its open blockers rank as Urgent too. It needs no outcome: a scoped install still reads it. A pause still stops it.
 
 A `ticket.upsert` event may state intent by a stage name: `done` is closed, `stopped` is cancelled, any other is
 open. Each tick heals a stored stage that differs from the derived one. A reopen is a restart: when the tracker moves

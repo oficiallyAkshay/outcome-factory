@@ -23,7 +23,7 @@ test('the lesson store keeps one row per text, adds each new source, and refuses
   const id = db.keepLesson({ text: 'Run the tests  before a push', source: 'run-1' });
   assert.equal(db.keepLesson({ text: 'run the tests before a push', source: 'run-2' }), id, 'the same text (case and spaces aside) is the same lesson');
   const [l] = db.lessons();
-  assert.deepEqual({ ...l, at: 0 }, { id, text: 'Run the tests  before a push', scope: 'all', status: 'proposed', runs: ['run-1', 'run-2'], at: 0 });
+  assert.deepEqual({ ...l, at: 0, history: [] }, { id, text: 'Run the tests  before a push', scope: 'all', status: 'proposed', runs: ['run-1', 'run-2'], at: 0, history: [] });
   assert.equal(db.setLesson(id, 'kept').status, 'kept');
   assert.equal(db.keepLesson({ text: 'Run the tests before a push', source: 'run-2' }), id);
   assert.equal(db.lessons()[0].status, 'kept', 'a lesson proposed again keeps its status');
@@ -143,7 +143,7 @@ test('the lesson route answers in the shape the app reads and takes a changed te
   const { base, close } = await serve(db);
   try {
     const [l] = await (await fetch(`${base}/api/lessons?scope=repo`)).json();
-    assert.deepEqual({ ...l, at: 0 }, { id, text: 'Name the repository', scope: 'repo', repo: 'web', status: 'proposed', sources: ['run-9'], at: 0 });
+    assert.deepEqual({ ...l, at: 0, history: [] }, { id, text: 'Name the repository', scope: 'repo', repo: 'web', status: 'proposed', sources: ['run-9'], level: 'review', at: 0, history: [] });
     const changed = await (await post(base, `/api/lessons/${id}`, { text: '  Name the repository in the title  ' })).json();
     assert.deepEqual([changed.text, changed.status], ['Name the repository in the title', 'proposed']);
     await post(base, `/api/lessons/${id}`, { text: '   ', status: 'kept' });

@@ -23,9 +23,10 @@ test('a newer release installs from its tarball; a current one or a git copy doe
   assert.equal((await update({ current: '0.2.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec, isGlobal: () => true })).state, 'current');
   assert.equal((await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec, isGlobal: () => false })).state, 'available');
   assert.deepEqual(calls, []);
-  const r = await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec, isGlobal: () => true });
+  const r = await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec, isGlobal: () => true, check: async () => null });
   assert.deepEqual(r, { state: 'installed', version: '0.2.0' });
-  assert.deepEqual(calls, ['npm install --global --no-fund --no-audit https://x/outcome-factory-0.2.0.tgz']);
+  assert.equal(calls.length, 2); // staged and checked first, then installed globally
+  assert.equal(calls[1], 'npm install --global --no-fund --no-audit https://x/outcome-factory-0.2.0.tgz');
   const bad = await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec: () => ({ status: 1, stderr: 'EACCES' }), isGlobal: () => true });
   assert.equal(bad.state, 'failed');
 });
@@ -39,18 +40,31 @@ test('the services leave handed-over jobs running and tell the engine it is supe
   assert.match(linux, /Environment=OF_SUPERVISED=1/);
 });
 
-test('an app-managed engine unpacks the new version beside the old one and switches the current link', async () => {
-  const { mkdtempSync, readFileSync, readlinkSync, writeFileSync, mkdirSync } = await import('node:fs');
+// A release tarball whose bin/of.mjs is `bin`: a tiny engine that answers `init` and `serve --port 0` like the real one.
+const HEALTHY = `import { writeFileSync, mkdirSync } from 'node:fs'; import { createServer } from 'node:http';
+const [cmd, arg] = process.argv.slice(2);
+if (cmd === 'init') { mkdirSync(arg, { recursive: true }); writeFileSync(arg + '/outcome-factory.json', '{}'); }
+if (cmd === 'serve') { const s = createServer((q, r) => r.end(JSON.stringify({ version: '0.2.0' }))); s.listen(0, '127.0.0.1', () => console.log('api on http://127.0.0.1:' + s.address().port)); }`;
+async function tarball(bin = HEALTHY) {
+  const { mkdtempSync, readFileSync, writeFileSync, mkdirSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { execFileSync } = await import('node:child_process');
-  const home = mkdtempSync(join(tmpdir(), 'of-home-')), src = mkdtempSync(join(tmpdir(), 'of-pkg-'));
-  mkdirSync(join(src, 'package'));
-  writeFileSync(join(src, 'package', 'package.json'), JSON.stringify({ name: 'outcome-factory', version: '0.2.0' }));
+  const src = mkdtempSync(join(tmpdir(), 'of-pkg-'));
+  mkdirSync(join(src, 'package', 'bin'), { recursive: true });
+  writeFileSync(join(src, 'package', 'package.json'), JSON.stringify({ name: 'outcome-factory', version: '0.2.0', type: 'module' }));
+  writeFileSync(join(src, 'package', 'bin', 'of.mjs'), bin);
   execFileSync('tar', ['-czf', join(src, 'p.tgz'), '-C', src, 'package']);
   const tgz = readFileSync(join(src, 'p.tgz'));
-  const fetchImpl = async url => (url.includes('api.github.com') ? release('v0.2.0')() : { ok: true, arrayBuffer: async () => tgz });
-  const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, fetchImpl });
+  return async url => (url.includes('api.github.com') ? release('v0.2.0')() : { ok: true, arrayBuffer: async () => tgz });
+}
+
+test('an app-managed engine unpacks the new version beside the old one and switches the current link', async () => {
+  const { mkdtempSync, readFileSync, readlinkSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const home = mkdtempSync(join(tmpdir(), 'of-home-'));
+  const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, fetchImpl: await tarball() });
   assert.deepEqual(r, { state: 'installed', version: '0.2.0' });
   assert.equal(readlinkSync(join(home, 'current')), '0.2.0');
   assert.equal(JSON.parse(readFileSync(join(home, 'current', 'package.json'), 'utf8')).version, '0.2.0');
@@ -63,4 +77,30 @@ test('every npm and tar call of an update has a timeout, and a hung npm leaves t
   assert.equal(r.state, 'failed');
   assert.match(r.error, /ETIMEDOUT/);
   assert.ok(seen.length && seen.every(t => t > 0));
+});
+
+test('an update whose new code fails its health probe leaves the current link on the old version and says why', async () => {
+  const { mkdtempSync, mkdirSync, symlinkSync, readlinkSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const home = mkdtempSync(join(tmpdir(), 'of-home-'));
+  mkdirSync(join(home, '0.1.0')); symlinkSync('0.1.0', join(home, 'current'));
+  const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, fetchImpl: await tarball("throw new Error('broken release')") });
+  assert.equal(r.state, 'failed');
+  assert.match(r.error, /check: init exited 1: .*broken release/);
+  assert.equal(readlinkSync(join(home, 'current')), '0.1.0');
+  assert.equal(existsSync(join(home, '0.2.0')), false);
+});
+
+test('a global update stages the new version and installs nothing globally when it fails its health probe', async () => {
+  const calls = [];
+  const exec = (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { status: 0, stdout: '', stderr: '' }; };
+  const checked = [];
+  const check = async (dir, version) => { checked.push([dir, version]); return 'serve did not answer: SyntaxError'; };
+  const r = await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec, isGlobal: () => true, check });
+  assert.deepEqual(r, { state: 'failed', version: '0.2.0', error: 'check: serve did not answer: SyntaxError' });
+  assert.match(checked[0][0], /node_modules[/\\]outcome-factory$/);
+  assert.equal(checked[0][1], '0.2.0');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /^npm install --prefix \S+ --no-fund --no-audit https:\/\/x\/outcome-factory-0\.2\.0\.tgz$/);
 });

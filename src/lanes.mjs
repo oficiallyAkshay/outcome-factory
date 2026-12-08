@@ -6,9 +6,9 @@
 // Lane modes, for moving work from another worker one lane at a time.
 // live: the engine starts work. plan-only: it plans and records what it would start, and starts nothing. off: neither.
 // A lane (or pool) without a mode is live. Going back is one setting: of lane <id> <mode>.
-import { readFileSync, writeFileSync, renameSync, watchFile, unwatchFile } from 'node:fs';
+import { readFileSync, watchFile, unwatchFile } from 'node:fs';
 import { resolve } from 'node:path';
-import { loadConfig } from './config.mjs';
+import { loadConfig, writeConfig } from './config.mjs';
 import { assertValid } from './schema.mjs';
 
 export const MODES = ['live', 'plan-only', 'off'];
@@ -96,9 +96,7 @@ export function setLaneMode(file, id, mode) {
   const lane = [...(raw.lanes ?? []), ...(raw.pools ?? [])].find(l => l.id === id);
   if (!lane) throw new Error(`no lane or pool ${id}`);
   lane.mode = mode;
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n');
-  renameSync(tmp, path);
+  writeConfig(path, raw);
   return lane;
 }
 
@@ -134,9 +132,7 @@ export function saveLanes(file, body) {
     raw.pools = pools;
     delete raw.slots; // the machine total is the sum of the slots
     try { assertValid('config', raw); } catch (e) { bad(e.message); }
-    const tmp = `${path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n');
-    renameSync(tmp, path);
+    writeConfig(path, raw);
   }
   return layoutOf(lanes, 0, pools);
 }

@@ -86,6 +86,8 @@ export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
 export const settled = t => ['done', 'stopped'].includes(t.stage);
 // A ticket is work unless it says gate.
 export const isGate = t => t?.kind === 'gate';
+// Urgent: the tracker's priority 1. It goes before every other ready ticket, whatever its lane, outcome or rank.
+export const isUrgent = t => t.priority === 1;
 
 // The layout from the config's lanes, slots and pools; a layout object passes through.
 const asLayout = (lanes, slots, pools) => (lanes && !Array.isArray(lanes) && lanes.lanes ? lanes : layoutOf(lanes ?? [], slots, pools ?? []));
@@ -178,6 +180,10 @@ function planState(db, L, { fresh = false } = {}) {
   const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM entries WHERE kind='question'`).all().map(r => r.ticket)) };
   ctx.kids = new Map();
   for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
+  // An open Urgent ticket's open blockers, and theirs, rank as Urgent too: the hold that keeps it waiting lifts first.
+  const urgent = new Set();
+  const lift = t => { if (!t || urgent.has(t.id) || settled(t)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(ctx.byId.get(b)); };
+  for (const t of all) if (isUrgent(t)) lift(t);
   const B = board(db, L, all);
   const cap = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.slots]));
   const used = usage(db, L, B, running);
@@ -186,14 +192,15 @@ function planState(db, L, { fresh = false } = {}) {
   const rank = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.rank ?? 0]));
   const min = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.min ?? 0]));
   const turn = byTurn(B, inc);
-  const ready = all.filter(t => can(t) && B.route(t)).sort((a, b) => rank[B.route(b)] - rank[B.route(a)] || turn(a, b));
+  const ready = all.filter(t => can(t) && B.route(t)).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rank[B.route(b)] - rank[B.route(a)] || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   let room = shared ? L.total - Object.values(used).reduce((n, x) => n + x, 0) : Infinity;
   const picks = [], taken = new Set();
-  for (const below of [at => used[at] < Math.min(min[at], cap[at]), at => used[at] < cap[at]]) for (const t of ready) {
+  // An Urgent ticket takes a free slot of its lane in the first pass, before any lane's minimum.
+  for (const below of [(at, t) => used[at] < (urgent.has(t.id) ? cap[at] : Math.min(min[at], cap[at])), at => used[at] < cap[at]]) for (const t of ready) {
     const at = B.route(t);
-    if (room <= 0 || taken.has(t.id) || !below(at)) continue;
+    if (room <= 0 || taken.has(t.id) || !below(at, t)) continue;
     picks.push({ ticket: t, lane: at }); used[at]++; room--; taken.add(t.id);
   }
   return { picks, ready, B, cap };

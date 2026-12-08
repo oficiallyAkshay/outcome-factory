@@ -12,7 +12,7 @@
  "team":{"type":["string","null"],"maxLength":100},
  "parent":{"$ref":"#/$defs/ref"},
  "blockers":{"type":"array","items":{"$ref":"#/$defs/id"}},
- "rank":{"type":"number"},"stage":{"type":"string","enum":["new","ready","running","waiting","done","stopped"]},
+ "rank":{"type":"number"},"priority":{"type":"integer","minimum":0,"maximum":4},"stage":{"type":"string","enum":["new","ready","running","waiting","done","stopped"]},
  "lane":{"type":["string","null"],"maxLength":100},
  "job":{"type":["string","null"],"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
  "kind":{"type":"string","enum":["work","gate"]},
