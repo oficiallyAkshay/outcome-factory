@@ -273,8 +273,8 @@ export async function executeRun(db, runId, engine, { ttl = engine.policy?.claim
     db.moveRun(runId, ['running'], 'interrupted');
   } else if (/^capacity:/.test(res.error ?? '')) {
     // No account has room: the run pauses and the ticket goes back to ready.
-    finishRun(db, runId, 'paused', ticket.id);
-  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: { kind: 'fatal', class: 'other', ...res } }); finishRun(db, runId, 'failed', ticket.id); }
+    finishRun(db, runId, 'paused');
+  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: { kind: 'fatal', class: 'other', ...res } }); finishRun(db, runId, 'failed'); }
   // A run that ended (done, failed, cancelled, or paused, whose result is a failure) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
   if (['done', 'failed', 'cancelled'].includes(res.state)) {
