@@ -39,8 +39,8 @@ export function createController(db, cfg) {
   let stopping = false;
   // A capacity event: every account is exhausted, so no new job starts until then. The time is kept in the database
   // (meta), so a restart does not forget it. An event with no time pauses for one recheck, never for ever.
-  const pausedUntil = () => Number(db.raw.prepare(`SELECT value FROM meta WHERE key='capacity_until'`).get()?.value ?? 0);
-  const setPause = t => db.raw.prepare(`INSERT INTO meta (key,value) VALUES ('capacity_until',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(t));
+  const pausedUntil = () => Number(db.meta('capacity_until') ?? 0);
+  const setPause = t => db.meta('capacity_until', t);
   let swept = null; // runs that ended after this time still get their worktree removed (see sweep)
   // Every run move writes its ticket's stage, so only a stage an older engine stored can differ: heal it once here.
   db.healStages();
@@ -101,7 +101,28 @@ export function createController(db, cfg) {
     const done = new Promise(ok => child.on('exit', (code, signal) => {
       live.delete(runId);
       awake?.release();
+<<<<<<< HEAD
       settleExit(runId, launched, code, signal);
+=======
+      const run = db.run(runId);
+      if (run?.state === 'cancelling') settleCancel(run);
+      else if (run?.state === 'running') {
+        // The job died: let its claim lapse so the next tick resumes the run. A job that died before any step wrote
+        // (a full disk, a newer schema, a crash at load) is counted: it resumes after a growing wait, then fails the run.
+        const key = `startfails:${runId}`;
+        const progressed = db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
+        const n = progressed ? 0 : Number(db.meta(key) ?? 0) + 1;
+        db.meta(key, n || null);
+        if (n >= START_FAILS) {
+          const error = `job ${runId} died ${n} times before any step wrote (${signal ?? code})`;
+          if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
+          log(error);
+        } else {
+          db.moveRun(runId, ['running'], 'running', { claimUntil: n ? db.now() + Math.min(2 ** n * 1000, 5 * 60_000) : 0 });
+          log(`${runId} job ended (${signal ?? code}); resumes ${n ? `in ${Math.min(2 ** n, 300)} s` : 'next tick'}`);
+        }
+      }
+>>>>>>> origin/fix/v-dup-1
       db.wake(); // the slot is free and the claim has lapsed: the engine's own writes do not touch the wake file
       ok({ code, signal });
     }));
@@ -285,8 +306,8 @@ export function createController(db, cfg) {
     // event woke is checked again after `recheck`. Its finished steps are skipped.
     for (const r of db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
-      const held = db.raw.prepare(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(r.id);
-      const out = held?.output ? JSON.parse(held.output) ?? {} : {};
+      const held = db.waitingStep(r.id);
+      const out = held?.output ?? {};
       const since = (sql, ...a) => !!db.raw.prepare(sql).get(r.ticket, held.at, ...a);
       const due = !held || (out.retryAt ? db.now() >= out.retryAt : db.now() - held.at >= recheck
         || since(`SELECT 1 FROM entries WHERE ticket=? AND at>=? AND kind='answer'`)
@@ -339,8 +360,8 @@ export function createController(db, cfg) {
     }
     for (const r of db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
-      const held = db.raw.prepare(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(r.id);
-      const out = held?.output ? JSON.parse(held.output) ?? {} : {};
+      const held = db.waitingStep(r.id);
+      const out = held?.output ?? {};
       at.push(!held ? now : out.retryAt ?? held.at + recheck);
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;
