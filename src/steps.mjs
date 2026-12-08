@@ -21,7 +21,7 @@ export function builtins(adapters) {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id } })).trim().slice(-2000);
     },
-    'tracker.comment': async ({ run, ticket, outputs, step }) => adapters.tracker?.comment?.(ticket.id, report(outputs), `report:${run}:${step.id}`),
+    'tracker.comment': async ({ run, ticket, outputs, step }) => adapters.tracker?.comment?.(ticket.id, report(outputs), `report:${run}:${step?.id}`),
     'github.push': async ({ ticket, outputs, step }) => hub(ticket).push({ branch: branchOf(ticket, outputs, step), cwd: step.cwd }),
     'github.pr.open': async ({ ticket, outputs, step }) => hub(ticket).openPr({ branch: branchOf(ticket, outputs, step), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base }),
     'github.pr.arm': async ({ ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(prNumber(outputs))),
