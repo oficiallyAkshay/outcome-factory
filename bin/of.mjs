@@ -279,7 +279,9 @@ const commands = {
   // Fill the lesson store from a folder of markdown lesson files; a lesson already there is not added again.
   lessons([sub, dir]) {
     if (sub !== 'import' || !dir) return console.log('usage: lessons import <folder> [--scope all|repo:<name>|board:<name>]');
-    const db = open(loadConfig(o.config).db);
+    const cfg = loadConfig(o.config);
+    const db = open(cfg.db);
+    db.setLessonRules({ privateWords: () => privateWords(cfg.screen?.wordsFile) }); // the same rule buildEngine sets
     try {
       const r = importLessons(db, resolve(dir), { scope: o.scope });
       console.log(`${r.found} lessons found, ${r.added} new`);

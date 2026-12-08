@@ -2308,7 +2308,7 @@
               "schema": {
                 "type": "object",
                                 "properties": {
-                  "text": { "type": "string", "description": "A new text, trimmed; an empty text is ignored." },
+                  "text": { "type": "string", "description": "A new text, trimmed; an empty text is ignored. Refused with 400 when too short, too long, holding a private word or equal to another lesson; the lesson id is re-keyed to the new text." },
                   "status": {
                     "type": "string",
                     "enum": [
