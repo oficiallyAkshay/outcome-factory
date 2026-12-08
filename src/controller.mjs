@@ -403,7 +403,8 @@ export function createController(db, cfg) {
       launch(r.id); started++;
     }
     // A busy machine (CPU or memory, from the platform adapter's guard) starts no new slots this tick.
-    const load = guard ? await guard() : null;
+    // A guard that hangs or fails reads as not busy, so one stuck read cannot stall the serial tick chain.
+    const load = guard ? await bound(Promise.resolve().then(guard)).catch(e => { log(`load guard not read, taken as not busy: ${e.message ?? e}`); return null; }) : null;
     if (load?.busy) log(`busy, no new slots: ${load.reason}`);
     // A new run needs room on the disk for its worktree (minFreeGb, default 5). A disk that could not be read is not
     // a low disk: it holds new runs for this pass under its own reason, and is read again on the next.
