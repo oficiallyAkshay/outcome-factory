@@ -21,6 +21,10 @@ export const RECHECK = 10 * 60_000;
 export const START_FAILS = 5;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
+// A tick call to an adapter ends after this long, so one hung call cannot stall the serial chain.
+export const TICK_CALL_MS = 120_000;
+const bounded = (p, ms = TICK_CALL_MS) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`timed out after ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
+
 export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? CLAIM_TTL, guard, awake, recheck = policy.recheck ?? RECHECK,
     minFreeGb = 5, disk = () => { const s = statfsSync('.'); return s.bavail * s.bsize; } } = cfg;
@@ -136,7 +140,7 @@ export function createController(db, cfg) {
     swept = db.now();
     for (const r of db.runs(`state IN ('failed','cancelled','paused','superseded') AND ended >= ?`, since)) {
       if (live.has(r.id)) continue;
-      try { await adapters.agent.finish({ run: r.id, done: false, ticket: db.ticket(r.ticket) ?? { id: r.ticket } }); }
+      try { await bounded(adapters.agent.finish({ run: r.id, done: false, ticket: db.ticket(r.ticket) ?? { id: r.ticket } })); }
       catch (e) { log(`${r.id} worktree not removed: ${e.message ?? e}`); }
     }
   }
@@ -192,7 +196,7 @@ export function createController(db, cfg) {
       const ticket = db.ticket(db.run(run).ticket);
       const pr = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND output LIKE '%/pull/%'`).all(run).map(x => JSON.parse(x.output)).join(' ').match(/\/pull\/(\d+)/);
       try {
-        if (pr) await (adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(Number(pr[1]));
+        if (pr) await bounded(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(Number(pr[1]))));
         db.setStep(run, id, 'done', MERGE_LATER);
         log(`${ticket.id} merge disarmed: paused`);
       } catch (e) { log(`${ticket.id} merge not disarmed: ${e.message ?? e}`); }
@@ -250,7 +254,7 @@ export function createController(db, cfg) {
     }
     endCancels();
     // A question whose tracker post failed is posted again, paused or not: the owner still has to see it.
-    await repost(db, adapters);
+    await bounded(repost(db, adapters)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     if (stopping || db.now() < pausedUntil()) return 0;
     let started = 0;
     // A run whose job died, or that a shutdown stopped between steps, resumes under the same id.

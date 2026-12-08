@@ -26,7 +26,7 @@ export const TRANSIENT_TRIES = 6; // how many short faults in a row a code or ag
 // with none is fatal.
 export function kindOf(e) {
   if (['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'silent', 'fatal'].includes(e?.kind)) return e.kind;
-  if (e?.rateLimited || e?.retryAt) return 'transient';
+  if (e?.rateLimited || e?.retryAt || e?.timedOut) return 'transient';
   if (e?.conflict) return 'conflict';
   if (e?.checksFailed) return 'checks-failed';
   return isNetworkFault(e) ? 'transient' : 'fatal';

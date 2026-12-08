@@ -57,7 +57,7 @@ export function errorKind(e) {
   if (e?.rateLimited || e?.retryAt) return 'transient';
   if (e?.conflict) return 'conflict';
   if (e?.checksFailed) return 'checks-failed';
-  if (isRateError(e) || isServerError(e) || isNetworkError(e) || isGraphqlError(e)) return 'transient';
+  if (e?.timedOut || isRateError(e) || isServerError(e) || isNetworkError(e) || isGraphqlError(e)) return 'transient';
   return 'fatal';
 }
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: errorKind(e) }) : e);
@@ -83,7 +83,10 @@ export const MERGE_LATER = 'merge-when-green';
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
 // requiredCheck: the one check that decides a merge; empty = every check counts.
-export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST } = {}) {
+  // No gh or git call waits the exec default of 30 minutes: reads stop after 2 minutes, a push after 5. A call that
+  // timed out is a short fault (see errorKind), so the step waits and tries again.
+  const run = (cmd, args, opts) => runWith(cmd, args, { timeout: cmd === 'git' && args[0] === 'push' ? 300_000 : 120_000, ...opts });
   const gh = async (...a) => {
     await guard.before(run);
     // gh api takes the repository in its path, never as --repo.
