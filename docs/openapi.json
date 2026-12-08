@@ -1562,8 +1562,9 @@
     },
     "/api/stream": {
       "get": {
-        "summary": "Server-Sent Events: ticket, run and step changes.",
-        "description": "Each message has `event:` ticket, run or step and `data:` the changed row as JSON. Only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds.",
+        "summary": "Server-Sent Events: ticket, run, step, entry, outcome and line changes.",
+        "description": "Each message has `event:` ticket, run, step, entry, outcome or line, `id:` the row's change number and `data:` the changed row as JSON; a `board` signal follows a ticket, outcome or line change (reload the ticket list). Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds.",
+        "parameters": [{ "name": "since", "in": "query", "required": false, "description": "A change number: replay the changes after it, then go live.", "schema": { "type": "integer", "minimum": 0 } }],
         "responses": {
           "200": {
             "description": "An open event stream.",

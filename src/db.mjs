@@ -125,6 +125,14 @@ const MIGRATIONS = [
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, NEW.at); END;
   CREATE TRIGGER IF NOT EXISTS lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`,
+  // 19: the one change counter (14) also numbers steps, entries, outcomes and Done-when lines, so the live stream
+  // can name every event by its change number and replay from one. Rows from before keep 0.
+  `${['steps', 'entries', 'outcomes', 'lines'].map(t => `ALTER TABLE ${t} ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX IF NOT EXISTS ${t}_change ON ${t}(change);`).join('\n  ')}
+  ${['steps', 'entries', 'outcomes', 'lines'].flatMap(t => [['insert', 'INSERT', ''], ['update', 'UPDATE', 'WHEN NEW.change IS OLD.change']].map(([n, on, when]) =>
+    `CREATE TRIGGER IF NOT EXISTS ${t}_change_${n} AFTER ${on} ON ${t} ${when} BEGIN
+      UPDATE meta SET value=value+1 WHERE key='change';
+      UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`)).join('\n  ')}`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -235,6 +243,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const cur = api.outcome(id);
       if (!cur) return null;
       st('UPDATE outcomes SET ord=? WHERE id=?').run(order ?? cur.order, id);
+      changed('outcome');
       return api.outcome(id);
     },
     tickets: (where = '1=1', ...a) => st(`SELECT * FROM tickets WHERE ${where} ORDER BY rank DESC, id`).all(...a).map(row),
@@ -287,6 +296,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         texts.forEach((text, i) => st(`INSERT INTO lines (outcome,line,text) VALUES (?,?,?) ON CONFLICT(outcome,line) DO UPDATE
           SET text=excluded.text, state='open', value=NULL, evidence=NULL, run=NULL, at=NULL WHERE text IS NOT excluded.text`).run(outcome, i + 1, text));
         st('DELETE FROM lines WHERE outcome=? AND line>?').run(outcome, texts.length);
+        changed('line');
       });
     },
     // The review's verdict on each line ({ line, met, value, evidence }), all in one transaction; an unknown line is refused.
@@ -297,6 +307,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
             .run(v.met ? 'met' : 'not met', v.value == null ? null : String(v.value), v.evidence == null ? null : String(v.evidence), run, now(), outcome, v.line);
           if (r.changes !== 1) throw new Error(`${outcome} has no Done-when line ${v.line}`);
         }
+        changed('line');
       });
       return api.lines(outcome);
     },
