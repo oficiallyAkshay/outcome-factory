@@ -141,6 +141,12 @@ Preflight `OPTIONS` answers `204`. The `x-total-count` header is exposed.
 
 Add one line to the `routes` table in `src/api.mjs` (`{ method, path, handler }`, with `:name` for a path part)
 and the same path to `docs/openapi.json`. The test `docs/openapi.json describes exactly the routes the API serves` fails until both agree.
+Raise `API_VERSION` in `src/api.mjs` and `info.version` in `docs/openapi.json` together; `GET /api/version` reports it.
+
+The page's calls are a contract too. `tests/fixtures/app-routes.json` lists every route the page in
+the app repository calls; that repository's `scripts/api-routes.mjs` writes it. The test `every route the app calls
+is in docs/openapi.json` fails when the page calls a route this file does not list, unless the page marks it pending
+(a route still being built). Regenerate the fixture after the page changes its calls.
 
 ## Webhooks
 

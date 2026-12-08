@@ -256,3 +256,13 @@ test('the app sets a lane mode: POST /api/lanes/:id writes it to the config file
     assert.equal((await post('nowhere', { mode: 'off' })).status, 404);
   } finally { srv.close(); }
 });
+
+// The page's calls come from the app repository: its scripts/api-routes.mjs writes tests/fixtures/app-routes.json.
+test('every route the app calls is in docs/openapi.json, unless the app marks it pending', () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  const shape = p => p.replace(/\{\w+\}/g, '{}');
+  const documented = new Set(Object.entries(spec.paths).flatMap(([p, ops]) => Object.keys(ops).map(m => `${m.toUpperCase()} ${shape(p)}`)));
+  const { routes } = JSON.parse(readFileSync(`${root}tests/fixtures/app-routes.json`, 'utf8'));
+  assert.ok(routes.length > 10);
+  assert.deepEqual(routes.filter(r => !r.pending && !documented.has(`${r.method} ${shape(r.path)}`)).map(r => `${r.method} ${r.path}`), []);
+});
