@@ -27,10 +27,10 @@ export function builtins(adapters) {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id } })).trim().slice(-2000);
     },
-    'tracker.comment': async ({ db, ticket, outputs }) => {
+    'tracker.comment': async ({ db, ticket, outputs, key }) => {
       const text = report(outputs);
       say(db, ticket, { comment: text });
-      return adapters.tracker?.comment?.(ticket.id, text);
+      return adapters.tracker?.comment?.(ticket.id, text, key);
     },
     // A push passes the screen first: the branch name, and the diff against the base.
     'github.push': async ({ db, ticket, outputs, step }) => {
@@ -57,7 +57,7 @@ export function builtins(adapters) {
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome).
     'outcome.children': ({ db, ticket }) => db.tickets('parent=?', ticket.id).map(t => ({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, blockers: t.blockers })),
     // with.rounds: the review rounds that may write work before the outcome asks its owner (default 3).
-    'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, { rounds: step.rounds ?? REVIEW_ROUNDS }),
+    'outcome.apply': ({ db, run, ticket, outputs, step, key }) => applyReview(db, run, ticket, outputs, adapters, { rounds: step.rounds ?? REVIEW_ROUNDS, key }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
   };
   const waits = {
@@ -99,7 +99,7 @@ export function builtins(adapters) {
 // met: the outcome closes, with its gates, and the blocks it holds on other tickets are released. ask: the question
 // goes on the outcome. more: each ticket is made once per run (a retry reuses what it made), under the outcome, with
 // its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner instead of writing more.
-async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW_ROUNDS } = {}) {
+async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW_ROUNDS, key: stepKey = null } = {}) {
   const r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
   db.tx(() => {
@@ -133,7 +133,7 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
     if (had) { ids.push(had.body.id); continue; }
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);
     const made = adapters.tracker?.create
-      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) })
+      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}), key: `${stepKey ?? `${run}/apply`}/${i}` })
       : childTicket(db, { title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) });
     db.upsertTicket({ stage: 'new', ...made, source: adapters.tracker?.name ?? ticket.source });
     db.addEntry({ ticket: ticket.id, kind: 'made', key, body: { id: made.id } });
