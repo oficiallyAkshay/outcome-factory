@@ -15,7 +15,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 
 | Path | What it holds |
 | --- | --- |
-| `outcome-factory.json` | The settings. Every field is below. |
+| `outcome-factory.json` | The settings. Every field is below, and a test keeps the list whole. |
 | `runbooks/*.json` | One runbook per job kind: the steps that make a ticket's goal true. |
 | `workflows/*.json` | A workflow: a runbook made of other runbooks, run in order. |
 | `index/*.md` | The index file an agent step starts from: what to read and what to do. |
@@ -37,6 +37,18 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `adapters` | | How the engine reaches the outside. See below. |
 | `dotfiles` | `{}` | `{ "<file here>": "<place in the home folder>" }`. `~/` means the home folder. A file already at the place is kept as `<place>.bak`. |
 | `tools` | none | The file that lists the tools, usually `tools.json`. |
+| `$schema` | none | The schema file, for editor checks. |
+| `version` | none | The config format version. |
+| `slots` | `2` | The total of jobs that run at the same time, when no lane or pool sets its own. |
+| `code` | none | The folder of code steps that workflows can run, relative to this folder. |
+| `companions` | none | The helper program chosen for each role: `agent`, `logins`, `cleanup`, `resources`. The web page writes it. |
+| `update` | `{}` | `auto` (default true) installs a newer release; `everyHours` (default 6) is the check interval. |
+| `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
+| `screen` | `{}` | The outbound screen: `protected` paths, `maxDeletions`, known `hosts`, and `wordsFile`, the private word list. |
+| `cutover` | `{}` | `incumbent`: the results file of the worker this engine replaces; `minDone`: how many done tickets each side needs. With `incumbent` set, a lane goes live only when its gate is met. |
+| `cors` | `[]` | Origins that may call the API from a browser. |
+| `webhooks` | `{}` | `publicUrl`: the public address of this engine; `fallbackMinutes` (default 10): the tracker pull interval once webhooks exist. See `outcome-factory webhooks register`. |
+| `guard` | none | A busy machine starts no new slots: `maxLoad` (default 1.75, load per core) and `minFree` (default 0.05, free memory share). |
 
 ### A lane
 
