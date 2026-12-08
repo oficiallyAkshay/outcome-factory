@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { exec } from '../exec.mjs';
+import { isShortFault } from '../../src/error-kind.mjs';
 
 // A ticket id as a git branch name: only letters, digits, '.', '_' and '-', no '..', no leading or trailing '.'.
 export function branchFor(ticket, prefix = 'of/') {
@@ -13,8 +14,8 @@ export function branchFor(ticket, prefix = 'of/') {
 }
 
 // A fetch that fails on the way to the remote is a short fault: the step waits and tries again.
-const NETWORK = /could not resolve host|unable to access|connection (refused|reset|timed out)|timed? ?out|early eof|remote end hung up|HTTP 5\d\d|network is unreachable|temporary failure/i;
-const kinded = (e, what) => Object.assign(new Error(`${what}: ${String(e?.message ?? e)}`), { kind: NETWORK.test(String(e?.message ?? e)) ? 'transient' : 'fatal' });
+const NETWORK = /timed? ?out|connection reset/i;
+const kinded = (e, what) => Object.assign(new Error(`${what}: ${String(e?.message ?? e)}`), { kind: NETWORK.test(String(e?.message ?? e)) || isShortFault(e) ? 'transient' : 'fatal' });
 
 export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run = exec }) {
   const root = resolve(dir ?? join(repo, '.worktrees'));
