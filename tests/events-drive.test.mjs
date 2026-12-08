@@ -1,0 +1,156 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { fromGithub } from '../src/intake.mjs';
+import { createApi } from '../src/api.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+const clock = () => { let t = 1000; const f = () => ++t; f.jump = ms => (t += ms); return f; };
+const T = (id, o = {}) => ({ id, source: 'test', job: 'ship', outcome: id, ...o });
+
+function waitingBoard({ recheck } = {}) {
+  const now = clock();
+  const db = open(':memory:', { now });
+  let merged = false, checks = 0;
+  const waits = { merged: Object.assign(() => { checks++; return merged; }, { wake: ['pr.merged'] }) };
+  const runbooks = { ship: { id: 'ship', steps: [{ id: 'merge', kind: 'wait', until: 'merged' }] } };
+  const c = createController(db, { lanes: [{ id: 'main' }], slots: 2, runbooks, waits, ...(recheck !== undefined && { recheck }) });
+  db.upsertTicket(T('A-1'));
+  db.upsertTicket(T('B-1'));
+  return { db, c, now, checks: () => checks, merge: () => { merged = true; } };
+}
+const turn = async c => { await c.tick(); await c.settle(); };
+
+test('a waiting run wakes only on the event its wait names', async () => {
+  const { db, c, checks, merge } = waitingBoard();
+  await turn(c);
+  assert.equal(checks(), 2, 'each run checks its wait once');
+  assert.deepEqual(db.runs(`state='waiting'`).map(r => r.ticket).sort(), ['A-1', 'B-1']);
+  await turn(c); await turn(c);
+  assert.equal(checks(), 2, 'a tick with no event relaunches no waiting run');
+  db.addEvent({ key: 'c1', source: 'github', type: 'check.finished', ticket: 'A-1', payload: {} });
+  await turn(c);
+  assert.equal(checks(), 2, 'an event the wait does not name wakes nothing');
+  merge();
+  db.addEvent({ key: 'm1', source: 'github', type: 'pr.merged', ticket: 'A-1', payload: {} });
+  await turn(c);
+  assert.equal(checks(), 3, 'only the run whose event arrived is checked');
+  assert.equal(db.runs(`ticket='A-1'`)[0].state, 'done');
+  assert.equal(db.runs(`ticket='B-1'`)[0].state, 'waiting');
+});
+
+test('a wait no event woke is checked again after the slow fallback', async () => {
+  const { c, now, checks } = waitingBoard({ recheck: 60_000 });
+  await turn(c);
+  await turn(c);
+  assert.equal(checks(), 2);
+  now.jump(60_000);
+  await turn(c);
+  assert.equal(checks(), 4);
+});
+
+test('the GitHub waits name the events that wake them', () => {
+  const { waits } = builtins({});
+  assert.deepEqual(waits['github.pr.merged'].wake, ['pr.merged', 'check.finished']);
+  assert.deepEqual(waits['github.checks.green'].wake, ['check.finished']);
+});
+
+test('a GitHub event finds its ticket in a branch named by ticket', () => {
+  const pr = (ref, title = 'Build it') => ({ action: 'closed', repository: { full_name: 'acme/app' },
+    pull_request: { merged: true, number: 3, head: { ref }, title } });
+  assert.equal(fromGithub('pull_request', pr('of/goal-7')).ticket, 'goal-7');
+  assert.equal(fromGithub('pull_request', pr('work/ENG-12'), { prefix: 'work/' }).ticket, 'ENG-12');
+  assert.equal(fromGithub('pull_request', pr('of/run-171', 'no id here'), { prefix: 'of/' }).ticket, 'run-171');
+  assert.equal(fromGithub('pull_request', pr('eng-12-fix-login')).ticket, 'ENG-12');
+});
+
+// Read server-sent events until `enough` says so; gives [{ event, data }].
+async function readStream(base, act, enough) {
+  const ac = new AbortController();
+  const r = await fetch(`${base}/api/stream`, { signal: ac.signal });
+  const reader = r.body.getReader();
+  const seen = [];
+  let buf = '';
+  setTimeout(act, 20);
+  while (!enough(seen)) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += new TextDecoder().decode(value);
+    const parts = buf.split('\n\n'); buf = parts.pop();
+    for (const p of parts) {
+      const ev = /^event: (.+)$/m.exec(p)?.[1];
+      if (ev) seen.push({ event: ev, data: JSON.parse(/^data: (.+)$/m.exec(p)[1]) });
+    }
+  }
+  ac.abort();
+  return seen;
+}
+
+test('the stream pushes each committed change, entries included, and nothing that rolled back', async () => {
+  const db = open(':memory:', { now: clock() });
+  const srv = createApi(db).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  // No timer reads the database: with no change, the stream's queries never run.
+  const prepare = db.raw.prepare.bind(db.raw);
+  let reads = 0;
+  db.raw.prepare = sql => { if (/^SELECT \* FROM (tickets|steps|entries) WHERE (updated|at) >=/.test(sql)) reads++; return prepare(sql); };
+  const seen = await readStream(`http://127.0.0.1:${srv.address().port}`, () => {
+    try { db.tx(() => { db.upsertTicket(T('GONE')); throw new Error('roll back'); }); } catch {}
+    db.upsertTicket(T('A-1'));
+    db.addEntry({ ticket: 'A-1', kind: 'note', body: { text: 'hello' }, key: 'n1' });
+  }, s => s.some(e => e.event === 'entry'));
+  assert.ok(seen.some(e => e.event === 'ticket' && e.data.id === 'A-1'));
+  assert.deepEqual(seen.find(e => e.event === 'entry').data.body, { text: 'hello' });
+  assert.ok(!seen.some(e => e.data.id === 'GONE' || e.data.ticket === 'GONE'));
+  const before = reads;
+  await new Promise(r => setTimeout(r, 1200));
+  assert.equal(reads, before, 'an idle stream reads nothing');
+  srv.close();
+});
+
+test('a write from another process wakes the engine at once', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-wake-'));
+  const engine = open(join(dir, 'work.db'));
+  const cli = open(join(dir, 'work.db')); // the command line, a job or another process on the same database
+  const woke = [], changed = [];
+  engine.on('event', () => woke.push(1));
+  engine.on('change', k => changed.push(k));
+  await new Promise(r => setTimeout(r, 100)); // the file watch arms
+  cli.addEvent({ key: 'g1', source: 'cli', type: 'goal', ticket: null, payload: {} });
+  const until = Date.now() + 3000;
+  while (!woke.length && Date.now() < until) await new Promise(r => setTimeout(r, 20));
+  assert.ok(woke.length, 'the engine wakes without its timer');
+  assert.ok(changed.length, 'the stream reads again');
+  // The engine's own writes do not wake itself again.
+  woke.length = 0;
+  engine.addEvent({ key: 'g2', source: 'ui', type: 'goal', ticket: null, payload: {} });
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(woke.length, 1);
+  engine.close(); cli.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('reading a note runs beside the tick, not inside it', async () => {
+  const db = open(':memory:', { now: clock() });
+  let release;
+  const reading = new Promise(r => (release = r));
+  const interpret = async () => { await reading; return { kind: 'note', text: 'seen' }; };
+  const c = createController(db, { adapters: { agent: { interpret } }, runbooks: {} });
+  db.upsertTicket(T('A-1'));
+  db.addEvent({ key: 'n1', source: 'chat', type: 'note', ticket: 'A-1', payload: { text: 'how is it going?' } });
+  const ticked = await Promise.race([c.tick().then(() => 'ticked'), new Promise(r => setTimeout(() => r('stuck'), 500))]);
+  assert.equal(ticked, 'ticked', 'the tick does not wait for the agent');
+  await c.tick();
+  assert.equal(db.pendingEvents().length, 1, 'the note is handled once it is read, and read only once');
+  let woke = 0;
+  db.on('event', () => woke++);
+  release();
+  await c.settle();
+  assert.equal(woke, 1, 'a read note wakes the controller');
+  assert.equal(db.pendingEvents().length, 0);
+  assert.equal(db.entries('A-1', 'note').length, 1);
+});

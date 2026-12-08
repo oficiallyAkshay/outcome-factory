@@ -1,7 +1,12 @@
 // The job runner. A job is a typed runbook of code, agent, wait and workflow steps.
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
 import { assertValid } from './schema.mjs';
-import { takeInstructions, ask } from './questions.mjs';
+import { readFileSync } from 'node:fs';
+import { basename, extname } from 'node:path';
+import { takeInstructions, raise } from './questions.mjs';
+
+const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
+const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
 
 export const CLAIM_TTL = 60_000; // a run's claim lasts this long unless its heartbeat renews it
 export const OUTPUT_CAP = 64 * 1024; // the largest step output kept, in characters of JSON
@@ -42,8 +47,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // A code step's settings sit in its `with` block; the step's own fields win.
     const ctx = { db, run, ticket, outputs, step: { ...step.with, ...step } };
     if (step.kind === 'wait') {
+      const check = waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); });
       let met;
-      try { met = await (waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); }))(ctx); }
+      try { met = await check(ctx); }
       catch (e) {
         // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
         // checks again after a backoff that grows with each fault in a row.
@@ -59,7 +65,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         return failStep(db, run, sid, e);
       }
-      if (!met) { db.setStep(run, sid, 'waiting'); return { state: 'waiting', step: sid }; }
+      // The waiting step names the events that wake it (its check's `wake`); the controller checks it again only then.
+      if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
     }
     // A step left 'running' was cut off by a crash or a kill. It runs again, but not forever.
@@ -75,7 +82,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // A step that asked the owner resumes with the answer as an instruction for its agent.
     if (prior?.state === 'waiting' && prior.output?.asked) {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === prior.output.asked);
-      if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${run}:${sid}:${prior.output.asked}`, body: { text: `You asked: ${prior.output.question ?? ''}\nThe owner answered: ${a.body?.text ?? ''}` } });
+      if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${run}:${sid}:${prior.output.asked}`, body: { text: `You asked: ${prior.output.question ?? ''}\nThe owner answered: ${[a.body?.choice, a.body?.text].filter(Boolean).join(': ')}` } });
     }
     let tries = 0;
     for (;;) {
@@ -110,9 +117,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.setStep(run, sid, 'waiting', { retryAt: e.retryAt ?? null, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, retryAt: e.retryAt ?? null };
         }
-        // A blocked agent is not a failure: it asks its question and the run waits for the answer.
+        // A blocked agent is not a failure: it asks its question the way a review does (tracker and chat) and the
+        // run waits for the answer.
         if (e?.blocked && e.question?.text) {
-          const round = ask(db, ticket.id, e.question);
+          // Its files (paths in its worktree) are stored as blobs; the question links them.
+          const { files = [], ...q } = e.question;
+          const attachments = files.map(f => ({ hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
+          const round = await raise(db, ticket.id, { ...q, attachments }, adapters);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };
         }
@@ -160,9 +171,10 @@ function redo(db, { run, runbook, ticket, step, sid, to, text }) {
   return { state: 'waiting', step: sid, redo: to };
 }
 
-// Move a run that is still live to its end state; a run already cancelled keeps that state.
-function finishRun(db, id, state) {
-  return db.moveRun(id, ['running', 'cancelling'], state);
+// Move a run that is still live to its end state, and its ticket's stage with it in one transaction, so no reader
+// sees the run ended with the ticket's stage from before. A run already cancelled keeps that state.
+function finishRun(db, id, state, ticket) {
+  return db.tx(() => { const moved = db.moveRun(id, ['running', 'cancelling'], state); db.refreshStage(ticket); return moved; });
 }
 
 // Run one claimed run to its next stop and write the result: done, waiting, failed, cancelled, or interrupted.
@@ -173,7 +185,7 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
   if (!run || !ticket) return { state: 'failed', error: `no run ${runId}` };
   const runbook = engine.runbooks?.[run.job];
   if (!runbook) {
-    finishRun(db, runId, 'failed'); db.refreshStage(ticket.id); log(`no runbook ${run.job}`);
+    finishRun(db, runId, 'failed', ticket.id); log(`no runbook ${run.job}`);
     return { state: 'failed', error: `no runbook ${run.job}` };
   }
   let cancelled = false;
@@ -194,21 +206,21 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
   }
   if (db.run(runId)?.state === 'cancelling') cancelled = true;
   if (cancelled) {
-    finishRun(db, runId, 'cancelled'); db.refreshStage(ticket.id);
+    finishRun(db, runId, 'cancelled', ticket.id);
     res = { state: 'cancelled' };
   } else if (res.state === 'done') {
     // A review that wrote more work or asked keeps its outcome open (a keepOpen step output): it waits for its
     // children or the answer. The derived stage reads that.
-    finishRun(db, runId, 'done'); db.refreshStage(ticket.id);
+    finishRun(db, runId, 'done', ticket.id);
   }
-  else if (res.state === 'waiting') { finishRun(db, runId, 'waiting'); db.refreshStage(ticket.id); }
+  else if (res.state === 'waiting') finishRun(db, runId, 'waiting', ticket.id);
   else if (res.state === 'interrupted') {
     // Shut down between steps: the run keeps its claim state so the next start resumes it at once.
     db.moveRun(runId, ['running'], 'interrupted');
   } else if (/^capacity:/.test(res.error ?? '')) {
     // No account has room: the run pauses and the ticket goes back to ready.
-    finishRun(db, runId, 'paused'); db.refreshStage(ticket.id);
-  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); finishRun(db, runId, 'failed'); db.refreshStage(ticket.id); }
+    finishRun(db, runId, 'paused', ticket.id);
+  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); finishRun(db, runId, 'failed', ticket.id); }
   // A run that ended (done, failed, cancelled, or paused, whose result is a failure) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
   if (['done', 'failed', 'cancelled'].includes(res.state)) {

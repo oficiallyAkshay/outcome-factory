@@ -1,7 +1,11 @@
 import { test } from 'node:test';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { ask, raise, takeNote, replyJob, takeInstructions, questionThread } from '../src/questions.mjs';
+import { ask, raise, answer, takeNote, replyJob, takeInstructions, questionThread } from '../src/questions.mjs';
 import { runJob } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -211,7 +215,7 @@ test('a blocked build agent asks its question, the run waits, and the answer rea
   assert.equal(db.ticket('L-1').stage, 'waiting');
   const q = db.entries('L-1', 'question').at(-1);
   assert.equal(q.body.text, 'Is the look a yes?');
-  assert.deepEqual(q.body.choices, ['Yes', 'Fix it']);
+  assert.deepEqual(q.body.choices, [{ label: 'Yes' }, { label: 'Fix it' }]);
   await c.tick(); await c.settle();
   assert.equal(calls, 1, 'the run waits while the question is open');
   await takeNote(db, 'L-1', { id: 'n1', text: 'Fix it' });
@@ -238,4 +242,90 @@ test('the note reader sends the agent only the words of the question, never its 
   await agent.interpret({ text: 'yes' }, { text: 'Q?', choices: ['Yes'], images: ['data:image/jpeg;base64,SECRETPIXELS'] });
   assert.ok(!prompt.includes('SECRETPIXELS'));
   assert.match(prompt, /Q\?/);
+});
+
+test('a question is a typed record: choices by label, attachments as blob links, never inline', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const f = fakes();
+  const hash = db.putBlob(Buffer.from('picture bytes'), 'image/png');
+  await raise(db, 'a', { text: 'Which logo?', choices: ['Round', { label: 'Square', description: 'sharp corners' }],
+    attachments: [{ hash, name: 'logo.png', type: 'image/png' }] }, { ...f, base: 'http://engine.test' });
+  const q = db.entries('a', 'question')[0].body;
+  assert.deepEqual(q.choices, [{ label: 'Round' }, { label: 'Square', description: 'sharp corners' }]);
+  assert.deepEqual(q.attachments, [{ hash, name: 'logo.png', type: 'image/png' }]);
+  assert.equal(q.text, 'Which logo?');
+  for (const out of [f.comments[0].body, f.posts[0].text]) {
+    assert.match(out, /Choices: Round \/ Square \(sharp corners\)/);
+    assert.ok(out.includes(`logo.png: http://engine.test/api/blobs/${hash}`));
+    assert.doesNotMatch(out, /object Object|picture bytes/);
+  }
+});
+
+test('a blocked agent asks the way a review does: its question reaches the tracker and chat once', async () => {
+  const db = open();
+  const f = fakes();
+  const run = async () => 'RESULT: {"status":"blocked","result":"Which colour?","choices":["Blue","Green"]}';
+  const agent = cliAgent({ preset: 'codex', run });
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, chat: f.chat } });
+  db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
+  await c.tick(); await c.settle();
+  await c.tick(); await c.settle();
+  assert.equal(db.ticket('L-1').stage, 'waiting');
+  assert.equal(f.comments.length, 1);
+  assert.match(f.comments[0].body, /Which colour\?\nChoices: Blue \/ Green/);
+  assert.equal(f.posts.length, 1);
+  assert.equal(questionThread(db, 'L-1', 1), 't1');
+});
+
+test('a typed answer reaches the blocked agent as its choice and text when the run resumes', async () => {
+  const db = open();
+  const seen = [];
+  let calls = 0;
+  const run = async () => (++calls === 1 ? 'RESULT: {"status":"blocked","result":"Which colour?","choices":["Blue","Green"]}' : 'RESULT: {"status":"done","result":"ok"}');
+  const base = cliAgent({ preset: 'codex', run });
+  const agent = { run: async ctx => { seen.push(ctx.instructions ?? []); return base.run(ctx); } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
+  db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
+  await c.tick(); await c.settle();
+  assert.equal(answer(db, 'L-1', { round: 1, choice: 'Green', text: 'a darker one' }), true);
+  await c.tick(); await c.settle();
+  assert.equal(calls, 2);
+  assert.match(seen[1].join('\n'), /The owner answered: Green: a darker one/);
+  assert.equal(db.ticket('L-1').stage, 'done');
+});
+
+test('a blocked agent result carries attachments as worktree file paths, and the runner stores them as blobs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-wt-'));
+  writeFileSync(join(dir, 'shot.png'), 'png bytes');
+  const db = open();
+  const f = fakes();
+  const run = async () => 'RESULT: {"status":"blocked","result":"Does it look right?","choices":["Yes","Fix it"],"attachments":["shot.png","../outside.txt"]}';
+  const agent = cliAgent({ preset: 'codex', run, cwd: dir });
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, base: 'http://engine.test' } });
+  db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
+  await c.tick(); await c.settle();
+  const hash = createHash('sha256').update('png bytes').digest('hex');
+  assert.deepEqual(db.entries('L-1', 'question')[0].body.attachments, [{ hash, name: 'shot.png', type: 'image/png' }], 'a path outside the worktree is dropped');
+  assert.equal(Buffer.from(db.blob(hash).data).toString(), 'png bytes');
+  assert.ok(f.comments[0].body.includes(`shot.png: http://engine.test/api/blobs/${hash}`));
+});
+
+test('a question posted to the tracker carries a stable key, so a retried write posts it once', async () => {
+  const db = fresh();
+  db.upsertTicket(T('k'));
+  const keys = [];
+  await raise(db, 'k', { text: 'Which size?', choices: ['S', 'M'] }, { tracker: { comment: async (id, body, key) => { keys.push(key); } } });
+  assert.deepEqual(keys, [db.entries('k', 'question')[0].key]);
+});
+
+test('a reply posted to the tracker carries a stable key, so a retried write posts it once', async () => {
+  const db = fresh();
+  db.upsertTicket(T('r'));
+  const keys = [];
+  await replyJob(db, 'r', { id: 'n1', text: 'Why?' }, { agent: { reply: async () => 'Because.' }, tracker: { comment: async (id, body, key) => { keys.push(key); } } });
+  assert.deepEqual(keys, ['r:r:n1']);
 });

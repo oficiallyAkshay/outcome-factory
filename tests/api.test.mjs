@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
+import { ask } from '../src/questions.mjs';
+import { openQuestion } from '../src/router.mjs';
 import { loadConfig } from '../src/config.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -109,7 +111,7 @@ test('the stream sends ticket, run and step changes as server-sent events', asyn
   let t = 1000;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'OLD', source: 't' });
-  const { srv, base } = await serve(db, { streamEvery: 20 });
+  const { srv, base } = await serve(db);
   const ac = new AbortController();
   const r = await fetch(`${base}/api/stream`, { signal: ac.signal });
   assert.equal(r.status, 200);
@@ -245,6 +247,46 @@ test('POST /api/tickets/:id/restart makes a stopped ticket ready; 409 when it is
   assert.equal((await r.json()).stage, 'ready');
   assert.equal((await post('S-1')).status, 409);
   assert.equal((await post('NO')).status, 404);
+  srv.close();
+});
+
+test('a blob is stored once by its content hash and served by /api/blobs/:hash', async () => {
+  const db = open();
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+  const hash = db.putBlob(png, 'image/png');
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  assert.equal(db.putBlob(png, 'image/png'), hash);
+  assert.equal(db.raw.prepare('SELECT count(*) n FROM blobs').get().n, 1);
+  const { srv, base } = await serve(db);
+  const r = await fetch(`${base}/api/blobs/${hash}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await r.arrayBuffer()), png);
+  assert.equal((await fetch(`${base}/api/blobs/${'0'.repeat(64)}`)).status, 404);
+  srv.close();
+});
+
+test('a typed answer is recorded through the answer route with no agent in between', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'A-1', source: 't' });
+  ask(db, 'A-1', { text: 'Which colour?', choices: ['Blue', { label: 'Green', description: 'darker' }] });
+  const { srv, base } = await serve(db, { token: 's' });
+  const post = (id, body) => fetch(`${base}/api/tickets/${id}/answer`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify(body) });
+  assert.equal((await post('NO', { round: 1, choice: 'Blue' })).status, 404);
+  assert.equal((await post('A-1', { round: 2, choice: 'Blue' })).status, 409, 'no question in that round');
+  assert.equal((await post('A-1', { round: 1, choice: 'Red' })).status, 400, 'a choice the question does not offer');
+  assert.equal((await post('A-1', { round: 1 })).status, 400, 'neither a choice nor text');
+  const r = await post('A-1', { round: 1, choice: 'Green', text: 'and a thin border' });
+  assert.equal(r.status, 201);
+  assert.deepEqual(await r.json(), { round: 1, added: true });
+  const a = db.entries('A-1', 'answer');
+  assert.equal(a.length, 1);
+  assert.deepEqual([a[0].round, a[0].body.choice, a[0].body.text], [1, 'Green', 'and a thin border']);
+  assert.equal(db.pendingEvents().length, 0, 'no note for an agent to read');
+  assert.equal(openQuestion(db, 'A-1'), null);
+  const again = await post('A-1', { round: 1, choice: 'Blue' });
+  assert.equal(again.status, 200);
+  assert.deepEqual(await again.json(), { round: 1, added: false });
   srv.close();
 });
 
