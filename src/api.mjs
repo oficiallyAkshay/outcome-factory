@@ -251,6 +251,20 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!['ready', 'running', 'waiting'].includes(db.ticket(params.id).stage) && !db.reopen(params.id, 'ui')) throw httpError(409, 'the ticket is not stopped');
       json(res, 200, placed([db.ticket(params.id)])[0]);
     } },
+    // Questions as records: one row per ticket and round, with the typed body, `answered` and the answer.
+    // ?state=open|answered|all (default all), ?ticket=<id>, paged (limit default 100, total in x-total-count).
+    { method: 'GET', path: '/api/questions', handler: ({ url, res }) => {
+      const { limit, offset } = page(url, 100);
+      const state = url.searchParams.get('state') ?? 'all';
+      if (!['open', 'answered', 'all'].includes(state)) throw httpError(400, 'state must be open, answered or all');
+      const ticket = url.searchParams.get('ticket');
+      const from = `FROM entries q LEFT JOIN entries a ON a.ticket=q.ticket AND a.kind='answer' AND a.round=q.round
+        WHERE q.kind='question'${state === 'open' ? ' AND a.key IS NULL' : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
+      const args = ticket ? [ticket] : [];
+      const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
+        .map(r => ({ ticket: r.ticket, round: r.round, ...JSON.parse(r.body), at: r.at, answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
+      json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
+    } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const { round, choice = null, text = '' } = await body(req);

@@ -32,7 +32,13 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
 // One channel that fails does not stop the other. base: the engine's address, which attachment links point at.
 export async function raise(db, ticket, q, { tracker, chat, base = '', classes } = {}) {
   const before = openQuestion(db, ticket);
-  const round = ask(db, ticket, { classes, ...q });
+  // Write ahead: the intent to post (qf:) is committed with the question, so a crash before the post leaves a
+  // trace that repost reads. toTracker writes qt: when the comment lands.
+  const round = db.tx(() => {
+    const r = ask(db, ticket, { classes, ...q });
+    if (!before && tracker?.comment) db.addEntry({ ticket, kind: 'note', round: r, body: { unposted: 'tracker', pending: true }, key: `qf:${ticket}:${r}` });
+    return r;
+  });
   if (before) return round;
   const text = questionText(ticket, round, openQuestion(db, ticket).body, base);
   const [, posted] = await Promise.allSettled([
@@ -44,16 +50,18 @@ export async function raise(db, ticket, q, { tracker, chat, base = '', classes }
   return round;
 }
 
-// Post a question to the tracker under its stable key. A post that fails is recorded (qf:) and posted again by
-// repost until it lands (qt:); the key keeps a retry from posting twice.
+// Post a question to the tracker under its stable key. The intent (qf:) is written with the question; repost posts
+// again each question that has it and no landed post (qt:), so a failed post and a crash before the post are alike; the key keeps a retry from posting twice.
 async function toTracker(db, ticket, round, { tracker, base = '' }) {
   if (!tracker?.comment) return;
   try {
     await tracker.comment(ticket, questionText(ticket, round, openQuestion(db, ticket).body, base), `q:${ticket}:${round}`);
-    if (db.entries(ticket, 'note').some(e => e.key === `qf:${ticket}:${round}`))
-      db.addEntry({ ticket, kind: 'note', round, body: { posted: 'tracker' }, key: `qt:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'note', round, body: { posted: 'tracker' }, key: `qt:${ticket}:${round}` });
   } catch (e) {
-    db.addEntry({ ticket, kind: 'note', round, body: { unposted: 'tracker', error: String(e.message ?? e) }, key: `qf:${ticket}:${round}` });
+    const body = { unposted: 'tracker', error: String(e.message ?? e) };
+    // The write-ahead entry holds the key already: a failure adds the error to it.
+    if (!db.addEntry({ ticket, kind: 'note', round, body, key: `qf:${ticket}:${round}` }))
+      db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), `qf:${ticket}:${round}`);
   }
 }
 
@@ -98,12 +106,14 @@ export function choiceOf(question, a) {
 }
 
 export function answer(db, ticket, { round, choice = null, text = '' }) {
-  return db.tx(() => {
+  const added = db.tx(() => {
     if (db.entries(ticket, 'answer').some(a => a.round === round)) return false;
     db.addEntry({ ticket, kind: 'answer', round, body: { choice, text }, key: `a:${ticket}:${round}` });
     db.refreshStage(ticket);
     return true;
   });
+  if (added) db.wake(); // an answer may resume a run: the controller reads it now, not at the next safety tick
+  return added;
 }
 
 // interpret(note, question) -> { kind: 'answer' | 'question' | 'instruction', text }
