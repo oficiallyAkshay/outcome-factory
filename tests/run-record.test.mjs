@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
+import { runJob } from '../src/runner.mjs';
 
 const sample = readFileSync(new URL('./fixtures/claude-stream.jsonl', import.meta.url), 'utf8');
 const sha = s => createHash('sha256').update(s).digest('hex');
@@ -96,4 +97,14 @@ test('run-package-carries-recent-merges: the prompt names the merges on the name
   assert.match(prompt, /#11 Change the parser/);
   const m = db.runInputs('T-1#1').find(i => i.role === 'merges');
   assert.equal(m.hash, sha('#11 Change the parser'));
+});
+
+test('supplied-commands-fingerprinted: a code step records the hash of its command as an input', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const rb = { id: 'build', steps: [{ id: 'check', kind: 'code', run: 'noop', command: 'npm test' }, { id: 'note', kind: 'code', run: 'noop' }] };
+  const res = await runJob(db, { run: 'T-1#1', runbook: rb, ticket: db.ticket('T-1'), code: { noop: () => 'ok' } });
+  assert.equal(res.state, 'done');
+  assert.deepEqual(db.runInputs('T-1#1').map(i => [i.step, i.role, i.hash]), [['check', 'command', sha('npm test')]]);
 });

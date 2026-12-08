@@ -95,6 +95,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (step.kind === 'code') {
           const fn = code[step.run];
           if (!fn) throw new Error(`no code step: ${step.run}`);
+          // A supplied command is an input of the run: a resumed run whose command changed records the change.
+          if (step.command) db.recordInputs(run, step.id, { command: step.command });
           out = await fn(ctx);
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
