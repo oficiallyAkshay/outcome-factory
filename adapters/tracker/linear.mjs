@@ -103,8 +103,8 @@ export function linear({
   // event keys carry updatedAt, so a repeat is ignored). Canceled issues come too, to map their stage.
   const FIELDS = `id identifier title description sortOrder priority updatedAt state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}}`;
-  const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter){
-    pageInfo{hasNextPage endCursor} nodes{id identifier title description sortOrder priority updatedAt state{name type} parent{identifier} project{name}
+  const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter,includeArchived:true){
+    pageInfo{hasNextPage endCursor} nodes{id identifier title description sortOrder priority updatedAt archivedAt state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}} comments(last:20){nodes{id body createdAt}}}}}`;
 
   function pickJob(i) {
@@ -148,7 +148,9 @@ export function linear({
     rateLimit: () => ({ ...limit }),
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
-      const stage = stageFor(i.state);
+      // An archived or removed issue is gone for the tracker: its intent is cancelled, whatever its state says.
+      const gone = !!(i.archivedAt || i.removed);
+      const stage = gone ? 'stopped' : stageFor(i.state);
       // Two repo labels name no one repository: the ticket is refused (never built), and the refusal is a finding.
       const repoLabels = (i.labels?.nodes ?? []).map(l => l.name).filter(n => n.startsWith(repoPrefix)).map(n => n.slice(repoPrefix.length));
       const refused = repoLabels.length > 1 ? `two repo labels: ${repoLabels.join(', ')}` : null;
@@ -170,7 +172,7 @@ export function linear({
         const { issues } = await gql(ISSUES, { filter, after });
         for (const i of issues.nodes) {
           // On the first full pull, a canceled issue is not news: skip it unless the engine already knows it.
-          if (!since && ['canceled', 'duplicate'].includes(i.state?.type)) continue;
+          if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type))) continue;
           // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work.
           // An Urgent issue (priority 1) needs no outcome: it always comes in.
           if (outcomes && i.priority !== 1 && !(await inScope(i.identifier, i.parent?.identifier))) continue;
