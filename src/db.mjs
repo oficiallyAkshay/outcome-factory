@@ -195,7 +195,7 @@ function migrate(db) {
     db.prepare(`INSERT INTO meta (key,value) VALUES ('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
       .run(String(SCHEMA_VERSION));
     db.exec('COMMIT');
-  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  } catch (e) { try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back (full disk, IO error) */ } throw e; }
 }
 
 const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the controller across processes
@@ -268,7 +268,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (depth) return fn();
       db.exec('BEGIN IMMEDIATE'); depth++;
       let out;
-      try { out = fn(); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); held = []; throw e; } finally { depth--; }
+      try { out = fn(); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back (full disk, IO error) */ } held = []; throw e; } finally { depth--; }
       const kinds = new Set(held); held = [];
       for (const k of kinds) changed(k);
       return out;
