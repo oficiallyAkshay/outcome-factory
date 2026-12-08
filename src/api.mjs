@@ -468,6 +468,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message); }
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
+      if (ev.type === 'note' && !db.ticket(ev.ticket)) throw httpError(404, 'no ticket');
       const added = db.addEvent({ ...ev, key: `ui:${ev.key}`, source: 'ui' });
       json(res, added ? 201 : 200, { added });
     } },
