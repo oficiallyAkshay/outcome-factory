@@ -149,7 +149,7 @@ test('backup writes a consistent copy that opens on its own', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('plan() over 10,000 tickets with blockers takes under 200 ms', () => {
+test('plan() over 10,000 tickets with blockers does not read the database once per ticket', () => {
   const db = open();
   const N = 10_000;
   db.tx(() => {
@@ -160,9 +160,13 @@ test('plan() over 10,000 tickets with blockers takes under 200 ms', () => {
     for (let i = 0; i < 200; i++) db.addEntry({ ticket: `t${i * 17}`, kind: 'question', round: 1, body: { q: 'why' } });
   });
   const lanes = [{ id: 'A', outcomes: ['a'], min: 1, max: 20, rank: 5 }, { id: 'B', outcomes: ['b'], min: 0, max: 20, rank: 3 }];
-  plan(db, lanes, 30); // warm
-  const runs = [];
-  for (let k = 0; k < 3; k++) { const s = performance.now(); const p = plan(db, lanes, 30); runs.push(performance.now() - s); assert.equal(p.length, 30); }
-  const best = Math.min(...runs);
-  assert.ok(best < 200, `plan() took ${best.toFixed(1)} ms`);
+  // Count the database reads plan() makes instead of timing it. It reads per candidate it weighs (about 200 here),
+  // never per ticket: a lookup per row would make 10,000 or more. A slow shared runner cannot change the count.
+  let reads = 0;
+  const count = (o, k) => { const f = o[k]; o[k] = (...a) => { reads++; return f.apply(o, a); }; };
+  for (const k of Object.keys(db)) if (typeof db[k] === 'function') count(db, k);
+  count(db.raw, 'prepare');
+  const p = plan(db, lanes, 30);
+  assert.equal(p.length, 30);
+  assert.ok(reads < N / 20, `plan() made ${reads} database reads over ${N} tickets`);
 });
