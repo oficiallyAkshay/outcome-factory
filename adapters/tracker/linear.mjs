@@ -236,13 +236,17 @@ export function linear({
       const body = tickLine(issue?.description, line, text);
       if (body !== null) await gql(`mutation($i:String!,$d:String!){issueUpdate(id:$i,input:{description:$d}){success}}`, { i: issueId, d: body });
     },
-    // key: a stable key for the write; a retry with the same key writes no second comment.
+    // key: a stable key for the write; a write with the same key is the same comment, updated to the newest text.
     async comment(issueId, body, key = null) {
       const text = body.startsWith(MARKER) ? body : `${MARKER} ${body}`;
       if (!key) return gql(`mutation($i:String!,$b:String!){commentCreate(input:{issueId:$i,body:$b}){success}}`, { i: issueId, b: text });
       const id = idOf(key);
-      return (await once(`mutation($id:String!,$i:String!,$b:String!){commentCreate(input:{id:$id,issueId:$i,body:$b}){success}}`, { id, i: issueId, b: text }, 'comment', id))
-        ?? { commentCreate: { success: true } };
+      try { return await gql(`mutation($id:String!,$i:String!,$b:String!){commentCreate(input:{id:$id,issueId:$i,body:$b}){success}}`, { id, i: issueId, b: text }); }
+      catch (e) {
+        if ((await gql(`query($id:String!){comment(id:$id){id}}`, { id }).catch(() => null))?.comment)
+          return gql(`mutation($id:String!,$b:String!){commentUpdate(id:$id,input:{body:$b}){success}}`, { id, b: text });
+        throw e;
+      }
     },
     async moveTo(issueId, stateName) {
       const s = await stateId(stateName, teamOfId(issueId));
@@ -264,11 +268,12 @@ export function linear({
       for (const e of list) {
         const body = JSON.parse(e.body);
         try {
-        // The state move says it; only a stop, which no state shows, gets a comment with its reason.
+        // The state move says it; only a stop, which no state shows, gets a comment with its reason: one alert per
+        // ticket and stop kind, so a repeat stop of the same kind updates it.
         if (map.out[body.stage]) await api.moveTo(e.ticket, map.out[body.stage]);
         if (body.stage === 'stopped') {
-          const why = db.entries(e.ticket, 'finding').at(-1)?.body?.error;
-          await api.comment(e.ticket, `The engine stopped work on this ticket${why ? `: ${String(why).slice(0, 500)}` : '.'}`, e.key);
+          const { error: why, kind = 'fatal', class: cls } = db.entries(e.ticket, 'finding').at(-1)?.body ?? {};
+          await api.comment(e.ticket, `The engine stopped work on this ticket (${kind}${cls ? `, ${cls}` : ''})${why ? `: ${String(why).slice(0, 500)}` : '.'}`, `stop:${e.ticket}:${kind}`);
         }
         } catch (err) {
           // An entry that keeps failing (a state the team lacks, a deleted issue) must not block every later one:
