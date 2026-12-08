@@ -249,11 +249,11 @@ Tickets, runs, steps, entries, outcomes and Done-when lines share one change cou
 number (the row carries it too), and messages come oldest change first. To catch up after a gap, reconnect with the
 `Last-Event-ID` header (an `EventSource` sends it by itself) or `?since=<change>`: the stream first replays every change after
 that number, then goes live. Without either, it starts at the newest change. A number newer than the database sends one
-`reset` event (the database changed; reload everything). A value that is not a whole number is a 400. The counter is stored in
+`reset` event (the database changed; reload everything); so does a client more than `maxReplay` (5000) changed rows behind, so a reconnect never makes the engine read the whole database. A value that is not a whole number is a 400. The counter is stored in
 the database, so it survives a restart. A row changed twice while the client was away is sent once, as it is now.
 
 The explain, lane and order that the ticket list adds depend on other tickets, so a ticket, run, outcome or line message is
-followed by a `board` signal: reload the ticket list on it. So is an `entry` message of kind `question` or `answer`, or one whose key starts with `alarm:billing:` (they set a ticket's explain and the hold of every ticket of a repository), and an `alarm` message. A line that a re-read removed sends no message; the `board`
+followed by a `board` signal: reload the ticket list on it. So is an `entry` message of kind `question` or `answer`, or one whose key starts with `alarm:billing:` (they set a ticket's explain and the hold of every ticket of a repository), an `alarm` message and a `lesson` message (a lesson row as `GET /api/lessons` shows it, without `history`; it sends no `board` signal: reload the lessons list). A line that a re-read removed sends no message; the `board`
 signal covers it.
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload

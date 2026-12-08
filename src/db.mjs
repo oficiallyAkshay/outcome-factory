@@ -180,6 +180,15 @@ const MIGRATIONS = [
   CREATE TRIGGER IF NOT EXISTS alarms_change_update AFTER UPDATE ON alarms WHEN NEW.change IS OLD.change BEGIN
     UPDATE meta SET value=value+1 WHERE key='change';
     UPDATE alarms SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`,
+  // 29: lessons carry the change counter too, so the stream can send a proposed or changed lesson.
+  `ALTER TABLE lessons ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX IF NOT EXISTS lessons_change ON lessons(change);
+  CREATE TRIGGER IF NOT EXISTS lessons_change_insert AFTER INSERT ON lessons BEGIN
+    UPDATE meta SET value=value+1 WHERE key='change';
+    UPDATE lessons SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;
+  CREATE TRIGGER IF NOT EXISTS lessons_change_update AFTER UPDATE ON lessons WHEN NEW.change IS OLD.change BEGIN
+    UPDATE meta SET value=value+1 WHERE key='change';
+    UPDATE lessons SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -562,16 +571,18 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       st(`INSERT INTO lessons (id,text,scope,status,runs,at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
         runs=CASE WHEN ? IS NULL OR EXISTS (SELECT 1 FROM json_each(lessons.runs) WHERE value=?) THEN lessons.runs ELSE json_insert(lessons.runs,'$[#]',?) END`)
         .run(id, text.trim(), scope, status, JSON.stringify(source ? [source] : []), now(), source, source, source);
+      changed('lesson');
       return id;
     },
     // Each with its history: its status changes, oldest first ([{ at, status }]).
-    lessons: ({ scope, status } = {}) => st(`SELECT *, (SELECT json_group_array(json_object('at', at, 'status', status)) FROM
+    lessons: ({ scope, status } = {}) => st(`SELECT id, text, scope, status, runs, at, (SELECT json_group_array(json_object('at', at, 'status', status)) FROM
         (SELECT at, status FROM lesson_status WHERE lesson=lessons.id ORDER BY rowid)) history
       FROM lessons WHERE (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR status=?2) ORDER BY at DESC, id`)
       .all(scope ?? null, status ?? null).map(l => ({ ...l, runs: JSON.parse(l.runs), history: JSON.parse(l.history) })),
     // Keep or retire a lesson, or change its text; null when there is none.
     setLesson(id, status, text = null) {
-      st('UPDATE lessons SET status=coalesce(?,status), text=coalesce(?,text) WHERE id=?').run(status ?? null, text, id);
+      const r = st('UPDATE lessons SET status=coalesce(?,status), text=coalesce(?,text) WHERE id=?').run(status ?? null, text, id);
+      if (r.changes) changed('lesson');
       return api.lessons().find(l => l.id === id) ?? null;
     },
     // The kept lessons a ticket's run reads: those for all, its repository and its board (its team, else its source).
