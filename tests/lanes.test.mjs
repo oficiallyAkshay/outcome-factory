@@ -381,3 +381,34 @@ test('a row lane with no slots is refused, not folded into one catch-all lane', 
   const ok = layoutOf(lanes.map(l => ({ ...l, slots: 1 })), 2);
   assert.deepEqual(ok.lanes.map(l => l.id), ['web', 'api']);
 });
+
+test('a build whose ticket the tracker closed before any pull request opened is cancelled', async () => {
+  const db = open(':memory:', { now: clock() });
+  db.upsertTicket(T('c1', 'x'));
+  let release;
+  const slow = { ok: () => new Promise(ok => { release = () => ok({ ok: true }); }) };
+  const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code: slow });
+  assert.equal(await ctl.tick(), 1);
+  assert.ok(await until(() => release));
+  db.setIntent('c1', 'closed');
+  await ctl.tick();
+  assert.equal(db.runs()[0].state, 'cancelling', 'a closed ticket with no pull request stops its build like a cancelled one');
+  release();
+  await ctl.settle();
+});
+
+test('a build whose ticket the tracker closed keeps running once it has a pull request', async () => {
+  const db = open(':memory:', { now: clock() });
+  db.upsertTicket(T('c2', 'x'));
+  let release;
+  const slow = { ok: () => new Promise(ok => { release = () => ok({ ok: true }); }) };
+  const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code: slow });
+  assert.equal(await ctl.tick(), 1);
+  assert.ok(await until(() => release));
+  db.setStep(db.runs()[0].id, 'pr', 'done', 'https://example.invalid/o/r/pull/5');
+  db.setIntent('c2', 'closed');
+  await ctl.tick();
+  assert.equal(db.runs()[0].state, 'running', 'a closed ticket whose build has a pull request finishes');
+  release();
+  await ctl.settle();
+});

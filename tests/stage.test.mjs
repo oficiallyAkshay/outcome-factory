@@ -71,6 +71,7 @@ test('a resume of an interrupted run never moves a done ticket back to running',
   db.upsertTicket(ticket('T-1'));
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   db.moveRun('T-1#1', ['running'], 'interrupted');
+  db.setStep('T-1#1', 'pr', 'done', 'https://example.invalid/o/r/pull/1'); // the run opened its pull request
   // The tracker closes it (its pull request merged) while no job holds the run.
   db.addEvent({ key: 'close', source: 'tracker', type: 'ticket.upsert', ticket: 'T-1', payload: ticket('T-1', { stage: 'done' }) });
   const running = () => db.entries('T-1', 'stage').filter(e => e.body.stage === 'running').length;
