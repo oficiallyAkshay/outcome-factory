@@ -2118,6 +2118,46 @@
         }
       }
     },
+    "/api/metrics": {
+      "get": {
+        "summary": "The measured values of a ticket's done-when lines: the newest value of each line that has one, in line order; an empty list when none is measured.",
+        "parameters": [
+          {
+            "name": "ticket",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["line", "text", "value", "at"],
+                    "properties": {
+                      "line": { "type": "integer", "description": "The line number, from 1." },
+                      "text": { "type": "string" },
+                      "value": { "type": "string" },
+                      "at": { "type": "integer", "description": "When it was measured (ms)." }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No ticket given."
+          }
+        }
+      }
+    },
     "/api/events": {
       "post": {
         "summary": "Add an event (idempotent by key).",

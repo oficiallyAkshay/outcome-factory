@@ -305,6 +305,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!configFile) throw httpError(409, 'no config file');
       json(res, 200, await choose(tools, configFile, params.role, (await body(req)).tool ?? null));
     } },
+    // The measured values of a ticket's done-when lines (only lines with a value), in line order.
+    { method: 'GET', path: '/api/metrics', handler: ({ url, res }) => {
+      const ticket = url.searchParams.get('ticket');
+      if (!ticket) throw httpError(400, 'ticket is required');
+      json(res, 200, db.lines(ticket).filter(l => l.value != null).map(({ line, text, value, at }) => ({ line, text, value, at })));
+    } },
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => json(res, 200, { added: db.addEvent(await body(req)) }) },
   ];
   const compiled = routes.map(r => ({ ...r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) }));
