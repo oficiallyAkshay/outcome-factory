@@ -37,10 +37,16 @@ export function builtins(adapters) {
     'github.pr.merged': patient(async ({ ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const n = prNumber(outputs);
-      const { state, mergeable } = await hub(ticket).pr(n);
+      const { state, mergeable, mergeStateStatus } = await hub(ticket).pr(n);
       if (state === 'MERGED') return true;
       if (state === 'CLOSED') throw new Error(`pull request ${n} closed without merging`);
       if (mergeable === 'CONFLICTING' || await hub(ticket).conflicts?.(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true });
+      // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
+      const checks = await hub(ticket).checks?.(n);
+      if (checks?.failing?.length && !checks.pending?.length)
+        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true });
+      // A repository that wants branches up to date never merges one that is behind main: bring it up to date.
+      if (mergeStateStatus === 'BEHIND') { await hub(ticket).updateBranch?.(n); return false; }
       // Armed by hand (the repo has no auto-merge): merge once the checks pass; armMerge waits again while they run.
       if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n);
       return false;
