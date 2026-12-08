@@ -1,7 +1,12 @@
 // The job runner. A job is a typed runbook of code, agent, wait and workflow steps.
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
 import { assertValid } from './schema.mjs';
+import { readFileSync } from 'node:fs';
+import { basename, extname } from 'node:path';
 import { takeInstructions, raise } from './questions.mjs';
+
+const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
+const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
 
 export const CLAIM_TTL = 60_000; // a run's claim lasts this long unless its heartbeat renews it
 export const OUTPUT_CAP = 64 * 1024; // the largest step output kept, in characters of JSON
@@ -110,7 +115,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A blocked agent is not a failure: it asks its question the way a review does (tracker and chat) and the
         // run waits for the answer.
         if (e?.blocked && e.question?.text) {
-          const round = await raise(db, ticket.id, e.question, adapters);
+          // Its files (paths in its worktree) are stored as blobs; the question links them.
+          const { files = [], ...q } = e.question;
+          const attachments = files.map(f => ({ hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
+          const round = await raise(db, ticket.id, { ...q, attachments }, adapters);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };
         }

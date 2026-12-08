@@ -111,6 +111,8 @@ A question entry's `body` is a typed record:
 
 Older questions may hold choices as plain strings; read a string as its label. An attachment is a blob:
 show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`.
+An agent that ends blocked names its attachments as file paths in its worktree (`"attachments": ["shot.png"]` in
+its RESULT); the engine stores each as a blob. A path outside the worktree is dropped.
 
 Answer with a choice, free text, or both:
 

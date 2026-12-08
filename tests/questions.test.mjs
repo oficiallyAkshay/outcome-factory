@@ -1,4 +1,8 @@
 import { test } from 'node:test';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { ask, raise, answer, takeNote, replyJob, takeInstructions, questionThread } from '../src/questions.mjs';
@@ -291,4 +295,21 @@ test('a typed answer reaches the blocked agent as its choice and text when the r
   assert.equal(calls, 2);
   assert.match(seen[1].join('\n'), /The owner answered: Green: a darker one/);
   assert.equal(db.ticket('L-1').stage, 'done');
+});
+
+test('a blocked agent result carries attachments as worktree file paths, and the runner stores them as blobs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-wt-'));
+  writeFileSync(join(dir, 'shot.png'), 'png bytes');
+  const db = open();
+  const f = fakes();
+  const run = async () => 'RESULT: {"status":"blocked","result":"Does it look right?","choices":["Yes","Fix it"],"attachments":["shot.png","../outside.txt"]}';
+  const agent = cliAgent({ preset: 'codex', run, cwd: dir });
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, base: 'http://engine.test' } });
+  db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
+  await c.tick(); await c.settle();
+  const hash = createHash('sha256').update('png bytes').digest('hex');
+  assert.deepEqual(db.entries('L-1', 'question')[0].body.attachments, [{ hash, name: 'shot.png', type: 'image/png' }], 'a path outside the worktree is dropped');
+  assert.equal(Buffer.from(db.blob(hash).data).toString(), 'png bytes');
+  assert.ok(f.comments[0].body.includes(`shot.png: http://engine.test/api/blobs/${hash}`));
 });
