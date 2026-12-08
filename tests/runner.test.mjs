@@ -298,3 +298,28 @@ test('a job loads the config the engine validated, not the live file an edit lef
   assert.equal(pinned.path, pinConfig(config, good.text).path); // same content, same copy
   assert.equal(dirname(pinned.path), dir);
 });
+
+test('a job whose run was taken over stops, renews nothing and writes no end state', async () => {
+  const { executeRun } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  let release;
+  const gate = new Promise(ok => (release = ok));
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }, { id: 'b', kind: 'code', run: 'b' }] } };
+  let ranB = false;
+  db.upsertTicket(T('f', 'build'));
+  assert.ok(db.startRun({ id: 'r1', ticket: 'f', job: 'build', owner: 'old', ttl: 60_000 }));
+  const job = executeRun(db, 'r1', { runbooks, code: { a: () => gate, b: () => { ranB = true; return 'ok'; } } }, { ttl: 3000, beat: 50 });
+  await sleep(100);
+  // A second controller takes the run over (the first claim lapsed): the epoch moves on.
+  db.raw.prepare(`UPDATE runs SET claim_until=1 WHERE id='r1'`).run();
+  assert.ok(db.claim('r1', { owner: 'new', ttl: 60_000 }));
+  const until1 = db.run('r1').claim_until;
+  await sleep(200); // the old job's heartbeat fires and finds it lost
+  assert.equal(db.run('r1').claim_until, until1, 'the old job did not renew the new owner claim');
+  release('ok');
+  const res = await job;
+  assert.equal(res.state, 'lost');
+  assert.equal(ranB, false, 'the old job ran no further step');
+  assert.equal(db.run('r1').state, 'running', 'the old job did not end the run');
+  assert.equal(db.run('r1').owner, 'new');
+});

@@ -133,6 +133,9 @@ const MIGRATIONS = [
     `CREATE TRIGGER IF NOT EXISTS ${t}_change_${n} AFTER ${on} ON ${t} ${when} BEGIN
       UPDATE meta SET value=value+1 WHERE key='change';
       UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`)).join('\n  ')}`,
+  // 20: a run's claim epoch. Each takeover (a claim, or a move to running from another state) adds one; a job renews its
+  // claim only at the epoch it started under, so a job that lost its run finds out and stops.
+  `ALTER TABLE runs ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -379,9 +382,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const cur = st('SELECT state, claim_until, owner FROM runs WHERE id=?').get(id);
       if (!cur || cur.state !== 'running') return false;
       if (cur.owner !== (owner ?? null) && cur.claim_until != null && cur.claim_until >= now()) return false;
-      return st(`UPDATE runs SET claim_until=?, owner=? WHERE id=? AND state='running' AND claim_until IS ? AND owner IS ?`)
+      return st(`UPDATE runs SET claim_until=?, owner=?, epoch=epoch+1 WHERE id=? AND state='running' AND claim_until IS ? AND owner IS ?`)
         .run(now() + ttl, owner ?? null, id, cur.claim_until, cur.owner).changes === 1;
     },
+    // The job's heartbeat: renew the claim only while the run is still running at the job's epoch. False means the
+    // run was taken over (or ended) and the job must stop.
+    renewClaim: (id, epoch, ttl) => st(`UPDATE runs SET claim_until=? WHERE id=? AND state='running' AND epoch=?`).run(now() + ttl, id, epoch).changes === 1,
     run: id => st('SELECT * FROM runs WHERE id=?').get(id),
     runs: (where = '1=1', ...a) => st(`SELECT * FROM runs WHERE ${where}`).all(...a),
     // Every run transition goes through here: compare-and-set on the state, true when this call moved it.
@@ -391,7 +397,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // not yet (a claim renewal, running to running, changes no stage; keepStage leaves it for a wait check).
     moveRun(id, from, to, { claimUntil, owner, keepStage = false } = {}) {
       return api.tx(() => {
-      const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)'] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
+      const take = to === 'running' && !from.every(f => f === 'running');
+      const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)', ...(take ? ['epoch=epoch+1'] : [])] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
