@@ -90,7 +90,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0 })) };
   };
   // Every ticket carries explain, its waiting reason. An outcome ticket (a goal: its own outcome, or a parent with
-  // no parent) also carries its lane, wave and order: its position from 0 inside its (lane, wave) cell.
+  // no parent) also carries its lane and order: its position from 0 inside its lane.
   const placed = (tickets, B = board(db, L)) => {
     const parents = new Set(db.raw.prepare('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent));
     const why = explainer(db, L);
@@ -98,7 +98,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const out = { ...t, explain: why(t) };
       if (outcomeKey(t) !== t.id && !(parents.has(t.id) && !t.parent)) return out;
       const p = B.place.get(outcomeKey(t));
-      return p ? { ...out, lane: p.lane, wave: p.wave, order: p.pos } : out;
+      return p ? { ...out, lane: p.lane, order: p.pos } : out;
     });
   };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
@@ -142,18 +142,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       L = saveLanes(configFile, await body(req));
       json(res, 200, laneView());
     } },
-    // Place an outcome in its lane: its wave (1 or more) and its order inside the wave. Body: { wave, order }.
+    // Place an outcome in its lane: its order there. Body: { order }. Waves are gone: a body with wave is refused.
     { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {
       const b = await body(req);
-      if (b.wave === undefined && b.order === undefined) throw httpError(400, 'wave or order is required');
-      if (b.wave !== undefined && (!Number.isInteger(b.wave) || b.wave < 1)) throw httpError(400, 'wave must be a whole number, 1 or more');
+      if (b.wave !== undefined) throw httpError(400, 'waves are removed; send { order } only');
+      if (b.order === undefined) throw httpError(400, 'order is required');
       if (b.order !== undefined && !Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
-      if (!db.placeOutcome(params.id, { wave: b.wave, order: b.order })) throw httpError(404, 'no outcome');
-      db.addEvent({ key: `place:${params.id}:${db.now()}`, source: 'ui', type: 'place', ticket: db.ticket(params.id) ? params.id : null, payload: { wave: b.wave, order: b.order } }); // wakes the controller
+      if (!db.placeOutcome(params.id, { order: b.order })) throw httpError(404, 'no outcome');
+      db.addEvent({ key: `place:${params.id}:${db.now()}`, source: 'ui', type: 'place', ticket: db.ticket(params.id) ? params.id : null, payload: { order: b.order } }); // wakes the controller
       const t = db.ticket(params.id);
       const p = board(db, L).place.get(params.id);
-      const o = db.outcome(params.id);
-      json(res, 200, { ...(t ? placed([t])[0] : { id: params.id }), lane: p?.lane ?? null, wave: o.wave, order: p?.pos ?? 0 });
+      json(res, 200, { ...(t ? placed([t])[0] : { id: params.id }), lane: p?.lane ?? null, order: p?.pos ?? 0 });
     } },
     { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, plan(db, L).map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
