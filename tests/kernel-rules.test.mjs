@@ -1,0 +1,72 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { open } from '../src/db.mjs';
+import { ask } from '../src/questions.mjs';
+
+const T = (id, o = {}) => ({ id, source: 'test', job: 'build', ...o });
+
+test('one open run per ticket: a second process cannot start a second run of the same ticket', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-kernel-'));
+  try {
+    const a = open(join(dir, 'w.db')), b = open(join(dir, 'w.db'));
+    a.upsertTicket(T('K-1'));
+    assert.equal(a.startRun({ id: 'K-1#a', ticket: 'K-1', job: 'build' }), true);
+    assert.equal(b.startRun({ id: 'K-1#b', ticket: 'K-1', job: 'build' }), false, 'the database refuses the second open run');
+    assert.equal(a.runs(`ticket='K-1'`).length, 1);
+    a.moveRun('K-1#a', ['running'], 'waiting');
+    assert.equal(b.startRun({ id: 'K-1#c', ticket: 'K-1', job: 'build' }), false, 'a waiting run is still open');
+    a.moveRun('K-1#a', ['waiting'], 'failed');
+    assert.equal(b.startRun({ id: 'K-1#d', ticket: 'K-1', job: 'build' }), true, 'after the run ends a new one may start');
+    a.close(); b.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a run ends once: an ended run never moves to another state', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('K-2'));
+  db.startRun({ id: 'K-2#1', ticket: 'K-2', job: 'build' });
+  assert.equal(db.moveRun('K-2#1', ['running'], 'done'), true);
+  assert.throws(() => db.raw.prepare("UPDATE runs SET state='failed' WHERE id='K-2#1'").run(), /a run ends once/);
+  assert.equal(db.run('K-2#1').state, 'done');
+});
+
+test('a stage change and its stage entry are written together or not at all', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('K-3'));
+  db.raw.exec(`CREATE TRIGGER no_stage_entry BEFORE INSERT ON entries WHEN NEW.kind='stage' BEGIN SELECT RAISE(ABORT, 'refused'); END;`);
+  const before = db.ticket('K-3').stage;
+  db.startRun({ id: 'K-3#1', ticket: 'K-3', job: 'build' });
+  assert.throws(() => db.refreshStage('K-3'), /refused/);
+  assert.equal(db.ticket('K-3').stage, before, 'the stage did not change without its entry');
+});
+
+test('a question and the stage it sets are one write', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('K-4'));
+  db.raw.exec(`CREATE TRIGGER no_stage_entry BEFORE INSERT ON entries WHEN NEW.kind='stage' BEGIN SELECT RAISE(ABORT, 'refused'); END;`);
+  db.startRun({ id: 'K-4#1', ticket: 'K-4', job: 'build' });
+  db.moveRun('K-4#1', ['running'], 'waiting');
+  assert.throws(() => ask(db, 'K-4', { text: 'Which?' }), /refused/);
+  assert.equal(db.entries('K-4', 'question').length, 0, 'no question without its stage');
+});
+
+test('a database with two open runs of one ticket migrates: the newer stays open, the older ends', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-kernel-'));
+  try {
+    const file = join(dir, 'w.db');
+    const db = open(file); db.upsertTicket(T('K-5')); db.close();
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+    const raw = new DatabaseSync(file);
+    raw.exec(`DROP TRIGGER runs_end_once; DROP TRIGGER events_append_only; DROP TRIGGER events_never_deleted; DROP INDEX runs_one_open;
+      UPDATE meta SET value='10' WHERE key='version';
+      INSERT INTO runs (id,ticket,job,state,started) VALUES ('K-5#old','K-5','build','waiting',1), ('K-5#new','K-5','build','running',2);`);
+    raw.close();
+    const again = open(file);
+    assert.equal(again.run('K-5#new').state, 'running');
+    assert.equal(again.run('K-5#old').state, 'cancelled');
+    again.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
