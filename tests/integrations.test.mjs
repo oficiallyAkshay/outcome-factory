@@ -68,7 +68,7 @@ test('a missing optional tool is a hint, never a failed install', async () => {
 test('cswap is read only when the config names no accounts', async () => {
   let reads = 0;
   const detect = async () => (reads++, null);
-  const cfg = accounts => ({ adapters: accounts ? { accounts } : {}, runbooks: {}, workflows: {}, raw: {}, base: process.cwd(), db: join(tmpdir(), 'x.db') });
+  const cfg = accounts => ({ adapters: accounts ? { accounts } : {}, runbooks: {}, workflows: {}, base: process.cwd(), db: join(tmpdir(), 'x.db') });
   await buildEngine(cfg([]), { detect });
   assert.equal(reads, 0);
   await buildEngine(cfg(), { detect });

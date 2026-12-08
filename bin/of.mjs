@@ -37,7 +37,7 @@ async function boot() {
   // Each job runs in its own process, built from the same config.
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: resolve(o.config) };
   const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
-    guard: () => platform.busy(cfg.raw.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
+    guard: () => platform.busy(cfg.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   return { cfg, db, adapters, ctl };
 }
 
@@ -113,7 +113,7 @@ const commands = {
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
     // are handed over, not stopped and not waited for. Off with "update": { "auto": false } in the config.
-    const auto = () => b.cfg.raw?.update?.auto !== false;
+    const auto = () => b.cfg.update.auto !== false;
     const restart = async version => {
       clearInterval(timer); clearInterval(checker);
       await new Promise(ok => api.close(ok));
@@ -131,7 +131,7 @@ const commands = {
       if (r.state === 'installed') return restart(r.version);
       if (r.state !== 'current') console.log(new Date().toISOString(), `update ${r.state}${r.version ? ` ${r.version}` : ''}${r.error ? `: ${r.error}` : ''}`);
     });
-    const hours = Number(b.cfg.raw?.update?.everyHours ?? 6);
+    const hours = Number(b.cfg.update.everyHours ?? 6);
     setTimeout(check, 60_000).unref();
     const checker = setInterval(check, hours * 3600_000);
     // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.

@@ -237,3 +237,11 @@ test('a handed-over job that dies resumes in the new engine, and a cancel stops 
   assert.equal(db.run(runId).state, 'done');
   assert.deepEqual(log(), ['one', 'hang', 'hang', 'three']);
 });
+
+test('a code step reads its settings from its with block', async () => {
+  const db = open(':memory:');
+  let seen;
+  const runbook = { id: 'b', steps: [{ id: 'r', kind: 'code', run: 'rel', with: { tag: 'v2' } }] };
+  await runJob(db, { run: 'r1', runbook, ticket: { id: 'T-1' }, code: { rel: ({ step }) => { seen = step.tag; return 'ok'; } } });
+  assert.equal(seen, 'v2');
+});

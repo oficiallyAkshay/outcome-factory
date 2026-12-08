@@ -156,7 +156,7 @@ export function workflowSteps(adapters, cfg) {
 // Code steps and wait checks from the config's own module: `"code": "./steps.mjs"`.
 // The module exports `code` and `waits`, or a default function (adapters) => ({ code, waits }).
 export async function loadCodeSteps(cfg, adapters = {}) {
-  const rel = cfg.raw?.code;
+  const rel = cfg.code;
   if (!rel) return { code: {}, waits: {} };
   const file = resolve(cfg.base, rel);
   if (!existsSync(file)) throw new Error(`no code module: ${rel}`);

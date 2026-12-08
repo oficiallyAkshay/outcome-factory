@@ -16,7 +16,7 @@ import { local, addGoal } from '../adapters/tracker/local.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const bin = join(root, 'bin/of.mjs');
 const tmp = p => mkdtempSync(join(tmpdir(), p));
-const cfgOf = (adapters = {}) => ({ db: ':memory:', adapters, runbooks: {}, workflows: {}, lanes: [], raw: {} });
+const cfgOf = (adapters = {}) => ({ db: ':memory:', adapters, runbooks: {}, workflows: {}, lanes: [] });
 
 test('with no tracker set, the engine uses the local board', async () => {
   const db = open();

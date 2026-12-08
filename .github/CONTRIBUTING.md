@@ -4,7 +4,7 @@ This page is for the person or agent who changes the engine. The [README](../REA
 
 ## Install and first run
 
-Node 22.5 or newer. No dependencies.
+Node 22.13 or newer. No dependencies.
 
 ```bash
 npx outcome-factory init my-config      # writes a config, runbooks, a workflow and index files
