@@ -16,6 +16,13 @@ export const DEFAULT_LIMITS = {
   startFails: 5,           // a job that dies this many times before any step wrote fails its run
   cancelKillSeconds: 15,   // a job that has not stopped this long after a cancel is killed
   jobKillSeconds: 5,       // a job that sees a cancel by itself kills its group after this long
+  callSeconds: 120,        // a tick's adapter call, a gh or git read, and an agent interpret call end after this long
+  pushSeconds: 300,        // a git push, and an agent reply to a note, end after this long
+  killGraceSeconds: 5,     // a timed-out command gets SIGTERM, then SIGKILL after this long
+  clockJumpSeconds: 5,     // a wall clock that runs this far ahead of the monotonic one holds claim reclaim for a ttl
+  pullBackoffSeconds: 30,  // the base wait after a failed tracker pull; it doubles per failure in a row (config key pullBackoffSeconds wins)
+  pullBackoffMaxMinutes: 15, // the longest such wait (config key pullBackoffMaxMinutes wins)
+  webhookFallbackMinutes: 10, // with webhooks registered, the tracker pull runs once per this long (config key webhooks.fallbackMinutes wins)
 };
 
 // The one resolved default policy: code that runs without a policy object reads this, never a literal of its own.
@@ -28,5 +35,7 @@ export function resolvePolicy(limits = {}) {
     recheck: l.recheckMinutes * 60_000, grace: l.graceSeconds * 1000, reviewRounds: l.reviewRounds, stepTimeout: l.stepTimeoutMinutes * 60_000,
     eventTries: l.eventTries, eventRetry: Object.freeze(l.eventRetrySeconds.map(s => s * 1000)), stepBackoff: l.stepBackoffSeconds * 1000,
     stepBackoffMax: l.stepBackoffMaxMinutes * 60_000, startFails: l.startFails, cancelKill: l.cancelKillSeconds * 1000, jobKill: l.jobKillSeconds * 1000,
+    callTimeout: l.callSeconds * 1000, pushTimeout: l.pushSeconds * 1000, killGrace: l.killGraceSeconds * 1000, clockJump: l.clockJumpSeconds * 1000,
+    pullBackoff: l.pullBackoffSeconds * 1000, pullBackoffMax: l.pullBackoffMaxMinutes * 60_000, webhookFallback: l.webhookFallbackMinutes * 60_000,
   });
 }

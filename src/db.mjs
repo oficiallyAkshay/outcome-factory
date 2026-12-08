@@ -474,9 +474,9 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       .map(r => ({ ...r, payload: JSON.parse(r.payload) })),
     // When the earliest failed, unhandled event is due again (ms epoch), or null when none waits on a retry.
     nextEventRetry: () => st('SELECT MIN(retry_at) AS at FROM events WHERE handled=0 AND retry_at IS NOT NULL').get().at ?? null,
-    // An event that failed: count the try and set when the next is due (by default 5 s, 30 s, 2 min, 10 min; the last step repeats). After `max` tries it
+    // An event that failed: count the try and set when the next is due (by default the policy ladder; the last step repeats). After `max` tries it
     // is dead: it is marked handled and this returns true, so the caller records it once.
-    failEvent(key, max = 5, ladder = [5_000, 30_000, 120_000, 600_000]) {
+    failEvent(key, max = DEFAULT_POLICY.eventTries, ladder = DEFAULT_POLICY.eventRetry) {
       const n = (st('SELECT attempts FROM events WHERE key=?').get(key)?.attempts ?? 0) + 1;
       if (n >= max) { st('UPDATE events SET attempts=?, retry_at=NULL, handled=1 WHERE key=?').run(n, key); return true; }
       st('UPDATE events SET attempts=?, retry_at=? WHERE key=?').run(n, now() + ladder[Math.min(n, ladder.length) - 1], key);
