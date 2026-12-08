@@ -114,6 +114,11 @@ const MIGRATIONS = [
   // the kernel refuses any status but proposed, kept and retired. runs: the runs (or files) it came from.
   `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, text TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'all',
     status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','kept','retired')), runs TEXT NOT NULL DEFAULT '[]', at INTEGER NOT NULL);`,
+  // 17: alarms. Each engine fault is one row by its key: the ticket it is about (or none), its latest text, how many
+  // times it came, and when it came first and last. A repeat counts up and writes no new row.
+  `CREATE TABLE IF NOT EXISTS alarms (key TEXT PRIMARY KEY, ticket TEXT, text TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1,
+    first INTEGER NOT NULL, last INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS alarms_ticket ON alarms(ticket);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -297,6 +302,13 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (r.changes === 1) changed('entry');
       return r.changes === 1;
     },
+    // An engine fault: one alarm per key; a repeat counts up and keeps the latest text.
+    alarm({ key, ticket = null, text }) {
+      st(`INSERT INTO alarms (key,ticket,text,count,first,last) VALUES (?,?,?,1,?,?) ON CONFLICT(key) DO UPDATE
+        SET text=excluded.text, count=alarms.count+1, last=excluded.last`).run(key, ticket, String(text), now(), now());
+    },
+    // The alarms, newest first; with ticket ids, only those about them.
+    alarms: (...tickets) => st(`SELECT * FROM alarms ${tickets.length ? `WHERE ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
     entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
       .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: JSON.parse(r.body) })),
     // Store a file once by its content hash; returns the hash. The same bytes again change nothing.
