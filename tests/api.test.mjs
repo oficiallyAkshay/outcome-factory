@@ -1077,3 +1077,39 @@ test('an alarm is a stream message with a board signal and is listed at GET /api
     assert.equal((await (await fetch(`${base}/api/alarms`)).json()).length, 0);
   } finally { srv.close(); }
 });
+
+test('GET /api/outcomes reads only the page of heads from the database, and counts the heads in SQL', async () => {
+  const db = open();
+  for (let n = 0; n < 30; n++) db.upsertTicket({ id: `HD-${n}`, source: 't', job: 'review', repo: 'web-app', rank: 100 - n });
+  db.upsertTicket({ id: 'HD-C', source: 't', job: 'build', parent: 'HD-0', outcome: 'HD-0' });
+  const real = db.ticket; let reads = 0;
+  db.ticket = id => { reads++; return real(id); };
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const r = await fetch(`${base}/api/outcomes?limit=2&offset=1`);
+    assert.equal(r.headers.get('x-total-count'), '30');
+    assert.deepEqual((await r.json()).map(o => o.id), ['HD-1', 'HD-2']);
+    assert.ok(reads <= 6, `read ${reads} tickets for a page of 2`);
+  } finally { srv.close(); }
+});
+
+test('GET /api/tickets/:id, /api/next and /api/alarms are paged and give totals', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'DT-1', source: 't', job: 'review', repo: 'web-app' });
+  for (let i = 0; i < 5; i++) db.addEntry({ ticket: 'DT-1', kind: 'note', body: { text: `n${i}` }, key: `dt:n${i}` });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const total = (await (await fetch(`${base}/api/tickets/DT-1`)).json()).entries.length;
+    assert.ok(total >= 5);
+    const r = await fetch(`${base}/api/tickets/DT-1?limit=1&offset=0`);
+    assert.equal((await r.json()).entries.length, 1);
+    assert.equal(r.headers.get('x-entries-count'), String(total));
+    assert.equal((await fetch(`${base}/api/tickets/DT-1?limit=0`)).status, 400);
+    const n = await fetch(`${base}/api/next?limit=1`);
+    assert.ok(n.headers.get('x-total-count') !== null);
+    assert.equal((await fetch(`${base}/api/next?limit=0`)).status, 400);
+    const a = await fetch(`${base}/api/alarms?limit=1`);
+    assert.equal(a.headers.get('x-total-count'), '0');
+    assert.equal((await fetch(`${base}/api/alarms?offset=-1`)).status, 400);
+  } finally { srv.close(); }
+});
