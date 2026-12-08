@@ -61,12 +61,13 @@ function since(url, order) {
 // order of other tickets depend on it, so a client reloads the lists (their rows carry those) on it.
 // maxBuffered: a client whose buffer passes it is too slow and is closed (it reconnects with its last change number);
 // maxClients: a new stream past it is refused with a 503.
-function createWatcher(db, { view = r => r, maxBuffered = 1 << 20, maxClients = 100 } = {}) {
+function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClients = 100 } = {}) {
   const q = sql => db.raw.prepare(sql);
-  const src = (table, shape) => ({ shape, sql: q(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`),
+  // batch (optional) maps all the shaped rows of one read at once, so a view that builds shared state builds it once per batch.
+  const src = (table, shape, batch = null) => ({ shape, batch, sql: q(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`),
     top: q(`SELECT max(change) m FROM ${table}`) });
   const sources = {
-    ticket: src('tickets', r => view({ ...r, blockers: JSON.parse(r.blockers) })),
+    ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
     run: src('runs', r => r),
     step: src('steps', r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
     entry: src('entries', r => ({ ...r, body: JSON.parse(r.body) })),
@@ -79,7 +80,12 @@ function createWatcher(db, { view = r => r, maxBuffered = 1 << 20, maxClients = 
   // The messages for every row of the given kinds changed after the marks, oldest change first, then one board signal.
   function replay(kinds, from, to = {}) {
     const out = [];
-    for (const k of kinds) for (const r of sources[k].sql.all(from[k] ?? 0)) if (r.change <= (to[k] ?? Infinity)) out.push([r.change, k, sources[k].shape(r)]);
+    for (const k of kinds) {
+      const rows = sources[k].sql.all(from[k] ?? 0).filter(r => r.change <= (to[k] ?? Infinity));
+      const shaped = sources[k].shape ? rows.map(sources[k].shape) : rows;
+      const views = sources[k].batch ? sources[k].batch(shaped) : shaped;
+      rows.forEach((r, i) => out.push([r.change, k, views[i]]));
+    }
     out.sort((x, y) => x[0] - y[0]);
     const text = out.map(([c, k, d]) => frame(c, k, d));
     if (out.some(([, k]) => BOARD.has(k))) text.push(frame(out.at(-1)[0], 'board', { change: out.at(-1)[0] }));
@@ -146,7 +152,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
     return v;
   };
-  const watcher = createWatcher(db, { ...stream, view: t => placed([db.ticket(t.id) ?? t])[0] }); // the stream sends the same ticket view as the list
+  const watcher = createWatcher(db, { ...stream, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)) }); // the stream sends the same ticket view as the list
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
@@ -164,9 +170,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // The one ticket read shape (list, detail, place reply, stream). lane is always the computed lane (null when none
   // takes it); the stamp stored from the last run start is run_lane. explain is the waiting reason. An outcome
   // ticket (a goal: its own outcome, or a parent with no parent) also carries its order: its position from 0 inside its lane.
-  const placed = (tickets, B = board(db, L)) => {
-    const isHead = headTest();
-    const why = explainer(db, L, { paused: isPaused() });
+  // The shared state of a batch: the board, the head test and the explainer, built once and passed to every row.
+  const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }) });
+  const placed = (tickets, { B, isHead, why } = placeCtx()) => {
     return tickets.map(t => {
       const { lane: run_lane, ...rest } = t;
       const p = B.place.get(outcomeKey(t));
@@ -176,9 +182,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     });
   };
   // An outcome as the app reads it: its head ticket with lane, order, done-when lines, review rounds, releases and children.
-  const outcomeView = (t, B) => {
+  const outcomeView = (t, ctx) => {
     const kids = db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE outcome=? AND id<>?').all(t.id, t.id);
-    return { ...placed([t], B)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
+    return { ...placed([t], ctx)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
       children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
   };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
@@ -268,14 +274,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     // Every outcome (a head ticket) with its state, in lane order. Read one with GET /api/outcomes/:id.
     { method: 'GET', path: '/api/outcomes', handler: ({ res }) => {
-      const B = board(db, L), isHead = headTest();
-      const heads = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id').all().map(r => db.ticket(r.id)).filter(isHead);
-      json(res, 200, heads.map(t => outcomeView(t, B)));
+      const ctx = placeCtx();
+      const heads = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id').all().map(r => db.ticket(r.id)).filter(ctx.isHead);
+      json(res, 200, heads.map(t => outcomeView(t, ctx)));
     } },
     { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t || !headTest()(t)) throw httpError(404, 'no outcome');
-      json(res, 200, outcomeView(t, board(db, L)));
+      json(res, 200, outcomeView(t, placeCtx()));
     } },
     // Place an outcome in its lane: its order there. Body: { order }. Waves are gone: a body with wave is refused.
     { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {

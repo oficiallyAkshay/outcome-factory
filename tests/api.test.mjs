@@ -812,3 +812,23 @@ test('the shape check names a field that differs from its schema', () => {
   const { blockers, ...lacking } = ticket;
   assert.deepEqual(violations(spec, { $ref: '#/components/schemas/Ticket' }, lacking), ['$.blockers: missing']);
 });
+
+test('a replay and the outcomes list build the board view once per batch, not once per row', async () => {
+  const db = open();
+  for (let i = 0; i < 30; i++) db.upsertTicket({ id: `B-${i}`, source: 't', job: 'review', repo: 'web-app' });
+  const prepare = db.raw.prepare.bind(db.raw);
+  let builds = 0; // the head test reads the parents once each time it is built
+  db.raw.prepare = sql => { if (sql.includes('SELECT DISTINCT parent FROM tickets')) builds++; return prepare(sql); };
+  const { srv, base } = await serve(db, LANES);
+  try {
+    builds = 0;
+    const replay = await readStream(base, { 'last-event-id': '0' }, t => (t.match(/event: ticket/g) ?? []).length >= 30);
+    assert.equal((replay.match(/event: ticket/g) ?? []).length, 30);
+    assert.equal(builds, 1, 'one head test for the whole replay');
+    builds = 0;
+    const outs = await (await fetch(`${base}/api/outcomes`)).json();
+    assert.equal(outs.length, 30);
+    assert.equal(builds, 1, 'one head test for the whole outcomes list');
+
+  } finally { srv.close(); }
+});
