@@ -9,7 +9,8 @@ export const ROLES = ['agent', 'logins', 'cleanup', 'resources'];
 const bad = m => { throw Object.assign(new Error(m), { status: 400 }); };
 
 // The settings as the page reads them.
-export const settingsOf = raw => ({ paused: raw?.paused === true, slots: raw?.slots ?? 2, companions: { ...(raw?.companions ?? {}) } });
+// A loaded config gives slotsSetting (the file's slots); its slots is the lane total, which can differ.
+export const settingsOf = raw => ({ paused: raw?.paused === true, slots: raw?.slotsSetting ?? raw?.slots ?? 2, companions: { ...(raw?.companions ?? {}) } });
 
 // patch: { paused?, slots?, companions?: { role: toolId } }. Returns the new settings.
 export function saveSettings(file, patch) {

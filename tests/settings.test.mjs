@@ -65,6 +65,6 @@ test('the engine starts with the settings of its config file, total slots includ
   const cfg = loadConfig(f);
   const server = createApi(openDb(':memory:'), { slots: cfg.slots, configFile: f, settings: cfg, tools: { list: async () => [], roles: async () => [] } });
   await new Promise(ok => server.listen(0, '127.0.0.1', ok));
-  assert.deepEqual(await (await fetch(`http://127.0.0.1:${server.address().port}/api/config`)).json(), { paused: true, slots: 6, companions: { logins: 'claude-swap' } });
-  server.close();
+  try { assert.deepEqual(await (await fetch(`http://127.0.0.1:${server.address().port}/api/config`)).json(), { paused: true, slots: 6, companions: { logins: 'claude-swap' } }); }
+  finally { server.close(); }
 });
