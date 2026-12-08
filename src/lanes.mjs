@@ -141,6 +141,14 @@ export function saveLanes(file, body) {
     const gate = [];
     for (const l of lanes) if (!l.catchAll && modeOf(l) === 'live') for (const v of l.values) if (!liveOld.has(v)) gate.push(`value ${v} joins live lane ${l.id}`);
     for (const p of pools) if (modeOf(p) === 'live') for (const j of p.jobs) if (!liveJobs.has(j)) gate.push(`job ${j} joins live pool ${p.id}`);
+    // The other way in: a value or job that leaves a plan-only or off lane or pool (or one that is removed) falls to the live
+    // catch-all lane, or runs live in the outcome's lane. Its effective mode goes live with no measured comparison. Refuse it too.
+    const effValue = (ls, v) => { const l = ls.find(x => !x.catchAll && x.key === key && (x.values ?? []).includes(v)) ?? ls.find(x => x.catchAll); return l ? modeOf(l) : 'off'; };
+    const effJob = (ps, j) => { const p = ps.find(x => (x.jobs ?? []).includes(j)); return p ? modeOf(p) : 'live'; };
+    const values = new Set([...(raw.lanes ?? []), ...lanes].flatMap(l => (l.catchAll ? [] : l.values ?? [])));
+    const jobs = new Set([...(raw.pools ?? []), ...pools].flatMap(p => p.jobs ?? []));
+    for (const v of values) if (effValue(lanes, v) === 'live' && effValue(raw.lanes ?? [], v) !== 'live') gate.push(`value ${v} falls to a live lane`);
+    for (const j of jobs) if (effJob(pools, j) === 'live' && effJob(raw.pools ?? [], j) !== 'live') gate.push(`job ${j} runs live`);
     if (gate.length) throw Object.assign(new Error(`cutover gate: ${gate.join('; ')}; set the lane or pool to plan-only first, then go live with POST /api/lanes/:id`),
       { status: 409, code: 'cutover_gate', details: gate });
   }
