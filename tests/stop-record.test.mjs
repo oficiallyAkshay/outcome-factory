@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { createApi } from '../src/api.mjs';
+import { builtins } from '../src/steps.mjs';
 
 const failing = (err, adapters = {}) => ({
   runbooks: { bad: { id: 'bad', steps: [{ id: 'a', kind: 'code', run: 'boom' }] } },
@@ -70,4 +71,37 @@ test('the stats list the stopped tickets with their stop kind and class', async 
   const s = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/stats`)).json();
   srv.close();
   assert.deepEqual(s.stopped, [{ id: 'T-1', kind: 'refused', class: 'release', error: 'no' }]);
+});
+
+test('every tracker write carries a stable key: a retried comment step or a retried create writes once', async () => {
+  const sent = [];
+  const tracker = { comment: async (id, text, key) => sent.push(key) };
+  const { code } = builtins({ tracker });
+  const ctx = { run: 'T-1#1', ticket: { id: 'T-1' }, outputs: {}, step: { id: 'report' } };
+  await code['tracker.comment'](ctx);
+  await code['tracker.comment'](ctx);
+  assert.ok(sent[0] && sent[0] === sent[1], 'the same step writes with the same key');
+
+  const made = new Map(); // id -> identifier
+  const fetchImpl = async (url, init) => {
+    const b = JSON.parse(init.body), v = b.variables, headers = new Headers({ 'x-ratelimit-requests-remaining': '1000' });
+    const reply = data => new Response(JSON.stringify(data), { status: 200, headers });
+    if (/teams\(/.test(b.query)) return reply({ data: { teams: { nodes: [{ id: 'team' }] } } });
+    if (/issueCreate/.test(b.query)) {
+      if (!v.input.id) return reply({ errors: [{ message: 'no key' }] });
+      if (made.has(v.input.id)) return reply({ errors: [{ message: 'duplicate key' }] });
+      made.set(v.input.id, `T-${made.size + 2}`);
+      return reply({ data: { issueCreate: { issue: { id: v.input.id, identifier: made.get(v.input.id) } } } });
+    }
+    if (/issue\(id/.test(b.query)) {
+      const ident = made.get(v.id) ?? [...made.values()].find(x => x === v.id) ?? (v.id === 'T-1' ? 'T-1' : null);
+      return reply({ data: { issue: ident ? { id: v.id, identifier: ident, title: 'x', sortOrder: 0, updatedAt: '2026-12-01T00:00:00.000Z', state: { type: 'unstarted', name: 'Todo' }, labels: { nodes: [] }, children: { nodes: [] }, inverseRelations: { nodes: [] }, comments: { nodes: [] }, team: { key: 'T' } } : null } });
+    }
+    return reply({ data: {} });
+  };
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const a = await t.create({ title: 'x', parent: 'T-1', key: 'made:T-1#1:0' });
+  const b = await t.create({ title: 'x', parent: 'T-1', key: 'made:T-1#1:0' });
+  assert.equal(made.size, 1, 'one issue');
+  assert.equal(a.id, b.id, 'the retry returns the issue the first write made');
 });

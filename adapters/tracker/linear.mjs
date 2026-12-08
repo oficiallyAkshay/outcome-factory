@@ -183,19 +183,26 @@ export function linear({
     },
     // Make an issue under a parent, with its blockers; returns it as a ticket. The outcome review calls it.
     // kind 'gate': the issue carries the first gate label, so a pull reads it back as a gate.
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work' }) {
+    // key: a stable key for the write; a retry with the same key returns the issue the first write made.
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work', key = null }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
-      const key = teamOfId(parent);
-      const teamId = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;
-      if (!teamId) throw new Error(`linear: no team ${key}`);
+      const team = teamOfId(parent);
+      const teamId = teamIds[team] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: team })).teams.nodes[0]?.id;
+      if (!teamId) throw new Error(`linear: no team ${team}`);
       const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
         ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
       // The runbook is a `job:` label (what a pull reads it back from); a default job needs none. A gate has no job.
       let labelIds;
       if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }
       else if (job && job !== defaultJob) labelIds = [await label(`${jobPrefix}${job}`)];
-      const input = { teamId, title, ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
-      const { issueCreate } = await gql(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input });
+      const input = { teamId, title, ...(key ? { id: idOf(key) } : {}), ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
+      let issueCreate;
+      try { ({ issueCreate } = await gql(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input })); }
+      catch (e) {
+        const had = key && (await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: input.id }).catch(() => null))?.issue;
+        if (!had) throw e;
+        return { ...api.toTicket(had), ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) };
+      }
       for (const b of blockers)
         await gql(`mutation($a:String!,$b:String!){issueRelationCreate(input:{issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, { a: await uuid(b), b: issueCreate.issue.id });
       const { issue } = await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: issueCreate.issue.identifier });
