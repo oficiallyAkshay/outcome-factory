@@ -709,6 +709,19 @@ test('GET /api/outcomes lists the heads with state, lines, rounds and children; 
   } finally { srv.close(); }
 });
 
+test('GET /api/outcomes/:id counts the children by parent, as the engine does, when their outcome is the project name', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'W-1', source: 't', job: 'review', repo: 'web-app', outcome: 'Web' });
+  db.upsertTicket({ id: 'W-2', source: 't', job: 'build', parent: 'W-1', outcome: 'Web' });
+  db.upsertTicket({ id: 'W-3', source: 't', job: 'build', parent: 'W-1', outcome: 'Web' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const one = await (await fetch(`${base}/api/outcomes/W-1`)).json();
+    assert.deepEqual(one.children.ids.sort(), ['W-2', 'W-3']);
+    assert.equal(one.children.total, 2);
+  } finally { srv.close(); }
+});
+
 test('GET /api/outcomes is paged like every list: limit, offset and x-total-count', async () => {
   const db = open();
   for (const n of [1, 2, 3]) db.upsertTicket({ id: `PG-${n}`, source: 't', job: 'review', repo: 'web-app' });
