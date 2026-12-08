@@ -6,6 +6,9 @@ export function isReady(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return false;
   if (!t.job) return false;
   for (const b of t.blockers ?? []) if ((ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done') return false;
+  // An outcome waits for its open children: its review runs once they have all settled (done or stopped).
+  const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.tickets('parent=?', t.id);
+  if (kids.some(k => !['done', 'stopped'].includes(k.stage))) return false;
   if (ctx && !ctx.asked.has(t.id)) return true;
   return openQuestion(db, t.id) === null;
 }
@@ -146,6 +149,8 @@ function planState(db, lanes, totalSlots) {
   let free = totalSlots - running.length;
   const all = db.tickets();
   const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM entries WHERE kind='question'`).all().map(r => r.ticket)) };
+  ctx.kids = new Map();
+  for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   const ready = all.filter(t => isReady(db, t, ctx));
   const lifted = borrowedRanks(db, ready, lanes, all);
   const byLane = Object.fromEntries(lanes.map(l => [l.id, l]));
@@ -189,6 +194,8 @@ export function explain(db, ticketId, lanes = [], totalSlots = 1) {
   if (q) return `question round ${q.round} is open`;
   if (!['new', 'ready'].includes(t.stage)) return `stage is ${t.stage}`;
   if (!t.job) return 'no job is set';
+  const openKids = db.tickets('parent=?', t.id).filter(k => !['done', 'stopped'].includes(k.stage));
+  if (openKids.length) return `waits for ${openKids.length} open child ticket${openKids.length > 1 ? 's' : ''}`;
   const cycle = findCycles(db).find(c => c.includes(t.id));
   if (cycle) return `blocker cycle: ${cyclePath(db, t.id, cycle).join(' → ')}`;
   const openB = (t.blockers ?? []).filter(b => db.ticket(b)?.stage !== 'done');

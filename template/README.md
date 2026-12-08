@@ -50,7 +50,13 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `rank` | Higher rank gets free slots first. |
 
 A lane that names a job or an outcome wins over a catch-all lane. The template has one lane per job kind
-(`builds`, `audits`, `ships`) and a catch-all `main` lane.
+(`builds`, `reviews`, `audits`, `ships`) and a catch-all `main` lane.
+
+An outcome is a parent ticket. With `parentJob: "review"` on the tracker, a parent runs the `review` runbook:
+its open child tickets hold it, and once they all settle the review checks its "Done when" lines. It then
+closes the outcome, writes the next tickets under it (with their blockers), or asks one question on it.
+Each review is one run, so an outcome measured by a number keeps writing rounds until the number is reached.
+A child ticket can itself be an outcome: a goal of goals is the same review, one level up.
 
 ### `adapters`
 
