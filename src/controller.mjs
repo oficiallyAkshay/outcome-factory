@@ -98,14 +98,23 @@ export function createController(db, cfg) {
     const args = ['--disable-warning=ExperimentalWarning', JOB_PROCESS, '--db', proc.db, '--run', runId, '--engine', proc.engine, '--ttl', String(ttl)];
     if (proc.config) args.push('--config', proc.config);
     // Its own process group, so a cancel also stops what the step started (an agent, a shell).
-    const child = spawn(process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
-    const done = new Promise(ok => child.on('exit', (code, signal) => {
-      live.delete(runId);
-      awake?.release();
-      settleExit(runId, launched, code, signal);
-      db.wake(); // the slot is free and the claim has lapsed: the engine's own writes do not touch the wake file
-      ok({ code, signal });
-    }));
+    const child = spawn(proc.node ?? process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+    const done = new Promise(ok => {
+      let ended = false;
+      // 'exit' and a spawn 'error' (EAGAIN, ENOMEM, EMFILE: no 'exit' follows) take the same died-before-start path, once.
+      const onEnd = (code, signal) => {
+        if (ended) return;
+        ended = true;
+        live.delete(runId);
+        awake?.release();
+        try { settleExit(runId, launched, code, signal); }
+        catch (e) { log(`${runId} job end not recorded: ${e.message ?? e}`); } // a locked or full database must not escape an event callback
+        try { db.wake(); } catch {} // the slot is free and the claim has lapsed: the engine's own writes do not touch the wake file
+        ok({ code, signal });
+      };
+      child.on('exit', onEnd);
+      child.on('error', e => { log(`${runId} job did not start: ${e.message ?? e}`); onEnd(e.code ?? 'spawn-error', null); });
+    });
     live.set(runId, { done, child });
   }
 
