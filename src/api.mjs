@@ -452,7 +452,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'POST', path: '/api/lessons/:id', handler: async ({ params, req, res }) => {
       const { status, text } = await body(req);
       if (status != null && !['proposed', 'kept', 'retired'].includes(status)) throw httpError(400, 'status must be proposed, kept or retired');
-      const l = db.setLesson(params.id, status, typeof text === 'string' ? text.trim() || null : null);
+      let l;
+      try { l = db.setLesson(params.id, status, typeof text === 'string' ? text.trim() || null : null); }
+      catch (e) { if (e.refusal) throw httpError(400, e.message); throw e; }
       if (!l) throw httpError(404, 'no lesson');
       json(res, 200, lessonView(l));
     } },
