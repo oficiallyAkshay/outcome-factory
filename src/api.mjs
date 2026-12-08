@@ -79,8 +79,8 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
     line: src('lines', r => r),
     // An alarm row also carries its count: 0 means the fault is gone.
     alarm: src('alarms', r => r),
-    // A lesson row is sent as the lessons list shows it, without its history (the page reloads the list on the message).
-    lesson: src('lessons', r => ({ ...r, runs: JSON.parse(r.runs) })),
+    // A lesson row goes through lessonView, the same view the lessons list uses, without its history (the page reloads the list on the message).
+    lesson: src('lessons', ({ change, ...l }) => lessonView({ ...l, runs: JSON.parse(l.runs) })),
   };
   // An entry moves the board only when it feeds a hold or an explain: a question, an answer or a billing alarm entry.
   const BOARD = new Set(['ticket', 'run', 'outcome', 'line', 'alarm']);

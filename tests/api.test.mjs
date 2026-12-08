@@ -229,6 +229,21 @@ test('a proposed lesson is sent on the stream as a lesson message', async () => 
   } finally { await new Promise(r => srv.close(r)); }
 });
 
+test('a lesson frame has the same shape as the lessons list entry, without history', async () => {
+  const db = open();
+  const { srv, base } = await serve(db);
+  try {
+    const text = await readStream(base, {}, t => t.includes('event: lesson'), { act: () => db.keepLesson({ text: 'Scope the lesson to a repo.', scope: 'repo:web', source: 'learn' }) });
+    const frame = JSON.parse(text.match(/event: lesson\ndata: (.*)/)[1]);
+    const listed = (await (await fetch(`${base}/api/lessons`)).json())[0];
+    const { history, ...rest } = listed;
+    assert.deepEqual(frame, rest);
+    assert.equal(frame.scope, 'repo');
+    assert.equal(frame.repo, 'web');
+    assert.ok(Array.isArray(frame.sources) && frame.level);
+  } finally { await new Promise(r => srv.close(r)); }
+});
+
 test('the stream caps its clients and closes a client whose buffer passes the bound', async () => {
   const db = open();
   const { srv, base } = await serve(db, { stream: { maxClients: 1, maxBuffered: -1 } });
