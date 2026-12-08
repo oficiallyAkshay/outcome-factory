@@ -7,10 +7,10 @@ import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { open } from './db.mjs';
-import { executeRun, CLAIM_TTL } from './runner.mjs';
+import { executeRun } from './runner.mjs';
 
 const { values: o } = parseArgs({ options: {
-  db: { type: 'string' }, run: { type: 'string' }, engine: { type: 'string' }, config: { type: 'string' }, ttl: { type: 'string' } } });
+  db: { type: 'string' }, run: { type: 'string' }, engine: { type: 'string' }, config: { type: 'string' }, ttl: { type: 'string' }, 'kill-grace': { type: 'string' } } });
 
 let stopping = false;
 process.on('SIGTERM', () => { stopping = true; });
@@ -25,7 +25,7 @@ const db = open(o.db);
 // from 1 s to 5 s. On the first sight of a cancel the job stops the way a SIGTERM does (the runner ends the run as
 // cancelled and records its steps), and its agents go at once; the whole group is killed only after a grace.
 // The controller that owns the job signals it directly and does not depend on this poll.
-const GRACE = Number(process.env.OF_CANCEL_GRACE_MS ?? 5000);
+const GRACE = Number(o['kill-grace'] ?? process.env.OF_CANCEL_GRACE_MS ?? 5000);
 const killAgents = () => {
   // Each agent runs in a process group of its own, which a kill of this group does not reach.
   for (const pid of globalThis[Symbol.for('outcome-factory.agent-groups')] ?? []) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
@@ -51,7 +51,7 @@ watch.unref();
 try {
   const mod = await import(pathToFileURL(resolve(o.engine)).href);
   const engine = await (mod.default ?? mod.engine)({ config: o.config, db });
-  const res = await executeRun(db, o.run, engine, { ttl: Number(o.ttl ?? CLAIM_TTL), stopping: () => stopping,
+  const res = await executeRun(db, o.run, engine, { ...(o.ttl != null ? { ttl: Number(o.ttl) } : {}), stopping: () => stopping,
     // The run was taken over: this job must not go on. Its agents and then its group end at once, so the step in
     // flight stops editing the worktree; the job that took the run starts the step again.
     onLost: () => { killAgents(); try { process.kill(-process.pid, 'SIGKILL'); } catch { process.exit(0); } } });

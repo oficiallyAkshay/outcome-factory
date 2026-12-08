@@ -1,6 +1,7 @@
 // The job runner. A job is a typed runbook of code, agent, wait and workflow steps.
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
 import { assertValid } from './schema.mjs';
+import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { takeInstructions, raise, classOf } from './questions.mjs';
@@ -14,10 +15,7 @@ const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream
 const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
   .map(w => w.replace(/[.:]+$/, '')).filter(w => !w.includes('://') && /^[\w.-]+(\/[\w.-]*)*$/.test(w) && (w.includes('/') || /\w\.[a-z]{1,5}$/i.test(w))))];
 
-export const CLAIM_TTL = 60_000; // a run's claim lasts this long unless its heartbeat renews it
-export const OUTPUT_CAP = 64 * 1024; // the largest step output kept, in characters of JSON
-export const RESUMES = 3; // how many times a step cut off by a crash is tried again, on top of its own retries
-export const TRANSIENT_TRIES = 6; // how many short faults in a row a code or agent step waits out before it fails
+export const TRANSIENT_TRIES = DEFAULT_POLICY.transientTries; // a name for callers; the value is the policy default
 
 // The kind of a step's error, which decides retry or stop: transient (the step waits and tries again), conflict and
 // checks-failed (the run goes back to fix them), billing (GitHub would not run the checks: the run stops and its
@@ -46,10 +44,10 @@ function isNetworkFault(e) {
 }
 
 // The wait before try n+1 after n short faults in a row: 15 s, doubled each time, at most 15 minutes.
-export const backoff = n => Math.min(15_000 * 2 ** Math.max(0, n - 1), 15 * 60_000);
+export const backoff = (n, base = 15_000, max = 15 * 60_000) => Math.min(base * 2 ** Math.max(0, n - 1), max);
 
 // A step output larger than the cap is kept as its first part, marked as cut.
-export function capOutput(out, cap = OUTPUT_CAP) {
+export function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
   if (out === undefined) return null;
   const json = JSON.stringify(out);
   if (json === undefined || json.length <= cap) return out ?? null;
@@ -58,7 +56,7 @@ export function capOutput(out, cap = OUTPUT_CAP) {
   return { truncated: true, bytes: Buffer.byteLength(json), head: text.slice(0, cap), ...(out?.keepOpen ? { keepOpen: true } : {}) };
 }
 
-export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? OUTPUT_CAP, resumes = policy.resumes ?? RESUMES, scope = '' }) {
+export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '' }) {
   assertValid('runbook', runbook);
   const outputs = {};
   for (const step of runbook.steps) {
@@ -76,7 +74,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       catch (e) {
         // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
         // checks again after a backoff that grows with each fault in a row.
-        if (kindOf(e) === 'transient') return holdTransient(db, { run, sid, prior, e });
+        if (kindOf(e) === 'transient') return holdTransient(db, { run, sid, prior, e, policy });
         // A billing refusal is no fault of the branch: no agent round. One alarm per repository tells the owner once.
         if (kindOf(e) === 'billing') {
           if (!billingHold(db, ticket.repo)) {
@@ -89,7 +87,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // Failed checks go back the same way, with the failing checks named.
         // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
         const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
-        if (cwd && (await settleGenerated({ cwd, generated: adapters.generated }).catch(() => false))) return holdTransient(db, { run, sid, prior, e });
+        if (cwd && (await settleGenerated({ cwd, generated: adapters.generated }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
         // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
         // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
         if (e?.checksFailed && e.head) {
@@ -186,8 +184,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return { state: 'waiting', step: sid, asked: round };
         }
         // A short fault waits and tries again, a bounded number of times in a row; earlier steps stay done.
-        if (kindOf(e) === 'transient' && (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? TRANSIENT_TRIES) - 1)
-          return holdTransient(db, { run, sid, prior, e });
+        if (kindOf(e) === 'transient' && (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1)
+          return holdTransient(db, { run, sid, prior, e, policy });
         if (tries++ < (step.retries ?? 0)) continue;
         // A code step the repository refuses (a push its hooks reject) goes back to the agent with the reason (onFail).
         if (step.kind === 'code' && step.onFail) {
@@ -203,9 +201,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
 }
 
 // The step waits out a short fault: the controller resumes the run once retryAt has passed.
-function holdTransient(db, { run, sid, prior, e }) {
+function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const tries = (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) + 1;
-  const retryAt = e?.retryAt ?? db.now() + backoff(tries);
+  const retryAt = e?.retryAt ?? db.now() + backoff(tries, policy.stepBackoff, policy.stepBackoffMax);
   db.setStep(run, sid, 'waiting', { retryAt, tries, kind: 'transient', error: String(e?.message ?? e) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
@@ -240,7 +238,7 @@ function finishRun(db, id, state) {
 
 // Run one claimed run to its next stop and write the result: done, waiting, failed, cancelled, or interrupted.
 // The heartbeat renews the claim while a step runs, and it sees a cancel asked for from another process.
-export async function executeRun(db, runId, engine, { ttl = engine.policy?.claimTtl ?? CLAIM_TTL, beat = Math.max(50, Math.floor(ttl / 3)), stopping = () => false, log = () => {}, onLost = () => {} } = {}) {
+export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DEFAULT_POLICY).claimTtl, beat = Math.max(50, Math.floor(ttl / 3)), stopping = () => false, log = () => {}, onLost = () => {} } = {}) {
   const raw = db;
   const run = db.run(runId);
   const ticket = run && db.ticket(run.ticket);

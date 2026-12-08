@@ -46,11 +46,15 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `companions` | none | The helper program chosen for each role: `agent`, `logins`, `cleanup`, `resources`. The web page writes it. |
 | `update` | `{}` | `auto` (default true) installs a newer release; `everyHours` (default 6) is the check interval. |
 | `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
+| `strays` | `{}` | `everyHours` (default 1): the interval of the stray pull request sweep. |
+| `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
+| `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |
 | `screen` | `{}` | The outbound screen: `protected` paths, `maxDeletions`, known `hosts`, and `wordsFile`, the private word list. |
 | `cutover` | `{}` | `incumbent`: the results file of the worker this engine replaces; `minDone`: how many done tickets each side needs. With `incumbent` set, a lane goes live only when its gate is met. |
 | `cors` | `[]` | Origins that may call the API from a browser. |
 | `webhooks` | `{}` | `publicUrl`: the public address of this engine; `fallbackMinutes` (default 10): the tracker pull interval once webhooks exist. See `outcome-factory webhooks register`. |
-| `limits` | `{}` | The engine's policy limits. Each key left out keeps its default: `claimTtlSeconds` (60), `outputCap` (65536), `resumes` (3), `transientTries` (6), `recheckMinutes` (10), `graceSeconds` (30), `reviewRounds` (3), `stepTimeoutMinutes` (30). |
+| `limits` | `{}` | The engine's policy limits. Each key left out keeps its default: `claimTtlSeconds` (60), `outputCap` (65536), `resumes` (3), `transientTries` (6), `recheckMinutes` (10), `graceSeconds` (30), `reviewRounds` (3), `stepTimeoutMinutes` (30), `eventTries` (5), `eventRetrySeconds` ([5, 30, 120, 600]; the last value repeats), `stepBackoffSeconds` (15), `stepBackoffMaxMinutes` (15), `startFails` (5), `cancelKillSeconds` (15), `jobKillSeconds` (5). |
+| `api` | restart | Limits of the API's slow routes: `modelSeconds` (200, a planner or agent call), `processSeconds` (30, tool and role calls), `installMinutes` (6) and `busy` (4 concurrent slow requests; more get 429). |
 | `guard` | none | A busy machine starts no new slots: `maxLoad` (default 1.75, load per core) and `minFree` (default 0.05, free memory share). |
 
 ### A lane

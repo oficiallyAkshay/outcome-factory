@@ -31,3 +31,9 @@ test('the default port comes from the schema once: loadConfig takes it from DEFA
     assert.equal(loadConfig(f).port, DEFAULTS.port);
   } finally { if (saved !== undefined) process.env.OF_PORT = saved; }
 });
+
+test('the api block of the config reaches createApi as its request limits', () => {
+  assert.deepEqual(loadConfig(conf({})).apiLimits, {});
+  const f = conf({ api: { modelSeconds: 400, processSeconds: 60, installMinutes: 10, busy: 8 } });
+  assert.deepEqual(loadConfig(f).apiLimits, { model: 400_000, process: 60_000, install: 600_000, busy: 8 });
+});
