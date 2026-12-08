@@ -20,7 +20,7 @@ test('a ticket keeps its body through the database, also across a stage change',
 
 test('the agent prompt carries the ticket body', async () => {
   let prompt;
-  const agent = cliAgent({ run: async (cmd, args) => { prompt = args[1]; return '{"type":"result","subtype":"success","result":"RESULT: done"}\n'; } });
+  const agent = cliAgent({ run: async (cmd, args, opts) => { prompt = opts.input; return '{"type":"result","subtype":"success","result":"RESULT: done"}\n'; } });
   await agent.run({ run: 'r', step: { id: 's' }, index: '/abs/build.md', ticket: { id: 'T-1', title: 'Fix it', body: 'Current: x. Expected: y.' }, outputs: {} });
   assert.match(prompt, /Current: x\. Expected: y\./);
 });
