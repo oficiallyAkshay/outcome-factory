@@ -210,7 +210,9 @@ test('the stream caps its clients and closes a client whose buffer passes the bo
   const ac = new AbortController();
   const first = await fetch(`${base}/api/stream`, { signal: ac.signal });
   assert.equal(first.status, 200);
-  assert.equal((await fetch(`${base}/api/stream`)).status, 503);
+  const full = await fetch(`${base}/api/stream`);
+  assert.equal(full.status, 503);
+  assert.equal((await full.json()).code, 'unavailable');
   // any write finds the buffer past the bound (-1), so the server closes that client instead of buffering
   setTimeout(() => db.upsertTicket({ id: 'X', source: 't' }), 50);
   const reader = first.body.getReader();
@@ -750,6 +752,7 @@ test('a slow planner answers 504 at its deadline and its adapter is told to stop
   const base = `http://127.0.0.1:${srv.address().port}`;
   const r = await fetch(`${base}/api/planner/stream`, { method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', parts: [{ type: 'text', text: 'x' }] }] }) });
   assert.equal(r.status, 504);
+  assert.equal((await r.json()).code, 'timeout');
   assert.equal(seen.aborted, true);
   await new Promise(r => srv.close(r));
 });
@@ -1075,5 +1078,19 @@ test('an alarm is a stream message with a board signal and is listed at GET /api
     const c = await readStream(base, {}, t => t.includes('event: board'), { act: () => db.clearAlarm('tick:G-1:1') });
     assert.match(c, /"count":0/);
     assert.equal((await (await fetch(`${base}/api/alarms`)).json()).length, 0);
+  } finally { srv.close(); }
+});
+
+test('a bad PUT /api/lanes body answers 400 with its code and the problem list in details', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }] }));
+  const { srv, base } = await serve(open(), { ...LANES, configFile: file });
+  try {
+    const r = await put(base, '/api/lanes', { key: 'repo', lanes: [{ id: 'a', values: ['x'], slots: 1 }, { id: 'b', values: ['x'], slots: 1 }, { id: 'rest', values: [], slots: 1, catchAll: true }] });
+    assert.equal(r.status, 400);
+    const j = await r.json();
+    assert.equal(j.code, 'bad_request');
+    assert.ok(Array.isArray(j.details) && j.details.length > 0);
   } finally { srv.close(); }
 });

@@ -465,7 +465,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.id !== 'string' || !p.id) throw httpError(400, 'payload.id is required');
         const bad = Object.keys(p).filter(k => !UI_TICKET_FIELDS.includes(k));
         if (bad.length) throw httpError(400, `payload may not set: ${bad.join(', ')}`);
-        try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message); }
+        try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
       const added = db.addEvent({ ...ev, key: `ui:${ev.key}`, source: 'ui' });
@@ -577,7 +577,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       res.end(data);
     } catch (e) {
       // A thrown error with a 4xx status (a config check, an upload limit, a bad target) is a client error; anything else is a 500 whose text stays in the log.
-      const api = e.apiError ? e : e.status >= 400 && e.status < 500 ? httpError(e.status, e.message) : e instanceof URIError || e.errors ? httpError(400, e.message) : null;
+      const api = e.apiError ? e : e.status >= 400 && e.status < 500 ? httpError(e.status, e.message, { code: /^[a-z_]+$/.test(e.code) ? e.code : undefined, details: e.details }) : e instanceof URIError || e.errors ? httpError(400, e.message, { details: e.errors }) : null;
       if (!api) log('api error', req.method, p, e);
       if (res.headersSent || res.writableEnded) return res.end();
       fail(res, api ?? httpError(500, 'internal error'));

@@ -72,13 +72,13 @@ export function settings(file) {
 // Change paused or companions in the config file: checked against the config schema first, then written whole
 // through a rename, so the engine's reload never reads half a file. Any other key is refused (status 400).
 export function saveSettings(file, change) {
-  const bad = m => { throw Object.assign(new Error(m), { status: 400 }); };
+  const bad = (m, details) => { throw Object.assign(new Error(m), { status: 400 }, details ? { details } : {}); };
   if (!change || typeof change !== 'object' || Array.isArray(change)) bad('body must be an object');
   const other = Object.keys(change).filter(k => !['paused', 'companions'].includes(k));
   if (other.length) bad(`unknown key: ${other.join(', ')}`);
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
   const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }) };
-  try { assertValid('config', next); } catch (e) { bad(e.message); }
+  try { assertValid('config', next); } catch (e) { bad(e.message, e.errors); }
   writeConfig(file, next);
   return settings(file);
 }
