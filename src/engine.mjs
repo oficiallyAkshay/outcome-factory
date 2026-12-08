@@ -9,6 +9,7 @@ import { linear } from '../adapters/tracker/linear.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { github } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
+import { privateWords } from './screen.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
@@ -19,7 +20,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   // The companions chosen in the app fill what adapters leave unset: companions.agent names the agent preset and
   // companions.logins says whether the cswap logins are the pool. An adapters key always wins.
   const co = cfg.companions ?? {};
-  db?.setLessonRules?.({ privateWords: cfg.learn?.privateWords ?? [] }); // every lesson writer is held to the same rule (db.keepLesson)
+  db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen?.wordsFile) }); // the screen's own word file, read at each check; // every lesson writer is held to the same rule (db.keepLesson)
   const a = { ...cfg.adapters, ...(!cfg.adapters?.agent && PRESETS[co.agent] && { agent: { preset: co.agent } }) };
   const swap = !co.logins || co.logins === 'claude-swap';
   // adapters.accounts: the pool agent runs draw from (see adapters/accounts). Not set: the logins cswap holds,

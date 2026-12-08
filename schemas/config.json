@@ -19,7 +19,7 @@
  "strays":{"x-reload":"live","type":"object","additionalProperties":false,"properties":{"everyHours":{"type":"number","exclusiveMinimum":0}}},
  "pullBackoffSeconds":{"x-reload":"live","type":"number","minimum":0},
  "pullBackoffMaxMinutes":{"x-reload":"live","type":"number","exclusiveMinimum":0},
- "learn":{"x-reload":"live","type":"object","additionalProperties":false,"properties":{"everyHours":{"type":"number","exclusiveMinimum":0}}},
+ "learn":{"x-reload":"live","type":"object","additionalProperties":false,"properties":{"everyHours":{"type":"number","exclusiveMinimum":0},"max":{"type":"integer","minimum":1,"maximum":1000}}},
  "screen":{"x-reload":"job","type":"object","additionalProperties":false,"properties":{"protected":{"type":"array","items":{"type":"string","minLength":1,"maxLength":1000},"maxItems":1000},"maxDeletions":{"type":"integer","minimum":0},"hosts":{"type":"array","items":{"type":"string","minLength":1,"maxLength":253},"maxItems":1000},"wordsFile":{"type":"string","minLength":1,"maxLength":1000}}},
  "cutover":{"x-reload":"boot","type":"object","additionalProperties":false,"properties":{"incumbent":{"type":"string","minLength":1,"maxLength":1000},"minDone":{"type":"integer","minimum":1}}},
  "classes":{"x-reload":"boot","type":"array","items":{"type":"string","minLength":1,"maxLength":100},"minItems":1,"maxItems":50},
