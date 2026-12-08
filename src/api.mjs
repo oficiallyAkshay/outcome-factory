@@ -172,7 +172,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw Object.assign(new Error('bad request target'), { status: 400 }); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), cutover = {}, stream = {}, limits = {} } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), cutover = {}, stream = {}, limits = {}, paused: startPaused, onSettings = () => {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
@@ -193,7 +193,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   let L = layoutOf(lanes, slots, pools);
   // Why starts wait, or false: the config pause, else the capacity pause (every account exhausted) the controller keeps in meta.
   const capacityUntil = () => { const t = Number(db.meta('capacity_until') ?? 0); return t > db.now() ? t : null; };
-  const isPaused = () => (configFile && settings(configFile).paused) || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : false);
+  // One pause for the API and the controller: with `paused` given (the engine), the API holds the value the controller holds (a reload or a POST /api/config
+  // sets both), never a re-read of a file the watcher may have refused; without it (no controller) it reads the file, and a half-written file is not a pause.
+  let pausedNow = startPaused;
+  const filePaused = () => { try { return settings(configFile).paused; } catch { return false; } };
+  const guardReason = () => db.meta('guard_reason') || false; // busy (CPU or memory) or low disk: the controller starts nothing, so the answer says so
+  const isPaused = () => (pausedNow ?? (configFile && filePaused())) || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : guardReason());
   const laneView = () => {
     const used = usage(db, L);
     return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
@@ -474,6 +479,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       const saved = saveSettings(configFile, await body(req));
+      if (pausedNow !== undefined) pausedNow = saved.paused;
+      onSettings(saved); // the controller takes the pause at once: a reload that fails on an unrelated file must not drop it
       watcher.config();
       json(res, 200, saved);
     } },
@@ -634,7 +641,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   // A config reload hands over new lanes and pools.
   server.changed = () => watcher.config(); // the controller's pause or guard reason changed (it is a meta write: no row sends a frame)
-  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); watcher.config(); };
+  server.configure = next => { if (next.paused !== undefined) pausedNow = next.paused === true; L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
   server.close = cb => { watcher.close(); return close(cb); };
