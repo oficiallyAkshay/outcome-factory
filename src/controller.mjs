@@ -67,7 +67,7 @@ export function createController(db, cfg) {
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id, ev.source);
     }
     if (ev.type === 'ticket.done' && ev.ticket) db.setIntent(ev.ticket, 'closed');
-    if (ev.type === 'capacity') setPause(p.state === 'exhausted' ? (p.until ?? db.now() + recheck) : 0);
+    if (ev.type === 'capacity') setPause(p.state === 'exhausted' ? (p.until > db.now() ? p.until : db.now() + recheck) : 0);
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own);
     // any other note is kept as it is. Reading every comment on a busy board costs one agent call each.
     const worked = t => openQuestion(db, t) || db.runs('ticket=?', t).length > 0;
@@ -356,13 +356,16 @@ export function createController(db, cfg) {
     if (!paused && held > now && held !== Infinity) at.push(held); // a paused tick settles neither a capacity pause nor a wait
     const retry = db.nextEventRetry(); // a failed note or answer: its retry, not the next slow poll
     if (retry != null) at.push(retry);
-    for (const r of db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until);
+    // While a capacity pause or a stop holds, tick returns before it retakes a claim or resumes a wait: those
+    // deadlines stay in the past, so listing them would arm a 0 ms timer for the whole pause.
+    const idle = stopping || now < held;
+    for (const r of idle ? [] : db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until);
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
       if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + 15_001 - Date.now()) : 0));
       else if (!h) at.push(r.claim_until ?? 0);
     }
-    for (const r of paused ? [] : db.runs(`state='waiting'`)) {
+    for (const r of paused || idle ? [] : db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
       const held = db.waitingStep(r.id);
       const out = held?.output ?? {};
