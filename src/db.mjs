@@ -139,6 +139,17 @@ const MIGRATIONS = [
   // 21: an event that fails is tried again later, not dropped: how many tries it has had, and when the next is due.
   `ALTER TABLE events ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE events ADD COLUMN retry_at INTEGER;`,
+  // 22: a step is written only while its run is open, and a done step is final (it may only be written done again,
+  // or sent back to redo by a redo). A stale writer cannot run a finished step again or write into an ended run.
+  `CREATE TRIGGER IF NOT EXISTS steps_run_open BEFORE INSERT ON steps
+    WHEN EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN ('done','failed','cancelled','superseded'))
+    BEGIN SELECT RAISE(ABORT, 'a step is written only while its run is open'); END;
+  CREATE TRIGGER IF NOT EXISTS steps_done_final BEFORE UPDATE OF state ON steps
+    WHEN OLD.state='done' AND NEW.state NOT IN ('done','redo')
+    BEGIN SELECT RAISE(ABORT, 'a done step is final'); END;
+  CREATE TRIGGER IF NOT EXISTS steps_run_open_update BEFORE UPDATE ON steps
+    WHEN EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN ('done','failed','cancelled','superseded'))
+    BEGIN SELECT RAISE(ABORT, 'a step is written only while its run is open'); END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -424,7 +435,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       st(`UPDATE runs SET model=coalesce(?,model), account=coalesce(?,account), cost=coalesce(cost,0)+?, tokens=coalesce(tokens,0)+?,
         repo_commit=coalesce(repo_commit,?) WHERE id=?`).run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, id);
     },
-    endRun: (id, state) => { st('UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=?').run(state, now(), id); changed('run'); },
     step: (run, id) => {
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);
       return r && { ...r, output: r.output ? JSON.parse(r.output) : null };

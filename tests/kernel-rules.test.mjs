@@ -77,7 +77,7 @@ test('a database with two open runs of one ticket migrates: the newer stays open
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
     const raw = new DatabaseSync(file);
     raw.exec(`DROP TRIGGER runs_end_once; DROP TRIGGER events_append_only; DROP TRIGGER events_never_deleted; DROP INDEX runs_one_open; DROP TRIGGER tickets_change_insert; DROP TRIGGER tickets_change_update; DROP TRIGGER runs_change_insert; DROP TRIGGER runs_change_update; DROP INDEX tickets_change; DROP INDEX runs_change; ALTER TABLE tickets DROP COLUMN change; ALTER TABLE runs DROP COLUMN change; ALTER TABLE tickets DROP COLUMN seen; ALTER TABLE tickets DROP COLUMN priority; DROP TABLE run_inputs; ALTER TABLE runs DROP COLUMN model; ALTER TABLE runs DROP COLUMN account; ALTER TABLE runs DROP COLUMN cost; ALTER TABLE runs DROP COLUMN tokens; ALTER TABLE runs DROP COLUMN repo_commit; 
-      DROP TRIGGER steps_change_insert; DROP TRIGGER steps_change_update; DROP INDEX steps_change; ALTER TABLE steps DROP COLUMN change; DROP TRIGGER entries_change_insert; DROP TRIGGER entries_change_update; DROP INDEX entries_change; ALTER TABLE entries DROP COLUMN change; DROP TRIGGER outcomes_change_insert; DROP TRIGGER outcomes_change_update; DROP INDEX outcomes_change; ALTER TABLE outcomes DROP COLUMN change; DROP TRIGGER lines_change_insert; DROP TRIGGER lines_change_update; DROP INDEX lines_change; ALTER TABLE lines DROP COLUMN change; ALTER TABLE runs DROP COLUMN epoch; ALTER TABLE events DROP COLUMN attempts; ALTER TABLE events DROP COLUMN retry_at; UPDATE meta SET value='10' WHERE key='version';
+      DROP TRIGGER steps_run_open; DROP TRIGGER steps_done_final; DROP TRIGGER steps_run_open_update; DROP TRIGGER steps_change_insert; DROP TRIGGER steps_change_update; DROP INDEX steps_change; ALTER TABLE steps DROP COLUMN change; DROP TRIGGER entries_change_insert; DROP TRIGGER entries_change_update; DROP INDEX entries_change; ALTER TABLE entries DROP COLUMN change; DROP TRIGGER outcomes_change_insert; DROP TRIGGER outcomes_change_update; DROP INDEX outcomes_change; ALTER TABLE outcomes DROP COLUMN change; DROP TRIGGER lines_change_insert; DROP TRIGGER lines_change_update; DROP INDEX lines_change; ALTER TABLE lines DROP COLUMN change; ALTER TABLE runs DROP COLUMN epoch; ALTER TABLE events DROP COLUMN attempts; ALTER TABLE events DROP COLUMN retry_at; UPDATE meta SET value='10' WHERE key='version';
       INSERT INTO runs (id,ticket,job,state,started) VALUES ('K-5#old','K-5','build','waiting',1), ('K-5#new','K-5','build','running',2);`);
     raw.close();
     const again = open(file);
@@ -107,4 +107,19 @@ test('a pull whose events fail to store does not move the read position', async 
   assert.equal(committed, 0, 'the read position stays');
   assert.equal(db.pendingEvents().length, 0, 'no half of the pull is stored');
   assert.match(warns[0], /pull failed/);
+});
+
+test('a done step is final and an ended run takes no step writes', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('K-9'));
+  db.startRun({ id: 'K-9#1', ticket: 'K-9', job: 'build' });
+  db.setStep('K-9#1', 's', 'running');
+  db.setStep('K-9#1', 's', 'done', true);
+  assert.throws(() => db.setStep('K-9#1', 's', 'running'), /final/, 'a stale writer cannot run a done step again');
+  db.setStep('K-9#1', 's', 'redo');
+  db.setStep('K-9#1', 's', 'running');
+  db.moveRun('K-9#1', ['running'], 'failed');
+  assert.throws(() => db.setStep('K-9#1', 's', 'done'), /run is open/, 'an ended run takes no step write');
+  assert.throws(() => db.setStep('K-9#1', 'new', 'running'), /run is open/);
+  assert.equal(db.endRun, undefined);
 });

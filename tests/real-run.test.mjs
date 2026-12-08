@@ -259,7 +259,7 @@ test('a tracker pull does not overwrite the stage of a ticket the engine is work
   const c = createController(db, { lanes: [], slots: 0 });
   db.upsertTicket({ id: 'W-1', source: 'linear', job: 'build', stage: 'waiting' });
   db.startRun({ id: 'W-1#1', ticket: 'W-1', job: 'build' });
-  db.endRun('W-1#1', 'waiting');
+  db.moveRun('W-1#1', ['running','waiting'], 'waiting');
   db.setStep('W-1#1', 'build/merged', 'waiting', { retryAt: Date.now() + 3_600_000 }); // held, so the tick does not resume it
   // The engine's own "In Progress" push comes back on the next pull as 'running'.
   db.addEvent({ key: 'u1', source: 'linear', type: 'ticket.upsert', ticket: 'W-1', payload: { id: 'W-1', title: 'new title', job: 'build', stage: 'running' } });
@@ -508,7 +508,7 @@ test('a tracker reopen of a ticket the engine finished makes it ready for a new 
   const c = createController(db, { lanes: [], slots: 0 });
   db.upsertTicket({ id: 'D-1', source: 'linear', job: 'build', stage: 'done' });
   db.startRun({ id: 'D-1#1', ticket: 'D-1', job: 'build' });
-  db.endRun('D-1#1', 'done');
+  db.moveRun('D-1#1', ['running','waiting'], 'done');
   db.addEvent({ key: 'r1', source: 'linear', type: 'ticket.upsert', ticket: 'D-1', payload: { id: 'D-1', job: 'build', stage: 'ready' } });
   await c.tick();
   assert.equal(db.ticket('D-1').stage, 'ready');
@@ -521,7 +521,7 @@ test('a run waiting on a merge does not flip its ticket to running and back on e
   const c = createController(db, { lanes: [], slots: 1, runbooks: { build: runbook }, waits: { never: async () => false } });
   db.upsertTicket({ id: 'W-2', source: 's', job: 'build', stage: 'waiting' });
   db.startRun({ id: 'W-2#1', ticket: 'W-2', job: 'build' });
-  db.endRun('W-2#1', 'waiting'); db.refreshStage('W-2');
+  db.moveRun('W-2#1', ['running','waiting'], 'waiting'); db.refreshStage('W-2');
   const before = db.entries('W-2', 'stage').length;
   for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
   assert.equal(db.ticket('W-2').stage, 'waiting');
@@ -586,7 +586,7 @@ test('a ticket the engine stopped stays stopped when the tracker still says it i
   const c = createController(db, { lanes: [], slots: 1, runbooks: {} });
   db.upsertTicket({ id: 'S-1', source: 'linear', job: 'build', stage: 'running' });
   db.startRun({ id: 'S-1#1', ticket: 'S-1', job: 'build' });
-  db.endRun('S-1#1', 'failed'); db.refreshStage('S-1');
+  db.moveRun('S-1#1', ['running','waiting'], 'failed'); db.refreshStage('S-1');
   db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'S-1', payload: { ...db.ticket('S-1'), stage: 'running' } });
   await c.tick();
   assert.equal(db.ticket('S-1').stage, 'stopped');
