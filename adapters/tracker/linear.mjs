@@ -236,9 +236,9 @@ export function linear({
     async push(db) {
       const rows = q => db.raw.prepare(q);
       // The push cursor lives in the work database, beside the entries it indexes. A cursor file from before keeps its value.
-      const stored = rows(`SELECT value FROM intake WHERE name='linear:pushed'`).get()?.value;
+      const stored = db.kv('linear:pushed') ?? undefined;
       const pushed = stored !== undefined ? Number(stored) : cursor.pushed ?? (pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m);
-      const keep = n => rows(`INSERT INTO intake (name,value) VALUES ('linear:pushed',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`).run(String(n));
+      const keep = n => db.kv('linear:pushed', n);
       if (stored === undefined) keep(pushed);
       const list = rows(`SELECT e.rowid AS seq, e.key, e.ticket, e.kind, e.body FROM entries e JOIN tickets t ON t.id=e.ticket
         WHERE t.source='linear' AND e.kind='stage' AND e.rowid > ? ORDER BY e.rowid`).all(pushed);

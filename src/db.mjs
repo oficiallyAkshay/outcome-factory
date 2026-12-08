@@ -1,4 +1,4 @@
-// The work database: 10 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status) and a small intake key-value table, SQLite in WAL mode.
+// The work database: 10 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status) and account_usage and account_state (the account pool) and a small intake key-value table (read and written only through db.kv), SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
@@ -125,6 +125,9 @@ const MIGRATIONS = [
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, NEW.at); END;
   CREATE TRIGGER IF NOT EXISTS lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`,
+  // 19: the account pool's two tables, which the accounts adapter used to create itself.
+  `CREATE TABLE IF NOT EXISTS account_usage (key TEXT PRIMARY KEY, account TEXT NOT NULL, amount REAL NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS account_state (account TEXT PRIMARY KEY, exhausted_until INTEGER);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -427,6 +430,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // The kept lessons a ticket's run reads: those for all, its repository and its board (its team, else its source).
     lessonsFor: t => st(`SELECT * FROM lessons WHERE status='kept' AND scope IN ('all', ?, ?) ORDER BY at, id`)
       .all(`repo:${t.repo ?? ''}`, `board:${t.team ?? t.source ?? ''}`).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
+    // The one accessor for the intake key-value table (cursors, id maps, health, push cursor): kv(name) reads, kv(name, value) writes.
+    kv(name, value) {
+      if (value === undefined) return st('SELECT value FROM intake WHERE name=?').get(name)?.value ?? null;
+      st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
+      return value;
+    },
     version: () => Number(st(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0),
     // A consistent copy of the live database, safe while other processes write. Refuses to overwrite.
     backup(to) {
