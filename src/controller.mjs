@@ -183,8 +183,12 @@ export function createController(db, cfg) {
     // Cancels: stop the job if it runs here; end the run if no job holds it any more.
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
-      // A job stops itself within a second, agents included; one that has not after 15 s is killed.
-      if (h?.child) { h.cancelAt ??= Date.now(); if (Date.now() - h.cancelAt > 15_000) signal(h.child, 'SIGKILL', true); }
+      // The job gets SIGTERM at the first sight of the cancel and stops its step records cleanly (its own poll
+      // also kills its agents); one that has not stopped after 15 s is killed.
+      if (h?.child) {
+        if (!h.cancelAt) { h.cancelAt = Date.now(); signal(h.child, 'SIGTERM', false); }
+        else if (Date.now() - h.cancelAt > 15_000) signal(h.child, 'SIGKILL', true);
+      }
       else if (!h && (r.claim_until ?? 0) < db.now()) settleCancel(r);
     }
     if (stopping || db.now() < pausedUntil) return 0;
