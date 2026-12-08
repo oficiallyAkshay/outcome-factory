@@ -1,0 +1,17 @@
+# Agents
+
+Outcome Factory is a Node 22.5 engine with no dependencies. Goals come in as tracker tickets; runbooks and workflows run them until each goal is met.
+
+- Read [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) first: how the pieces fit, the order of work, the workflows.
+- Commands: one page each under [docs/reference](docs/reference/).
+- Workflows: one guide each under [docs/guides](docs/guides/).
+- HTTP API: [docs/api.md](docs/api.md) and [docs/openapi.json](docs/openapi.json).
+- Changes: [docs/changelog.md](docs/changelog.md).
+
+Before a pull request:
+
+1. `npm test` passes.
+2. `node scripts/leak-scan.mjs` prints a clean scan.
+3. The `gate` check is green before merge.
+
+Code lives in `src/`, `bin/` and `adapters/`. Tests are in `tests/`. The website is `site/`.
