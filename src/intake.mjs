@@ -149,7 +149,7 @@ export function trackerHealth(db) {
 export async function pullAndTick({ cfg, db, adapters, ctl }, { warn = m => console.error(m) } = {}) {
   if (cfg.paused) return 0; // paused: read and serve only, start no job
   if (adapters.tracker) {
-    try { for (const ev of await adapters.tracker.pull()) db.addEvent(ev); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
+    try { const evs = await adapters.tracker.pull(); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
   const started = await ctl.tick();
   if (adapters.tracker?.push) {

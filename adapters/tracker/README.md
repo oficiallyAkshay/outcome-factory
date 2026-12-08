@@ -68,7 +68,9 @@ Two maps, both configurable:
 - `states.in`: a tracker state (by name first, then by type) to an intent (`open`, `held`, `closed`,
   `cancelled`) or a stage name that stands for one (`done` is closed, `stopped` is cancelled, `new` is
   held; `ready`, `running` and `waiting` are open). A state not listed is held, so it is never built.
-- `states.out`: an engine stage to a tracker state name. `push()` moves the item there.
+- `states.out`: an engine stage (`ready`, `running`, `waiting`, `done`, `stopped`) to a tracker state name.
+  `push()` moves the item there; a stage mapped to `null` is not written. Each comment the push writes carries a
+  stable id from its entry, so a retried push writes it once.
 
 ### Picking the job
 
@@ -100,6 +102,7 @@ see `tests/linear.test.mjs`.
 The API key comes from `LINEAR_API_KEY`. The pull cursor file is `linear-cursor.json` next to the
 database; the push cursor is kept in the database. `pushFrom: "now"` makes the first push skip history; `"start"` sends all of it.
 Defaults for `states.in` are `unstarted -> open`, `started -> open`, `completed -> done`, `canceled -> stopped`
-and `duplicate -> stopped`: backlog and triage states are held. `states.out` defaults to `running -> In Progress`
-and `done -> Done`.
+and `duplicate -> stopped`: backlog and triage states are held. `states.out` defaults to `ready -> Todo`,
+`running -> In Progress`, `done -> Done` and `stopped -> Canceled`; map `waiting` to a state your team has (such as
+`In Review`). A stopped issue sits in Canceled, so moving it back to an open state restarts it.
 The first full pull skips canceled issues; later pulls carry them so a cancel reaches the engine.

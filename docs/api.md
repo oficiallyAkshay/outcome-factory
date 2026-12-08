@@ -11,6 +11,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/tickets/:id` | One ticket with its entries and runs. |
 | GET | `/api/tickets/:id/why` | `{ ticket, why, explain }`: one plain line on why the ticket is not starting, such as `3rd in web, 2 slots`, `Wave 2 in web: waits on ABC-12, ABC-15`, `Blocked by ABC-9` or `Waits for your answer`. |
 | POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
+| POST | `/api/tickets/:id/restart` | Restart a stopped ticket: it becomes `ready`, so a new run can start (`outcome-factory restart <id>` does the same). Answers the ticket. 409 when it is not stopped. |
 | GET | `/api/runs` | Runs, newest first. Paged. |
 | POST | `/api/runs/:id/cancel` | Cancel a run: a running job stops and the run ends `cancelled`. 409 when it already ended. |
 | GET | `/api/lanes` | `{ key, lanes: [{ id, values, slots, used, catchAll? }], pools: [{ id, jobs, slots, used }] }`. `key` is `repo` or `team`. |
@@ -33,7 +34,7 @@ copied from the tracker:
 
 | Stage | When |
 | --- | --- |
-| `done` | The tracker closed it, or its last run finished done (a review that wrote more work keeps it open). |
+| `done` | The tracker closed it, or its last run finished done (a review that wrote more work keeps it open) and it was not reopened since. |
 | `stopped` | The tracker cancelled it, or its last run failed or was cancelled (not withdrawn for other work) and it was not reopened since. |
 | `running` | It has an open run that is running. |
 | `waiting` | It has an open run that waits, or an open question. |
@@ -41,7 +42,9 @@ copied from the tracker:
 | `new` | Held, or open with nothing to build. |
 
 A `ticket.upsert` event may state intent by a stage name: `done` is closed, `stopped` is cancelled, any other is
-open. Each tick heals a stored stage that differs from the derived one.
+open. Each tick heals a stored stage that differs from the derived one. A reopen is a restart: when the tracker moves
+a closed or cancelled ticket to an open state, or a restart lifts a stop, the run that ended before it no longer
+makes the ticket `done` or `stopped`.
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
 Errors are JSON: `{ "error": "..." }`.

@@ -73,7 +73,16 @@ const MIGRATIONS = [
     BEGIN SELECT RAISE(ABORT, 'events are append only'); END;
   CREATE TRIGGER IF NOT EXISTS events_never_deleted BEFORE DELETE ON events
     BEGIN SELECT RAISE(ABORT, 'events are append only'); END;`,
-];export const SCHEMA_VERSION = MIGRATIONS.length;
+  // 12: the tracker's own update time of a ticket (seen), so an older update never overwrites a newer one; indexes for
+  // the queries each tick and the live stream run (waiting steps, entries by kind, children, recent changes).
+  `ALTER TABLE tickets ADD COLUMN seen TEXT;
+  CREATE INDEX IF NOT EXISTS steps_state ON steps(state);
+  CREATE INDEX IF NOT EXISTS steps_at ON steps(at);
+  CREATE INDEX IF NOT EXISTS entries_kind ON entries(kind, ticket);
+  CREATE INDEX IF NOT EXISTS tickets_parent ON tickets(parent);
+  CREATE INDEX IF NOT EXISTS tickets_updated ON tickets(updated);`,
+];
+export const SCHEMA_VERSION = MIGRATIONS.length;
 
 function migrate(db) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -129,17 +138,19 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       assertValid('ticket', t);
       return api.tx(() => {
       const cur = api.ticket(t.id) ?? {};
+      // An update the tracker made before the one stored is old news: the ticket keeps the newer data.
+      if (t.seen && cur.seen && t.seen < cur.seen) return api.ticket(t.id);
       const m = { rank: 0, blockers: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
       const intent = t.intent ?? (t.stage !== undefined && t.stage !== cur.stage ? intentOfStage(t.stage) : cur.intent ?? 'open');
       // A reopen (closed or cancelled, then open) is a restart: a run that stopped before it no longer stops the ticket.
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
       const first = cur.stage ?? stageOf({ ...m, intent, opened }, stageFacts(db, [m.id]).get(m.id));
-      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,stage,lane,job,kind,intent,opened,updated)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
+      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,stage,lane,job,kind,intent,opened,seen,updated)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank,
-        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, updated=excluded.updated`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, first, m.lane, m.job, m.kind ?? 'work', intent, opened, now());
+        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, updated=excluded.updated`)
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, now());
       api.refreshStage(t.id);
       // A new outcome takes the next order, so outcomes start in the order they were made.
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
@@ -185,11 +196,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (t) api.upsertTicket({ ...t, intent });
       return api.ticket(id)?.stage ?? null;
     },
-    // Start a stopped ticket again: a run that stopped before now no longer stops it.
+    // Restart a stopped ticket: a ticket the tracker cancelled is open again, and a run that stopped before now no
+    // longer stops it. Returns the new stage, or null when the ticket is not stopped.
     reopen(id) {
-      const t = api.ticket(id);
-      if (!t) return null;
-      st('UPDATE tickets SET opened=? WHERE id=?').run(now(), id);
+      if (api.ticket(id)?.stage !== 'stopped') return null;
+      st(`UPDATE tickets SET intent=CASE intent WHEN 'cancelled' THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(now(), id);
       return api.refreshStage(id);
     },
     // A ticket stated by a stage name (done, stopped, or open), then its stage refreshed. lane: the lane it runs in.
