@@ -133,3 +133,26 @@ test('config: the documented update and cors keys load and reach the loaded conf
   writeFileSync(file, '{}');
   assert.deepEqual(loadConfig(file).cors, []);
 });
+
+// The config schema and the code that reads adapter options must agree: a key a reader takes is a key the schema allows,
+// so a documented option (repos.<name>.requiredCheck) is never refused and a typo (maxturns) is never accepted.
+test('schema: config adapters accept every option their reader takes, and refuse a typo', () => {
+  const props = SCHEMAS.config.properties.adapters.properties;
+  const readerKeys = (file, re) => {
+    const m = readFileSync(join(root, file), 'utf8').replace(/\s\/\/.*$/gm, '').match(re);
+    assert.ok(m, `${file}: options not found`);
+    return m[1].split(/,(?![^{}]*\})/).map(x => x.trim().split(/[\s=:]/)[0]).filter(k => /^[A-Za-z]+$/.test(k));
+  };
+  const skip = new Set(['fetchImpl', 'jobFor', 'outcomeFor', 'now', 'run', 'git', 'env', 'guard', 'sleep', 'db', 'repos', 'cwd']);
+  const check = (name, keys, extra = []) => {
+    for (const k of [...keys.filter(k => !skip.has(k)), ...extra]) assert.ok(k in props[name].properties, `adapters.${name}.${k} is read but not in the schema`);
+  };
+  check('tracker', readerKeys('adapters/tracker/linear.mjs', /export function linear\(\{([\s\S]*?)\} = \{\}\)/), ['gateTitles']);
+  check('github', readerKeys('adapters/github.mjs', /export function github\(\{([\s\S]*?)\} = \{\}\)/), ['cwd']);
+  check('chat', readerKeys('adapters/chat.mjs', /export function chat\(\{([\s\S]*?)\} = \{\}\)/));
+  check('agent', readerKeys('adapters/agent/cli.mjs', /const \{([\s\S]*?)\} = cfg;/), ['cmd', 'timeout', 'maxTurns', 'permissionMode', 'cwd']);
+  assert.ok('accounts' in props);
+  assert.ok('requiredCheck' in props.repos.additionalProperties.properties);
+  assert.ok(has(errs('config', { adapters: { agent: { maxturns: 3 } } }), '$.adapters.agent.maxturns', 'unknown field'));
+  assert.deepEqual(errs('config', { adapters: { repos: { a: { path: '/x', github: 'o/n', requiredCheck: 'gate' } }, agent: { maxTurns: 3, timeout: 60 } } }), []);
+});
