@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { loadConfig } from '../src/config.mjs';
+import { loadConfig, pinConfig } from '../src/config.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { plan } from '../src/router.mjs';
@@ -21,13 +21,13 @@ import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
-import { running, claim, release, readClaim } from '../src/claim.mjs';
+import { running, claim, release, readClaim, newToken } from '../src/claim.mjs';
 import { importLessons, learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
-import { compareLane, formatCompare } from '../src/compare.mjs';
+import { compareLane, formatCompare, guardReload } from '../src/compare.mjs';
 import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
@@ -41,13 +41,16 @@ async function boot() {
   const cfg = loadConfig(o.config);
   mkdirSync(dirname(cfg.db), { recursive: true });
   const db = open(cfg.db);
+  let b;
   const { adapters, code, waits } = await buildEngine(cfg, { db });
   // Each job runs in its own process, built from the same config.
-  const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: resolve(o.config) };
+  const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
   const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, runbooks: cfg.runbooks, code, waits, adapters, policy: cfg.policy, process: proc,
-    guard: () => platform.busy(cfg.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
+    guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
+    awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
-  return { cfg, db, adapters, ctl, hooks, hooked: !!hooks };
+  b = { cfg, db, adapters, ctl, proc, hooks, hooked: !!hooks };
+  return b;
 }
 
 const commands = {
@@ -112,7 +115,13 @@ const commands = {
     for (const l of d.lines) console.log(format(l));
     process.exitCode = d.ok ? 0 : 1;
   },
-  async tick() { const b = await boot(); console.log(`started ${await pullAndTick(b)}`); await b.ctl.settle(); },
+  async tick() {
+    // One controller per Mac: a tick beside a running engine would read the same pending events twice, so it stands down.
+    const other = await running();
+    if (other) { console.error(`Outcome Factory already runs on port ${other.port} (pid ${other.pid}); it ticks by itself. Post an event to it instead of running a second controller.`); process.exitCode = 1; return; }
+    const b = await boot();
+    console.log(`started ${await pullAndTick(b)}`); await b.ctl.settle();
+  },
   async serve() {
     // One engine per Mac: when one already answers, this start is a no-op. A planned restart names the engine it replaces.
     const other = await running({ except: [Number(process.env.OF_REPLACES_PID)].filter(Boolean) });
@@ -120,18 +129,30 @@ const commands = {
     if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
     const b = await boot();
     const port = b.cfg.port;
-    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
+    const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
+    const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover });
     api.listen(port, '127.0.0.1', () => {
       const bound = api.address().port;
-      claim({ port: bound, version: VERSION });
+      claim({ port: bound, version: VERSION, token });
       console.log(`api on http://127.0.0.1:${bound}`);
     });
     process.once('exit', () => release());
     const one = serial(e => console.error(e.message)); // one tick at a time
-    const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); });
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
-    sched.listen(b.db, 'event', one(() => (b.cfg.paused ? 0 : b.ctl.tick()))); // a new event wakes the controller at once
+    // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
+    // reports; the --every beat is only the safety net (and the intake pull).
+    let dueTimer = null;
+    sched.own({ close: () => clearTimeout(dueTimer) });
+    const arm = () => {
+      clearTimeout(dueTimer); dueTimer = null;
+      if (sched.closed) return;
+      const ms = b.ctl.nextDue?.();
+      if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(ms + 5, 2 ** 31 - 1)); dueTimer.unref?.(); }
+    };
+    const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); arm(); });
+    const wake = one(async () => { if (!b.cfg.paused) await b.ctl.tick(); arm(); });
+    sched.listen(b.db, 'event', wake); // a new event wakes the controller at once
     loop();
     sched.interval(loop, Number(o.every) * 1000);
     // Shut down gracefully: running steps finish (or are recorded for resume), then the process exits.
@@ -153,7 +174,7 @@ const commands = {
       spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true, env: { ...process.env, OF_REPLACES_PID: String(process.pid) } }).unref();
       process.exit(0);
     };
-    const check = one(async () => {
+    const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick
       if (!auto()) return;
       const r = await update();
       if (r.state === 'installed') return restart(r.version);
@@ -163,7 +184,7 @@ const commands = {
     // Each due-time reads the live config, so a changed interval takes effect at once; while "paused" is on, none of it runs.
     const learnOne = serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent, b.cfg.learn));
     // Stray pull requests (an open one on the engine's branches with no live run): closed with a comment, or adopted
-    // with "github": { "strays": "adopt" }; once an hour.
+    // with "github": { "strays": "adopt" }; once an hour, never inside the tick.
     const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix }));
     const due = periodic({
       update: { hours: () => b.cfg.update.everyHours ?? 6, first: 60_000, run: check },
@@ -171,8 +192,9 @@ const commands = {
       strays: { hours: () => 1, run: straysOne },
     }, { paused: () => b.cfg.paused });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
-    // Hot reload: lanes, slots, runbooks, paused and the update and learn intervals take effect on the next tick; port and db need a restart.
-    sched.own(watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m)));
+    // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
+    // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
+    sched.own(watchConfig(o.config, cfg => { cfg = guardReload(b.db, b.cfg, cfg); b.cfg = cfg; b.proc.config = pinConfig(o.config, cfg.text).path; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m)));
   },
   async update() {
     const r = await update({ install: !o.check });

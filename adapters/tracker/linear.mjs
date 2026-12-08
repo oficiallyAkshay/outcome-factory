@@ -5,7 +5,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
-import { intentOfStage } from '../../src/stage.mjs';
+import { intentOf as intentOfState } from '../../src/stage.mjs';
 import { tickLine } from '../../src/outcomes.mjs';
 
 const API = 'https://api.linear.app/graphql';
@@ -24,7 +24,7 @@ const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'd
   out: { ready: 'Todo', running: 'In Progress', done: 'Done', stopped: 'Canceled' } };
 // A stable id (UUID v4 shape) from a write's key, so a retried write is the same comment, issue or link.
 const idOf = key => { const h = createHash('sha256').update(key).digest('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${'89ab'[parseInt(h[16], 16) & 3]}${h.slice(17, 20)}-${h.slice(20, 32)}`; };
-const intentOf = v => (['open', 'held', 'closed', 'cancelled'].includes(v) ? v : v === 'new' ? 'held' : intentOfStage(v));
+const intentOf = v => (v === 'new' ? 'held' : intentOfState(v));
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
@@ -46,7 +46,7 @@ export function linear({
   const gateRes = gateTitles.map(x => new RegExp(x));
   const gated = gateRes.length > 0 || gateLabels.length > 0;
   const isGate = i => gateRes.some(r => r.test(i.title ?? '')) || (i.labels?.nodes ?? []).some(l => gateLabels.includes(l.name));
-  const outcomeFor = outcomeOf ?? (i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? teamOfId(i.identifier)));
+  const outcomeFor = outcomeOf ?? (i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? null)); // no project: no outcome, a standalone ticket (never the team key)
   const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
   const limit = { remaining: null, reset: null, retryAt: null };
   // Several processes read the cursor (the controller and each job): a save replaces the file whole (write, then
@@ -75,7 +75,7 @@ export function linear({
     if (limit.retryAt > now()) throw limited();
     // The last answer said the budget is nearly spent: defer to its reset.
     if (limit.remaining !== null && limit.remaining < minRemaining && limit.reset > now()) { limit.retryAt = limit.reset; throw limited(); }
-    const r = await fetchImpl(API, { method: 'POST', headers: { 'content-type': 'application/json', authorization: apiKey }, body: JSON.stringify({ query, variables }) });
+    const r = await fetchImpl(API, { method: 'POST', headers: { 'content-type': 'application/json', authorization: apiKey }, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(30_000) }); // a half-open connection must not stall the loop
     if (r.headers?.get) readLimit(r.headers);
     const j = await r.json().catch(() => ({}));
     if (r.status === 429 || j.errors?.some(e => e.extensions?.code === 'RATELIMITED')) {
@@ -259,10 +259,11 @@ export function linear({
     async push(db) {
       const rows = q => db.raw.prepare(q);
       // The push cursor lives in the work database, beside the entries it indexes. A cursor file from before keeps its value.
-      const stored = rows(`SELECT value FROM intake WHERE name='linear:pushed'`).get()?.value;
+      const stored = db.kv('linear:pushed') ?? undefined;
       const pushed = stored !== undefined ? Number(stored) : cursor.pushed ?? (pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m);
-      const keep = n => rows(`INSERT INTO intake (name,value) VALUES ('linear:pushed',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`).run(String(n));
+      const keep = n => db.kv('linear:pushed', n);
       if (stored === undefined) keep(pushed);
+      const owe = id => rows(`INSERT INTO intake (name,value) VALUES (?,'1') ON CONFLICT(name) DO NOTHING`).run(`linear:owed:${id}`);
       const list = rows(`SELECT e.rowid AS seq, e.key, e.ticket, e.kind, e.body FROM entries e JOIN tickets t ON t.id=e.ticket
         WHERE t.source='linear' AND e.kind='stage' AND e.rowid > ? ORDER BY e.rowid`).all(pushed);
       for (const e of list) {
@@ -284,8 +285,23 @@ export function linear({
             throw err;
           }
           db.addEntry({ ticket: e.ticket, kind: 'finding', key: `push:${e.seq}`, body: { error: `linear: could not write ${e.kind} back: ${err.message ?? err}` } });
+          owe(e.ticket); // the entry leaves the log, but the ticket is owed a level check against its derived stage
         }
         keep(e.seq); // saved per entry, so a failure part way resends nothing already sent
+      }
+      // Level check: a ticket whose entry was given up is compared with Linear as it is now. The desired state is the
+      // derived stage (its latest stage entry) mapped through map.out; the ticket moves only when the two differ.
+      for (const { name } of rows(`SELECT name FROM intake WHERE name LIKE 'linear:owed:%'`).all()) {
+        const id = name.slice('linear:owed:'.length);
+        try {
+          const stage = db.entries(id, 'stage').at(-1)?.body?.stage;
+          const want = stage && map.out[stage];
+          if (want) {
+            const seen = (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name;
+            if (seen !== want) await api.moveTo(id, want);
+          }
+          rows(`DELETE FROM intake WHERE name=?`).run(name);
+        } catch { /* still owed: the next push checks again */ }
       }
       return list.length;
     },

@@ -6,11 +6,7 @@ import { linear, MARKER } from '../adapters/tracker/linear.mjs';
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
 // The intake key-value table (created by db migration 6): cursors and the Linear id → identifier map.
-export function cursor(db, name, value) {
-  if (value === undefined) return db.raw.prepare('SELECT value FROM intake WHERE name=?').get(name)?.value ?? null;
-  db.raw.prepare('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
-  return value;
-}
+export const cursor = (db, name, value) => db.kv(name, value);
 
 // HMAC SHA-256 of the exact body, hex; GitHub puts "sha256=" in front.
 export function verify(secret, raw, signature) {
@@ -34,7 +30,6 @@ export function fromLinear(body, { db, tracker = linear({}) } = {}) {
     const issue = { ...d, project: d.project ?? null, parent: parent ? { identifier: parent } : null,
       inverseRelations: { nodes: [] }, labels: { nodes: d.labels ?? [] }, children: { nodes: kids ? [{ id: 'known' }] : [] } };
     const { blockers, parent: _, ...t } = tracker.toTicket(issue);
-    if (t.outcome == null) t.outcome = d.team?.key ?? null;
     const payload = { ...t, ...(parent ? { parent } : {}) };
     return { key: `linear:${d.identifier}:${d.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: d.identifier, payload };
   }
@@ -71,11 +66,11 @@ export function fromGithub(event, body, { prefix = 'of/', ticketFor = ticketIn(p
   return null;
 }
 
-const readRaw = req => new Promise((ok, no) => {
+export const readRaw = req => new Promise((ok, no) => {
   const parts = []; let n = 0;
   req.on('data', d => { n += d.length; if (n > LIMIT) { no(Object.assign(new Error('too large'), { status: 413 })); req.destroy(); } else parts.push(d); });
   req.on('end', () => ok(Buffer.concat(parts).toString('utf8')));
-  req.on('error', no);
+  req.on('error', no); req.on('aborted', () => no(Object.assign(new Error('aborted'), { status: 400 })));
 });
 
 // The /hooks/<source> handler. Secrets come from the environment; a hook with no secret takes nothing.
@@ -138,11 +133,16 @@ export function trackerHealth(db) {
 // One loop turn: pull from the tracker, tick the controller, push back. A failing pull or push
 // (no LINEAR_API_KEY, Linear down) logs one line, is recorded for status and /api/stats, and never stops the tick, so events posted to
 // /api/events still become tickets and jobs.
+// After a failed pull the next pull waits, doubling per failure in a row (see backedOff), so a down or rate-limited tracker is not hit every tick.
 // With webhooks registered (hooked), the pull is a slow fallback: once per webhooks.fallbackMinutes (default 10).
 export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m) } = {}) {
   if (cfg.paused) return ctl.tick(); // paused: read and serve only; the tick ends running sessions and starts no job
-  const due = !hooked || Date.now() - (trackerHealth(db)?.pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? 10) * 60_000;
-  if (adapters.tracker && due) {
+  const pull = trackerHealth(db)?.pull;
+  const due = !hooked || Date.now() - (pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? 10) * 60_000;
+  // After failures in a row the pull waits base * 2^failures (base cfg.pullBackoffSeconds, default 30; at most 15 minutes) from the last failure.
+  const wait = pull?.failures ? Math.min((cfg.pullBackoffSeconds ?? 30) * 1000 * 2 ** pull.failures, 15 * 60_000) : 0;
+  const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
+  if (adapters.tracker && due && !backedOff) {
     try { const evs = await adapters.tracker.pull(); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
   const started = await ctl.tick();

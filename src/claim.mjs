@@ -2,6 +2,7 @@
 // second `serve` stands down and anything that wants the engine reads its address from there instead of guessing a port.
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 
 export const engineHome = (env = process.env) => env.OF_HOME || join(homedir(), '.outcome-factory');
@@ -25,11 +26,13 @@ export async function running({ home = engineHome(), fetchImpl = fetch, except =
 }
 
 // Written after the port is bound, so the port in it is the real one; one rename, so a reader never sees half of it.
-export function claim({ home = engineHome(), port, version, pid = process.pid, now = new Date() }) {
-  const c = { pid, port, url: `http://127.0.0.1:${port}`, version, startedAt: now.toISOString() };
+// It also holds the API token (the file is readable by its owner only): a local tool reads it from here.
+export const newToken = () => randomBytes(24).toString('hex');
+export function claim({ home = engineHome(), port, version, pid = process.pid, now = new Date(), token }) {
+  const c = { pid, port, url: `http://127.0.0.1:${port}`, version, startedAt: now.toISOString(), ...(token && { token }) };
   mkdirSync(home, { recursive: true });
   const tmp = `${claimFile(home)}.${pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(c) + '\n');
+  writeFileSync(tmp, JSON.stringify(c) + '\n', { mode: 0o600 });
   renameSync(tmp, claimFile(home));
   return c;
 }

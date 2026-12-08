@@ -118,7 +118,7 @@ test('POST /api/runs/:id/cancel stops a running job and ends a waiting run', asy
   assert.equal((await post(`/api/runs/${encodeURIComponent(runId)}/cancel`)).status, 409);
   db.upsertTicket(T('w', 'hang'));
   db.startRun({ id: 'w#1', ticket: 'w', job: 'hang' });
-  db.moveRun('w#1', ['running'], 'waiting');
+  db.moveRun('w#1', ['running','waiting'], 'waiting');
   assert.equal((await (await post('/api/runs/w%231/cancel')).json()).state, 'cancelled');
   assert.equal(db.ticket('w').stage, 'stopped');
 });
@@ -284,6 +284,57 @@ test('run-package-reads-merges-on-named-paths: an agent step gets the merges on 
   await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent, github } });
   assert.deepEqual(asked, ['src/parse.mjs', 'lib/util/']);
   assert.deepEqual(got, [{ number: 11, title: 'Change the parser' }]);
+});
+
+test('a job loads the config the engine validated, not the live file an edit left half written', async t => {
+  const { loadConfig, pinConfig } = await import('../src/config.mjs');
+  const { dir, config } = install(t);
+  writeFileSync(config, JSON.stringify({ paused: true }));
+  const good = loadConfig(config);
+  const pinned = pinConfig(config, good.text);
+  writeFileSync(config, '{ "paused": '); // an editor mid-save
+  assert.throws(() => loadConfig(config));
+  assert.equal(loadConfig(pinned.path).paused, true);
+  assert.equal(pinned.path, pinConfig(config, good.text).path); // same content, same copy
+  assert.equal(dirname(pinned.path), dir);
+});
+
+test('a job whose run was taken over stops, renews nothing and writes no end state', async () => {
+  const { executeRun } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  let release;
+  const gate = new Promise(ok => (release = ok));
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }, { id: 'b', kind: 'code', run: 'b' }] } };
+  let ranB = false;
+  db.upsertTicket(T('f', 'build'));
+  assert.ok(db.startRun({ id: 'r1', ticket: 'f', job: 'build', owner: 'old', ttl: 60_000 }));
+  const job = executeRun(db, 'r1', { runbooks, code: { a: () => gate, b: () => { ranB = true; return 'ok'; } } }, { ttl: 3000, beat: 50 });
+  await sleep(100);
+  // A second controller takes the run over (the first claim lapsed): the epoch moves on.
+  db.raw.prepare(`UPDATE runs SET claim_until=1 WHERE id='r1'`).run();
+  assert.ok(db.claim('r1', { owner: 'new', ttl: 60_000 }));
+  const until1 = db.run('r1').claim_until;
+  await sleep(200); // the old job's heartbeat fires and finds it lost
+  assert.equal(db.run('r1').claim_until, until1, 'the old job did not renew the new owner claim');
+  release('ok');
+  const res = await job;
+  assert.equal(res.state, 'lost');
+  assert.equal(ranB, false, 'the old job ran no further step');
+  assert.equal(db.run('r1').state, 'running', 'the old job did not end the run');
+  assert.equal(db.run('r1').owner, 'new');
+});
+
+test('an unclassified network, timeout or 5xx error is transient: the step waits and the run does not fail', async () => {
+  const { kindOf } = await import('../src/runner.mjs');
+  for (const e of [new Error('linear: HTTP 502'), new TypeError('fetch failed'), Object.assign(new Error('x'), { code: 'ECONNRESET' }),
+    Object.assign(new Error('x'), { cause: { code: 'ETIMEDOUT' } }), Object.assign(new Error('timed out'), { name: 'TimeoutError' }), Object.assign(new Error('x'), { status: 503 })])
+    assert.equal(kindOf(e), 'transient', String(e.message));
+  assert.equal(kindOf(new Error('linear: Entity not found')), 'fatal');
+  assert.equal(kindOf(Object.assign(new Error('HTTP 502'), { kind: 'fatal' })), 'fatal');
+  const db = open(':memory:');
+  const runbook = { id: 'x', steps: [{ id: 'report', kind: 'code', run: 'c' }] };
+  const res = await runJob(db, { run: 'r', runbook, ticket: T('N-1', 'x'), code: { c: () => { throw new Error('linear: HTTP 502'); } } });
+  assert.equal(res.state, 'waiting'); assert.equal(res.kind, 'transient');
 });
 
 test('a cancel lets the running step finish and record itself before the job ends', async t => {

@@ -31,7 +31,7 @@ export function compare(a, b) {
 // The latest release: { version, tarball } or null when there is none or it has no npm package.
 export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
   if (!repo) return null;
-  const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'outcome-factory' } });
+  const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
   if (!res.ok) return null;
   const rel = await res.json();
   const asset = (rel.assets ?? []).find(a => /^outcome-factory-.*\.tgz$/.test(a.name));
@@ -80,7 +80,7 @@ export async function probe(dir, version, { timeout = 30_000 } = {}) {
 export async function installManaged(home, { version, tarball, fetchImpl = fetch, exec = spawnSync, check = probe } = {}) {
   const dir = join(home, version), tmp = join(home, `.${version}.part`), file = join(tmpdir(), `outcome-factory-${version}-${process.pid}.tgz`);
   if (!existsSync(join(dir, 'package.json'))) {
-    const res = await fetchImpl(tarball, { headers: { 'user-agent': 'outcome-factory' } });
+    const res = await fetchImpl(tarball, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(120_000) });
     if (!res.ok) throw new Error(`download ${res.status}`);
     writeFileSync(file, Buffer.from(await res.arrayBuffer()));
     rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp, { recursive: true });

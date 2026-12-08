@@ -3,23 +3,25 @@
 // Routes live in one table (method, path, handler); docs/openapi.json describes the same table, and a test keeps them equal.
 import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, normalize, relative, isAbsolute, sep } from 'node:path';
-import { plan, explain, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
+import { schedule, explain, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
 import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
-import { compareLane } from './compare.mjs';
+import { decideLaneMode } from './compare.mjs';
 import { cancelRun } from './runner.mjs';
-import { createHooks, trackerHealth } from './intake.mjs';
+import { createHooks, trackerHealth, readRaw } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { answer } from './questions.mjs';
+import { reviewRounds } from './outcomes.mjs';
 import { integrations, httpError, roles, choose } from './integrations.mjs';
 import { VERSION } from './update.mjs';
 import { settings, saveSettings } from './config.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
-// A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
-const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+// The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
+// served by the engine itself, or listed in "cors", may call it from a browser.
+const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // The API version: raise it when a route is added or changes, with info.version in docs/openapi.json. A page names
 // the lowest API it needs, and the app reads this from the engine that answers.
 // A lesson as the app reads it: 'repo:web' becomes scope 'repo' and repo 'web'; runs become sources. Its level is
@@ -27,6 +29,7 @@ const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !runs.length || runs.includes('planner') ? 'you' : 'review';
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
+const UI_EVENT_TYPES = ['ticket.upsert', 'note', 'restart', 'place', 'goal'];
 export const API_VERSION = '0.5.0';
 
 
@@ -50,45 +53,49 @@ function since(url, order) {
   return ['change > ?', 'change', [n]];
 }
 
-// The stream: each committed change the bus publishes (a ticket, run, step or entry; from this process, or from
-// another one through the wake file) reads the rows of that kind changed since the last read and pushes them.
-// Nothing reads the database while nothing changes.
-function createWatcher(db, { maxBuffered = 1 << 20, maxClients = 100 } = {}) {
+// The stream: each committed change the bus publishes (a ticket, run, step, entry, outcome or Done-when line; from this
+// process, or from another one through the wake file) reads the rows changed after the last change number read and
+// pushes them, oldest change first. Every message's id: is its row's change number, from the one counter all those
+// rows share, so a client that reconnects with Last-Event-ID (or ?since=) gets what it missed. Nothing reads the
+// database while nothing changes. A ticket, outcome or line message also sends a `board` signal: the explain, lane and
+// order of other tickets depend on it, so a client reloads the lists (their rows carry those) on it.
+// maxBuffered: a client whose buffer passes it is too slow and is closed (it reconnects with its last change number);
+// maxClients: a new stream past it is refused with a 503.
+function createWatcher(db, { view = r => r, maxBuffered = 1 << 20, maxClients = 100 } = {}) {
   const q = sql => db.raw.prepare(sql);
+  const src = (table, shape) => ({ shape, sql: q(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`),
+    top: q(`SELECT max(change) m FROM ${table}`) });
   const sources = {
-    ticket: { at: 'updated', key: r => `${r.id}`, sql: q('SELECT * FROM tickets WHERE updated >= ? ORDER BY updated'),
-      top: q('SELECT max(updated) m FROM tickets'), shape: r => ({ ...r, blockers: JSON.parse(r.blockers) }) },
-    run: { at: 'changed', key: r => `${r.id}:${r.state}`, sql: q('SELECT *, max(started, coalesce(ended, 0)) changed FROM runs WHERE max(started, coalesce(ended, 0)) >= ? ORDER BY changed'),
-      top: q('SELECT max(max(started, coalesce(ended, 0))) m FROM runs'), shape: ({ changed, ...r }) => r },
-    step: { at: 'at', key: r => `${r.run}/${r.id}:${r.state}:${r.attempts}`, sql: q('SELECT * FROM steps WHERE at >= ? ORDER BY at'),
-      top: q('SELECT max(at) m FROM steps'), shape: r => ({ ...r, output: r.output ? JSON.parse(r.output) : null }) },
-    entry: { at: 'at', key: r => r.key, sql: q('SELECT * FROM entries WHERE at >= ? ORDER BY at, rowid'),
-      top: q('SELECT max(at) m FROM entries'), shape: r => ({ ...r, body: JSON.parse(r.body) }) },
+    ticket: src('tickets', r => view({ ...r, blockers: JSON.parse(r.blockers) })),
+    run: src('runs', r => r),
+    step: src('steps', r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
+    entry: src('entries', r => ({ ...r, body: JSON.parse(r.body) })),
+    outcome: src('outcomes', ({ ord, ...r }) => ({ ...r, order: ord })),
+    line: src('lines', r => r),
   };
+  const BOARD = new Set(['ticket', 'outcome', 'line']);
   const clients = new Set();
-  // The event id is the database change number, so a client can say where it stopped (Last-Event-ID).
-  const top = q("SELECT value FROM meta WHERE key='change'");
-  const change = () => Number(top.get()?.value ?? 0);
-  // A client whose buffer passes the bound is too slow: close it; it reconnects and resyncs.
-  const send = (res, event, data) => {
-    if (res.writableLength > maxBuffered) return res.destroy();
-    res.write(`id: ${change()}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-  };
+  const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  // The messages for every row of the given kinds changed after the marks, oldest change first, then one board signal.
+  function replay(kinds, from, to = {}) {
+    const out = [];
+    for (const k of kinds) for (const r of sources[k].sql.all(from[k] ?? 0)) if (r.change <= (to[k] ?? Infinity)) out.push([r.change, k, sources[k].shape(r)]);
+    out.sort((x, y) => x[0] - y[0]);
+    const text = out.map(([c, k, d]) => frame(c, k, d));
+    if (out.some(([, k]) => BOARD.has(k))) text.push(frame(out.at(-1)[0], 'board', { change: out.at(-1)[0] }));
+    return text;
+  }
+  let mark = {};
+  const top = () => Object.fromEntries(Object.entries(sources).map(([k, s]) => [k, s.top.get().m ?? 0]));
   const dirty = new Set();
   function read() {
-    for (const event of dirty) {
-      const s = sources[event];
-      const rows = s.sql.all(s.mark);
-      const seen = new Set();
-      for (const r of rows) {
-        const sig = `${s.key(r)}@${r[s.at]}`;
-        seen.add(sig);
-        if (s.last.has(sig)) continue; // same millisecond as the mark, sent last time
-        for (const c of clients) send(c, event, s.shape(r));
-      }
-      if (rows.length) { s.mark = rows.at(-1)[s.at]; s.last = new Set([...seen].filter(x => x.endsWith(`@${s.mark}`))); }
+    const kinds = [...dirty]; dirty.clear();
+    const from = mark;
+    mark = top();
+    for (const text of replay(kinds, from, mark)) for (const c of clients) {
+      // A client whose buffer passes the bound is too slow: close it; it reconnects with its last change number and gets what it missed.
+      if (c.writableLength > maxBuffered) c.destroy(); else c.write(text);
     }
-    dirty.clear();
   }
   // Changes in one turn of the event loop are read once.
   let catchup = null;
@@ -97,22 +104,17 @@ function createWatcher(db, { maxBuffered = 1 << 20, maxClients = 100 } = {}) {
     for (const k of kind && sources[kind] ? [kind] : Object.keys(sources)) dirty.add(k);
   };
   return {
+    // `from` is a change number (Last-Event-ID or ?since=): replay every change after it before going live; null starts at the newest.
     full: () => clients.size >= maxClients,
-    // lastId: the Last-Event-ID of a reconnect. Steps and entries have no change number, so a client that is not
-    // exactly current gets one reset event and refetches its lists.
-    add(res, lastId) {
-      const now = change();
-      if (lastId === undefined || !/^\d+$/.test(lastId) || Number(lastId) !== now) res.write(`id: ${now}\nevent: reset\ndata: {"change":${now}}\n\n`);
+    add(res, from = null) {
       if (!clients.size) {
-        // start at the newest row so nothing old is replayed
-        for (const s of Object.values(sources)) {
-          s.mark = s.top.get().m ?? 0;
-          s.last = new Set(s.sql.all(s.mark).map(r => `${s.key(r)}@${r[s.at]}`));
-        }
-        db.on('change', onChange);
+        mark = top(); db.on('change', onChange);
         // fs.watch can drop a notification; the stream reads again from its stored marks now and then
         catchup = setInterval(() => onChange(), 10_000); catchup.unref();
       }
+      const latest = Math.max(...Object.values(mark));
+      if (from !== null && from > latest) res.write(frame(latest, 'reset', { change: latest })); // a counter from another database: reload everything
+      else if (from !== null) for (const text of replay(Object.keys(sources), Object.fromEntries(Object.keys(sources).map(k => [k, from])), mark)) res.write(text);
       clients.add(res);
       const beat = setInterval(() => res.write(': beat\n\n'), 15_000);
       res.on('close', () => {
@@ -125,32 +127,59 @@ function createWatcher(db, { maxBuffered = 1 << 20, maxClients = 100 } = {}) {
   };
 }
 
+function parseUrl(target) {
+  try { return new URL(target, 'http://x'); } catch { throw Object.assign(new Error('bad request target'), { status: 400 }); }
+}
+
 export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], tools = integrations(), cutover = {}, stream = {}, limits = {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
   const fail = (res, e, headers = {}) => json(res, e.status, { error: e.message, code: e.code, ...(e.details === undefined ? {} : { details: e.details }) }, headers);
-  const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
-  const watcher = createWatcher(db, stream);
+  // The body is a plain JSON object, at most 1 MiB; anything else is a 400 (413 when too large).
+  const decodeParam = v => { try { return decodeURIComponent(v); } catch { throw httpError(400, 'bad path encoding'); } };
+  const body = async req => {
+    const raw = await readRaw(req);
+    if (!raw) return {};
+    let v;
+    try { v = JSON.parse(raw); } catch { throw httpError(400, 'body is not JSON'); }
+    if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
+    return v;
+  };
+  const watcher = createWatcher(db, { ...stream, view: t => placed([db.ticket(t.id) ?? t])[0] }); // the stream sends the same ticket view as the list
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
+  const isPaused = () => (configFile ? settings(configFile).paused : false);
   const laneView = () => {
     const used = usage(db, L);
     return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
       pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0, mode: modeOf(p) })) };
   };
-  // Every ticket carries explain, its waiting reason. An outcome ticket (a goal: its own outcome, or a parent with
-  // no parent) also carries its lane and order: its position from 0 inside its lane.
-  const placed = (tickets, B = board(db, L)) => {
+  // Whether a ticket is an outcome's head: its own outcome, or a parent with no parent.
+  const headTest = () => {
     const parents = new Set(db.raw.prepare('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent));
-    const why = explainer(db, L);
+    return t => outcomeKey(t) === t.id || (parents.has(t.id) && !t.parent);
+  };
+  // The one ticket read shape (list, detail, place reply, stream). lane is always the computed lane (null when none
+  // takes it); the stamp stored from the last run start is run_lane. explain is the waiting reason. An outcome
+  // ticket (a goal: its own outcome, or a parent with no parent) also carries its order: its position from 0 inside its lane.
+  const placed = (tickets, B = board(db, L)) => {
+    const isHead = headTest();
+    const why = explainer(db, L, { paused: isPaused() });
     return tickets.map(t => {
-      const out = { ...t, explain: why(t), lines: db.lines(t.id) };
-      if (outcomeKey(t) !== t.id && !(parents.has(t.id) && !t.parent)) return out;
+      const { lane: run_lane, ...rest } = t;
       const p = B.place.get(outcomeKey(t));
-      return p ? { ...out, lane: p.lane, order: p.pos } : out;
+      const out = { ...rest, run_lane, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id) };
+      if (!isHead(t)) return out;
+      return p ? { ...out, order: p.pos } : out;
     });
+  };
+  // An outcome as the app reads it: its head ticket with lane, order, done-when lines, review rounds, releases and children.
+  const outcomeView = (t, B) => {
+    const kids = db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE outcome=? AND id<>?').all(t.id, t.id);
+    return { ...placed([t], B)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
+      children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
   };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
 
@@ -166,11 +195,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      json(res, 200, { ...t, lines: db.lines(params.id), entries: db.entries(params.id), runs: db.runs('ticket=?', params.id) });
+      json(res, 200, { ...placed([t])[0], entries: db.entries(params.id), runs: db.runs('ticket=?', params.id) });
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      const why = explain(db, params.id, L);
+      const why = explain(db, params.id, L, undefined, undefined, { paused: isPaused() });
       json(res, 200, { ticket: params.id, why, explain: why });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
@@ -225,19 +254,28 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, laneView());
     } },
     // Set one lane's or pool's mode (live, plan-only, off) in the config file. Body: { mode, force? }.
-    // With an incumbent's results file configured, going live needs the lane's cutover gate met (or force: true).
+    // Going live from another mode needs the lane's cutover gate met, or force: true (recorded as an override).
     { method: 'POST', path: '/api/lanes/:id', handler: async ({ params, req, res }) => {
       const { mode, force } = await body(req);
       if (!MODES.includes(mode)) throw httpError(400, `mode must be one of ${MODES.join(', ')}`);
       const lane = [...L.lanes, ...L.pools].find(l => l.id === params.id);
       if (!lane) throw httpError(404, 'no lane or pool');
       if (!configFile) throw httpError(409, 'no config file');
-      if (mode === 'live' && modeOf(lane) !== 'live' && cutover.incumbent && force !== true) {
-        const gate = compareLane(db, lane.id, cutover);
-        if (!gate.ok) throw httpError(409, `lane ${lane.id} has not met its cutover gate: ${gate.why.join('; ')}`, { code: 'cutover_gate', details: gate });
-      }
+      const d = decideLaneMode(db, lane, mode, { cutover, force: force === true, by: 'api' });
+      if (!d.ok) throw httpError(409, `lane ${lane.id} has not met its cutover gate: ${d.gate.why.join('; ')}`, { code: 'cutover_gate', details: d.gate });
       lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       json(res, 200, laneView());
+    } },
+    // Every outcome (a head ticket) with its state, in lane order. Read one with GET /api/outcomes/:id.
+    { method: 'GET', path: '/api/outcomes', handler: ({ res }) => {
+      const B = board(db, L), isHead = headTest();
+      const heads = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id').all().map(r => db.ticket(r.id)).filter(isHead);
+      json(res, 200, heads.map(t => outcomeView(t, B)));
+    } },
+    { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
+      const t = db.ticket(params.id);
+      if (!t || !headTest()(t)) throw httpError(404, 'no outcome');
+      json(res, 200, outcomeView(t, board(db, L)));
     } },
     // Place an outcome in its lane: its order there. Body: { order }. Waves are gone: a body with wave is refused.
     { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {
@@ -247,18 +285,20 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (b.order !== undefined && !Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
       if (b.order < 0 || b.order > 9999) throw httpError(400, 'order must be 0 to 9999');
       if (!db.placeOutcome(params.id, { order: b.order })) throw httpError(404, 'no outcome');
-      db.addEvent({ key: `place:${params.id}:${db.now()}`, source: 'ui', type: 'place', ticket: db.ticket(params.id) ? params.id : null, payload: { order: b.order } }); // wakes the controller
+      db.wake();
       const t = db.ticket(params.id);
       const p = board(db, L).place.get(params.id);
       json(res, 200, { ...(t ? placed([t])[0] : { id: params.id }), lane: p?.lane ?? null, order: p?.pos ?? 0 });
     } },
-    { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, plan(db, L).map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
+    { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, schedule(db, L, { paused: isPaused() }).live.map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
     { method: 'GET', path: '/api/stream', handler: ({ req, res }) => {
       if (watcher.full()) throw httpError(503, 'too many stream clients');
+      const last = req.headers['last-event-id'] || new URL(req.url, 'http://x').searchParams.get('since') || null;
+      if (last !== null && (!/^\d+$/.test(last))) throw httpError(400, 'Last-Event-ID and since must be a change number, 0 or more');
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
       res.write('retry: 2000\n\n');
-      watcher.add(res, req.headers['last-event-id']);
+      watcher.add(res, last === null ? null : Number(last));
     } },
     // A typed goal: a parent ticket that runs the outcome review. Body: { text, repo?, key? }; key or the Idempotency-Key header makes a retry return the same goal.
     { method: 'POST', path: '/api/goals', handler: async ({ req, res }) => {
@@ -347,7 +387,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!db.ticket(ticket) && !lines.length) throw httpError(404, 'no ticket');
       json(res, 200, lines.filter(l => l.value != null).map(({ line, text, value, at }) => ({ line, text, value, at })));
     } },
-    { method: 'POST', path: '/api/events', handler: async ({ req, res }) => json(res, 200, { added: db.addEvent(await body(req)) }) },
+    // The app's door: its events always carry source 'ui' and only the types the UI sends. A tracker or capacity event
+    // (ticket.done, capacity) comes only from its adapter, so this door cannot forge tracker truth.
+    { method: 'POST', path: '/api/events', handler: async ({ req, res }) => {
+      const ev = await body(req);
+      if (!UI_EVENT_TYPES.includes(ev?.type)) throw httpError(400, `type must be one of: ${UI_EVENT_TYPES.join(', ')}`);
+      json(res, 200, { added: db.addEvent({ ...ev, source: 'ui' }) });
+    } },
   ];
   // The routes that call a model or start a process: each has a deadline (504 when it passes), an abort signal that
   // fires when the client leaves or the deadline passes, and a share of a small in-flight limit (429 above it).
@@ -357,7 +403,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const maxBusy = limits.busy ?? 4;
   let busy = 0;
   const guarded = async (ms, handler, ctx) => {
-    if (busy >= maxBusy) return json(ctx.res, 429, { error: 'busy' }, { 'retry-after': '5' });
+    if (busy >= maxBusy) return fail(ctx.res, httpError(429, 'busy', { code: 'busy' }), { 'retry-after': '5' });
     busy++;
     const ac = new AbortController();
     const left = () => { if (!ctx.res.writableEnded) ac.abort(httpError(499, 'client left')); };
@@ -380,7 +426,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const group = ms => ({ ms, avg_ms: ms.length ? Math.round(ms.reduce((a, b) => a + b, 0) / ms.length) : null });
     return {
       stages,
-      lanes: [...L.lanes, ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, max: l.slots })),
+      lanes: [...L.lanes, ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, slots: l.slots })),
       slots: { used: running.length, total: L.total },
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       // Each stopped ticket with its stop: the kind, the owner's class and the error of its last finding.
@@ -392,18 +438,25 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     };
   }
 
-  function allowOrigin(origin) {
+  function allowOrigin(origin, host) {
     if (!origin) return null;
-    return LOCAL.test(origin) || cors.includes(origin) || cors.includes('*') ? origin : null;
+    return origin === `http://${host}` || cors.includes(origin) || cors.includes('*') ? origin : null;
+  }
+  // Constant-time compare, so the reply time does not leak the token.
+  function tokenOk(header) {
+    const want = Buffer.from(`Bearer ${token}`), got = Buffer.from(String(header ?? ''));
+    return got.length === want.length && timingSafeEqual(got, want);
   }
 
   const server = createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://x');
-    const p = url.pathname;
+    let p = '';
     try {
+      const url = parseUrl(req.url);
+      p = url.pathname;
       if (p.startsWith('/hooks/') && req.method === 'POST') return await hooks(req, res, p.slice(7));
+      if (!LOOPBACK_HOST.test(req.headers.host ?? '')) return fail(res, httpError(403, 'host not allowed'));
       if (p.startsWith('/api/')) {
-        const origin = allowOrigin(req.headers.origin);
+        const origin = allowOrigin(req.headers.origin, req.headers.host);
         if (origin) {
           res.setHeader('access-control-allow-origin', origin);
           res.setHeader('vary', 'origin');
@@ -423,8 +476,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (!hit) return fail(res, httpError(405, 'method not allowed'), { allow: matches.map(x => x.r.method).join(', ') });
         // A write from a page on another origin is refused, not only unanswered: CORS hides the reply, the request would still run.
         if (req.method !== 'GET' && req.headers.origin && !origin) return fail(res, httpError(403, 'origin not allowed'));
-        if (req.method !== 'GET' && token && req.headers.authorization !== `Bearer ${token}`) return fail(res, httpError(401, 'token missing or wrong'));
-        const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
+        // With a token set, every /api/ route needs it, reads included; only the version probe is open.
+        if (token && !(req.method === 'GET' && p === '/api/version') && !tokenOk(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : ''))) return fail(res, httpError(401, 'token missing or wrong'));
+        const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeParam(v)]));
         const ms = guards.get(`${hit.r.method} ${hit.r.path}`);
         return await (ms ? guarded(ms, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params }));
       }
@@ -437,17 +491,21 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const file = await realpath(want).catch(e => { throw e.code === 'ENOENT' ? httpError(404, 'no such file') : e; });
       if (!inside(file)) return fail(res, httpError(403, 'path outside the web folder'));
       if (!(await stat(file)).isFile()) return fail(res, httpError(404, 'no such file'));
-      const data = await readFile(file);
+      let data = await readFile(file);
+      // The page the engine serves gets the token, so its own script can call the API; a page on another origin cannot read it.
+      if (token && file === join(root, 'index.html')) data = Buffer.from(String(data).replace(/<\/head>/i, `<meta name="of-token" content="${token}"></head>`));
       res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
       res.end(data);
     } catch (e) {
-      // A thrown error with a 4xx status (a config check, an upload limit) is a client error; anything else is a 500 whose text stays in the log.
-      const api = e.apiError ? e : e.status >= 400 && e.status < 500 ? httpError(e.status, e.message) : null;
+      // A thrown error with a 4xx status (a config check, an upload limit, a bad target) is a client error; anything else is a 500 whose text stays in the log.
+      const api = e.apiError ? e : e.status >= 400 && e.status < 500 ? httpError(e.status, e.message) : e instanceof URIError || e.errors ? httpError(400, e.message) : null;
       if (!api) log('api error', req.method, p, e);
-      if (res.headersSent) return res.end();
+      if (res.headersSent || res.writableEnded) return res.end();
       fail(res, api ?? httpError(500, 'internal error'));
     }
   });
+  // A socket or parse error from one client must not reach the process: the API shares it with the controller.
+  server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   // A config reload hands over new lanes and pools.
   server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];

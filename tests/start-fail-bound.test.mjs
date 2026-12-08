@@ -1,0 +1,29 @@
+// A job that dies before any step writes is not resumed forever: it waits longer each time, then the run fails with a finding.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { open } from '../src/db.mjs';
+import { createController, START_FAILS } from '../src/controller.mjs';
+
+test('a job that dies at start fails its run after a bounded number of tries, with a finding', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-startfail-'));
+  const db = open(join(dir, 'engine.db'));
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
+  // The job opens a path that is a folder, so it dies before it can touch any step.
+  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: { steps: [{ id: 'a', kind: 'code', code: 'noop' }] } },
+    code: { noop: () => 1 }, process: { db: dir, engine: join(dir, 'none.mjs') } });
+  let starts = 0;
+  for (let i = 0; i < START_FAILS + 3; i++) {
+    await ctl.tick();
+    for (const id of ctl.live()) starts++;
+    await ctl.settle?.();
+    // jump the clock past the wait
+    db.raw.prepare(`UPDATE runs SET claim_until=0 WHERE state='running'`).run();
+    if (db.runs(`state='failed'`).length) break;
+  }
+  assert.equal(db.runs(`state='failed'`).length, 1);
+  assert.ok(starts <= START_FAILS, `spawned ${starts} times`);
+  assert.ok(db.entries('T-1', 'finding').some(e => /died \d+ times before any step/.test(e.body.error)));
+});
