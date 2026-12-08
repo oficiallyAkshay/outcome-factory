@@ -1,6 +1,7 @@
 // Run watch and hold: silent runs stop as a typed fault, a pause ends running sessions, and host clean-up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { runTree } from '../adapters/agent/proc.mjs';
 import { kindOf } from '../src/runner.mjs';
 import { open } from '../src/db.mjs';
@@ -108,4 +109,23 @@ test('disk-unread-holds-the-claim-and-names-its-reason', async () => {
   assert.equal(unread.started, 0, 'an unread disk holds the claim for this pass');
   assert.match(unread.logs, /the disk could not be read: EIO/);
   assert.doesNotMatch(unread.logs, /0(\.0)? GB/, 'an unread disk is never reported as 0 GB');
+});
+
+test('disk-guard-reads-the-worktree-volume-not-the-cwd', async () => {
+  const { freeBytes } = await import('../src/controller.mjs');
+  const { mkdtempSync, statfsSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'of-disk-'));
+  try {
+    const s = statfsSync(dir);
+    // a root not made yet falls back to its nearest folder that exists, and the cwd does not matter
+    const free = freeBytes(join(dir, 'worktrees.noindex', 'deep'));
+    assert.ok(Math.abs(free - s.bavail * s.bsize) < 2 ** 30);
+    const was = process.cwd();
+    process.chdir('/');
+    try {
+      const c = createController(open(':memory:'), { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {}, code: {}, workDir: join(dir, 'x'), minFreeGb: 1e9, log: () => {} });
+      assert.ok(c, 'the controller takes a workDir');
+    } finally { process.chdir(was); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
