@@ -287,3 +287,18 @@ test('a question raised on a Linear ticket is posted once: the push never posts 
   assert.equal(asked.length, 1);
   assert.match(asked[0].variables.b, /Choices: a \/ b/);
 });
+
+test('a ticket with two repo labels is refused: it is never built and the refusal is a finding', async () => {
+  const f = fakeLinear({ issues: [issue('A-1', { labels: { nodes: [{ name: 'repo:web' }, { name: 'repo:api' }] } })] });
+  const t = linear({ apiKey: 'k', team: 'A', teamRepos: { A: 'web' }, fetchImpl: f.fetchImpl });
+  const [ev] = await t.pull();
+  assert.equal(ev.payload.job, null);
+  assert.equal(ev.payload.repo, undefined);
+  assert.match(ev.payload.refused, /two repo labels: web, api/);
+  const db = open(join(mkdtempSync(join(tmpdir(), 'of-')), 'w.db'));
+  const { createController } = await import('../src/controller.mjs');
+  db.addEvent(ev);
+  await createController(db, {}).tick();
+  assert.equal(db.ticket('A-1').job, null);
+  assert.match(db.entries('A-1', 'finding').at(-1).body.error, /two repo labels/);
+});

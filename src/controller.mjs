@@ -38,7 +38,8 @@ export function createController(db, cfg) {
       // name stands for its intent; 'running' and 'waiting' are only open, since a run, not the tracker, makes them.
       // The stage is derived from the intent and the runs; a reopen (closed or cancelled, then open) is a restart.
       // A payload that carries both (a whole ticket row) states its intent by a stage that differs from the stored one.
-      const { stage, ...rest } = p;
+      // A ticket the adapter refuses (such as two repo labels) is kept with no job; the reason is a finding, once.
+      const { stage, refused, ...rest } = p;
       const before = db.ticket(p.id)?.stage;
       const said = stage !== undefined && (p.intent === undefined || stage !== before);
       const t = { ...rest, ...(said ? { intent: intentOfStage(stage) } : {}), source: ev.source };
@@ -46,6 +47,7 @@ export function createController(db, cfg) {
       // create verb makes it reviewable.
       if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t);
       else db.upsertTicket(t);
+      if (refused) db.addEntry({ ticket: p.id, kind: 'finding', body: { error: refused }, key: `refused:${p.id}:${refused}` });
       // A stopped ticket the tracker moves to a state mapped to 'ready' starts again; an "In Progress" echo does not.
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id);
     }

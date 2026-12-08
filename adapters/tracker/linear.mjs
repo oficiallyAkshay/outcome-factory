@@ -138,12 +138,15 @@ export function linear({
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
       const stage = stageFor(i.state);
-      const repo = i.labels?.nodes?.map(l => l.name).find(n => n.startsWith(repoPrefix))?.slice(repoPrefix.length) ?? teamRepos[teamOfId(i.identifier)];
+      // Two repo labels name no one repository: the ticket is refused (never built), and the refusal is a finding.
+      const repoLabels = (i.labels?.nodes ?? []).map(l => l.name).filter(n => n.startsWith(repoPrefix)).map(n => n.slice(repoPrefix.length));
+      const refused = repoLabels.length > 1 ? `two repo labels: ${repoLabels.join(', ')}` : null;
+      const repo = refused ? undefined : repoLabels[0] ?? teamRepos[teamOfId(i.identifier)];
       // The kind is the tracker's to say: with a gate rule set, every child carries it, so a ticket that stops matching is work again.
       const gate = !i.children?.nodes?.length && !!i.parent && isGate(i);
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
-        outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
-        ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}) };
+        outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
+        ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
     },
     async pull() {
       const events = [];
