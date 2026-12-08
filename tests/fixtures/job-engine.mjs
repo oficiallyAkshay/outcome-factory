@@ -1,6 +1,7 @@
 // A job engine for the runner tests. Each step writes to <dir>/log; 'hang' waits until <dir>/release exists.
 import { readFileSync, appendFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { runTree } from '../../adapters/agent/proc.mjs';
 
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 
@@ -18,10 +19,17 @@ export default async function engine({ config }) {
     },
     slow: async () => { log('slow-start'); await sleep(400); log('slow-end'); return 'slow'; },
     three: () => { log('three'); return 3; },
+    // An agent the real way: a CLI in its own process group. Its pid is written so a test can see it end.
+    agent: async () => {
+      log('agent');
+      const p = runTree('sh', ['-c', `echo $$ > "${join(dir, 'agent-pid')}"; exec sleep 60`]);
+      return p;
+    },
   };
   const runbooks = {
     hang: { id: 'hang', steps: [step('one'), step('hang'), step('three')] },
     slow: { id: 'slow', steps: [step('one'), step('slow'), step('three')] },
+    agent: { id: 'agent', steps: [step('agent'), step('three')] },
   };
   return { runbooks, code, waits: {}, adapters: {} };
 }

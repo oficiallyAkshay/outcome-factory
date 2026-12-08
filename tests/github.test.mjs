@@ -193,3 +193,17 @@ test('a squash merge writes only the title and number as its commit message, so 
   assert.ok(m.includes('--subject Fix the bin link (#9)'), m);
   assert.ok(m.includes('--body '), m);
 });
+
+test('a GitHub server error is tried again and the call goes on; any other error fails at once', async () => {
+  // Live 2026-12-08: one "Something went wrong while executing your query" reply failed a whole build.
+  let n = 0;
+  const flaky = () => { if (++n < 3) throw new Error('gh exited 1: GraphQL: Something went wrong while executing your query on 2026-12-08T06:10:03Z.'); return JSON.stringify([{ number: 7, url: 'https://github.com/o/r/pull/7' }]); };
+  const waits = [];
+  const { g } = gh([['pr list', flaky]], { sleep: async ms => { waits.push(ms); } });
+  assert.equal(await g.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), 'https://github.com/o/r/pull/7');
+  assert.equal(n, 3, 'two server errors, then the answer');
+  assert.equal(waits.length, 2, 'it waits before each new try');
+  const bad = gh([['pr list', new Error('gh exited 1: no such repository')]], { sleep: async () => {} });
+  await assert.rejects(() => bad.g.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), /no such repository/);
+  assert.equal(bad.calls.filter(c => c.includes('pr list')).length, 1, 'an error that is not a server fault is not tried again');
+});
