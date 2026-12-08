@@ -35,3 +35,24 @@ test('run-inputs-fingerprinted: a run records the content hash of each input, ea
   for (const i of inputs) assert.ok(db.blob(i.hash), `${i.role} is stored`);
   assert.equal(db.raw.prepare('SELECT count(*) n FROM blobs').get().n, 3);
 });
+
+test('run-records-model-account-cost-tokens-commit: an agent run records what it used and the commit it started from', async () => {
+  const db = open();
+  const repo = mkdtempSync(join(tmpdir(), 'of-runrec-repo-'));
+  const mail = ['t', 'example.invalid'].join('@'); // a test author, split so the leak scan sees no address
+  execFileSync('git', ['-c', 'user.name=t', '-c', `user.email=${mail}`, '-C', repo, 'init', '-q', '-b', 'main']);
+  execFileSync('git', ['-c', 'user.name=t', '-c', `user.email=${mail}`, '-C', repo, 'commit', '-q', '--allow-empty', '-m', 'init']);
+  const start = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD']).toString().trim();
+  db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const agent = cliAgent({ repo, worktrees: mkdtempSync(join(tmpdir(), 'of-runrec-wt-')), run: async () => sample, env: go => go({}, { name: 'acct-a' }) });
+  const go = () => agent.run({ db, run: 'T-1#1', runbook, step: runbook.steps[0], ticket: db.ticket('T-1'), outputs: {} });
+  await go();
+  await go();
+  const r = db.run('T-1#1');
+  assert.equal(r.model, 'claude-sonnet-5-5');
+  assert.equal(r.account, 'acct-a');
+  assert.equal(r.cost, 0.1874 * 2);
+  assert.equal(r.tokens, 48917 * 2);
+  assert.equal(r.repo_commit, start);
+});

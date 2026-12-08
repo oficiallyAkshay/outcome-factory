@@ -285,6 +285,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       return st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
         .run(to, ...args, id, ...from).changes === 1;
     },
+    // What an agent call of a run used: the latest model and account, its cost and tokens added up, and the repository
+    // commit the run started from (the first one kept).
+    noteRun(id, { model, account, cost, tokens, commit } = {}) {
+      st(`UPDATE runs SET model=coalesce(?,model), account=coalesce(?,account), cost=coalesce(cost,0)+?, tokens=coalesce(tokens,0)+?,
+        repo_commit=coalesce(repo_commit,?) WHERE id=?`).run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, id);
+    },
     endRun: (id, state) => st('UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=?').run(state, now(), id),
     step: (run, id) => {
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);
