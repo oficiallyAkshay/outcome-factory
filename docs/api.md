@@ -80,8 +80,13 @@ A run's worktree is removed whenever the run ends; its ticket branch (`of/<ticke
 and the next run of the ticket pushes to the same branch, so it updates the same pull request.
 
 A failed step's output, and the `finding` entry of a failed run, carry `kind`: `transient`, `conflict`, `checks-failed`,
-`refused` (a push the remote turned away) or `fatal`. A `transient` error (network, a GitHub 5xx or GraphQL error, a rate limit)
+`refused` (a push the remote turned away), `billing` (GitHub did not start CI for the account's billing; class `money`) or
+`fatal`, and `class`: the owner's class (the config's `classes`; by default `money`, `client data`, `brand`, `security`,
+`release`, `other`). A `transient` error (network, a GitHub 5xx or GraphQL error, a rate limit)
 does not fail a wait step: the step stays `waiting` with `{ retryAt, tries, kind, error }` and is checked again after a backoff.
+Failed checks on a commit a fix round already went out for re-run their failed jobs once instead of another fix round.
+A stopped Linear ticket gets one comment per stop kind; a repeat stop of that kind updates it. An engine fault (a tracker
+write or an event that failed) is one `finding` per fault with `alarm` (its key) and `error`; the outcome review's children carry their `alarms`.
 
 ## Outcomes
 

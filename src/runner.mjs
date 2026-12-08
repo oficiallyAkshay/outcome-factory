@@ -14,10 +14,11 @@ export const RESUMES = 3; // how many times a step cut off by a crash is tried a
 export const TRANSIENT_TRIES = 6; // how many short faults in a row a code or agent step waits out before it fails
 
 // The kind of a step's error, which decides retry or stop: transient (the step waits and tries again), conflict and
-// checks-failed (the run goes back to fix them), refused (a push the remote turned away), or fatal. An adapter
-// sets the kind on its error; an error with none is fatal.
+// checks-failed (the run goes back to fix them), refused (a push the remote turned away), billing (CI refused to run
+// for the account's billing: the run stops and the owner is told), or fatal. An adapter sets the kind on its error;
+// an error with none is fatal.
 export function kindOf(e) {
-  if (['transient', 'conflict', 'checks-failed', 'refused', 'fatal'].includes(e?.kind)) return e.kind;
+  if (['transient', 'conflict', 'checks-failed', 'refused', 'billing', 'fatal'].includes(e?.kind)) return e.kind;
   if (e?.rateLimited || e?.retryAt) return 'transient';
   if (e?.conflict) return 'conflict';
   if (e?.checksFailed) return 'checks-failed';

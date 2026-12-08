@@ -47,6 +47,7 @@ export function builtins(adapters) {
       if (await hub(ticket).conflicts(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       const { state, failing } = await hub(ticket).checks(n);
       if (state === 'fail') {
+        await refuseBilling(ticket, n);
         const head = await hub(ticket).head?.(n);
         if (await rerunUnchanged(db, run, ticket, n, head)) return false;
         throw Object.assign(new Error(`checks failed: ${failing.join(', ')}`), { kind: 'checks-failed', head });
@@ -64,6 +65,7 @@ export function builtins(adapters) {
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
       const checks = summarizeChecks(statusCheckRollup);
       if (checks.failing.length && !checks.pending.length) {
+        await refuseBilling(ticket, n);
         const head = await hub(ticket).head?.(n);
         if (await rerunUnchanged(db, run, ticket, n, head)) return false;
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', head });
@@ -77,6 +79,11 @@ export function builtins(adapters) {
   };
   // Checks that failed on a head a fix round already went out for: the round changed nothing, so the failed jobs run
   // again, once per head, instead of another fix round. True when it re-ran them.
+  // A run GitHub did not start for the account's billing: no fix round or re-run helps, so the run stops (class money).
+  async function refuseBilling(ticket, n) {
+    const why = await hub(ticket).billing?.(n);
+    if (why) throw Object.assign(new Error(`CI did not run on pull request ${n}: ${why}`), { kind: 'billing', class: 'money' });
+  }
   async function rerunUnchanged(db, run, ticket, n, head) {
     if (!head || !db.entries(ticket.id, 'instruction').some(e => e.key.startsWith(`redo:${run}:`) && e.body.head === head)) return false;
     const key = `rerun:${run}:${head}`;

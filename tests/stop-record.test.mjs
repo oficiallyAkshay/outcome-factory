@@ -139,3 +139,16 @@ test('a fix round with no change re-runs the failed jobs once instead of another
   assert.equal(third.redo, 'fix', 'a re-run that fails again goes back to a fix round');
   assert.deepEqual(reruns, [7], 'the failed jobs are re-run once per head');
 });
+
+test('a billing refusal of CI stops the run with kind billing and class money, with no fix round', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'b' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'b' });
+  const github = { conflicts: async () => false, checks: async () => ({ state: 'fail', failing: ['test'], pending: [] }), head: async () => 'abc',
+    billing: async () => 'The job was not started because recent account payments have failed or your spending limit needs to be increased.' };
+  const { code, waits } = builtins({ github });
+  const runbook = { id: 'b', steps: [{ id: 'pr', kind: 'code', run: 'pr' }, { id: 'fix', kind: 'code', run: 'noop' }, { id: 'green', kind: 'wait', until: 'github.checks.green', onConflict: 'fix' }] };
+  const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), code: { ...code, pr: () => 'https://github.com/o/r/pull/7', noop: () => 'x' }, waits });
+  assert.deepEqual([res.state, res.kind, res.class], ['failed', 'billing', 'money']);
+  assert.equal(db.entries('T-1', 'instruction').length, 0, 'no fix round: the agent cannot fix billing');
+});

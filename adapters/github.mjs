@@ -51,8 +51,9 @@ const isNetworkError = e => /error connecting to|could not resolve host|dial tcp
 const isGraphqlError = e => /GraphQL:/i.test(String(e?.message ?? e)) && !/could not resolve to/i.test(String(e?.message ?? e));
 
 // The kind of a GitHub or git error, which decides retry or stop: transient (network, 5xx, GraphQL, a rate limit),
-// conflict, checks-failed, refused (the remote turned a push away) or fatal. A kind set on the error wins.
-export const KINDS = ['transient', 'conflict', 'checks-failed', 'refused', 'fatal'];
+// conflict, checks-failed, refused (the remote turned a push away), billing (CI refused to run for the account's
+// billing) or fatal. A kind set on the error wins.
+export const KINDS = ['transient', 'conflict', 'checks-failed', 'refused', 'billing', 'fatal'];
 export function errorKind(e) {
   if (KINDS.includes(e?.kind)) return e.kind;
   if (e?.rateLimited || e?.retryAt) return 'transient';
@@ -76,6 +77,9 @@ const SERVER_TRIES = [2000, 8000, 30000];
 
 // GitHub's two wordings for a merge method the repository refuses.
 const NOT_ALLOWED = /merge method \w+ merging is not allowed|\w+ merges are not allowed/i;
+
+// GitHub's wording for a job it did not start for the account's billing (payments failed, a spending limit reached).
+const BILLING = /not started because .*(payments have failed|spending limit)/i;
 
 export const NO_CHANGE = 'no-change';
 // armMerge's answer when the repo allows no auto-merge and checks still run: the merged wait merges once they pass.
@@ -149,10 +153,17 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
     },
     // The pull request's head commit.
     async head(number) { return (await json('pr', 'view', String(number), '--json', 'headRefOid'))?.headRefOid ?? null; },
+    // The failed workflow runs of the pull request's head commit.
+    async failedRuns(number) {
+      return ((await json('run', 'list', '--commit', await this.head(number), '--status', 'failure', '--json', 'databaseId')) ?? []).map(r => String(r.databaseId));
+    },
     // Run the failed jobs of the pull request's head commit again.
-    async rerunFailed(number) {
-      for (const { databaseId } of (await json('run', 'list', '--commit', await this.head(number), '--status', 'failure', '--json', 'databaseId')) ?? [])
-        await gh('run', 'rerun', String(databaseId), '--failed');
+    async rerunFailed(number) { for (const id of await this.failedRuns(number)) await gh('run', 'rerun', id, '--failed'); },
+    // The annotation of a failed run that GitHub did not start for the account's billing, or null.
+    async billing(number) {
+      for (const id of await this.failedRuns(number))
+        for (const line of String(await gh('run', 'view', id)).split('\n')) if (BILLING.test(line)) return line.trim();
+      return null;
     },
     // true: conflicts with the base; false: merges cleanly; null: GitHub has not worked it out yet.
     async conflicts(number) {
