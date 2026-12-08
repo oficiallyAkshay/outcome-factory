@@ -341,6 +341,20 @@ test('the engine serves the app pages on its own port, fresh on each page load',
   } finally { srv.close(); }
 });
 
+test('the static server answers a folder with 404 and refuses a symlink that leaves the web folder', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-static-'));
+  mkdirSync(join(dir, 'web', 'sub'), { recursive: true }); mkdirSync(join(dir, 'web-old'));
+  writeFileSync(join(dir, 'web', 'index.html'), 'in'); writeFileSync(join(dir, 'web-old', 'secret.txt'), 'out');
+  symlinkSync(join(dir, 'web-old', 'secret.txt'), join(dir, 'web', 'leak.txt'));
+  const { srv, base } = await serve(open(), { web: join(dir, 'web') });
+  try {
+    assert.equal((await fetch(`${base}/sub`)).status, 404);
+    assert.equal((await fetch(`${base}/leak.txt`)).status, 403);
+    assert.equal((await fetch(`${base}/nope.txt`)).status, 404);
+    assert.equal(await (await fetch(`${base}/`)).text(), 'in');
+  } finally { srv.close(); }
+});
+
 test('an app-managed engine serves the pages installed beside it by default', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-home-'));
   writeFileSync(join(dir, 'c.json'), '{}');
