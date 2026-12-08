@@ -150,25 +150,29 @@ export function createController(db, cfg) {
   }
 
   async function tick() {
-    // One event that throws (an agent that is down, a payload the schema refuses) must not stop the tick,
-    // or it is retried first on every tick and nothing else ever runs. It is recorded and marked handled.
+    // One event that throws (an agent that is down, a payload the schema refuses, a locked database) must not stop the
+    // tick, or it is retried first on every tick and nothing else ever runs. It is tried again after a back-off; after
+    // five tries it is recorded as a finding and marked handled.
     const failed = (ev, e) => {
       log(`event ${ev.key} failed: ${e.message ?? e}`);
-      const p = ev.payload ?? {};
-      if (ev.ticket && db.ticket(ev.ticket))
-        db.addEntry(ev.type === 'note'
-          ? { ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` }
-          : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
+      try {
+        if (!db.failEvent(ev.key)) return;
+        const p = ev.payload ?? {};
+        if (ev.ticket && db.ticket(ev.ticket))
+          db.addEntry(ev.type === 'note'
+            ? { ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` }
+            : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
+      } catch (e2) { log(`event ${ev.key} not recorded: ${e2.message ?? e2}`); }
     };
     for (const ev of db.pendingEvents()) {
       if (chores.has(ev.key)) continue;
       let reading;
-      try { reading = handle(ev); } catch (e) { failed(ev, e); }
+      try { reading = handle(ev); } catch (e) { failed(ev, e); continue; }
       if (!reading) { db.markHandled(ev.key); continue; }
       // Reading a note (and writing a reply) calls an agent: it runs beside the tick, and the note is handled once
       // it is read; then the controller wakes, as an answer may resume a run. An engine that stops first reads it
       // again on its next start.
-      chores.set(ev.key, reading.catch(e => failed(ev, e)).finally(() => { db.markHandled(ev.key); chores.delete(ev.key); db.wake(); }));
+      chores.set(ev.key, reading.then(() => db.markHandled(ev.key), e => failed(ev, e)).finally(() => { chores.delete(ev.key); db.wake(); }));
     }
     holdAdopted();
     // A question whose post failed or never ran (a crash after it was recorded) is sent again, beside the tick.

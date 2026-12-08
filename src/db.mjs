@@ -136,6 +136,9 @@ const MIGRATIONS = [
   // 20: a run's claim epoch. Each takeover (a claim, or a move to running from another state) adds one; a job renews its
   // claim only at the epoch it started under, so a job that lost its run finds out and stops.
   `ALTER TABLE runs ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0;`,
+  // 21: an event that fails is tried again later, not dropped: how many tries it has had, and when the next is due.
+  `ALTER TABLE events ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE events ADD COLUMN retry_at INTEGER;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -363,8 +366,16 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (r.changes === 1) { bus.emit('event', ev); touch(); }
       return r.changes === 1;
     },
-    pendingEvents: () => st('SELECT * FROM events WHERE handled=0 ORDER BY at, rowid').all()
+    pendingEvents: () => st('SELECT * FROM events WHERE handled=0 AND (retry_at IS NULL OR retry_at<=?) ORDER BY at, rowid').all(now())
       .map(r => ({ ...r, payload: JSON.parse(r.payload) })),
+    // An event that failed: count the try and set when the next is due (5 s, 30 s, 2 min, 10 min). After `max` tries it
+    // is dead: it is marked handled and this returns true, so the caller records it once.
+    failEvent(key, max = 5) {
+      const n = (st('SELECT attempts FROM events WHERE key=?').get(key)?.attempts ?? 0) + 1;
+      if (n >= max) { st('UPDATE events SET attempts=?, retry_at=NULL, handled=1 WHERE key=?').run(n, key); return true; }
+      st('UPDATE events SET attempts=?, retry_at=? WHERE key=?').run(n, now() + [5_000, 30_000, 120_000, 600_000][Math.min(n, 4) - 1], key);
+      return false;
+    },
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
     // Start a run; its ticket's stage is written in the same transaction.
     startRun({ id, ticket, job, lane, ttl = 15 * 60_000, owner }) {
