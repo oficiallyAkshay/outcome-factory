@@ -69,18 +69,13 @@ test('GET /api/roles lists each companion role with its tools, and POST /api/rol
   } finally { srv.close(); }
 });
 
-test('GET /api/metrics gives the newest measured value of each done-when line of a ticket', async () => {
+test('done-when line values come from the ticket read only, with no separate metrics path', async () => {
   const db = open();
-  db.readLines('G', ['Page loads', 'Ten sign-ups', 'No errors']);
-  db.judgeLines('G', 'r1', [{ line: 2, met: false, value: '4' }]);
-  db.judgeLines('G', 'r2', [{ line: 2, met: true, value: '12' }, { line: 3, met: true }]);
+  db.readLines('G', ['Ten sign-ups']);
+  db.judgeLines('G', 'r1', [{ line: 1, met: true, value: '12' }]);
   const { srv, base } = await serve(db);
   try {
-    const m = await (await fetch(`${base}/api/metrics?ticket=G`)).json();
-    assert.deepEqual(m.map(x => [x.line, x.text, x.value]), [[2, 'Ten sign-ups', '12']]);
-    assert.equal(typeof m[0].at, 'number');
-    assert.deepEqual(await (await fetch(`${base}/api/metrics?ticket=none`)).json(), []);
-    assert.equal((await fetch(`${base}/api/metrics`)).status, 400);
+    assert.equal((await fetch(`${base}/api/metrics?ticket=G`)).status, 404);
   } finally { srv.close(); }
 });
 

@@ -20,11 +20,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/metrics",
-      "pending": "Done-when line values"
-    },
-    {
-      "method": "GET",
       "path": "/api/next"
     },
     {
