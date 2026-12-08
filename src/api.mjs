@@ -13,6 +13,7 @@ import { createHooks, trackerHealth, readRaw } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { answer } from './questions.mjs';
+import { reviewRounds } from './outcomes.mjs';
 import { integrations, httpError, roles, choose } from './integrations.mjs';
 import { VERSION } from './update.mjs';
 import { settings, saveSettings } from './config.mjs';
@@ -140,19 +141,30 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
       pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0, mode: modeOf(p) })) };
   };
+  // Whether a ticket is an outcome's head: its own outcome, or a parent with no parent.
+  const headTest = () => {
+    const parents = new Set(db.raw.prepare('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent));
+    return t => outcomeKey(t) === t.id || (parents.has(t.id) && !t.parent);
+  };
   // The one ticket read shape (list, detail, place reply, stream). lane is always the computed lane (null when none
   // takes it); the stamp stored from the last run start is run_lane. explain is the waiting reason. An outcome
   // ticket (a goal: its own outcome, or a parent with no parent) also carries its order: its position from 0 inside its lane.
   const placed = (tickets, B = board(db, L)) => {
-    const parents = new Set(db.raw.prepare('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent));
+    const isHead = headTest();
     const why = explainer(db, L, { paused: isPaused() });
     return tickets.map(t => {
       const { lane: run_lane, ...rest } = t;
       const p = B.place.get(outcomeKey(t));
       const out = { ...rest, run_lane, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id) };
-      if (outcomeKey(t) !== t.id && !(parents.has(t.id) && !t.parent)) return out;
+      if (!isHead(t)) return out;
       return p ? { ...out, order: p.pos } : out;
     });
+  };
+  // An outcome as the app reads it: its head ticket with lane, order, done-when lines, review rounds, releases and children.
+  const outcomeView = (t, B) => {
+    const kids = db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE outcome=? AND id<>?').all(t.id, t.id);
+    return { ...placed([t], B)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
+      children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
   };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
 
@@ -241,6 +253,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       }
       lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       json(res, 200, laneView());
+    } },
+    // Every outcome (a head ticket) with its state, in lane order. Read one with GET /api/outcomes/:id.
+    { method: 'GET', path: '/api/outcomes', handler: ({ res }) => {
+      const B = board(db, L), isHead = headTest();
+      const heads = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id').all().map(r => db.ticket(r.id)).filter(isHead);
+      json(res, 200, heads.map(t => outcomeView(t, B)));
+    } },
+    { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
+      const t = db.ticket(params.id);
+      if (!t || !headTest()(t)) throw httpError(404, 'no outcome');
+      json(res, 200, outcomeView(t, board(db, L)));
     } },
     // Place an outcome in its lane: its order there. Body: { order }. Waves are gone: a body with wave is refused.
     { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {
