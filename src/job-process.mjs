@@ -21,16 +21,32 @@ process.on('SIGINT', () => { stopping = true; });
 for (const s of [process.stdout, process.stderr]) s.on('error', () => {});
 
 const db = open(o.db);
-// A cancel asked for while no engine holds this job: stop the whole process group (the agent, the shell) at once.
-// Every job does this itself, so it can stop its agents first; the controller kills a job that does not stop.
-const watch = setInterval(() => {
+// A cancel asked for while no engine holds this job (a job handed over by an update restart). The poll backs off
+// from 1 s to 5 s. On the first sight of a cancel the job stops the way a SIGTERM does (the runner ends the run as
+// cancelled and records its steps), and its agents go at once; the whole group is killed only after a grace.
+// The controller that owns the job signals it directly and does not depend on this poll.
+const GRACE = Number(process.env.OF_CANCEL_GRACE_MS ?? 5000);
+const killAgents = () => {
+  // Each agent runs in a process group of its own, which a kill of this group does not reach.
+  for (const pid of globalThis[Symbol.for('outcome-factory.agent-groups')] ?? []) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
+};
+let delay = 1000;
+let watch;
+const poll = () => {
   try {
-    if (db.run(o.run)?.state !== 'cancelling') return;
-    // The agents first: each runs in a process group of its own, which a kill of this group does not reach.
-    for (const pid of globalThis[Symbol.for('outcome-factory.agent-groups')] ?? []) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
-    process.kill(-process.pid, 'SIGKILL');
+    if (db.run(o.run)?.state === 'cancelling') {
+      stopping = true;
+      killAgents();
+      const hard = setTimeout(() => { killAgents(); try { process.kill(-process.pid, 'SIGKILL'); } catch {} }, GRACE);
+      hard.unref();
+      return;
+    }
   } catch {}
-}, 1000);
+  delay = Math.min(delay * 1.5, 5000);
+  watch = setTimeout(poll, delay);
+  watch.unref();
+};
+watch = setTimeout(poll, delay);
 watch.unref();
 try {
   const mod = await import(pathToFileURL(resolve(o.engine)).href);
