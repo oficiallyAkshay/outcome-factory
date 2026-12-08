@@ -151,3 +151,20 @@ test('an install scoped to its outcomes reads only those outcomes and their tick
   const all = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
   assert.equal((await all.pull()).length, 4);
 });
+
+test('one install reads many teams: each team keeps its own states, a team names the default repository, and skipped titles are never built', async () => {
+  const f = fakeLinear({ issues: [issue('A-1', { labels: { nodes: [{ name: 'repo:web' }] } }), issue('B-2'), issue('B-3', { title: 'Close: the goal' })],
+    states: [{ id: 's-todo', name: 'To Do', type: 'unstarted' }, { id: 's-prog', name: 'In Progress', type: 'started' }] });
+  const t = linear({ apiKey: 'k', team: ['A', 'B'], teamRepos: { B: 'api' }, skipTitles: ['^Close:'], repos: ['web', 'api'], fetchImpl: f.fetchImpl });
+  const evs = await t.pull();
+  assert.deepEqual(f.calls[0].variables.filter.team, { key: { in: ['A', 'B'] } });
+  const by = Object.fromEntries(evs.map(e => [e.ticket, e.payload]));
+  assert.equal(by['A-1'].repo, 'web');
+  assert.equal(by['B-2'].repo, 'api');
+  assert.equal(by['B-2'].job, 'build');
+  assert.equal(by['B-3'].job, null);
+  // A move reads the states of the ticket's own team.
+  await t.moveTo('B-2', 'In Progress');
+  const st = f.calls.find(c => /workflowStates/.test(c.query));
+  assert.equal(st.variables.team, 'B');
+});

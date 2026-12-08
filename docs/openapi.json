@@ -1006,6 +1006,20 @@
         }
       }
     },
+    "/api/integrations": {
+      "get": {
+        "summary": "The companion tools this machine can use, and whether each is installed.",
+        "responses": { "200": { "description": "A list of tools.", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } } } }
+      }
+    },
+    "/api/integrations/{id}/install": {
+      "post": {
+        "summary": "Install one tool with its fixed command.",
+        "security": [ { "bearer": [] } ],
+        "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } } ],
+        "responses": { "200": { "description": "The tool after the install." }, "403": { "description": "Another origin." }, "404": { "description": "No such tool." }, "409": { "description": "It cannot be installed yet." } }
+      }
+    },
     "/api/events": {
       "post": {
         "summary": "Add an event (idempotent by key).",
