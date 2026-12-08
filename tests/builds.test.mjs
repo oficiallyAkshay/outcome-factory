@@ -256,3 +256,28 @@ test('a paused run ends as superseded when a new run starts for its ticket, and 
   assert.ok(gone.some(([r]) => r === 'T-11#old'), 'the superseded run gives its worktree back');
   assert.ok(gone.some(([r]) => r === 'T-12#1'), 'the cancelled run gives its worktree back');
 });
+
+test('the controller names the next deadline, so a retry, a lapsed claim and a pause each get a timer of their own', async () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'pr' }] };
+  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 600_000 });
+  assert.equal(ctl.nextDue(), null, 'nothing pending, no timer');
+  // a run waiting out a 2 s transient retry is due in 2 s, not at the next 30 s beat
+  db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', lane: 'm', rank: 1, parent: null, blockers: [] });
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'b', lane: 'm', ttl: 60_000, owner: 'o' });
+  const waits = { pr: () => { throw Object.assign(new Error('x'), { kind: 'transient' }); } };
+  const res = await runJob(db, { run: 'r1', runbook, ticket: { id: 'T-1' }, waits });
+  assert.equal(res.state, 'waiting');
+  db.moveRun('r1', ['running'], 'waiting', { keepStage: true }); // what the executor does with a waiting result
+  assert.equal(ctl.nextDue(), res.retryAt - t);
+  t = res.retryAt - 1;
+  assert.equal(ctl.nextDue(), 1);
+  // a running run whose claim lapses is due then
+  db.upsertTicket({ id: 'T-2', source: 'x', title: 't', job: 'b', lane: 'm', rank: 2, parent: null, blockers: [] });
+  db.startRun({ id: 'r2', ticket: 'T-2', job: 'b', lane: 'm', ttl: 5_000, owner: 'o' });
+  assert.equal(ctl.nextDue(), 1, 'the earliest deadline wins');
+  t = res.retryAt + 1;
+  db.moveRun('r1', ['waiting'], 'cancelled');
+  assert.equal(ctl.nextDue(), db.run('r2').claim_until - t);
+});

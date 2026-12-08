@@ -131,19 +131,28 @@ const commands = {
     });
     process.once('exit', () => release());
     const one = serial(e => console.error(e.message)); // one tick at a time
-    const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); });
-    b.db.on('event', one(() => (b.cfg.paused ? 0 : b.ctl.tick()))); // a new event wakes the controller at once
+    // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
+    // reports; the --every beat is only the safety net (and the intake pull).
+    let due = null;
+    const arm = () => {
+      clearTimeout(due); due = null;
+      const ms = b.ctl.nextDue?.();
+      if (ms != null) { due = setTimeout(() => wake(), Math.min(ms + 5, 2 ** 31 - 1)); due.unref?.(); }
+    };
+    const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); arm(); });
+    const wake = one(async () => { if (!b.cfg.paused) await b.ctl.tick(); arm(); });
+    b.db.on('event', wake); // a new event wakes the controller at once
     loop();
     const timer = setInterval(loop, Number(o.every) * 1000);
     // Shut down gracefully: running steps finish (or are recorded for resume), then the process exits.
-    const stop = async () => { clearInterval(timer); clearInterval(checker); api.close(); await b.ctl.shutdown(); b.db.close(); process.exit(0); };
+    const stop = async () => { clearInterval(timer); clearTimeout(due); clearInterval(checker); api.close(); await b.ctl.shutdown(); b.db.close(); process.exit(0); };
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
     // are handed over, not stopped and not waited for. Off with "update": { "auto": false } in the config.
     const auto = () => b.cfg.update.auto !== false;
     const restart = async version => {
-      clearInterval(timer); clearInterval(checker);
+      clearInterval(timer); clearInterval(checker); clearTimeout(due);
       await new Promise(ok => api.close(ok));
       const { handed } = await b.ctl.handoff();
       b.db.close();
