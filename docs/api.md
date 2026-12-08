@@ -13,6 +13,8 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/tickets/:id/why` | `{ ticket, why, explain }`: one plain line on why the ticket is not starting, such as `3rd in web, 2 slots`, `Wave 2 in web: waits on ABC-12, ABC-15`, `Blocked by ABC-9` or `Waits for your answer`. |
 | POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
 | POST | `/api/tickets/:id/restart` | Restart a stopped ticket: it becomes `ready`, so a new run can start (`outcome-factory restart <id>` does the same). Answers the ticket. 409 when it is not stopped. |
+| POST | `/api/tickets/:id/answer` | Answer an open question: `{ round, choice, text }`. Recorded as it is, with no agent reading it. See [Questions](#questions). |
+| GET | `/api/blobs/:hash` | One stored file, such as a picture on a question, by the SHA-256 of its bytes. Served with its content type; the bytes never change. 404 when there is none. |
 | GET | `/api/runs` | Runs, newest first. Paged. |
 | GET | `/api/runs/:id` | One run's record: the run with `model`, `account`, `cost` (US dollars), `tokens` and `repo_commit` (the commit it started from); `inputs`, the content hash each step used last for each input (`runbook`, `rules`, `brief`); and `changed`, each input whose hash changed when the run resumed (`{ step, role, from, to, at }`). 404 for an unknown run. |
 | POST | `/api/runs/:id/cancel` | Cancel a run: a running job stops and the run ends `cancelled`. 409 when it already ended. |
@@ -113,6 +115,32 @@ Answers `201 { key, added: true }`. Send the same `key` again and nothing more i
 Without a key the server makes one. The next tick reads the note as it reads a tracker comment:
 an answer to an open question, a new question, or an instruction.
 
+## Questions
+
+A question entry's `body` is a typed record:
+
+```
+{ "text": "Which logo?", "suggestion": "Round",
+  "choices": [{ "label": "Round" }, { "label": "Square", "description": "sharp corners" }],
+  "attachments": [{ "hash": "<sha-256>", "name": "logo.png", "type": "image/png" }] }
+```
+
+Older questions may hold choices as plain strings; read a string as its label. An attachment is a blob:
+show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`.
+An agent that ends blocked names its attachments as file paths in its worktree (`"attachments": ["shot.png"]` in
+its RESULT); the engine stores each as a blob. A path outside the worktree is dropped.
+
+Answer with a choice, free text, or both:
+
+```
+POST /api/tickets/T-1/answer
+{ "round": 1, "choice": "Square", "text": "with a thin border" }
+```
+
+Answers `201 { round, added: true }`; the round's answer entry has `body: { choice, text }`. A round that already
+has its answer adds nothing (`200`, `added: false`). `409` when the ticket has no question in that round, `400` for a
+choice the question does not offer or for neither a choice nor text. A free note still goes to `/notes`.
+
 ## Stats
 
 ```json
@@ -142,10 +170,15 @@ data: {"id":"r1","ticket":"T-1","state":"running",...}
 
 event: step
 data: {"run":"r1","id":"build","state":"done",...}
+
+event: entry
+data: {"key":"...","ticket":"T-1","kind":"stage","body":{"stage":"running"},...}
 ```
 
 Only changes after the connection opens are sent; load the lists first, then apply the stream.
-The server reads the database about once a second (the tick may write from another process),
+Each committed change is pushed as it happens: the engine publishes every write to tickets, runs, steps and
+entries, and a write from another process (a job, the command line) reaches it through the wake file
+(see Events). A write that rolled back is never sent. The server does not poll the database,
 and sends a `: beat` comment every 15 seconds. In a browser, `new EventSource('/api/stream')` reconnects by itself.
 
 ## CORS

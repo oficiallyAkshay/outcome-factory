@@ -223,7 +223,8 @@ export function linear({
       if (!s) throw new Error(`linear: no workflow state named ${stateName}`);
       return gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}`, { i: issueId, s });
     },
-    // Write back what the engine did since the last push: stage changes and questions on Linear tickets.
+    // Write back what the engine did since the last push: stage changes on Linear tickets. A question is not
+    // written here: raising it posts it once, as a comment.
     // Returns how many entries it sent. The first push starts at "now" unless pushFrom is 'start'.
     async push(db) {
       const rows = q => db.raw.prepare(q);
@@ -233,21 +234,15 @@ export function linear({
       const keep = n => rows(`INSERT INTO intake (name,value) VALUES ('linear:pushed',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`).run(String(n));
       if (stored === undefined) keep(pushed);
       const list = rows(`SELECT e.rowid AS seq, e.key, e.ticket, e.kind, e.body FROM entries e JOIN tickets t ON t.id=e.ticket
-        WHERE t.source='linear' AND e.kind IN ('stage','question') AND e.rowid > ? ORDER BY e.rowid`).all(pushed);
+        WHERE t.source='linear' AND e.kind='stage' AND e.rowid > ? ORDER BY e.rowid`).all(pushed);
       for (const e of list) {
         const body = JSON.parse(e.body);
         try {
-        if (e.kind === 'stage') {
-          // The state move says it; only a stop, which no state shows, gets a comment with its reason.
-          if (map.out[body.stage]) await api.moveTo(e.ticket, map.out[body.stage]);
-          if (body.stage === 'stopped') {
-            const why = db.entries(e.ticket, 'finding').at(-1)?.body?.error;
-            await api.comment(e.ticket, `The engine stopped work on this ticket${why ? `: ${String(why).slice(0, 500)}` : '.'}`, e.key);
-          }
-        } else {
-          const choices = body.choices?.length ? `\nChoices: ${body.choices.join(', ')}` : '';
-          const hint = body.suggestion ? `\nSuggestion: ${body.suggestion}` : '';
-          await api.comment(e.ticket, `Question: ${body.text}${choices}${hint}\nReply in a comment.`, e.key);
+        // The state move says it; only a stop, which no state shows, gets a comment with its reason.
+        if (map.out[body.stage]) await api.moveTo(e.ticket, map.out[body.stage]);
+        if (body.stage === 'stopped') {
+          const why = db.entries(e.ticket, 'finding').at(-1)?.body?.error;
+          await api.comment(e.ticket, `The engine stopped work on this ticket${why ? `: ${String(why).slice(0, 500)}` : '.'}`, e.key);
         }
         } catch (err) {
           // An entry that keeps failing (a state the team lacks, a deleted issue) must not block every later one:

@@ -2,28 +2,31 @@
 // No timers: a question stays open until a note answers it. A ticket has at most one open question.
 import { openQuestion } from './router.mjs';
 
-// Record a question. While one is open, a new ask adds nothing and returns the open round.
+// Record a question: text, choices ({ label, description? }; a plain string is a label), a suggestion, and
+// attachments ({ hash, name, type }: blobs in the kernel, never inline). While one is open, a new ask adds nothing
+// and returns the open round.
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
-export function ask(db, ticket, { text, choices = [], suggestion = null, cap = false }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, attachments = [], cap = false }) {
   const open = openQuestion(db, ticket);
   if (open) return open.round;
   const round = db.entries(ticket, 'question').length + 1;
+  const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c));
   db.tx(() => {
-    db.addEntry({ ticket, kind: 'question', round, body: { text, choices, suggestion, ...(cap ? { cap: true } : {}) }, key: `q:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'question', round, body: { text, choices: typed, suggestion, attachments, ...(cap ? { cap: true } : {}) }, key: `q:${ticket}:${round}` });
     db.refreshStage(ticket);
   });
   return round;
 }
 
 // Ask and post: a new question goes to the tracker (a comment) and to chat. An open question is not posted again.
-// One channel that fails does not stop the other.
-export async function raise(db, ticket, q, { tracker, chat } = {}) {
+// One channel that fails does not stop the other. base: the engine's address, which attachment links point at.
+export async function raise(db, ticket, q, { tracker, chat, base = '' } = {}) {
   const before = openQuestion(db, ticket);
   const round = ask(db, ticket, q);
   if (before) return round;
-  const text = questionText(ticket, round, q);
+  const text = questionText(ticket, round, openQuestion(db, ticket).body, base);
   const [, posted] = await Promise.allSettled([
-    tracker?.comment?.(ticket, text),
+    tracker?.comment?.(ticket, text, `q:${ticket}:${round}`),
     chat?.post?.(`${ticket}: ${text}`),
   ]);
   const thread = posted.status === 'fulfilled' ? posted.value?.thread : undefined;
@@ -36,11 +39,23 @@ export function questionThread(db, ticket, round) {
   return db.entries(ticket, 'note').find(e => e.key === `qp:${ticket}:${round}`)?.body.thread ?? null;
 }
 
-export function questionText(ticket, round, { text, choices = [], suggestion = null }) {
+export function questionText(ticket, round, { text, choices = [], suggestion = null, attachments = [] }, base = '') {
   return [`Question ${round} on ${ticket}: ${text}`,
-    choices.length ? `Choices: ${choices.join(' / ')}` : '',
+    choices.length ? `Choices: ${choices.map(c => (c.description ? `${c.label} (${c.description})` : c.label)).join(' / ')}` : '',
     suggestion ? `Suggested: ${suggestion}` : '',
+    ...attachments.map(a => `${a.name ?? 'Attachment'}: ${base}/api/blobs/${a.hash}`),
     'Reply in your own words.'].filter(Boolean).join('\n');
+}
+
+// A typed answer: the choice (a label the question offers) and free text, recorded with no agent in between.
+// Returns false when that round already has its answer.
+export function answer(db, ticket, { round, choice = null, text = '' }) {
+  return db.tx(() => {
+    if (db.entries(ticket, 'answer').some(a => a.round === round)) return false;
+    db.addEntry({ ticket, kind: 'answer', round, body: { choice, text }, key: `a:${ticket}:${round}` });
+    db.refreshStage(ticket);
+    return true;
+  });
 }
 
 // interpret(note, question) -> { kind: 'answer' | 'question' | 'instruction', text }
@@ -81,7 +96,7 @@ export async function replyJob(db, ticket, note, { agent, tracker, chat } = {}) 
   if (!text) return null;
   let where;
   if (note.source === 'chat') { await chat?.post?.(text, note.thread ? { thread: note.thread } : {}); where = 'chat'; }
-  else { await tracker?.comment?.(ticket, text); where = 'tracker'; }
+  else { await tracker?.comment?.(ticket, text, key); where = 'tracker'; }
   db.addEntry({ ticket, kind: 'reply', body: { text, to: note.text, where, thread: note.thread ?? null }, key });
   return text;
 }

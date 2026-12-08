@@ -13,15 +13,18 @@ import { modeOf, layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead } from './outcomes.mjs';
 import { intentOfStage } from './stage.mjs';
 
+// A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
+export const RECHECK = 10 * 60_000;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
 export function createController(db, cfg) {
-  let { lanes = [], slots = 1, pools = [], runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake } = cfg;
+  let { lanes = [], slots = 1, pools = [], runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake, recheck = RECHECK } = cfg;
   // Hot reload: swap lanes, pools, slots and runbooks between ticks; a running job keeps what it started with.
   const configure = next => ({ lanes = lanes, slots = slots, pools = pools, runbooks = runbooks } = next);
   // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
   const proc = cfg.process ?? null;
   const live = new Map(); // run id -> { done: Promise, child? }
+  const chores = new Map(); // event key -> the note being read
   const owner = cfg.owner ?? `controller:${process.pid}:${randomUUID().slice(0, 8)}`;
   let seq = 0;
   let stopping = false;
@@ -146,18 +149,25 @@ export function createController(db, cfg) {
   }
 
   async function tick() {
+    // One event that throws (an agent that is down, a payload the schema refuses) must not stop the tick,
+    // or it is retried first on every tick and nothing else ever runs. It is recorded and marked handled.
+    const failed = (ev, e) => {
+      log(`event ${ev.key} failed: ${e.message ?? e}`);
+      const p = ev.payload ?? {};
+      if (ev.ticket && db.ticket(ev.ticket))
+        db.addEntry(ev.type === 'note'
+          ? { ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` }
+          : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
+    };
     for (const ev of db.pendingEvents()) {
-      // One event that throws (an agent that is down, a payload the schema refuses) must not stop the tick,
-      // or it is retried first on every tick and nothing else ever runs. It is recorded and marked handled.
-      try { await handle(ev); } catch (e) {
-        log(`event ${ev.key} failed: ${e.message ?? e}`);
-        const p = ev.payload ?? {};
-        if (ev.ticket && db.ticket(ev.ticket))
-          db.addEntry(ev.type === 'note'
-            ? { ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` }
-            : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
-      }
-      db.markHandled(ev.key);
+      if (chores.has(ev.key)) continue;
+      let reading;
+      try { reading = handle(ev); } catch (e) { failed(ev, e); }
+      if (!reading) { db.markHandled(ev.key); continue; }
+      // Reading a note (and writing a reply) calls an agent: it runs beside the tick, and the note is handled once
+      // it is read; then the controller wakes, as an answer may resume a run. An engine that stops first reads it
+      // again on its next start.
+      chores.set(ev.key, reading.catch(e => failed(ev, e)).finally(() => { db.markHandled(ev.key); chores.delete(ev.key); db.wake(); }));
     }
     holdAdopted();
     // Heal every ticket whose stored stage differs from its derived stage (a stage an older engine left, a run
@@ -194,14 +204,18 @@ export function createController(db, cfg) {
       db.refreshStage(r.ticket);
       launch(r.id); started++;
     }
-    // A waiting run resumes when its wait check now passes; its finished steps are skipped.
+    // A waiting run resumes only when what it waits for came: its retry time, an answer on its ticket, or an
+    // event its wait names (a merged pull request, a finished check) on its ticket since it last checked. A wait no
+    // event woke is checked again after `recheck`. Its finished steps are skipped.
     for (const r of db.runs(`state='waiting'`)) {
-      const t = db.ticket(r.ticket);
-      if (openQuestion(db, t.id)) continue;
-      // A step held by a rate limit waits until its reset time.
-      const held = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND state='waiting'`).get(r.id);
-      const retryAt = held?.output ? JSON.parse(held.output)?.retryAt : null;
-      if (retryAt && db.now() < retryAt) continue;
+      if (openQuestion(db, r.ticket)) continue;
+      const held = db.raw.prepare(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(r.id);
+      const out = held?.output ? JSON.parse(held.output) ?? {} : {};
+      const since = (sql, ...a) => !!db.raw.prepare(sql).get(r.ticket, held.at, ...a);
+      const due = !held || (out.retryAt ? db.now() >= out.retryAt : db.now() - held.at >= recheck
+        || since(`SELECT 1 FROM entries WHERE ticket=? AND at>=? AND kind='answer'`)
+        || (out.wake && since(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`, JSON.stringify(out.wake))));
+      if (!due) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner })) continue;
       // The ticket keeps its stage while a wait is checked; the runner marks it running when real work starts again.
       launch(r.id); started++;
@@ -223,9 +237,9 @@ export function createController(db, cfg) {
     return started;
   }
 
-  // Wait until every job started so far has ended.
+  // Wait until every job started so far, and every note being read, has ended.
   async function settle() {
-    while (live.size) await Promise.all([...live.values()].map(h => h.done));
+    while (live.size || chores.size) await Promise.all([...live.values()].map(h => h.done).concat([...chores.values()]));
   }
 
   // Start no new job. Running steps get `grace` ms to finish; the run then stops before its next step and

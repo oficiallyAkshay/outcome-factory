@@ -65,12 +65,25 @@ test('a missing optional tool is a hint, never a failed install', async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+// An agent that is never really started: the call fails after the accounts are picked.
+const noAgent = { run: async () => { throw new Error('no agent here'); } };
+const engineCfg = accounts => ({ adapters: { agent: noAgent, ...(accounts && { accounts }) }, runbooks: {}, workflows: {}, base: process.cwd(), db: join(tmpdir(), 'x.db') });
+
 test('cswap is read only when the config names no accounts', async () => {
   let reads = 0;
   const detect = async () => (reads++, null);
-  const cfg = accounts => ({ adapters: accounts ? { accounts } : {}, runbooks: {}, workflows: {}, base: process.cwd(), db: join(tmpdir(), 'x.db') });
-  await buildEngine(cfg([]), { detect });
+  await (await buildEngine(engineCfg([]), { detect })).adapters.agent.complete('hi').catch(() => {});
   assert.equal(reads, 0);
-  await buildEngine(cfg(), { detect });
+  await (await buildEngine(engineCfg(), { detect })).adapters.agent.complete('hi').catch(() => {});
   assert.equal(reads, 1);
+});
+
+test('a job that only checks a wait reads no accounts', async () => {
+  let reads = 0;
+  const detect = async () => (reads++, null);
+  const { adapters } = await buildEngine(engineCfg(), { detect });
+  assert.equal(reads, 0, 'building the engine reads no accounts');
+  await adapters.agent.complete('hi').catch(() => {});
+  await adapters.agent.complete('hi').catch(() => {});
+  assert.equal(reads, 1, 'the first agent call reads them, once');
 });
