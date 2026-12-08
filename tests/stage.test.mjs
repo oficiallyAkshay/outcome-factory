@@ -63,3 +63,22 @@ test('each tick heals a cached stage that differs from the derived stage', async
   await c.tick();
   assert.equal(db.ticket('T-1').stage, 'ready');
 });
+
+test('a resume of an interrupted run never moves a done ticket back to running', async () => {
+  const db = open(':memory:');
+  let release;
+  const runbooks = { build: { id: 'build', steps: [{ id: 'work', kind: 'code', run: 'slow' }] } };
+  const c = createController(db, { lanes: [], slots: 0, runbooks, code: { slow: () => new Promise(ok => { release = ok; }) } });
+  db.upsertTicket(ticket('T-1'));
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.moveRun('T-1#1', ['running'], 'interrupted');
+  // The tracker closes it (its pull request merged) while no job holds the run.
+  db.addEvent({ key: 'close', source: 'tracker', type: 'ticket.upsert', ticket: 'T-1', payload: ticket('T-1', { stage: 'done' }) });
+  await c.tick();
+  assert.equal(db.run('T-1#1').state, 'running', 'the run resumes');
+  assert.equal(db.ticket('T-1').stage, 'done');
+  await new Promise(ok => setTimeout(ok, 20));
+  assert.equal(db.ticket('T-1').stage, 'done', 'its step starting again does not mark it running');
+  release?.('ok'); await c.settle();
+  assert.ok(!db.entries('T-1', 'stage').some(e => e.body.stage === 'running'));
+});
