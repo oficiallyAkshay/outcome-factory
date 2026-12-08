@@ -299,6 +299,21 @@ test('close keeps the worktree and throws when the WIP commit fails, and a signi
   assert.equal(execFileSync('git', ['-C', repo, 'show', `${b}:work.txt`]).toString(), 'only copy\n');
 });
 
+test('open commits the dirty edits of a kept worktree as WIP before it removes it, and throws a transient error when it cannot', async () => {
+  const { repo } = gitRepo();
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
+  const p1 = await wt.open('T-7#1-1');
+  writeFileSync(join(p1, 'work.txt'), 'only copy\n');
+  const lock = join(execFileSync('git', ['-C', p1, 'rev-parse', '--absolute-git-dir']).toString().trim(), 'index.lock');
+  writeFileSync(lock, ''); // the old run's close() could not commit, so its worktree stays
+  await assert.rejects(wt.open('T-7#2-1'), e => e.kind === 'transient');
+  assert.ok(existsSync(join(p1, 'work.txt')), 'the kept worktree and its edits are still there');
+  rmSync(lock);
+  const p2 = await wt.open('T-7#2-1'); // the sweep retries
+  assert.equal(readFileSync(join(p2, 'work.txt'), 'utf8'), 'only copy\n');
+  await wt.close('T-7#2-1');
+});
+
 test('a worktree whose add was cut short (no ready marker) is removed and made again on resume, not reused', async () => {
   const { repo } = gitRepo();
   const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
