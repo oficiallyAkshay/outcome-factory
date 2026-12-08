@@ -97,16 +97,20 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
   let mark = {};
   const top = () => Object.fromEntries(Object.entries(sources).map(([k, s]) => [k, s.top.get().m ?? 0]));
   const dirty = new Set();
+  // A client whose buffer passes the bound is too slow: close it; it reconnects with its last change number and gets what it missed.
+  // Every write to a client (live frame, reconnect replay, heartbeat) goes through here. It returns false once the client is closed.
+  const send = (c, text) => {
+    if (c.destroyed || c.writableLength > maxBuffered) { c.destroy(); return false; }
+    c.write(text);
+    return true;
+  };
   function read() {
     const kinds = [...dirty];
     const from = mark, now = top();
     // Only the kinds replayed move their marks, and only once the replay worked: a kind whose notification has not
     // arrived yet keeps its old mark, and a read that throws leaves its kinds dirty to be tried again.
     const texts = replay(kinds, from, now);
-    for (const text of texts) for (const c of clients) {
-      // A client whose buffer passes the bound is too slow: close it; it reconnects with its last change number and gets what it missed.
-      if (c.writableLength > maxBuffered) c.destroy(); else c.write(text);
-    }
+    for (const text of texts) for (const c of clients) send(c, text);
     mark = { ...mark, ...Object.fromEntries(kinds.map(k => [k, now[k]])) };
     for (const k of kinds) dirty.delete(k);
   }
@@ -133,7 +137,7 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
         db.raw.prepare(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
         const change = Number(db.raw.prepare(`SELECT value FROM meta WHERE key='change'`).get().value);
         const text = frame(change, 'config', { change }) + frame(change, 'board', { change });
-        for (const c of clients) if (c.writableLength > maxBuffered) c.destroy(); else c.write(text);
+        for (const c of clients) send(c, text);
       } catch { /* a busy database: the client's next poll or the next change covers it */ }
     },
     add(res, from = null) {
@@ -143,10 +147,10 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
         catchup = setInterval(() => onChange(), 10_000); catchup.unref();
       }
       const latest = Math.max(...Object.values(mark));
-      if (from !== null && from > latest) res.write(frame(latest, 'reset', { change: latest })); // a counter from another database: reload everything
-      else if (from !== null) for (const text of replay(Object.keys(sources), Object.fromEntries(Object.keys(sources).map(k => [k, from])), mark)) res.write(text);
+      if (from !== null && from > latest) send(res, frame(latest, 'reset', { change: latest })); // a counter from another database: reload everything
+      else if (from !== null) for (const text of replay(Object.keys(sources), Object.fromEntries(Object.keys(sources).map(k => [k, from])), mark)) if (!send(res, text)) break; // a client past the bound is closed and gets no more of the replay
       clients.add(res);
-      const beat = setInterval(() => res.write(': beat\n\n'), 15_000);
+      const beat = setInterval(() => send(res, ': beat\n\n'), 15_000);
       res.on('close', () => {
         clearInterval(beat);
         clients.delete(res);
