@@ -432,6 +432,50 @@
             }
           }
         }
+      },
+      "Lesson": {
+        "type": "object",
+        "required": [
+          "id",
+          "text",
+          "scope",
+          "status",
+          "runs",
+          "at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "A hash of the text: the same text is the same lesson."
+          },
+          "text": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "description": "'all', 'repo:<name>' or 'board:<name>' (the tracker team, else the ticket source)."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "kept",
+              "retired"
+            ],
+            "description": "Only kept lessons go into runs."
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Where it came from: run ids, 'planner', or 'file:<path>' for an import."
+          },
+          "at": {
+            "type": "integer",
+            "description": "When it was first proposed (ms)."
+          }
+        }
       }
     }
   },
@@ -1325,6 +1369,123 @@
           },
           "502": {
             "description": "The agent failed or sent an answer that could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lessons": {
+      "get": {
+        "summary": "Lessons, newest first, filtered by scope and status.",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "'all', 'repo:<name>' or 'board:<name>'."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "proposed",
+                "kept",
+                "retired"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The lessons.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Lesson"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lessons/{id}": {
+      "post": {
+        "summary": "Keep or retire a lesson. A kept lesson goes into every run of its scope.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "proposed",
+                      "kept",
+                      "retired"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The lesson.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lesson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Another status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such lesson.",
             "content": {
               "application/json": {
                 "schema": {

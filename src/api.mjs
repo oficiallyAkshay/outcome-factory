@@ -173,7 +173,19 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const b = await body(req);
       if (typeof b.message !== 'string' || !b.message.trim()) throw httpError(400, 'message is required');
       const r = await planOutcome(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, message: b.message, history: b.history }, { jobs });
+      for (const text of r.body.lessons ?? []) db.keepLesson({ text, source: 'planner' }); // proposed, for the owner to keep or retire
       json(res, r.status, r.body);
+    } },
+    // Lessons, newest first: ?scope= (all, repo:<name>, board:<name>) and ?status= (proposed, kept, retired) filter them.
+    { method: 'GET', path: '/api/lessons', handler: ({ url, res }) =>
+      json(res, 200, db.lessons({ scope: url.searchParams.get('scope'), status: url.searchParams.get('status') })) },
+    // Keep or retire a lesson: { status }. The kernel refuses any other status.
+    { method: 'POST', path: '/api/lessons/:id', handler: async ({ params, req, res }) => {
+      const { status } = await body(req);
+      let l;
+      try { l = db.setLesson(params.id, status); } catch { throw httpError(400, 'status must be proposed, kept or retired'); }
+      if (!l) throw httpError(404, 'no lesson');
+      json(res, 200, l);
     } },
     // The companion tools this machine can use, and a button that installs one (a fixed command per tool).
     { method: 'GET', path: '/api/integrations', handler: async ({ res }) => json(res, 200, await tools.list()) },

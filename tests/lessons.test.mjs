@@ -2,6 +2,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
+import { createApi } from '../src/api.mjs';
+
+async function serve(db, opts = {}) {
+  const srv = createApi(db, opts).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  return { srv, base: `http://127.0.0.1:${srv.address().port}`, close: () => new Promise(r => srv.close(r)) };
+}
+const post = (base, path, body) => fetch(`${base}${path}`, { method: 'POST', body: JSON.stringify(body) });
 
 test('the lesson store keeps one row per text, adds each new source, and refuses an unknown status', () => {
   const db = open();
@@ -27,4 +35,33 @@ test('a run reads the kept lessons of its scope: all, its repository and its boa
   db.setLesson(db.keepLesson({ text: 'Retired one' }), 'retired');
   assert.deepEqual(db.lessonsFor({ repo: 'web', team: 'A' }).map(l => l.text).sort(), ['Everywhere', 'In web', 'On board A']);
   assert.deepEqual(db.lessonsFor({ source: 'local' }).map(l => l.text), ['Everywhere']);
+});
+
+test('GET /api/lessons lists lessons by scope and status, and POST /api/lessons/:id keeps or retires one', async () => {
+  const db = open();
+  const a = db.keepLesson({ text: 'Lesson A', source: 'run-1' });
+  db.keepLesson({ text: 'Lesson B', scope: 'repo:web' });
+  const { base, close } = await serve(db);
+  try {
+    assert.deepEqual((await (await fetch(`${base}/api/lessons`)).json()).map(l => l.text).sort(), ['Lesson A', 'Lesson B']);
+    assert.deepEqual((await (await fetch(`${base}/api/lessons?scope=repo:web`)).json()).map(l => l.text), ['Lesson B']);
+    const kept = await post(base, `/api/lessons/${a}`, { status: 'kept' });
+    assert.equal(kept.status, 200);
+    assert.deepEqual((({ id, status, runs }) => ({ id, status, runs }))(await kept.json()), { id: a, status: 'kept', runs: ['run-1'] });
+    assert.deepEqual((await (await fetch(`${base}/api/lessons?status=kept`)).json()).map(l => l.id), [a]);
+    assert.equal((await post(base, `/api/lessons/${a}`, { status: 'retired' })).status, 200);
+    assert.equal((await post(base, `/api/lessons/${a}`, { status: 'maybe' })).status, 400);
+    assert.equal((await post(base, '/api/lessons/none', { status: 'kept' })).status, 404);
+  } finally { await close(); }
+});
+
+test('the planner keeps the lessons the model returns as proposed lessons', async () => {
+  const db = open();
+  const agent = { complete: async () => JSON.stringify({ reply: 'ok', lessons: ['Ask before you spend money'] }) };
+  const { base, close } = await serve(db, { agent, jobs: ['build'] });
+  try {
+    const r = await post(base, '/api/planner', { message: 'plan it' });
+    assert.deepEqual((await r.json()).lessons, ['Ask before you spend money']);
+    assert.deepEqual(db.lessons().map(l => [l.text, l.status, l.scope, l.runs]), [['Ask before you spend money', 'proposed', 'all', ['planner']]]);
+  } finally { await close(); }
 });
