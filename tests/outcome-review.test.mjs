@@ -88,7 +88,7 @@ test('a review that asks puts the question on the outcome; the answer starts the
   let reviews = 0;
   const agent = { run: async () => {
     reviews++;
-    return reviews === 1 ? { status: 'done', result: 'needs a call', verdict: 'ask', question: { text: 'Easier or keep it?', choices: ['Easier', 'Keep it'] } }
+    return reviews === 1 ? { status: 'done', result: 'needs a call', verdict: 'ask', question: { suggestion: 'Easier', evidence: 'a test', text: 'Easier or keep it?', choices: ['Easier', 'Keep it'] } }
       : { status: 'done', result: 'met', verdict: 'met' };
   } };
   const adapters = { agent, tracker: fakeTracker() };

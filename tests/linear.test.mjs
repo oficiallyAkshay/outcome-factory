@@ -122,7 +122,7 @@ test('stage changes go back to Linear: mapped stages move the state, and a quest
   // Running is a run, not a stage anyone sets.
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1');
   db.startRun({ id: 'X-1#1', ticket: 'X-1', job: 'build' }); db.refreshStage('X-1');
-  ask(db, 'T-1', { text: 'Which database?', choices: ['a', 'b'] });
+  ask(db, 'T-1', { suggestion: 'yes', evidence: 'a test', text: 'Which database?', choices: ['a', 'b'] });
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, states: { out: { running: 'In Progress', done: 'Done' } }, pushFrom: 'start' });
   assert.equal(await t.push(db), 1); // a question asked while the run works adds no stage: the run, not the ask, makes it
   const muts = f.calls.filter(c => /mutation/.test(c.query));
@@ -277,7 +277,7 @@ test('a question raised on a Linear ticket is posted once: the push never posts 
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
-  await raise(db, 'T-1', { text: 'Which database?', choices: ['a', 'b'] }, { tracker: t });
+  await raise(db, 'T-1', { suggestion: 'yes', evidence: 'a test', text: 'Which database?', choices: ['a', 'b'] }, { tracker: t });
   await t.push(db);
   const asked = f.calls.filter(c => /commentCreate/.test(c.query) && /Which database\?/.test(c.variables.b));
   assert.equal(asked.length, 1);

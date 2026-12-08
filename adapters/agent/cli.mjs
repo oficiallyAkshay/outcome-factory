@@ -84,7 +84,7 @@ export function cliAgent(cfg = {}) {
         const r = parseResult(text);
         // A blocked agent asks: the runner turns its result into a question for the owner (choices and suggestion when
         // given; files: its attachments, kept only when they are in its worktree, for the runner to store as blobs).
-        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], suggestion: r.suggestion ?? null, files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
         // The run's worktree branch holds the commits, whatever branch the agent names: the push step reads it from here.
         if (dir) r.branch = await wt.branchAt(runId, ticket?.id);
         return proof ? { ...r, proof: { usage: proof.usage, costUsd: proof.costUsd, turns: proof.turns, sessionId: proof.sessionId } } : r;
@@ -107,7 +107,7 @@ export function cliAgent(cfg = {}) {
     // Read a note for what it asks. It never matches the note to the offered choices.
     async interpret(note, question) {
       // Only the words of the question go to the agent: its pictures can be megabytes and would not fit in one call.
-      const q = question ? { text: question.text, choices: question.choices, suggestion: question.suggestion } : null;
+      const q = question ? { text: question.text, choices: question.choices, suggestion: question.suggestion, evidence: question.evidence } : null;
       const prompt = `A person wrote a note on a ticket. Open question: ${JSON.stringify(q)}.\nNote: ${JSON.stringify(note.text)}\n` +
         'Say what the note does. Reply with JSON only: {"kind":"answer"|"question"|"instruction","text":"<what it says, in plain words>"}';
       const { text: out } = await env((vars, account) => call(prompt, { vars, account, step: { maxTurns: 1, timeout: 120 } }));

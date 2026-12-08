@@ -49,7 +49,7 @@ test('a question and the stage it sets are one write', () => {
   db.raw.exec(`CREATE TRIGGER no_stage_entry BEFORE INSERT ON entries WHEN NEW.kind='stage' BEGIN SELECT RAISE(ABORT, 'refused'); END;`);
   db.startRun({ id: 'K-4#1', ticket: 'K-4', job: 'build' });
   db.moveRun('K-4#1', ['running'], 'waiting');
-  assert.throws(() => ask(db, 'K-4', { text: 'Which?' }), /refused/);
+  assert.throws(() => ask(db, 'K-4', { suggestion: 'yes', evidence: 'a test', text: 'Which?' }), /refused/);
   assert.equal(db.entries('K-4', 'question').length, 0, 'no question without its stage');
 });
 
