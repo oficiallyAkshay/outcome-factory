@@ -12,7 +12,7 @@ import { loadConfig, pinConfig } from '../src/config.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { schedule } from '../src/router.mjs';
-import { setLaneMode, watchConfig, modeOf, restartKeys, layoutOf } from '../src/lanes.mjs';
+import { setLaneMode, watchConfig, bootView, modeOf, restartKeys, layoutOf } from '../src/lanes.mjs';
 import { scheduler } from '../src/scheduler.mjs';
 import { serial, periodic, pullAndTick, trackerHealth } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
@@ -192,7 +192,7 @@ const commands = {
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
     // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
-    sched.own(watchConfig(o.config, cfg => { cfg = guardReload(b.db, b.cfg, cfg); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
+    sched.own(watchConfig(o.config, cfg => { cfg = bootView(b.pinned, guardReload(b.db, b.cfg, cfg, b.pinned.cutover)); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
       if (!restartKeys(b.pinned, cfg, ['boot']).length) { b.proc.config = pinConfig(o.config, cfg.text).path; b.pinned = cfg; } b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m)));
   },
   async update() {

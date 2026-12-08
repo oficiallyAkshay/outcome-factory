@@ -344,3 +344,16 @@ test('a reload names each lane key that no longer applies (outcomeMax, aging) in
     assert.ok(logs.some(m => /lane x: aging/.test(m)), 'aging is named');
   } finally { w.close(); }
 });
+
+test('a reload keeps the boot-key fields at their boot values and takes the live ones', async () => {
+  const { bootView } = await import('../src/lanes.mjs');
+  const pinned = { adapters: { agent: { branchPrefix: 'of/' }, github: { strays: 'close' } }, webhooks: { fallbackMinutes: 10 }, cutover: { minDone: 5 }, paused: false, slots: 2 };
+  const next = { adapters: { agent: { branchPrefix: 'bot/' }, github: { strays: 'adopt' } }, webhooks: { fallbackMinutes: 1 }, cutover: { minDone: 0 }, paused: true, slots: 4 };
+  const v = bootView(pinned, next);
+  assert.equal(v.adapters.agent.branchPrefix, 'of/');
+  assert.equal(v.adapters.github.strays, 'close');
+  assert.equal(v.webhooks.fallbackMinutes, 10);
+  assert.equal(v.cutover.minDone, 5);
+  assert.equal(v.paused, true);
+  assert.equal(v.slots, 4);
+});

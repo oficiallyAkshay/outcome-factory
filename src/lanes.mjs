@@ -152,6 +152,16 @@ export function restartKeys(before, after, levels = ['job', 'boot']) {
   return Object.keys(props).filter(k => levels.includes(props[k]['x-reload']) && !same(before?.[k], after?.[k]));
 }
 
+// The loaded-config fields that come from a boot key (x-reload boot). A reload keeps these at the values the engine
+// booted with, so the controller, the stray sweep, the pull cadence and the cutover gate agree with the running jobs
+// until a restart. (The runbooks folder name is a boot key too, but the runbook files in it are live, so it is not pinned.)
+export const BOOT_FIELDS = ['adapters', 'webhooks', 'cutover', 'cors', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
+export function bootView(pinned, next) {
+  const out = { ...next };
+  for (const k of BOOT_FIELDS) if (k in pinned) out[k] = pinned[k]; else delete out[k];
+  return out;
+}
+
 // What the watcher compares: the stat of the config file and of every runbook and workflow file with the folder itself,
 // so an edit to a runbook alone is seen too. A missing path counts as empty.
 function signature(path) {
