@@ -17,11 +17,14 @@ const DEFAULT_STATES = { in: { completed: 'done', canceled: 'stopped', duplicate
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
-  jobLabels = {}, jobPrefix = 'job:', repoPrefix = 'repo:', defaultJob = 'build', jobFor, outcomeFrom = 'project', parentJob = null, // parentJob: the job a parent ticket runs (an outcome review); none by default // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
+  jobLabels = {}, jobPrefix = 'job:', repoPrefix = 'repo:', defaultJob = 'build', jobFor, outcomeFrom = 'project', parentJob = 'review', // parentJob: the job a parent ticket runs (the outcome review), so every outcome is reviewable // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
   outcomeFor: outcomeOf = null,
   states = {}, cursorFile = null, pushFrom = 'now', repos = null, // repos: the known repo names; a ticket outside them is not work here
   teamRepos = {}, // by team key: the repository a ticket with no repo: label lands in
-  skipTitles = [], // title patterns never built (a board's own closing tickets)
+  skipTitles = [], // title patterns never built
+  // A child is a gate (a closing ticket, a round review) when its title matches one of gateTitles (regular expressions)
+  // or it carries one of gateLabels. A gate never holds its outcome's review, never runs, and closes with the outcome.
+  gateTitles = [], gateLabels = [],
   outcomes = null, // outcomes: the outcome ids this install works; set, only those and their child tickets are read
   retries = 5, minRemaining = 5, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now(),
 } = {}) {
@@ -29,6 +32,9 @@ export function linear({
   const teams = [team].flat().filter(Boolean);
   function teamOfId(id) { const k = String(id ?? '').split('-')[0]; return teams.includes(k) ? k : teams[0]; }
   const skips = skipTitles.map(x => new RegExp(x));
+  const gateRes = gateTitles.map(x => new RegExp(x));
+  const gated = gateRes.length > 0 || gateLabels.length > 0;
+  const isGate = i => gateRes.some(r => r.test(i.title ?? '')) || (i.labels?.nodes ?? []).some(l => gateLabels.includes(l.name));
   const outcomeFor = outcomeOf ?? (i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? teamOfId(i.identifier)));
   const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
   const limit = { remaining: null, reset: null };
@@ -124,8 +130,11 @@ export function linear({
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
       const stage = stageFor(i.state);
       const repo = i.labels?.nodes?.map(l => l.name).find(n => n.startsWith(repoPrefix))?.slice(repoPrefix.length) ?? teamRepos[teamOfId(i.identifier)];
+      // The kind is the tracker's to say: with a gate rule set, every child carries it, so a ticket that stops matching is work again.
+      const gate = !i.children?.nodes?.length && !!i.parent && isGate(i);
       return { id: i.identifier, title: i.title, team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
-        outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i), ...(stage ? { stage } : {}) };
+        outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
+        ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), ...(stage ? { stage } : {}) };
     },
     async pull() {
       const events = [];
@@ -154,24 +163,30 @@ export function linear({
       return events;
     },
     // Make an issue under a parent, with its blockers; returns it as a ticket. The outcome review calls it.
-    async create({ title, body, parent, blockers = [], job = null }) {
+    // kind 'gate': the issue carries the first gate label, so a pull reads it back as a gate.
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work' }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
       const key = teamOfId(parent);
       const teamId = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;
       if (!teamId) throw new Error(`linear: no team ${key}`);
-      // The runbook is a `job:` label (what a pull reads it back from); a default job needs none.
+      const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
+        ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
+      // The runbook is a `job:` label (what a pull reads it back from); a default job needs none. A gate has no job.
       let labelIds;
-      if (job && job !== defaultJob) {
-        const name = `${jobPrefix}${job}`;
-        const found = (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id;
-        labelIds = [found ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id];
-      }
+      if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }
+      else if (job && job !== defaultJob) labelIds = [await label(`${jobPrefix}${job}`)];
       const input = { teamId, title, ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
       const { issueCreate } = await gql(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input });
       for (const b of blockers)
         await gql(`mutation($a:String!,$b:String!){issueRelationCreate(input:{issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, { a: await uuid(b), b: issueCreate.issue.id });
       const { issue } = await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: issueCreate.issue.identifier });
-      return { ...api.toTicket(issue), ...(job ? { job } : {}) };
+      return { ...api.toTicket(issue), ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) };
+    },
+    // Release a block: delete the "blocks" relation from blocker to blocked. A closed outcome calls it.
+    async unblock(blocker, blocked) {
+      const { issue } = await gql(`query($id:String!){issue(id:$id){relations{nodes{id type relatedIssue{identifier}}}}}`, { id: blocker });
+      for (const r of issue?.relations?.nodes ?? [])
+        if (r.type === 'blocks' && r.relatedIssue?.identifier === blocked) await gql(`mutation($id:String!){issueRelationDelete(id:$id){success}}`, { id: r.id });
     },
     async comment(issueId, body) {
       const text = body.startsWith(MARKER) ? body : `${MARKER} ${body}`;

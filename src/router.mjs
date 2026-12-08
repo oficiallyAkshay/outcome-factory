@@ -10,11 +10,12 @@ import { layoutOf } from './lanes.mjs';
 // ctx (optional, from plan): byId, every ticket by id; asked, the ids with any question. Saves a query per ticket.
 export function isReady(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return false;
-  if (!t.job) return false;
+  if (!t.job || isGate(t)) return false; // a gate never runs: it closes with its outcome
   for (const b of t.blockers ?? []) if ((ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done') return false;
-  // An outcome waits for its open children: its review runs once they have all settled (done or stopped).
+  // An outcome waits for its open work children: its review runs once they have all settled (done or stopped).
+  // A gate child (a closing ticket, a round review) never holds it.
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.tickets('parent=?', t.id);
-  if (kids.some(k => !['done', 'stopped'].includes(k.stage))) return false;
+  if (kids.some(k => !isGate(k) && !['done', 'stopped'].includes(k.stage))) return false;
   if (ctx && !ctx.asked.has(t.id)) return true;
   return openQuestion(db, t.id) === null;
 }
@@ -81,7 +82,9 @@ function cyclePath(db, id, members) {
 
 // The outcome a ticket belongs to: its outcome, else its parent, else itself (a goal is its own outcome).
 export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
-const settled = t => ['done', 'stopped'].includes(t.stage);
+export const settled = t => ['done', 'stopped'].includes(t.stage);
+// A ticket is work unless it says gate.
+export const isGate = t => t?.kind === 'gate';
 
 // The layout from the config's lanes, slots and pools; a layout object passes through.
 const asLayout = (lanes, slots, pools) => (lanes && !Array.isArray(lanes) && lanes.lanes ? lanes : layoutOf(lanes ?? [], slots, pools ?? []));
@@ -222,8 +225,9 @@ export function explainer(db, L) {
     if (t.stage === 'running') return 'running now';
     if (openQuestion(db, t.id)) return 'Waits for your answer';
     if (!['new', 'ready'].includes(t.stage)) return `stage is ${t.stage}`;
+    if (isGate(t)) return 'a gate: it closes with its outcome';
     if (!t.job) return 'no job is set';
-    if (!kids) { kids = new Map(); for (const k of db.tickets('parent IS NOT NULL')) if (!settled(k)) kids.set(k.parent, (kids.get(k.parent) ?? 0) + 1); }
+    if (!kids) { kids = new Map(); for (const k of db.tickets('parent IS NOT NULL')) if (!settled(k) && !isGate(k)) kids.set(k.parent, (kids.get(k.parent) ?? 0) + 1); }
     if (kids.get(t.id)) return `waits for ${plural(kids.get(t.id), 'open child ticket')}`;
     cycles ??= blockerCycles(db);
     const cycle = cycles.find(c => c.includes(t.id));

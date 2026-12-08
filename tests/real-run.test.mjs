@@ -235,7 +235,7 @@ test('a note on a ticket the engine does not work is kept, and no agent reads it
 test('a ticket with children is an outcome, never build work', () => {
   const t = linear({ apiKey: 'k', team: 'T', outcomeFrom: 'parent', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
   const base = { title: 'x', sortOrder: 1, state: { name: 'To Do', type: 'unstarted' }, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] }, parent: null };
-  assert.equal(t.toTicket({ ...base, identifier: 'T-1', children: { nodes: [{ id: 'c' }] } }).job, null);
+  assert.equal(t.toTicket({ ...base, identifier: 'T-1', children: { nodes: [{ id: 'c' }] } }).job, 'review'); // the review, by default
   assert.equal(t.toTicket({ ...base, identifier: 'T-2', children: { nodes: [] } }).job, 'build');
 });
 

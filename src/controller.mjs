@@ -10,6 +10,7 @@ import { plan, ideal, openQuestion } from './router.mjs';
 import { executeRun, CLAIM_TTL } from './runner.mjs';
 import { takeNote } from './questions.mjs';
 import { modeOf, layoutOf } from './lanes.mjs';
+import { createOutcome, isOutcomeHead } from './outcomes.mjs';
 
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
@@ -40,7 +41,11 @@ export function createController(db, cfg) {
       // "In Progress" is the echo of an earlier start (a withdrawn build is ready again, and must stay ready).
       const echo = p.stage === 'running' && !busy && !['running', undefined].includes(db.ticket(p.id)?.stage) && db.runs('ticket=?', p.id).length > 0;
       const { stage, ...rest } = p;
-      db.upsertTicket({ ...(busy || finished || stopped || echo ? rest : p), source: ev.source });
+      const t = { ...(busy || finished || stopped || echo ? rest : p), source: ev.source };
+      // A head from the app or the command line with no job, or a job with no runbook, is an outcome: the one
+      // create verb makes it reviewable.
+      if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t);
+      else db.upsertTicket(t);
     }
     if (ev.type === 'ticket.done' && ev.ticket) db.setStage(ev.ticket, 'done');
     if (ev.type === 'capacity') pausedUntil = p.state === 'exhausted' ? (p.until ?? Infinity) : 0;

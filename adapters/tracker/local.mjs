@@ -1,8 +1,11 @@
 // The local board: tickets live in the engine's own database, so no outside tracker is needed.
 // It is the tracker when a config names none (or names kind "local").
-//   create  files a child ticket under its parent as <parent>-<n>, with the parent's repo.
+//   create  files a child ticket under its parent as <parent>-<n>, with the parent's repo. A child is a gate when
+//           it says so (kind 'gate') or its title matches one of gateTitles (regular expressions, none by default).
 //   comment keeps the engine's report on the ticket as a finding entry.
+//   unblock takes a blocker off a ticket (a closed outcome releases the tickets it held).
 //   pull    has nothing to bring in: a person adds work with addGoal (the goal command or POST /api/goals).
+import { createOutcome } from '../../src/outcomes.mjs';
 
 // The next free id of the form <prefix>-<n>, counting the tickets already under that prefix.
 export function nextId(db, prefix, taken = () => false) {
@@ -12,19 +15,27 @@ export function nextId(db, prefix, taken = () => false) {
 }
 
 // A child ticket of `parent`, shaped for db.upsertTicket.
-export function childTicket(db, { title, body = null, parent, blockers = [], job = 'build' }) {
+export function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work' }) {
   const p = parent ? db.ticket(parent) : null;
   return { id: nextId(db, parent ?? 'T'), source: 'local', title, body: body ?? null, parent: parent ?? null, blockers,
-    job, outcome: p?.outcome ?? parent ?? null, repo: p?.repo ?? null, stage: 'new' };
+    job: kind === 'gate' ? null : job, kind, outcome: p?.outcome ?? parent ?? null, repo: p?.repo ?? null, stage: 'new' };
 }
 
-export function local({ db }) {
+export function local({ db, gateTitles = [] }) {
   if (!db) throw new Error('the local board needs the work database');
+  const gates = gateTitles.map(x => new RegExp(x));
   return {
     name: 'local',
     async pull() { return []; },
     async comment(id, text) { db.addEntry({ ticket: id, kind: 'finding', body: { text, by: 'engine' } }); },
-    async create(t) { return db.upsertTicket(childTicket(db, t)); },
+    async create(t) {
+      const kind = t.kind === 'gate' || gates.some(r => r.test(t.title ?? '')) ? 'gate' : 'work';
+      return db.upsertTicket(childTicket(db, { ...t, kind }));
+    },
+    async unblock(blocker, id) {
+      const t = db.ticket(id);
+      if (t?.blockers.includes(blocker)) db.upsertTicket({ ...t, blockers: t.blockers.filter(b => b !== blocker) });
+    },
   };
 }
 
@@ -37,6 +48,5 @@ export function addGoal(db, { text, repo = null } = {}, { repos = null } = {}) {
   if (!repo && names.length > 1) throw Object.assign(new Error(`name a repo with --repo: ${names.join(', ')}`), { status: 400 });
   const body = text.trim();
   const title = body.split('\n')[0].trim().slice(0, 200);
-  return db.upsertTicket({ id: nextId(db, 'G'), source: 'local', title, body, parent: null, blockers: [], job: 'review',
-    stage: 'ready', repo: repo ?? names[0] ?? null });
+  return createOutcome(db, { id: nextId(db, 'G'), source: 'local', title, body, blockers: [], stage: 'ready', repo: repo ?? names[0] ?? null });
 }
