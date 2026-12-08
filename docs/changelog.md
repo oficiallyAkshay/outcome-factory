@@ -2,6 +2,7 @@
 
 ## Next
 
+- An app-managed engine update starts the new version (`of version`) before it switches the current link; a version that fails the probe is removed and the running version stays current.
 - Disk room: a new run starts only with `minFreeGb` (5 by default) free on the disk. A disk that could not be read is not a low disk: the log names why, never 0 GB, and new runs wait for the next pass.
 - Worktrees: every run's worktree lives under one parent folder beside the database, `worktrees.noindex/<repo>` (`adapters.agent.worktrees` names another), instead of inside each repository. A worktree an older engine made is removed when its branch is next opened.
 - A cancelled check on a pull request that waits to merge runs again once per run (`gh run rerun --failed`) before it counts as failed.

@@ -58,6 +58,13 @@ export async function installManaged(home, { version, tarball, fetchImpl = fetch
     rmSync(file, { force: true });
     if (r.status !== 0) throw new Error(`unpack: ${String(r.stderr ?? '').trim()}`);
     if (JSON.parse(readFileSync(join(tmp, 'package.json'), 'utf8')).version !== version) throw new Error('the package is not the version it claims');
+    // Health probe: the new code must start and name its version before the link switches to it. A version that
+    // fails is removed, so the running version stays current.
+    const probe = exec(process.execPath, [join(tmp, 'bin', 'of.mjs'), 'version'], { encoding: 'utf8', timeout: NPM_TIMEOUT });
+    if (probe.status !== 0 || !String(probe.stdout ?? '').includes(version)) {
+      rmSync(tmp, { recursive: true, force: true });
+      throw new Error(`the new version is not healthy: ${String(probe.stderr || probe.error?.message || probe.stdout || '').trim().split('\n').slice(-1)[0]}`);
+    }
     rmSync(dir, { recursive: true, force: true }); renameSync(tmp, dir);
   }
   const link = join(home, 'current'), next = join(home, '.current.next');

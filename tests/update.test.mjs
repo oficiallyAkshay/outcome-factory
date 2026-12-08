@@ -47,6 +47,8 @@ test('an app-managed engine unpacks the new version beside the old one and switc
   const home = mkdtempSync(join(tmpdir(), 'of-home-')), src = mkdtempSync(join(tmpdir(), 'of-pkg-'));
   mkdirSync(join(src, 'package'));
   writeFileSync(join(src, 'package', 'package.json'), JSON.stringify({ name: 'outcome-factory', version: '0.2.0' }));
+  mkdirSync(join(src, 'package', 'bin'));
+  writeFileSync(join(src, 'package', 'bin', 'of.mjs'), "console.log('0.2.0');");
   execFileSync('tar', ['-czf', join(src, 'p.tgz'), '-C', src, 'package']);
   const tgz = readFileSync(join(src, 'p.tgz'));
   const fetchImpl = async url => (url.includes('api.github.com') ? release('v0.2.0')() : { ok: true, arrayBuffer: async () => tgz });
@@ -54,6 +56,26 @@ test('an app-managed engine unpacks the new version beside the old one and switc
   assert.deepEqual(r, { state: 'installed', version: '0.2.0' });
   assert.equal(readlinkSync(join(home, 'current')), '0.2.0');
   assert.equal(JSON.parse(readFileSync(join(home, 'current', 'package.json'), 'utf8')).version, '0.2.0');
+});
+
+test('an engine update that fails its health probe keeps the running version', async () => {
+  const { mkdtempSync, readFileSync, readlinkSync, writeFileSync, mkdirSync, symlinkSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const home = mkdtempSync(join(tmpdir(), 'of-home-')), src = mkdtempSync(join(tmpdir(), 'of-pkg-'));
+  mkdirSync(join(home, '0.1.0')); symlinkSync('0.1.0', join(home, 'current'));
+  mkdirSync(join(src, 'package', 'bin'), { recursive: true });
+  writeFileSync(join(src, 'package', 'package.json'), JSON.stringify({ name: 'outcome-factory', version: '0.2.0' }));
+  writeFileSync(join(src, 'package', 'bin', 'of.mjs'), "throw new Error('broken build');");
+  execFileSync('tar', ['-czf', join(src, 'p.tgz'), '-C', src, 'package']);
+  const tgz = readFileSync(join(src, 'p.tgz'));
+  const fetchImpl = async url => (url.includes('api.github.com') ? release('v0.2.0')() : { ok: true, arrayBuffer: async () => tgz });
+  const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, fetchImpl });
+  assert.equal(r.state, 'failed');
+  assert.match(r.error, /not healthy/);
+  assert.equal(readlinkSync(join(home, 'current')), '0.1.0', 'the current link still points at the running version');
+  assert.ok(!existsSync(join(home, '0.2.0')), 'the unhealthy version is not kept');
 });
 
 test('every npm and tar call of an update has a timeout, and a hung npm leaves the update failed', async () => {
