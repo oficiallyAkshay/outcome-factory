@@ -184,3 +184,15 @@ test('an agent CLI that exits non-zero with a result on stdout reports that resu
   await assert.rejects(cliAgent({ run }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), /error_max_turns/);
   assert.equal(db.entries('T-1', 'proof')[0].body.turns, 81);
 });
+
+test('the agent output names the branch of its run worktree, so the push finds the work the agent committed', async () => {
+  const { repo } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  // The sample's RESULT line names another branch (of/T-1): the worktree's own branch wins, as it holds the commits.
+  const agent = cliAgent({ repo, worktrees: dir, run: async () => sample });
+  const out = await agent.run({ run: 'OSS-1809#1796702574813-3', index: 'i.md', ticket, outputs: {} });
+  assert.equal(out.branch, 'of/OSS-1809-1796702574813-3');
+  const p = join(dir, 'OSS-1809-1796702574813-3');
+  assert.equal(execFileSync('git', ['-C', p, 'branch', '--show-current']).toString().trim(), out.branch);
+  await agent.finish({ run: 'OSS-1809#1796702574813-3' });
+});
