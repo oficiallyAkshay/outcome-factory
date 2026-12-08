@@ -1016,6 +1016,16 @@ test('the events door namespaces its key and refuses a ticket.upsert that sets t
   srv.close();
 });
 
+test('the events door answers 404 for a note on a ticket that does not exist, like the notes route', async () => {
+  const db = open();
+  const { srv, base } = await serve(db, { token: undefined });
+  try {
+    const r = await fetch(`${base}/api/events`, { method: 'POST', body: JSON.stringify({ key: 'k', type: 'note', ticket: 'NOPE-1', payload: { text: 'x' } }) });
+    assert.equal(r.status, 404);
+    assert.equal(db.pendingEvents().length, 0);
+  } finally { srv.close(); }
+});
+
 test('a stream read that fails keeps its marks: the rows it missed go out with the next change', async () => {
   const db = open();
   const real = db.raw;
