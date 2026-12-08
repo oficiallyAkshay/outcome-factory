@@ -576,3 +576,9 @@ test('a ticket the engine stopped stays stopped when the tracker still says it i
   await c.tick();
   assert.equal(db.ticket('S-1').stage, 'ready');
 });
+
+test('a failed command keeps its failure lines even when a long passing tail follows them', async () => {
+  const { exec } = await import('../adapters/exec.mjs');
+  const script = 'echo "not ok 3 - parses a quoted path"; for i in $(seq 1 300); do echo "  ok  [case-$i] passes"; done; exit 1';
+  await assert.rejects(exec('sh', ['-c', script]), e => /not ok 3 - parses a quoted path/.test(e.message) && /case-300/.test(e.message));
+});
