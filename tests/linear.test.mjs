@@ -332,3 +332,42 @@ test('a Linear call and the update check carry an abort deadline, so a half-open
   await latest({ repo: 'o/r', fetchImpl: async (u, init) => { sig = init.signal; return { ok: false }; } });
   assert.ok(sig instanceof AbortSignal, 'the update check has a signal');
 });
+
+test('a stage entry given up after failed writes is made right later: the ticket is checked against its derived stage and moved only if Linear differs', async () => {
+  const states = [{ id: 's-done', name: 'Done', type: 'completed' }];
+  const f = fakeLinear({ states });
+  const inner = f.fetchImpl;
+  const fetchImpl = async (url, init) => {
+    const b = JSON.parse(init.body);
+    if (/issue\(id:\$id\)\{state/.test(b.query)) { f.calls.push(b); return new Response(JSON.stringify({ data: { issue: { state: { name: 'Todo' } } } }), { status: 200, headers: new Headers() }); }
+    return inner(url, init);
+  };
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1');
+  const mk = () => linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { running: 'In Progress' } } });
+  const t = mk();
+  await assert.rejects(t.push(db)); await assert.rejects(t.push(db));
+  await t.push(db); // given up: the team lacks "In Progress"
+  states.push({ id: 's-prog', name: 'In Progress', type: 'started' }); // the state comes back
+  await mk().push(db); // a fresh adapter has no stored state-id cache
+  assert.ok(f.calls.some(c => /issueUpdate/.test(c.query) && c.variables.s === 's-prog'), 'the dropped move is made');
+});
+
+test('a ticket already in its derived state is not moved by the level check', async () => {
+  const f = fakeLinear({ states: [] });
+  const inner = f.fetchImpl;
+  const fetchImpl = async (url, init) => {
+    const b = JSON.parse(init.body);
+    if (/issue\(id:\$id\)\{state/.test(b.query)) { f.calls.push(b); return new Response(JSON.stringify({ data: { issue: { state: { name: 'In Progress' } } } }), { status: 200, headers: new Headers() }); }
+    return inner(url, init);
+  };
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1');
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start' });
+  await assert.rejects(t.push(db)); await assert.rejects(t.push(db));
+  await t.push(db); // given up; the level check sees Linear already at In Progress
+  assert.ok(!f.calls.some(c => /issueUpdate/.test(c.query)), 'no move when the states agree');
+  assert.equal(db.raw.prepare(`SELECT count(*) c FROM intake WHERE name LIKE 'linear:owed:%'`).get().c, 0, 'the debt is cleared');
+});
