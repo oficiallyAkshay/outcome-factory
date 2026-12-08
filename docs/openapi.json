@@ -1608,8 +1608,8 @@
     },
     "/api/stream": {
       "get": {
-        "summary": "Server-Sent Events: ticket, run and step changes.",
-        "description": "Each message has `event:` ticket, run or step and `data:` the changed row as JSON. Only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds. Each message id is the change number; a connection with a missing, non-numeric or not-current `Last-Event-ID` header gets one `reset` event first, and the client refetches. A client with more than 1 MiB buffered is closed.",
+        "summary": "Server-Sent Events: ticket, run, step and entry changes.",
+        "description": "Each message has `event:` ticket, run, step or entry and `data:` the changed row as JSON. Only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds. Each message id is the change number; a connection with a missing, non-numeric or not-current `Last-Event-ID` header gets one `reset` event first, and the client refetches. A client with more than 1 MiB buffered is closed.",
         "responses": {
           "200": {
             "description": "An open event stream.",
