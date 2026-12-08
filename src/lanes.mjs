@@ -95,7 +95,7 @@ export function setLaneMode(file, id, mode) {
 }
 
 // Save lanes and pools to the config file (the page's lane editor). body: { key, lanes: [{ id, values, slots, catchAll? }],
-// pools: [{ id, jobs, slots }] }. A lane or pool keeps its mode and description. Checked before it is written; written whole.
+// pools: [{ id, jobs, slots }] }. A lane or pool keeps its mode, description and abilities. Checked before it is written; written whole.
 export function saveLanes(file, body) {
   const bad = m => { throw Object.assign(new Error(m), { status: 400 }); };
   if (!body || typeof body !== 'object') bad('body must be an object');
@@ -106,7 +106,7 @@ export function saveLanes(file, body) {
   const path = file ? resolve(file) : null;
   const raw = path ? JSON.parse(readFileSync(path, 'utf8')) : {};
   const old = Object.fromEntries([...(raw.lanes ?? []), ...(raw.pools ?? [])].map(x => [x.id, x]));
-  const keep = id => Object.fromEntries(['mode', 'description'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
+  const keep = id => Object.fromEntries(['mode', 'description', 'abilities'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
   const lanes = body.lanes.map(l => {
     if (!l || typeof l.id !== 'string' || !l.id) bad('each lane needs an id');
     if (l.catchAll) return { id: l.id, catchAll: true, slots: l.slots, ...keep(l.id) };

@@ -23,7 +23,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     const accounts = a.accounts ?? (claude ? await detect() : null);
     return accounts?.length ? accountPool({ accounts, db }) : null;
   })());
-  const agentCfg = { ...(a.agent ?? {}), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
+  // Each lane's ability catalog (lanes[].abilities) goes into the prompt of a run in that lane.
+  const agentCfg = { ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   const adapters = {
     // No tracker set (or kind "local"): the engine's own database is the board.
     tracker: a.tracker?.kind === 'linear' ? linear({ cursorFile: join(dirname(cfg.db), 'linear-cursor.json'), ...(a.repos && { repos: Object.keys(a.repos) }), ...a.tracker })
