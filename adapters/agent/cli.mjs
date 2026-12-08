@@ -89,7 +89,9 @@ export function cliAgent(cfg = {}) {
     },
     // Read a note for what it asks. It never matches the note to the offered choices.
     async interpret(note, question) {
-      const prompt = `A person wrote a note on a ticket. Open question: ${JSON.stringify(question)}.\nNote: ${JSON.stringify(note.text)}\n` +
+      // Only the words of the question go to the agent: its pictures can be megabytes and would not fit in one call.
+      const q = question ? { text: question.text, choices: question.choices, suggestion: question.suggestion } : null;
+      const prompt = `A person wrote a note on a ticket. Open question: ${JSON.stringify(q)}.\nNote: ${JSON.stringify(note.text)}\n` +
         'Say what the note does. Reply with JSON only: {"kind":"answer"|"question"|"instruction","text":"<what it says, in plain words>"}';
       const { text: out } = await env((vars, account) => call(prompt, { vars, account, step: { maxTurns: 1, timeout: 120 } }));
       try { return JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch { return { kind: 'answer', text: note.text }; }
