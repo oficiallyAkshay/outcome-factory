@@ -308,3 +308,29 @@ test('the open pull requests on the engine branch prefix are listed, and a stray
   await g.closePr(7, 'no live run');
   assert.ok(calls.some(c => c.startsWith('gh pr close 7 --comment no live run --repo o/r')));
 });
+
+test('the GitHub adapter reads the CI minutes and spend of a pull request head', async () => {
+  const { g, calls } = gh([
+    ['pr view 7', { headRefOid: 'abc123' }],
+    ['actions/runs?head_sha=abc123', { workflow_runs: [{ id: 1, status: 'completed' }, { id: 2, status: 'completed' }, { id: 3, status: 'in_progress' }] }],
+    ['actions/runs/1/timing', { run_duration_ms: 120_000, billable: { UBUNTU: { total_ms: 120_000 } } }],
+    ['actions/runs/2/timing', { run_duration_ms: 60_000, billable: { MACOS: { total_ms: 60_000 } } }],
+  ], { minuteCost: { UBUNTU: 0.01, MACOS: 0.1 } });
+  assert.deepEqual(await g.ciUsage(7), { head: 'abc123', minutes: 3, cost: 0.12 });
+  assert.ok(calls.includes('gh api repos/o/r/actions/runs?head_sha=abc123&per_page=100'), calls.join('\n'));
+  assert.ok(!calls.some(c => c.includes('runs/3/timing')), 'a run still going is not counted');
+});
+
+test('CI minutes and spend go into the run record once the checks finish', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const usage = async () => ({ head: 'abc', minutes: 4, cost: 0.032 });
+  const wait = c => builtins({ github: fakeHub({ checks: async () => c, ciUsage: usage }) }).waits['github.checks.green'](ctx({ db, run: 'T-1#1' }));
+  assert.equal(await wait({ state: 'pending', failing: [], pending: ['ci'] }), false);
+  assert.equal(db.run('T-1#1').ci_minutes, null, 'nothing is read while checks run');
+  assert.equal(await wait({ state: 'pass', failing: [], pending: [] }), true);
+  await wait({ state: 'pass', failing: [], pending: [] });
+  assert.equal(db.run('T-1#1').ci_minutes, 4, 'the same head is counted once');
+  assert.equal(db.run('T-1#1').ci_cost, 0.032);
+});

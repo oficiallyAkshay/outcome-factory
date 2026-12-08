@@ -82,8 +82,11 @@ export const NO_CHANGE = 'no-change';
 // armMerge's answer when the repo allows no auto-merge and checks still run: the merged wait merges once they pass.
 export const MERGE_LATER = 'merge-when-green';
 
+// GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
+const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
+
 // requiredCheck: the one check that decides a merge; empty = every check counts.
-export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST } = {}) {
   const gh = async (...a) => {
     for (let i = 0; ; i++) {
       await guard.before(run);
@@ -177,6 +180,20 @@ export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, s
     // pass: all done and none failed; fail: any failed (named); pending: some still run; none: no checks yet.
     async checks(number) {
       return summarizeChecks(required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup));
+    },
+    // The CI a pull request's head used: the minutes of its finished workflow runs and their spend (billable minutes
+    // at minuteCost by runner OS). { head, minutes, cost }.
+    async ciUsage(number) {
+      const head = (await json('pr', 'view', String(number), '--json', 'headRefOid'))?.headRefOid;
+      const at = `repos/${repo ?? '{owner}/{repo}'}/actions/runs`;
+      const runs = (await json('api', `${at}?head_sha=${head}&per_page=100`))?.workflow_runs ?? [];
+      let ms = 0, cost = 0;
+      for (const r of runs.filter(r => r.status === 'completed')) {
+        const t = await json('api', `${at}/${r.id}/timing`);
+        ms += t?.run_duration_ms ?? 0;
+        for (const [os, b] of Object.entries(t?.billable ?? {})) cost += (b.total_ms / 60_000) * (minuteCost[os] ?? 0);
+      }
+      return { head, minutes: ms / 60_000, cost: Math.round(cost * 1e6) / 1e6 };
     },
     // true: conflicts with the base; false: merges cleanly; null: GitHub has not worked it out yet.
     async conflicts(number) {
