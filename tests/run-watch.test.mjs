@@ -3,6 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runTree } from '../adapters/agent/proc.mjs';
 import { kindOf } from '../src/runner.mjs';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { MERGE_LATER } from '../adapters/github.mjs';
 
 test('a-silent-run-stops-as-a-typed-fault', async () => {
   // Alive but silent past the limit: its whole tree is killed and the error is of kind 'silent'.
@@ -12,4 +15,34 @@ test('a-silent-run-stops-as-a-typed-fault', async () => {
   assert.ok(Date.now() - t0 < 5000);
   // Output keeps it alive: a run that speaks more often than the limit is not silent.
   assert.equal(await runTree('sh', ['-c', 'for i in 1 2 3 4; do echo $i; sleep 0.2; done'], { silent: 600 }), '1\n2\n3\n4\n');
+});
+
+test('pause-ends-running-sessions-and-disarms-armed-merges', async () => {
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  // A running session whose job this engine does not hold, and a run that waits on its armed merge.
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.moveRun('T-1#1', ['running'], 'running', { claimUntil: 0 });
+  db.upsertTicket({ id: 'T-2', source: 'test', job: 'build', stage: 'ready' });
+  db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build' });
+  db.setStep('T-2#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/7');
+  db.setStep('T-2#1', 'build/arm', 'done', 'armed');
+  db.setStep('T-2#1', 'build/merged', 'waiting', { wake: ['pr.merged'] });
+  db.moveRun('T-2#1', ['running'], 'waiting');
+  db.upsertTicket({ id: 'T-3', source: 'test', job: 'build', stage: 'ready' });
+  const disarmed = [];
+  const github = { disarmMerge: async n => disarmed.push(n) };
+  const agent = { run: async () => 'ok' };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 3, rank: 1 }], slots: 3, runbooks, adapters: { agent, github }, paused: true });
+  assert.equal(await c.tick(), 0, 'no job starts while paused');
+  await c.settle();
+  assert.equal(db.run('T-1#1').state, 'cancelled');
+  assert.equal(db.ticket('T-1').stage, 'ready', 'a session the pause ended is not a stop');
+  assert.deepEqual(disarmed, [7]);
+  assert.equal(db.step('T-2#1', 'build/arm').output, MERGE_LATER, 'the merged wait arms it again after the pause');
+  assert.equal(db.runs(`ticket='T-3'`).length, 0);
+  // A second paused tick disarms nothing twice.
+  await c.tick();
+  assert.deepEqual(disarmed, [7]);
 });

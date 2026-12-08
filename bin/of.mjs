@@ -38,7 +38,7 @@ async function boot() {
   const { adapters, code, waits } = await buildEngine(cfg, { db });
   // Each job runs in its own process, built from the same config.
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: resolve(o.config) };
-  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
+  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
     guard: () => platform.busy(cfg.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   return { cfg, db, adapters, ctl };
 }

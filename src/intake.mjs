@@ -149,7 +149,7 @@ export function trackerHealth(db) {
 // (no LINEAR_API_KEY, Linear down) logs one line, is recorded for status and /api/stats, and never stops the tick, so events posted to
 // /api/events still become tickets and jobs.
 export async function pullAndTick({ cfg, db, adapters, ctl }, { warn = m => console.error(m) } = {}) {
-  if (cfg.paused) return 0; // paused: read and serve only, start no job
+  if (cfg.paused) return ctl.tick(); // paused: read and serve only; the tick ends running sessions and starts no job
   if (adapters.tracker) {
     try { const evs = await adapters.tracker.pull(); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
