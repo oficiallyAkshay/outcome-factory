@@ -45,7 +45,10 @@ export function questionText(ticket, round, { text, choices = [], suggestion = n
 // A note that is a question gets the reply job when `reply` holds the adapters ({ agent, tracker, chat }).
 export async function takeNote(db, ticket, note, { interpret = async n => ({ kind: 'answer', text: n.text }), reply } = {}) {
   const q = openQuestion(db, ticket);
-  const read = await interpret(note, q?.body ?? null);
+  // A reader that fails (an agent that is down, a prompt too large) never loses the owner's words: with a
+  // question open the note is taken as its answer, as written; otherwise it is kept as a note.
+  let read;
+  try { read = await interpret(note, q?.body ?? null); } catch { read = { kind: 'answer', text: note.text }; }
   const key = `n:${ticket}:${note.id}`;
   if (read.kind === 'instruction') {
     db.addEntry({ ticket, kind: 'instruction', body: { text: read.text, note: note.text }, key });
