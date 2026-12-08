@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { ask, raise, answer, takeNote, replyJob, takeInstructions, questionThread } from '../src/questions.mjs';
+import { ask, raise, answer, takeNote, replyJob, takeInstructions, questionThread, repost } from '../src/questions.mjs';
 import { runJob } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -391,4 +391,17 @@ test('a-question-carries-class-recommendation-and-evidence', async () => {
   assert.deepEqual([body.class, body.suggestion, body.evidence], ['money', 'Yes', ['costs rose 20%']]);
   assert.equal(db.entries('d', 'question')[0].body.class, 'other'); // a class outside the list
   assert.match(posted[0], /Class: money\n[\s\S]*Suggested: Yes\nEvidence: costs rose 20%/);
+});
+
+test('a post failure that updates the stored question entry publishes the entry change', async () => {
+  const db = fresh();
+  db.upsertTicket(T('pub'));
+  const tracker = { comment: async () => { throw new Error('tracker down'); } };
+  const seen = [];
+  db.on('change', k => seen.push(k));
+  await raise(db, 'pub', { text: 'Which one?', suggestion: 'The first', evidence: 'smaller' }, { tracker });
+  seen.length = 0;
+  await repost(db, { tracker });
+  assert.equal(db.entries('pub', 'note').find(e => e.key === 'qf:pub:1')?.body.error, 'tracker down');
+  assert.ok(seen.includes('entry'), 'the stream sees the new error text');
 });
