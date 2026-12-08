@@ -212,7 +212,9 @@ test('the first pull takes no old comments as notes; a later pull takes only new
     nodes: [{ id: 'u', identifier: 'T-1', title: 't', sortOrder: 1, updatedAt, state: { name: 'To Do', type: 'unstarted' }, parent: null, project: null,
       labels: { nodes: [] }, inverseRelations: { nodes: [] }, comments: { nodes: comments } }] } } }) });
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
-  assert.equal((await t.pull()).filter(e => e.type === 'note').length, 0);
+  const first = await t.pull();
+  first.commit(); // the caller stored the events, so the read position moves
+  assert.equal(first.filter(e => e.type === 'note').length, 0);
   comments = [...comments, { id: 'c2', body: 'new', createdAt: '2026-01-03T00:00:00.000Z' }];
   updatedAt = '2026-01-03T00:00:00.000Z';
   const notes = (await t.pull()).filter(e => e.type === 'note');

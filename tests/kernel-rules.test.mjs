@@ -60,7 +60,7 @@ test('a database with two open runs of one ticket migrates: the newer stays open
     const db = open(file); db.upsertTicket(T('K-5')); db.close();
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
     const raw = new DatabaseSync(file);
-    raw.exec(`DROP TRIGGER runs_end_once; DROP TRIGGER events_append_only; DROP TRIGGER events_never_deleted; DROP INDEX runs_one_open;
+    raw.exec(`DROP TRIGGER runs_end_once; DROP TRIGGER events_append_only; DROP TRIGGER events_never_deleted; DROP INDEX runs_one_open; ALTER TABLE tickets DROP COLUMN seen;
       UPDATE meta SET value='10' WHERE key='version';
       INSERT INTO runs (id,ticket,job,state,started) VALUES ('K-5#old','K-5','build','waiting',1), ('K-5#new','K-5','build','running',2);`);
     raw.close();
@@ -69,4 +69,26 @@ test('a database with two open runs of one ticket migrates: the newer stays open
     assert.equal(again.run('K-5#old').state, 'cancelled');
     again.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an older tracker update never overwrites a newer one', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('K-6', { title: 'new title', seen: '2026-12-08T10:00:00.000Z' }));
+  db.upsertTicket(T('K-6', { title: 'old title', seen: '2026-12-08T09:00:00.000Z' }));
+  assert.equal(db.ticket('K-6').title, 'new title');
+  db.upsertTicket(T('K-6', { title: 'newest', seen: '2026-12-08T11:00:00.000Z' }));
+  assert.equal(db.ticket('K-6').title, 'newest');
+});
+
+test('a pull whose events fail to store does not move the read position', async () => {
+  const { pullAndTick } = await import('../src/intake.mjs');
+  const db = open(':memory:');
+  let committed = 0;
+  const evs = [{ key: 'e1', source: 'test', type: 'ticket.upsert', ticket: 'K-7', payload: T('K-7') }, { key: 'bad', source: 'test' }];
+  evs.commit = () => committed++;
+  const warns = [];
+  await pullAndTick({ cfg: {}, db, adapters: { tracker: { pull: async () => evs } }, ctl: { tick: async () => 0 } }, { warn: m => warns.push(m) });
+  assert.equal(committed, 0, 'the read position stays');
+  assert.equal(db.pendingEvents().length, 0, 'no half of the pull is stored');
+  assert.match(warns[0], /pull failed/);
 });

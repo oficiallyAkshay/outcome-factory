@@ -40,8 +40,10 @@ test('the Linear pull is incremental: it asks only for issues updated since the 
   const dir = mkdtempSync(join(tmpdir(), 'of-linear-'));
   const cursorFile = join(dir, 'cursor.json');
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
-  assert.equal((await t.pull()).length, 2);
+  const first = await t.pull();
+  assert.equal(first.length, 2);
   assert.equal(f.calls[0].variables.filter.updatedAt, undefined);
+  first.commit(); // the caller stored the events
   assert.equal(JSON.parse(readFileSync(cursorFile, 'utf8')).since, '2026-12-03T00:00:00.000Z');
   // A new adapter reads the cursor from the file and passes it on.
   const again = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
@@ -84,7 +86,7 @@ test('Linear workflow states map to ticket intent by name, then by type', async 
   assert.deepEqual(by, { 'T-1': 'closed', 'T-2': 'cancelled', 'T-3': 'open' });
   const dir = mkdtempSync(join(tmpdir(), 'of-linear-'));
   const later = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile: join(dir, 'c.json') });
-  await later.pull();
+  (await later.pull()).commit();
   const again = Object.fromEntries((await later.pull()).map(e => [e.ticket, e.payload.intent]));
   assert.equal(again['T-4'], 'cancelled');
 });
@@ -142,7 +144,7 @@ test('an empty or half-written cursor file never stops a process: it starts from
   writeFileSync(cursorFile, '');
   const f = fakeLinear({ issues: [issue('T-1')] });
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
-  await t.pull();
+  (await t.pull()).commit();
   assert.ok(JSON.parse(readFileSync(cursorFile, 'utf8')).since);
 });
 
@@ -212,4 +214,19 @@ test('each Linear ticket carries its team key', () => {
   const t = linear({ team: ['ABC', 'XYZ'] });
   assert.equal(t.toTicket(issue('ABC-12')).team, 'ABC');
   assert.equal(t.toTicket(issue('XYZ-3')).team, 'XYZ');
+});
+
+test('the Linear read position moves only after the caller stores the events, so a crash before the store reads them again', async () => {
+  const f = fakeLinear({ issues: [issue('T-1', { updatedAt: '2026-12-01T00:00:00.000Z' })] });
+  const dir = mkdtempSync(join(tmpdir(), 'of-linear-'));
+  const cursorFile = join(dir, 'cursor.json');
+  await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile }).pull(); // read, then the process dies
+  const again = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile }).pull();
+  assert.deepEqual(again.map(e => e.ticket), ['T-1'], 'the events not stored are read again');
+  assert.equal(f.calls.at(-1).variables.filter.updatedAt, undefined, 'the second read starts from the old position');
+});
+
+test('a Linear ticket carries the tracker update time it was read at', () => {
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}) });
+  assert.equal(t.toTicket(issue('T-9', { updatedAt: '2026-12-05T00:00:00.000Z' })).seen, '2026-12-05T00:00:00.000Z');
 });
