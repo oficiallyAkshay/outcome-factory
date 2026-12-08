@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { watch as watchFile } from 'node:fs';
 import { open } from './db.mjs';
 import { executeRun } from './runner.mjs';
+import { startOf } from './proc-start.mjs';
 
 const { values: o } = parseArgs({ options: {
   db: { type: 'string' }, run: { type: 'string' }, engine: { type: 'string' }, config: { type: 'string' }, ttl: { type: 'string' }, 'kill-grace': { type: 'string' } } });
@@ -70,6 +71,7 @@ try {
 }
 if (engine) {
   try {
+    db.setJob(o.run, process.pid, startOf(process.pid)); // a later takeover stops this group if this job outlives its claim
     const res = await executeRun(db, o.run, engine, { ...(o.ttl != null ? { ttl: Number(o.ttl) } : {}), stopping: () => stopping,
       // The run was taken over: this job must not go on. Its agents and then its group end at once, so the step in
       // flight stops editing the worktree; the job that took the run starts the step again.

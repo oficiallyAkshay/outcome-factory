@@ -5,13 +5,14 @@
 import { spawn } from 'node:child_process';
 import { trackGroup } from '../group-track.mjs';
 
-export function runTree(cmd, args, { cwd, env, input, timeout = 30 * 60_000, silent = 0, grace = 5000, onStdout } = {}) {
+export function runTree(cmd, args, { cwd, env, input, timeout = 30 * 60_000, silent = 0, grace = 5000, onStdout, signal } = {}) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(Object.assign(new Error(`${cmd} aborted`), { aborted: true }));
     const p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     trackGroup(p);
     let out = '', err = '', settled = false, hard;
     const group = sig => { try { process.kill(-p.pid, sig); } catch {} };
-    const settle = (fn, v) => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(hard); clearTimeout(quiet); fn(v); };
+    const settle = (fn, v) => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(hard); clearTimeout(quiet); signal?.removeEventListener('abort', onAbort); fn(v); };
     let fault, quiet;
     const stop = e => {
       if (fault) return;
@@ -21,6 +22,9 @@ export function runTree(cmd, args, { cwd, env, input, timeout = 30 * 60_000, sil
     };
     const timer = setTimeout(() => stop(Object.assign(new Error(`${cmd} timed out after ${timeout} ms`), { timedOut: true })), timeout);
     const heard = () => { if (!silent || fault) return; clearTimeout(quiet); quiet = setTimeout(() => stop(Object.assign(new Error(`${cmd} silent for ${silent} ms`), { silent: true, kind: 'silent' })), silent); };
+    // An abort (the caller left: a deadline, a closed tab) kills the whole group at once and settles the call.
+    const onAbort = () => { group('SIGKILL'); p.stdout.destroy(); p.stderr.destroy(); settle(reject, Object.assign(new Error(`${cmd} aborted`), { aborted: true, out, err })); };
+    signal?.addEventListener('abort', onAbort, { once: true });
     heard();
     p.stdout.on('data', d => { out += d; heard(); onStdout?.(d); });
     p.stderr.on('data', d => { err += d; heard(); });
