@@ -1,0 +1,102 @@
+{
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/config",
+      "pending": "pause and slots settings"
+    },
+    {
+      "method": "GET",
+      "path": "/api/integrations"
+    },
+    {
+      "method": "GET",
+      "path": "/api/lanes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/lessons",
+      "pending": "the lesson store"
+    },
+    {
+      "method": "GET",
+      "path": "/api/metrics",
+      "pending": "Done-when line values"
+    },
+    {
+      "method": "GET",
+      "path": "/api/next"
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs"
+    },
+    {
+      "method": "GET",
+      "path": "/api/stats"
+    },
+    {
+      "method": "GET",
+      "path": "/api/stream"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tickets"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tickets/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tickets/{id}/why"
+    },
+    {
+      "method": "GET",
+      "path": "/api/version"
+    },
+    {
+      "method": "POST",
+      "path": "/api/config",
+      "pending": "pause and slots settings"
+    },
+    {
+      "method": "POST",
+      "path": "/api/events"
+    },
+    {
+      "method": "POST",
+      "path": "/api/integrations/{id}",
+      "pending": "the settings page drops this call"
+    },
+    {
+      "method": "POST",
+      "path": "/api/integrations/{id}/install"
+    },
+    {
+      "method": "POST",
+      "path": "/api/lanes/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/lessons/{id}",
+      "pending": "the lesson store"
+    },
+    {
+      "method": "POST",
+      "path": "/api/planner"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tickets/{id}/notes"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/lanes"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/outcomes/{id}/place"
+    }
+  ]
+}

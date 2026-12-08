@@ -15,3 +15,5 @@ Updates: a minute after start and then every 6 hours, `serve` checks the latest 
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
+
+Learning: with `"learn": { "everyHours": 24 }` in the config, `serve` runs the learning pass on that interval (off by default). The pass reads the runs that ended since the last pass and asks the agent for lessons; each one is stored as proposed, with the runs it came from. `outcome-factory learn` runs one pass now. `outcome-factory lessons import <folder> [--scope all|repo:<name>|board:<name>]` fills the store from a folder of markdown lesson files (one lesson per list item, or per heading with no list under it) as kept lessons; a text already stored is not added again. Kept lessons go into every agent prompt of their scope. The owner keeps or retires lessons through `POST /api/lessons/:id`.

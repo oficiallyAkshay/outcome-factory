@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -30,6 +30,20 @@
           }
         }
       },
+      "Line": {
+        "type": "object",
+        "description": "One Done-when line of an outcome. The text comes from the tracker; state, value, evidence and run come from the review that judged it.",
+        "required": ["line", "text", "state"],
+        "properties": {
+          "line": { "type": "integer", "description": "Its place in the Done-when list, from 1." },
+          "text": { "type": "string" },
+          "state": { "type": "string", "enum": ["open", "met", "not met"] },
+          "value": { "type": ["string", "null"] },
+          "evidence": { "type": ["string", "null"] },
+          "run": { "type": ["string", "null"], "description": "The review run that judged it." },
+          "at": { "type": ["integer", "null"] }
+        }
+      },
       "Ticket": {
         "type": "object",
         "required": [
@@ -41,6 +55,11 @@
           "updated"
         ],
         "properties": {
+          "lines": {
+            "type": "array",
+            "description": "The Done-when lines of the ticket's text, in order. An outcome is met only when every line is met.",
+            "items": { "$ref": "#/components/schemas/Line" }
+          },
           "id": {
             "type": "string"
           },
@@ -83,6 +102,10 @@
             "type": "string",
             "enum": ["open", "held", "closed", "cancelled"],
             "description": "The tracker's intent. A held ticket (a tracker state the config does not map) is never built."
+          },
+          "change": {
+            "type": "integer",
+            "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
           },
           "opened": {
             "type": ["integer", "null"],
@@ -214,6 +237,43 @@
               "integer",
               "null"
             ]
+          },
+          "change": {
+            "type": "integer",
+            "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "US dollars, added up over the run's agent calls."
+          },
+          "tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Tokens of every kind, added up over the run's agent calls."
+          },
+          "repo_commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The repository commit the run started from."
           }
         }
       },
@@ -325,6 +385,9 @@
                 "used": {
                   "type": "integer"
                 },
+                "mode": {
+                  "$ref": "#/components/schemas/Mode"
+                },
                 "catchAll": {
                   "type": "boolean"
                 }
@@ -357,11 +420,19 @@
                 },
                 "used": {
                   "type": "integer"
+                },
+                "mode": {
+                  "$ref": "#/components/schemas/Mode"
                 }
               }
             }
           }
         }
+      },
+      "Mode": {
+        "type": "string",
+        "enum": ["live", "plan-only", "off"],
+        "description": "live: the engine starts work. plan-only: it records what it would start and starts nothing. off: neither."
       },
       "LanesInput": {
         "type": "object",
@@ -432,10 +503,142 @@
             }
           }
         }
+      },
+      "RunRecord": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Run"
+          },
+          {
+            "type": "object",
+            "required": [
+              "inputs",
+              "changed"
+            ],
+            "properties": {
+              "inputs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "step": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string",
+                      "description": "runbook, rules or brief."
+                    },
+                    "hash": {
+                      "type": "string",
+                      "description": "SHA-256 of the input's content."
+                    },
+                    "at": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "description": "The hash each step used last for each input."
+              },
+              "changed": {
+                "type": "array",
+                "description": "Each input whose hash changed when the run resumed.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "step": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "at": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "Lesson": {
+        "type": "object",
+        "required": [
+          "id",
+          "text",
+          "scope",
+          "status",
+          "sources",
+          "at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "A hash of the text: the same text is the same lesson."
+          },
+          "text": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["all", "repo", "board"],
+            "description": "Where it applies. A repo or board lesson names it in the repo or board field."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "kept",
+              "retired"
+            ],
+            "description": "Only kept lessons go into runs."
+          },
+          "repo": { "type": "string" },
+          "board": { "type": "string" },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Where it came from: run ids, 'planner', or 'file:<path>' for an import."
+          },
+          "at": {
+            "type": "integer",
+            "description": "When it was first proposed (ms)."
+          }
+        }
       }
     }
   },
   "paths": {
+    "/api/version": {
+      "get": {
+        "summary": "The engine version and the API version. A page names the lowest API version it needs.",
+        "responses": {
+          "200": {
+            "description": "Versions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["version", "api"],
+                  "properties": {
+                    "version": { "type": "string", "description": "The engine package version." },
+                    "api": { "type": "string", "description": "The API version: info.version of this file." }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tickets": {
       "get": {
         "summary": "List tickets, highest rank first.",
@@ -459,6 +662,15 @@
               "default": 0
             },
             "description": "Items to skip."
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Only rows changed after this change number, oldest change first."
           }
         ],
         "responses": {
@@ -803,6 +1015,15 @@
               "default": 0
             },
             "description": "Items to skip."
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Only rows changed after this change number, oldest change first."
           }
         ],
         "responses": {
@@ -829,6 +1050,44 @@
           },
           "400": {
             "description": "Bad limit or offset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{id}": {
+      "get": {
+        "summary": "One run's record: model, account, cost, tokens, the commit it started from, the hash of each input, and the inputs that changed when it resumed.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The run id, URL-encoded (it holds a '#')."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such run.",
             "content": {
               "application/json": {
                 "schema": {
@@ -979,6 +1238,23 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/lanes/{id}": {
+      "post": {
+        "summary": "Set one lane's or pool's mode in the config file. Body: { mode }.",
+        "security": [{ "bearer": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["mode"], "properties": { "mode": { "$ref": "#/components/schemas/Mode" } } } } }
+        },
+        "responses": {
+          "200": { "description": "The lanes and pools, with the new mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lanes" } } } },
+          "400": { "description": "Not a mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No lane or pool with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The engine runs with no config file.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -1387,6 +1663,121 @@
           },
           "502": {
             "description": "The agent failed or sent an answer that could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lessons": {
+      "get": {
+        "summary": "Lessons, newest first, filtered by scope and status.",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "'all', 'repo:<name>' or 'board:<name>'."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "proposed",
+                "kept",
+                "retired"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The lessons.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Lesson"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lessons/{id}": {
+      "post": {
+        "summary": "Keep or retire a lesson. A kept lesson goes into every run of its scope.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                                "properties": {
+                  "text": { "type": "string", "description": "A new text, trimmed; an empty text is ignored." },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "proposed",
+                      "kept",
+                      "retired"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The lesson.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lesson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Another status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such lesson.",
             "content": {
               "application/json": {
                 "schema": {
