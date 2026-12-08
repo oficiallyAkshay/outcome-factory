@@ -128,6 +128,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
     } },
+    // Restart a stopped ticket: it becomes ready, so a new run can start. 409 when it is not stopped.
+    { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      if (!db.reopen(params.id)) throw httpError(409, 'the ticket is not stopped');
+      db.addEvent({ key: `restart:${params.id}:${db.now()}`, source: 'ui', type: 'restart', ticket: params.id, payload: {} }); // wakes the controller
+      json(res, 200, db.ticket(params.id));
+    } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
       json(res, 200, db.runs('1=1 ORDER BY started DESC, id LIMIT ? OFFSET ?', limit, offset), { 'x-total-count': count('runs') });

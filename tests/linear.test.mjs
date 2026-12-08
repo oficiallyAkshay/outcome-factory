@@ -230,3 +230,46 @@ test('a Linear ticket carries the tracker update time it was read at', () => {
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}) });
   assert.equal(t.toTicket(issue('T-9', { updatedAt: '2026-12-05T00:00:00.000Z' })).seen, '2026-12-05T00:00:00.000Z');
 });
+
+test('the push moves the issue for every mapped stage: ready, waiting and stopped too', async () => {
+  const f = fakeLinear({ states: ['Todo', 'In Progress', 'In Review', 'Done', 'Canceled'].map(name => ({ id: `s-${name}`, name, type: 'x' })) });
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1');
+  db.moveRun('T-1#1', ['running'], 'waiting'); db.refreshStage('T-1');
+  db.moveRun('T-1#1', ['waiting'], 'failed'); db.refreshStage('T-1');
+  db.reopen('T-1');
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start', states: { out: { waiting: 'In Review' } }, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  await t.push(db);
+  const moves = f.calls.filter(c => /issueUpdate/.test(c.query)).map(c => c.variables.s);
+  assert.deepEqual(moves, ['s-In Progress', 's-In Review', 's-Canceled', 's-Todo']);
+});
+
+test('a retried push writes each comment once: it carries a stable id, and one already written counts as sent', async () => {
+  const seen = new Set();
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const b = JSON.parse(init.body); calls.push(b);
+    const headers = new Headers({ 'x-ratelimit-requests-remaining': '1000' });
+    let data;
+    if (/commentCreate/.test(b.query)) {
+      if (seen.has(b.variables.id)) return new Response(JSON.stringify({ errors: [{ message: 'duplicate key' }] }), { status: 200, headers });
+      seen.add(b.variables.id); data = { commentCreate: { success: true } };
+    } else if (/comment\(id/.test(b.query)) data = { comment: seen.has(b.variables.id) ? { id: b.variables.id } : null };
+    else data = { workflowStates: { nodes: [] } };
+    return new Response(JSON.stringify({ data }), { status: 200, headers });
+  };
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build', intent: 'cancelled' });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { stopped: null } }, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  db.addEntry({ ticket: 'T-1', kind: 'stage', body: { stage: 'stopped' }, key: 'stage:T-1:stopped:1' });
+  await t.push(db);
+  db.raw.prepare(`UPDATE intake SET value='0' WHERE name='linear:pushed'`).run(); // a crash before the cursor was saved
+  await t.push(db);
+  const ids = calls.filter(c => /commentCreate/.test(c.query)).map(c => c.variables.id);
+  assert.equal(ids.length, 2);
+  assert.equal(ids[0], ids[1], 'the same entry writes with the same id');
+  assert.match(ids[0], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(seen.size, 1);
+  assert.equal(db.entries('T-1', 'finding').length, 0, 'the repeat is no failure');
+});

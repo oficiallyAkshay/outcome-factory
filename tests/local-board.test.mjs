@@ -162,3 +162,19 @@ test('end to end: goal typed, review makes 2 children, children build, review cl
   assert.equal(db.entries('G-1-1', 'finding').at(-1).body.text.split('\n')[0], 'Done: built G-1-1');
 });
 
+test('the restart command makes a stopped ticket ready and refuses one that is not stopped', () => {
+  const dir = tmp('of-restart-');
+  const config = join(dir, 'outcome-factory.json');
+  writeFileSync(config, JSON.stringify({ db: 'state/work.db' }));
+  let db = open(join(dir, 'state/work.db'));
+  db.upsertTicket({ id: 'T-1', source: 'local', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.endRun('T-1#1', 'failed'); db.refreshStage('T-1');
+  db.close();
+  const of = () => execFileSync(process.execPath, ['--no-warnings', bin, 'restart', 'T-1', '--config', config], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.match(of(), /T-1 is ready/);
+  db = open(join(dir, 'state/work.db'));
+  assert.equal(db.ticket('T-1').stage, 'ready');
+  db.close();
+  assert.throws(of, /not stopped/);
+});

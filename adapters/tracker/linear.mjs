@@ -4,6 +4,7 @@
 // The interface every tracker adapter follows is in README.md next to this file.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { createHash } from 'node:crypto';
 import { intentOfStage } from '../../src/stage.mjs';
 
 const API = 'https://api.linear.app/graphql';
@@ -14,9 +15,14 @@ const PUSH_TRIES = 3;
 // a stage name that stands for one: done is closed, stopped is cancelled, ready, running and waiting are open).
 // A state not listed is held: the ticket is known but never built. The engine derives the stage from the intent
 // and its runs, so "In Progress" never makes a ticket running. A state mapped to 'ready' also starts a stopped
-// ticket again. Outbound: an engine stage that moves the issue to a Linear state name.
+// ticket again. Outbound: each engine stage the map names moves the issue to that Linear state (by default the states
+// every Linear team has; 'waiting' needs a state such as "In Review" set in the config). A stage mapped to null is not
+// written. A stopped ticket goes to Canceled, so moving it back to an open state restarts it.
 // Linear also has a 'duplicate' state type: a duplicate is never work.
-const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'done', canceled: 'stopped', duplicate: 'stopped' }, out: { running: 'In Progress', done: 'Done' } };
+const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'done', canceled: 'stopped', duplicate: 'stopped' },
+  out: { ready: 'Todo', running: 'In Progress', done: 'Done', stopped: 'Canceled' } };
+// A stable comment id (UUID v4 shape) from a write's key, so a retried write is the same comment.
+const idOf = key => { const h = createHash('sha256').update(key).digest('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${'89ab'[parseInt(h[16], 16) & 3]}${h.slice(17, 20)}-${h.slice(20, 32)}`; };
 const intentOf = v => (['open', 'held', 'closed', 'cancelled'].includes(v) ? v : v === 'new' ? 'held' : intentOfStage(v));
 
 export function linear({
@@ -194,9 +200,16 @@ export function linear({
       for (const r of issue?.relations?.nodes ?? [])
         if (r.type === 'blocks' && r.relatedIssue?.identifier === blocked) await gql(`mutation($id:String!){issueRelationDelete(id:$id){success}}`, { id: r.id });
     },
-    async comment(issueId, body) {
+    // key: a stable key for the write; a retry with the same key writes no second comment.
+    async comment(issueId, body, key = null) {
       const text = body.startsWith(MARKER) ? body : `${MARKER} ${body}`;
-      return gql(`mutation($i:String!,$b:String!){commentCreate(input:{issueId:$i,body:$b}){success}}`, { i: issueId, b: text });
+      if (!key) return gql(`mutation($i:String!,$b:String!){commentCreate(input:{issueId:$i,body:$b}){success}}`, { i: issueId, b: text });
+      const id = idOf(key);
+      try { return await gql(`mutation($id:String!,$i:String!,$b:String!){commentCreate(input:{id:$id,issueId:$i,body:$b}){success}}`, { id, i: issueId, b: text }); }
+      catch (e) {
+        if ((await gql(`query($id:String!){comment(id:$id){id}}`, { id }).catch(() => null))?.comment) return { commentCreate: { success: true } };
+        throw e;
+      }
     },
     async moveTo(issueId, stateName) {
       const s = await stateId(stateName, teamOfId(issueId));
@@ -212,7 +225,7 @@ export function linear({
       const pushed = stored !== undefined ? Number(stored) : cursor.pushed ?? (pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m);
       const keep = n => rows(`INSERT INTO intake (name,value) VALUES ('linear:pushed',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`).run(String(n));
       if (stored === undefined) keep(pushed);
-      const list = rows(`SELECT e.rowid AS seq, e.ticket, e.kind, e.body FROM entries e JOIN tickets t ON t.id=e.ticket
+      const list = rows(`SELECT e.rowid AS seq, e.key, e.ticket, e.kind, e.body FROM entries e JOIN tickets t ON t.id=e.ticket
         WHERE t.source='linear' AND e.kind IN ('stage','question') AND e.rowid > ? ORDER BY e.rowid`).all(pushed);
       for (const e of list) {
         const body = JSON.parse(e.body);
@@ -222,12 +235,12 @@ export function linear({
           if (map.out[body.stage]) await api.moveTo(e.ticket, map.out[body.stage]);
           if (body.stage === 'stopped') {
             const why = db.entries(e.ticket, 'finding').at(-1)?.body?.error;
-            await api.comment(e.ticket, `The engine stopped work on this ticket${why ? `: ${String(why).slice(0, 500)}` : '.'}`);
+            await api.comment(e.ticket, `The engine stopped work on this ticket${why ? `: ${String(why).slice(0, 500)}` : '.'}`, e.key);
           }
         } else {
           const choices = body.choices?.length ? `\nChoices: ${body.choices.join(', ')}` : '';
           const hint = body.suggestion ? `\nSuggestion: ${body.suggestion}` : '';
-          await api.comment(e.ticket, `Question: ${body.text}${choices}${hint}\nReply in a comment.`);
+          await api.comment(e.ticket, `Question: ${body.text}${choices}${hint}\nReply in a comment.`, e.key);
         }
         } catch (err) {
           // An entry that keeps failing (a state the team lacks, a deleted issue) must not block every later one:
