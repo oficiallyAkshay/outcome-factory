@@ -97,13 +97,14 @@ test('doctor fails a config whose agent step names a missing index file', async 
   assert.match(line.detail, /gone\.md/);
 });
 
-test('the template has a lane per job kind and a README that explains every field', () => {
+test('the template runs every job in a lane or a pool and has a README that explains every field', () => {
   const cfg = loadConfig(join(root, 'template/outcome-factory.json'));
-  const jobs = new Set(cfg.lanes.flatMap(l => l.jobs ?? []));
-  for (const id of Object.keys(cfg.runbooks)) assert.ok(jobs.has(id), `no lane for job ${id}`);
+  const pooled = new Set(cfg.pools.flatMap(p => p.jobs));
+  const catchAll = cfg.lanes.some(l => l.catchAll);
+  for (const id of Object.keys(cfg.runbooks)) assert.ok(pooled.has(id) || catchAll, `no lane or pool for job ${id}`);
   const readme = readFileSync(join(root, 'template/README.md'), 'utf8');
   for (const k of Object.keys(JSON.parse(readFileSync(join(root, 'template/outcome-factory.json'), 'utf8')))) assert.match(readme, new RegExp('`' + k + '`'), `README misses ${k}`);
-  for (const k of ['id', 'outcomes', 'jobs', 'min', 'max', 'rank']) assert.match(readme, new RegExp('`' + k + '`'));
+  for (const k of ['id', 'key', 'values', 'catchAll', 'slots', 'jobs', 'wave', 'order']) assert.match(readme, new RegExp('`' + k + '`'));
   assert.ok(Array.isArray(JSON.parse(readFileSync(join(root, 'template/tools.json'), 'utf8'))));
   for (const from of Object.keys(cfg.dotfiles)) assert.ok(existsSync(join(root, 'template', from)));
 });

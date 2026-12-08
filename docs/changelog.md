@@ -1,5 +1,16 @@
 # Changelog
 
+## Next
+
+- Lanes are rows: a filter by repository or tracker team, and a fixed slot count, plus one catch-all lane. An outcome lives in the lane of its home repository or team, and all its build tickets run there.
+- Waves: inside a lane, wave 2 starts when every wave 1 outcome there is done. Inside a wave, slots go by outcome order. `PUT /api/outcomes/:id/place` sets both.
+- Pools run some jobs (triage, review) for every lane. The machine total is the sum of all slots.
+- Removed: lane min and max, rank, outcome caps, rank lending and aging. A config with lanes by jobs still loads: review and triage lanes become pools, the rest one catch-all lane.
+- A config with lanes by outcomes still loads and keeps its meaning: each such lane stays a lane with its outcomes, jobs, mode, rank and min, and they share the machine total (`slots`). An outcome no lane lists gets no lane unless there is a catch-all lane.
+- Kept from 0.3.0 in the new router: each tick only the builds a fresh plan picks keep running (work placed ahead takes the slot, equal work never swaps, a build of an off lane stops); a run that only re-checks its wait holds no slot; a ticket with an open run is never started twice.
+- `GET /api/lanes` has a new shape; `PUT /api/lanes` saves lanes from the web page. The Linear adapter stamps each ticket with its team key.
+- `why` lines are shorter: `3rd in web, 2 slots`, `Wave 2 in web: waits on ABC-12`, `Blocked by ABC-9`, `Waits for your answer`.
+
 ## 0.3.0
 
 - Security: a write (POST) to the local API from a web page on another origin is now refused with 403 before it runs, even with no token set, so a web page can no longer start an agent run.
