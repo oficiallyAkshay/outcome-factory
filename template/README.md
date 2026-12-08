@@ -52,7 +52,8 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 A lane that names a job or an outcome wins over a catch-all lane. The template has one lane per job kind
 (`builds`, `reviews`, `audits`, `ships`) and a catch-all `main` lane.
 
-An outcome is a parent ticket. With `parentJob: "review"` on the tracker, a parent runs the `review` runbook:
+An outcome is a parent ticket. On the local board (`"tracker": { "kind": "local" }`, the default) a typed goal
+(`outcome-factory goal "..."`) is one. With Linear, `parentJob: "review"` gives a parent the same job. A parent runs the `review` runbook:
 its open child tickets hold it, and once they all settle the review checks its "Done when" lines. It then
 closes the outcome, writes the next tickets under it (with their blockers), or asks one question on it.
 Each review is one run, so an outcome measured by a number keeps writing rounds until the number is reached.
@@ -62,10 +63,11 @@ A child ticket can itself be an outcome: a goal of goals is the same review, one
 
 | Field | Meaning |
 | --- | --- |
-| `tracker.kind` | The work tracker. Now: `linear`. |
-| `tracker.team` | The team key in the tracker. |
-| `tracker.apiKey` | Leave it out. The key comes from the platform secret store, else from `LINEAR_API_KEY` in the environment. |
+| `tracker.kind` | The board. `local` (the default, also when `tracker` is left out): tickets live in the work database. Or `linear`. |
+| `tracker.team` | Linear only: the team key. |
+| `tracker.apiKey` | Linear only. Leave it out. The key comes from the platform secret store, else from `LINEAR_API_KEY` in the environment. |
 | `github.repo` | `owner/name` of the repository the pull requests go to. |
+| `repos` | `{ "<name>": { "path": "<local clone>", "github": "owner/name" } }`. `init --repo <path>` writes it. A goal's `--repo` names one. |
 | `agent.preset` | The agent CLI. Now: `claude-code`. |
 | `agent.cmd` | Any other agent CLI: the command to run. |
 | `chat.webhook` | A webhook that gets one line per event. Or set `OF_CHAT_WEBHOOK`. |

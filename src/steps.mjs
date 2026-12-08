@@ -2,6 +2,7 @@
 import { exec } from '../adapters/exec.mjs';
 import { raise } from './questions.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
+import { childTicket } from '../adapters/tracker/local.mjs';
 
 // A build whose branch held no new commits opened no pull request: the PR steps pass through.
 const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
@@ -83,8 +84,8 @@ async function applyReview(db, run, ticket, outputs, adapters) {
     if (had) { ids.push(had.body.id); continue; }
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);
     const made = adapters.tracker?.create
-      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers })
-      : { id: `${ticket.id}-${db.tickets('parent=?', ticket.id).length + 1}`, title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', outcome: ticket.outcome ?? ticket.id };
+      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build' })
+      : childTicket(db, { title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build' });
     db.upsertTicket({ stage: 'new', ...made, source: adapters.tracker?.name ?? ticket.source });
     db.addEntry({ ticket: ticket.id, kind: 'made', key, body: { id: made.id } });
     ids.push(made.id);

@@ -5,7 +5,11 @@ what a ticket **does**: its stage, lane, runs, questions and answers. A tracker 
 the first into the engine as events, and carries the engine's stage changes and questions back out
 as comments. It never rewrites a ticket's title or text.
 
-`linear.mjs` is the first adapter. A GitHub Issues or Jira adapter follows the same shape.
+`local.mjs` is the default: with no tracker set (or `"kind": "local"`), tickets live in the engine's own
+database, `create` files `<parent>-<n>` under the parent, and `comment` keeps the text as a finding entry.
+A person adds a goal with `outcome-factory goal` or `POST /api/goals`.
+
+`linear.mjs` is the first outside adapter. A GitHub Issues or Jira adapter follows the same shape.
 
 ## The interface
 

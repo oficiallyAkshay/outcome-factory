@@ -4,7 +4,8 @@ One page per command of the `outcome-factory` CLI.
 
 | Command | What it does |
 | --- | --- |
-| [init](init.md) | Writes a starting config folder: the config file, runbooks, a workflow and index files, copied from `template/`. |
+| [init](init.md) | Writes a starting config folder: the config file, runbooks, a workflow and index files, copied from `template/`. The board is local unless Linear is asked for. |
+| [goal](goal.md) | Types a goal onto the local board. It becomes a ticket that runs the outcome review. |
 | [install](install.md) | Sets up a config repository you already have: clones it (or uses the folder), checks each link and tool it needs, writes the service file, then runs `doctor`. |
 | [doctor](doctor.md) | Checks the config, the links and the tools, one line each. |
 | [tick](tick.md) | Pulls the tracker once, starts the work that is ready, and waits for it to settle. |
