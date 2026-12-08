@@ -1,0 +1,18 @@
+// One owner for everything a running engine keeps alive: timers, the config watch and event listeners.
+// close() stops them all at once; a callback that is already queued does nothing after it.
+export function scheduler() {
+  const undo = [];
+  let closed = false;
+  const live = fn => (...a) => (closed ? undefined : fn(...a));
+  return {
+    get closed() { return closed; },
+    interval(fn, ms) { const t = setInterval(live(fn), ms); undo.push(() => clearInterval(t)); return t; },
+    timeout(fn, ms) { const t = setTimeout(live(fn), ms); undo.push(() => clearTimeout(t)); return t; },
+    listen(emitter, name, fn) { const h = live(fn); emitter.on(name, h); undo.push(() => emitter.off(name, h)); },
+    own(handle) { undo.push(() => handle.close()); return handle; },
+    close() {
+      closed = true;
+      while (undo.length) { try { undo.pop()(); } catch { /* one failing stop must not keep the rest running */ } }
+    },
+  };
+}

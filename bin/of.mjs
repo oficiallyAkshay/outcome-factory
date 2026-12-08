@@ -13,6 +13,7 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { plan } from '../src/router.mjs';
 import { setLaneMode, watchConfig, modeOf } from '../src/lanes.mjs';
+import { scheduler } from '../src/scheduler.mjs';
 import { serial, periodic, pullAndTick, trackerHealth } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
@@ -129,18 +130,19 @@ const commands = {
     process.once('exit', () => release());
     const one = serial(e => console.error(e.message)); // one tick at a time
     const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); });
-    b.db.on('event', one(() => (b.cfg.paused ? 0 : b.ctl.tick()))); // a new event wakes the controller at once
+    const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
+    sched.listen(b.db, 'event', one(() => (b.cfg.paused ? 0 : b.ctl.tick()))); // a new event wakes the controller at once
     loop();
-    const timer = setInterval(loop, Number(o.every) * 1000);
+    sched.interval(loop, Number(o.every) * 1000);
     // Shut down gracefully: running steps finish (or are recorded for resume), then the process exits.
-    const stop = async () => { clearInterval(timer); clearInterval(checker); api.close(); await b.ctl.shutdown(); b.db.close(); process.exit(0); };
+    const stop = async () => { sched.close(); api.close(); await b.ctl.shutdown(); b.db.close(); process.exit(0); };
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
     // are handed over, not stopped and not waited for. Off with "update": { "auto": false } in the config.
     const auto = () => b.cfg.update.auto !== false;
     const restart = async version => {
-      clearInterval(timer); clearInterval(checker);
+      sched.close();
       await new Promise(ok => api.close(ok));
       const { handed } = await b.ctl.handoff();
       b.db.close();
@@ -164,10 +166,9 @@ const commands = {
       update: { hours: () => b.cfg.update.everyHours ?? 6, first: 60_000, run: check },
       learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: learnOne },
     }, { paused: () => b.cfg.paused });
-    const checker = setInterval(serial(e => console.error(e.message))(due), 30_000);
-    checker.unref();
+    sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     // Hot reload: lanes, slots, runbooks, paused and the update and learn intervals take effect on the next tick; port and db need a restart.
-    watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
+    sched.own(watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m)));
   },
   async update() {
     const r = await update({ install: !o.check });
