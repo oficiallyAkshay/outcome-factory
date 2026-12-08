@@ -280,3 +280,17 @@ test('a run that ends unfinished keeps its local work: dirty edits become a WIP 
   assert.equal(readFileSync(join(p2, 'progress.txt'), 'utf8'), 'half done\n');
   await wt.close('T-5#2-1');
 });
+
+test('a worktree whose add was cut short (no ready marker) is removed and made again on resume, not reused', async () => {
+  const { repo } = gitRepo();
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
+  const p = await wt.open('run/half');
+  writeFileSync(join(p, 'stale'), 'x');
+  const b = wt.branch('run/half');
+  execFileSync('git', ['-C', repo, 'config', '--unset-all', `branch.${b}.of-ready`]); // as if the kill came before the marker
+  const again = await wt.open('run/half');
+  assert.equal(again, p);
+  assert.ok(!existsSync(join(p, 'stale')));
+  assert.equal(execFileSync('git', ['-C', repo, 'config', '--get', `branch.${b}.of-ready`]).toString().trim(), 'run/half');
+  await wt.close('run/half');
+});

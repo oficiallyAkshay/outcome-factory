@@ -2,7 +2,7 @@
 // the remote's default branch, or reuses it when the run resumes; close removes the worktree and keeps the branch,
 // which holds the work while its pull request is open (an unfinished run's dirty edits are committed as WIP first). A retry or a redo is a new run on the same branch, so it
 // updates the same pull request instead of opening a second one.
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { exec } from '../exec.mjs';
 import { isShortFault } from '../../src/error-kind.mjs';
@@ -70,12 +70,22 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
     async open(id, ticket) {
       const path = join(root, name(id));
-      if (existsSync(path)) return path;
-      mkdirSync(root, { recursive: true });
-      await git('worktree', 'prune');
       const b = branch(id, ticket);
+      // Ready only when the add finished (its marker is written last): a kill during the add leaves a half-made tree,
+      // which is removed and made again, never reused.
+      const ready = async () => String(await git('config', '--get', `branch.${b}.of-ready`).catch(() => '')).trim() === String(id);
+      if (existsSync(path)) {
+        if (await ready()) return path;
+        // A worktree made under an older naming sits on its own branch and predates the marker: it stays.
+        const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
+        if (at && at !== b) return path;
+        await git('worktree', 'remove', '--force', path).catch(() => rmSync(path, { recursive: true, force: true }));
+      }
+      mkdirSync(root, { recursive: true });
+      await git('config', '--unset-all', `branch.${b}.of-ready`).catch(() => {});
+      await git('worktree', 'prune');
       // No checkout hooks: a repository's install-on-checkout can hang or be paused, and the agent installs what it needs.
-      const add = (...a) => git('-c', 'core.hooksPath=/dev/null', 'worktree', 'add', ...a);
+      const add = async (...a) => { await git('-c', 'core.hooksPath=/dev/null', 'worktree', 'add', ...a); await git('config', `branch.${b}.of-ready`, String(id)); };
       await release(b, path);
       // The same run (its worktree was removed under it) keeps its commits.
       if (await has(b) && await owner(b) === String(id)) { await add(path, b); return path; }
