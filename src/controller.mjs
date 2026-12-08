@@ -62,8 +62,10 @@ export function createController(db, cfg) {
   const gate = cfg.onGate ?? (() => {});
   const setPause = t => { const was = db.meta('capacity_until'); db.meta('capacity_until', t); if (String(t) !== String(was)) gate(); };
   const setGuard = r => { const was = db.meta('guard_reason'); if ((r ?? null) === was) return; db.meta('guard_reason', r ?? null); gate(); };
-  let swept = null; // runs that ended after this time still get their worktree removed (see sweep)
-  const unswept = new Set(); // runs whose worktree removal failed: each sweep tries them again until one works
+  // Runs that ended after the swept watermark still get their worktree removed (see sweep); the runs whose removal
+  // failed are kept too. Both live in meta, so a restart after a long sleep forgets neither.
+  const unswept = new Set(JSON.parse(db.meta('unswept') ?? '[]'));
+  const keepUnswept = () => db.meta('unswept', unswept.size ? JSON.stringify([...unswept]) : null);
   // Every run move writes its ticket's stage, so only a stage an older engine stored can differ: heal it once here.
   db.healStages();
 
@@ -185,8 +187,8 @@ export function createController(db, cfg) {
   // Each such run's worktree is removed here; the runner removes the worktree of a run it ends itself.
   async function sweep() {
     if (!adapters.agent?.finish) return;
-    const since = swept ?? db.now() - 24 * 3600_000;
-    swept = db.now();
+    const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback'));
+    db.meta('swept_at', db.now());
     // A done run is here too: its job may have died between the end of the run and the removal.
     const runs = new Map(db.runs(`state IN ('done','failed','cancelled','paused','superseded') AND ended >= ?`, since).map(r => [r.id, r]));
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
@@ -195,6 +197,7 @@ export function createController(db, cfg) {
       try { await bound(adapters.agent.finish({ run: r.id, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } })); unswept.delete(r.id); }
       catch (e) { unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`); }
     }
+    keepUnswept();
   }
 
   // Runs that a job from an earlier engine process still holds (an update handed them over): the machine stays
