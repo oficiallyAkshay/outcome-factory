@@ -4,6 +4,7 @@
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { statfsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { plan, ideal, openQuestion } from './router.mjs';
@@ -19,7 +20,8 @@ export const RECHECK = 10 * 60_000;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
 export function createController(db, cfg) {
-  let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake, recheck = RECHECK } = cfg;
+  let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake, recheck = RECHECK,
+    minFreeGb = 5, disk = () => { const s = statfsSync('.'); return s.bavail * s.bsize; } } = cfg;
   // Hot reload: swap lanes, pools, slots, paused and runbooks between ticks; a running job keeps what it started with.
   const configure = next => ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next);
   // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
@@ -136,6 +138,13 @@ export function createController(db, cfg) {
   // After any change (a ticket, an order, a lane, the slots) only the builds a fresh plan picks keep running:
   // every other build stops at once and goes back to ready. A build the tracker stopped stays stopped.
   // A waiting run is left alone: it holds no slot and its pull request may still merge.
+  // Why the disk holds new runs, or null when it has room.
+  function roomOnDisk() {
+    let free;
+    try { free = disk(); } catch (e) { return `the disk could not be read: ${e.message ?? e}`; }
+    return free < minFreeGb * 2 ** 30 ? `low disk: ${(free / 2 ** 30).toFixed(1)} GB free` : null;
+  }
+
   function withdraw() {
     const keep = new Set(ideal(db, inMode('live')).map(p => p.ticket.id));
     const checking = new Set(db.raw.prepare(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run));
@@ -247,9 +256,13 @@ export function createController(db, cfg) {
     // A busy machine (CPU or memory, from the platform adapter's guard) starts no new slots this tick.
     const load = guard ? await guard() : null;
     if (load?.busy) log(`busy, no new slots: ${load.reason}`);
+    // A new run needs room on the disk for its worktree (minFreeGb, default 5). A disk that could not be read is not
+    // a low disk: it holds new runs for this pass under its own reason, and is read again on the next.
+    const room = load?.busy ? null : roomOnDisk();
+    if (room) log(`${room}, no new slots`);
     for (const { ticket, lane } of plan(db, inMode('plan-only')))
       db.addEntry({ ticket: ticket.id, kind: 'plan', body: { lane, job: ticket.job, rank: ticket.rank }, key: `plan:${lane}:${ticket.id}` });
-    for (const { ticket, lane } of load?.busy ? [] : plan(db, inMode('live'))) {
+    for (const { ticket, lane } of load?.busy || room ? [] : plan(db, inMode('live'))) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       // One transaction: the run starts, a paused run of this ticket ends as superseded (it never resumes now),
       // and the ticket takes its lane.

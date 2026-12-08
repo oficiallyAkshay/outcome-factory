@@ -1,7 +1,7 @@
 {"$id":"config","version":1,"type":"object","additionalProperties":false,"properties":{
  "$schema":{"type":"string"},
  "version":{"type":"integer","minimum":1},
- "paused":{"type":"boolean"},
+ "paused":{"type":"boolean"},"minFreeGb":{"type":"number","minimum":0},
  "slots":{"type":"integer","minimum":1,"maximum":1000},
  "port":{"type":"integer","minimum":1,"maximum":65535},
  "db":{"type":"string","minLength":1,"maxLength":1000},

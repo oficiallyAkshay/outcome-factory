@@ -63,3 +63,28 @@ test('a-cancelled-required-check-runs-again-once', async () => {
   await assert.rejects(waits['github.pr.merged'](ctx), e => kindOf(e) === 'checks-failed');
   assert.deepEqual(reruns, [url]);
 });
+
+const diskCase = async disk => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  const logs = [];
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'ok' }] } };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, code: { ok: async () => 'ok' }, disk, minFreeGb: 5, log: m => logs.push(m) });
+  const started = await c.tick();
+  await c.settle();
+  return { started, logs: logs.join('\n') };
+};
+
+test('disk-low-holds-the-claim', async () => {
+  const low = await diskCase(() => 2 * 2 ** 30);
+  assert.equal(low.started, 0, 'no new run starts on a low disk');
+  assert.match(low.logs, /low disk: 2\.0 GB free/);
+  assert.equal((await diskCase(() => 50 * 2 ** 30)).started, 1, 'room on the disk: the claim goes ahead');
+});
+
+test('disk-unread-holds-the-claim-and-names-its-reason', async () => {
+  const unread = await diskCase(() => { throw new Error('EIO'); });
+  assert.equal(unread.started, 0, 'an unread disk holds the claim for this pass');
+  assert.match(unread.logs, /the disk could not be read: EIO/);
+  assert.doesNotMatch(unread.logs, /0(\.0)? GB/, 'an unread disk is never reported as 0 GB');
+});
