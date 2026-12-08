@@ -109,6 +109,10 @@ function createWatcher(db) {
   };
 }
 
+function parseUrl(target) {
+  try { return new URL(target, 'http://x'); } catch { throw Object.assign(new Error('bad request target'), { status: 400 }); }
+}
+
 export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations(), cutover = {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
@@ -338,9 +342,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   }
 
   const server = createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://x');
-    const p = url.pathname;
     try {
+      const url = parseUrl(req.url);
+      const p = url.pathname;
       if (p.startsWith('/hooks/') && req.method === 'POST') return await hooks(req, res, p.slice(7));
       if (p.startsWith('/api/')) {
         const origin = allowOrigin(req.headers.origin);
@@ -375,10 +379,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
       res.end(data);
     } catch (e) {
-      if (res.headersSent) return res.end();
-      json(res, e.status ?? (e.code === 'ENOENT' ? 404 : e.errors ? 400 : 500), { error: String(e.message ?? e) });
+      if (res.headersSent || res.writableEnded) return res.end();
+      json(res, e.status ?? (e instanceof URIError ? 400 : e.code === 'ENOENT' ? 404 : e.errors ? 400 : 500), { error: String(e.message ?? e) });
     }
   });
+  // A socket or parse error from one client must not reach the process: the API shares it with the controller.
+  server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   // A config reload hands over new lanes and pools.
   server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); };
   server.routes = routes.map(({ method, path }) => ({ method, path }));
