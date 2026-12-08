@@ -177,3 +177,35 @@ test('a service on the old port that is not the engine does not count as the eng
     assert.equal(await running({ home }), null);
   } finally { await new Promise(ok => srv.close(ok)); }
 });
+
+test('of tick stands down while engine.lock is held by a live process, and frees the lock when it ends', () => {
+  const home = tmp(), work = tmp();
+  const cli = (...a) => spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: work, env: { ...process.env, OF_HOME: home, OF_PORT: '0' }, encoding: 'utf8' });
+  try {
+    assert.equal(cli('init', '.').status, 0);
+    assert.equal(lock({ home }), true); // a serve that is still booting: the lock, no claim file yet
+    const t = cli('tick');
+    assert.equal(t.status, 1);
+    assert.match(t.stderr, /engine\.lock/);
+    release({ home });
+    assert.equal(cli('tick').status, 0);
+    assert.ok(!existsSync(lockFile(home)), 'a finished tick leaves no lock behind');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('of status and of event do not build a controller: they leave a stale cached stage alone', async () => {
+  const home = tmp(), work = tmp();
+  const cli = (...a) => spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: work, env: { ...process.env, OF_HOME: home, OF_PORT: '0' }, encoding: 'utf8' });
+  try {
+    assert.equal(cli('init', '.').status, 0);
+    assert.equal(cli('goal', 'a goal for the stage test').status, 0);
+    const { DatabaseSync } = await import('node:sqlite');
+    const file = join(work, 'state/work.db');
+    const stage = () => { const d = new DatabaseSync(file); try { return d.prepare('SELECT stage FROM tickets').get().stage; } finally { d.close(); } };
+    const d = new DatabaseSync(file); d.prepare(`UPDATE tickets SET stage='running'`).run(); d.close();
+    assert.equal(cli('status').status, 0);
+    assert.equal(stage(), 'running', 'status is read only');
+    assert.equal(cli('event', JSON.stringify({ key: 'k1', source: 'cli', type: 'note', ticket: null, payload: {} })).status, 0);
+    assert.equal(stage(), 'running', 'event only adds the event');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
