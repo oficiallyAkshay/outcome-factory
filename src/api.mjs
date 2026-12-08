@@ -31,7 +31,7 @@ const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !run
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind'];
-const UI_EVENT_TYPES = ['ticket.upsert', 'note', 'restart', 'place', 'goal'];
+const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 export const API_VERSION = '0.5.0';
 
 
@@ -428,7 +428,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!db.ticket(ticket) && !lines.length) throw httpError(404, 'no ticket');
       json(res, 200, lines.filter(l => l.value != null).map(({ line, text, value, at }) => ({ line, text, value, at })));
     } },
-    // The app's door: its events always carry source 'ui' and only the types the UI sends. A tracker or capacity event
+    // The app's door: its events always carry source 'ui' and only the types the controller acts on (a restart, a place
+    // or a goal has its own route: a type accepted here with no handler would answer 200 and do nothing). A tracker or capacity event
     // (ticket.done, capacity) comes only from its adapter, so this door cannot forge tracker truth.
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => {
       const ev = await body(req);
@@ -444,7 +445,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message); }
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
-      if (ev.type === 'place' && !Number.isInteger(p?.order)) throw httpError(400, 'place needs an integer order');
       json(res, 200, { added: db.addEvent({ ...ev, key: `ui:${ev.key}`, source: 'ui' }) });
     } },
   ];
