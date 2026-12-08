@@ -189,6 +189,20 @@
             "minimum": 0,
             "description": "On an outcome ticket only: its position from 0 inside its lane."
           },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ticket's text from the tracker."
+          },
+          "seen": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tracker's own update time of the ticket; an older update never overwrites a newer one."
+          },
           "explain": {
             "type": "string",
             "description": "In lists: one plain line on why the ticket is not starting, or that it starts next."
@@ -310,6 +324,13 @@
               "null"
             ],
             "description": "The repository commit the run started from."
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The process that holds the run's claim."
           }
         }
       },

@@ -541,3 +541,67 @@ test('the API refuses bad input at the edge: no config file, unknown ticket, bad
   for (const order of [-1, 10000]) assert.equal((await put('/api/outcomes/x/place', { order })).status, 400);
   srv.close();
 });
+
+// A small JSON Schema check for the parts docs/openapi.json uses: $ref, allOf, type (one or a list), enum, required,
+// properties, items, additionalProperties, minimum and maximum. It names every place a reply differs from its schema.
+// A property the schema does not list is a difference too: a field added or renamed ships under the same API version otherwise.
+function violations(spec, schema, value, at = '$') {
+  if (schema.$ref) return violations(spec, spec.components.schemas[schema.$ref.split('/').pop()], value, at);
+  if (schema.allOf) { // one schema: the parts' properties and required lists together
+    const parts = schema.allOf.map(s => s.$ref ? spec.components.schemas[s.$ref.split('/').pop()] : s);
+    return violations(spec, { type: 'object', required: parts.flatMap(s => s.required ?? []), properties: Object.assign({}, ...parts.map(s => s.properties)) }, value, at);
+  }
+  const kind = v => v === null ? 'null' : Array.isArray(v) ? 'array' : Number.isInteger(v) ? 'integer' : typeof v;
+  const types = schema.type && [].concat(schema.type);
+  if (types && !types.some(t => t === kind(value) || (t === 'number' && typeof value === 'number'))) return [`${at}: ${JSON.stringify(value)} is not ${types.join(' or ')}`];
+  const out = [];
+  if (schema.enum && !schema.enum.includes(value)) out.push(`${at}: ${JSON.stringify(value)} is not one of ${schema.enum.join(', ')}`);
+  if (typeof value === 'number' && (value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity))) out.push(`${at}: ${value} is out of range`);
+  if (Array.isArray(value) && schema.items) value.forEach((v, i) => out.push(...violations(spec, schema.items, v, `${at}[${i}]`)));
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const k of schema.required ?? []) if (!(k in value)) out.push(`${at}.${k}: missing`);
+    for (const [k, v] of Object.entries(value)) {
+      if (schema.properties?.[k]) out.push(...violations(spec, schema.properties[k], v, `${at}.${k}`));
+      else if (schema.properties && schema.additionalProperties === undefined) out.push(`${at}.${k}: not in the schema`);
+      else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') out.push(...violations(spec, schema.additionalProperties, v, `${at}.${k}`));
+    }
+  }
+  return out;
+}
+
+test('real replies match the response schemas in docs/openapi.json, so a shape change cannot ship under the same API version', async () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  const dir = mkdtempSync(join(tmpdir(), 'of-shape-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ slots: 2, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }] }));
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app', title: 'Outcome' });
+  db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1', repo: 'web-app' });
+  db.startRun({ id: 'r1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setStep('r1', 's1', 'running'); db.setStage('ABC-2', 'running');
+  const { srv, base } = await serve(db, { ...LANES, configFile: file });
+  const checked = [];
+  try {
+    for (const path of ['/api/version', '/api/tickets', '/api/tickets/ABC-2', '/api/tickets/ABC-2/why', '/api/runs', '/api/runs/r1',
+      '/api/lanes', '/api/next', '/api/stats', '/api/lessons', '/api/config', '/api/roles', '/api/metrics?ticket=ABC-1']) {
+      const r = await fetch(`${base}${path}`);
+      assert.equal(r.status, 200, path);
+      const op = spec.paths[path.split('?')[0].replace(/\/(ABC-2|r1)/g, (m, id) => m === '/r1' ? '/{id}' : '/{id}')]?.get;
+      assert.ok(op, `${path} is documented`);
+      const schema = op.responses['200'].content['application/json'].schema;
+      assert.deepEqual(violations(spec, schema, await r.json()), [], path);
+      checked.push(path);
+    }
+  } finally { srv.close(); }
+  assert.equal(checked.length, 13);
+});
+
+test('the shape check names a field that differs from its schema', () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  const ticket = { id: 'A', source: 't', stage: 'ready', rank: 1, blockers: [], updated: 1 };
+  assert.deepEqual(violations(spec, { $ref: '#/components/schemas/Ticket' }, ticket), []);
+  assert.match(violations(spec, { $ref: '#/components/schemas/Ticket' }, { ...ticket, rank: 'high' })[0], /rank/);
+  assert.match(violations(spec, { $ref: '#/components/schemas/Ticket' }, { ...ticket, stage: 'later' })[0], /stage/);
+  assert.match(violations(spec, { $ref: '#/components/schemas/Ticket' }, { ...ticket, renamed: 1 })[0], /renamed: not in the schema/);
+  const { blockers, ...lacking } = ticket;
+  assert.deepEqual(violations(spec, { $ref: '#/components/schemas/Ticket' }, lacking), ['$.blockers: missing']);
+});
