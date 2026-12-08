@@ -87,3 +87,13 @@ test('pause-still-stops-an-urgent-ticket', async () => {
   assert.equal(await ctl.tick(), 1);
   await ctl.settle();
 });
+
+test('an-urgent-ticket-needs-no-outcome-to-be-picked', async () => {
+  // A scoped install reads only its outcomes and their tickets, but an Urgent issue comes in under no outcome.
+  const f = fakeLinear([issue('T-1'), issue('T-2', { parent: { identifier: 'T-1' } }), issue('T-8', { priority: 2 }), issue('T-9', { priority: 1 })]);
+  const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, outcomes: ['T-1'] }).pull();
+  assert.deepEqual(evs.map(e => e.ticket), ['T-1', 'T-2', 'T-9']);
+  const db = open(':memory:', { now: clock() });
+  for (const e of evs) db.upsertTicket({ ...e.payload, source: 'linear' });
+  assert.deepEqual(ids(plan(db, layoutOf([{ id: 'all', catchAll: true, slots: 1 }], 0, []))), ['T-9@all']);
+});

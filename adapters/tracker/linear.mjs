@@ -156,7 +156,8 @@ export function linear({
           // On the first full pull, a canceled issue is not news: skip it unless the engine already knows it.
           if (!since && ['canceled', 'duplicate'].includes(i.state?.type)) continue;
           // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work.
-          if (outcomes && !(await inScope(i.identifier, i.parent?.identifier))) continue;
+          // An Urgent issue (priority 1) needs no outcome: it always comes in.
+          if (outcomes && i.priority !== 1 && !(await inScope(i.identifier, i.parent?.identifier))) continue;
           events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
             if (c.body?.includes(MARKER)) continue; // the engine's own comment, never a note
