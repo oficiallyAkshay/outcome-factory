@@ -258,10 +258,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   const epoch = run.epoch ?? 0;
   // The job's own handle: its step and entry writes are fenced by the epoch it holds, so a job that lost its run
   // (a sleep, a freeze) cannot write over the job that took it. onLost aborts the step in flight.
-  db = { ...raw,
-    setStep: (r, id, state, output) => raw.setStep(r, id, state, output, epoch),
-    moveRun: (id, from, to, o = {}) => raw.moveRun(id, from, to, { ...o, epoch }), // an end move is fenced too
-    addEntry: e => { if (raw.run(runId)?.epoch !== epoch) throw Object.assign(new Error(`run ${runId} was taken over`), { kind: 'fatal', lost: true }); return raw.addEntry(e); } };
+  db = raw.forRun(runId, epoch);
   const check = () => {
     if (raw.run(runId)?.state === 'cancelling') cancelled = true;
     else if (!raw.renewClaim(runId, epoch, ttl)) { if (!lost) { lost = true; try { onLost(); } catch {} } } // another controller took this run: stop, write nothing more
