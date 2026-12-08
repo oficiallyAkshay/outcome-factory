@@ -134,7 +134,7 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
   if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more or ask');
   if (!r.tickets?.length) throw new Error('the review wants more work but wrote no ticket');
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
-  if (!made && capDecision(db, ticket.id) === 'Stop') return { verdict: 'stopped', keepOpen: true }; // the owner refused more rounds: write no ticket
+  if (!made && capDecision(db, ticket.id) === 'Stop') return { verdict: 'stopped' }; // the owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again
   if (!made && reviewRounds(db, ticket.id, run) >= rounds) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
     await raise(db, ticket.id, { text: `This outcome has had ${rounds} review rounds and is not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`,
