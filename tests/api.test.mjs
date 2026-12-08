@@ -204,6 +204,31 @@ test('the stream resumes: the event id is the change number; a stale Last-Event-
   await new Promise(r => srv.close(r));
 });
 
+test('a reconnect further behind than maxReplay gets a reset, not a replay', async () => {
+  const db = open();
+  for (const id of ['A', 'B', 'C', 'D']) db.upsertTicket({ id, source: 't' });
+  const { srv, base } = await serve(db, { stream: { maxReplay: 2 } });
+  try {
+    const far = await readStream(base, { 'last-event-id': '0' }, t => t.includes('event: reset'));
+    assert.ok(far.includes('event: reset') && !far.includes('event: ticket'), 'a reset and no replayed rows');
+    const near = db.ticket('D').change - 1; // only the newest ticket is missed: within the bound
+    const ok = await readStream(base, { 'last-event-id': String(near) }, t => t.includes('event: ticket') || t.includes('event: reset'));
+    assert.ok(!ok.includes('event: reset') && ok.includes('event: ticket'));
+  } finally { await new Promise(r => srv.close(r)); }
+});
+
+test('a proposed lesson is sent on the stream as a lesson message', async () => {
+  const db = open();
+  const { srv, base } = await serve(db);
+  try {
+    const text = await readStream(base, {}, t => t.includes('event: lesson'), { act: () => db.keepLesson({ text: 'Run the checks before a push, every time.', source: 'learn' }) });
+    assert.match(text, /event: lesson\ndata: .*"status":"proposed"/);
+    const id = db.lessons()[0].id;
+    const again = await readStream(base, {}, t => t.includes('"status":"kept"'), { act: () => db.setLesson(id, 'kept') });
+    assert.match(again, /event: lesson/);
+  } finally { await new Promise(r => srv.close(r)); }
+});
+
 test('the stream caps its clients and closes a client whose buffer passes the bound', async () => {
   const db = open();
   const { srv, base } = await serve(db, { stream: { maxClients: 1, maxBuffered: -1 } });

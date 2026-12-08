@@ -62,12 +62,13 @@ function since(url, order) {
 // database while nothing changes. A ticket, run, outcome or line message also sends a `board` signal: the explain, lane and
 // order of other tickets depend on it, so a client reloads the lists (their rows carry those) on it.
 // maxBuffered: a client whose buffer passes it is too slow and is closed (it reconnects with its last change number);
-// maxClients: a new stream past it is refused with a 503.
-function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClients = 100, log = () => {} } = {}) {
+// maxReplay: a reconnect more than that many changed rows behind gets a `reset` instead of a replay, so one client can
+// never make the engine read and shape the whole database; maxClients: a new stream past it is refused with a 503.
+function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClients = 100, maxReplay = 5000, log = () => {} } = {}) {
   const q = sql => db.raw.prepare(sql);
   // batch (optional) maps all the shaped rows of one read at once, so a view that builds shared state builds it once per batch.
   const src = (table, shape, batch = null) => ({ shape, batch, sql: q(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`),
-    top: q(`SELECT max(change) m FROM ${table}`) });
+    top: q(`SELECT max(change) m FROM ${table}`), count: q(`SELECT count(*) n FROM ${table} WHERE change > ?`) });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
     run: src('runs', r => r),
@@ -78,6 +79,8 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
     line: src('lines', r => r),
     // An alarm row also carries its count: 0 means the fault is gone.
     alarm: src('alarms', r => r),
+    // A lesson row is sent as the lessons list shows it, without its history (the page reloads the list on the message).
+    lesson: src('lessons', r => ({ ...r, runs: JSON.parse(r.runs) })),
   };
   // An entry moves the board only when it feeds a hold or an explain: a question, an answer or a billing alarm entry.
   const BOARD = new Set(['ticket', 'run', 'outcome', 'line', 'alarm']);
@@ -151,6 +154,7 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
       }
       const latest = Math.max(...Object.values(mark), Number(db.meta('change') ?? 0)); // a config frame's number is no row mark, but a client may hold it
       if (from !== null && from > latest) send(res, frame(latest, 'reset', { change: latest })); // a counter from another database: reload everything
+      else if (from !== null && Object.values(sources).reduce((n, s) => n + s.count.get(from).n, 0) > maxReplay) send(res, frame(latest, 'reset', { change: latest })); // too far behind to replay: reload everything
       else if (from !== null) for (const text of replay(Object.keys(sources), Object.fromEntries(Object.keys(sources).map(k => [k, from])), mark)) if (!send(res, text)) break; // a client past the bound is closed and gets no more of the replay
       clients.add(res);
       const beat = setInterval(() => send(res, ': beat\n\n'), 15_000);
