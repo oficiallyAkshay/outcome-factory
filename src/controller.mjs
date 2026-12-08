@@ -78,10 +78,15 @@ export function createController(db, cfg) {
   function launch(runId) {
     // The machine stays awake while any job runs (the platform adapter's sleep blocker).
     awake?.acquire();
+    const launched = db.now();
     if (!proc) {
       const done = executeRun(db, runId, { runbooks, code, waits, adapters, policy }, { ttl, stopping: () => stopping, log })
-        .catch(e => log(`${runId} ${e.message ?? e}`))
-        .finally(() => { live.delete(runId); awake?.release(); db.wake(); }); // the slot is free: wake the tick
+        .then(res => ({ lost: res?.state === 'lost' }), e => { log(`${runId} ${e.message ?? e}`); return {}; })
+        .then(({ lost }) => {
+          live.delete(runId); awake?.release();
+          if (!lost) settleExit(runId, launched, 0, null); // the same settle as a job process that ended
+          db.wake(); // the slot is free: wake the tick
+        });
       live.set(runId, { done });
       return;
     }
@@ -89,33 +94,38 @@ export function createController(db, cfg) {
     if (proc.config) args.push('--config', proc.config);
     // Its own process group, so a cancel also stops what the step started (an agent, a shell).
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
-    const launched = db.now();
     const done = new Promise(ok => child.on('exit', (code, signal) => {
       live.delete(runId);
       awake?.release();
-      const run = db.run(runId);
-      if (run?.state === 'cancelling') settleCancel(run);
-      else if (run?.state === 'running') {
-        // The job died: let its claim lapse so the next tick resumes the run. A job that died before any step wrote
-        // (a full disk, a newer schema, a crash at load) is counted: it resumes after a growing wait, then fails the run.
-        const key = `startfails:${runId}`;
-        const progressed = db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
-        const n = progressed ? 0 : Number(db.raw.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value ?? 0) + 1;
-        if (n) db.raw.prepare('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(n));
-        else db.raw.prepare('DELETE FROM meta WHERE key=?').run(key);
-        if (n >= START_FAILS) {
-          const error = `job ${runId} died ${n} times before any step wrote (${signal ?? code})`;
-          if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
-          log(error);
-        } else {
-          db.moveRun(runId, ['running'], 'running', { claimUntil: n ? db.now() + Math.min(2 ** n * 1000, 5 * 60_000) : 0 });
-          log(`${runId} job ended (${signal ?? code}); resumes ${n ? `in ${Math.min(2 ** n, 300)} s` : 'next tick'}`);
-        }
-      }
+      settleExit(runId, launched, code, signal);
       db.wake(); // the slot is free and the claim has lapsed: the engine's own writes do not touch the wake file
       ok({ code, signal });
     }));
     live.set(runId, { done, child });
+  }
+
+  // One settle for a job that ended, in a child process or in this one: a cancel completes; a run left 'running'
+  // (the job died) lapses its claim so the next tick resumes it.
+  function settleExit(runId, launched, code, signal) {
+    const run = db.run(runId);
+    if (run?.state === 'cancelling') settleCancel(run);
+    else if (run?.state === 'running') {
+      // The job died: let its claim lapse so the next tick resumes the run. A job that died before any step wrote
+      // (a full disk, a newer schema, a crash at load) is counted: it resumes after a growing wait, then fails the run.
+      const key = `startfails:${runId}`;
+      const progressed = db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
+      const n = progressed ? 0 : Number(db.raw.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value ?? 0) + 1;
+      if (n) db.raw.prepare('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(n));
+      else db.raw.prepare('DELETE FROM meta WHERE key=?').run(key);
+      if (n >= START_FAILS) {
+        const error = `job ${runId} died ${n} times before any step wrote (${signal ?? code})`;
+        if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
+        log(error);
+      } else {
+        db.moveRun(runId, ['running'], 'running', { claimUntil: n ? db.now() + Math.min(2 ** n * 1000, 5 * 60_000) : 0 });
+        log(`${runId} job ended (${signal ?? code}); resumes ${n ? `in ${Math.min(2 ** n, 300)} s` : 'next tick'}`);
+      }
+    }
   }
 
   function signal(child, sig, group) {
