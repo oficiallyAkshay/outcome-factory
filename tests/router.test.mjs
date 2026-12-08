@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { plan, isReady, explain, blockerCycles, laneFor } from '../src/router.mjs';
+import { plan, ideal, isReady, explain, blockerCycles, board, outcomeKey } from '../src/router.mjs';
+import { layoutOf, migrateLanes, checkLanes } from '../src/lanes.mjs';
 import { ask } from '../src/questions.mjs';
 import { createApi } from '../src/api.mjs';
 
@@ -10,26 +11,149 @@ const fresh = () => open(':memory:', { now: clock() });
 const T = (id, o = {}) => ({ id, source: 'test', job: 'build', outcome: 'a', ...o });
 const ALL = [{ id: 'all', min: 0, max: 9, rank: 1 }];
 
+// Lanes by repository: web and api, a catch-all, and a review pool.
+const BY_REPO = { lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'api', key: 'repo', values: ['api-svc'], slots: 1 }, { id: 'rest', catchAll: true, slots: 1 }],
+  pools: [{ id: 'checks', jobs: ['review', 'triage'], slots: 1 }] };
+const L = (x = BY_REPO) => layoutOf(x.lanes, 0, x.pools);
+const ids = picks => picks.map(p => `${p.ticket.id}@${p.lane}`);
+// An outcome ABC-1 with tickets ABC-1-n; the goal ticket runs the review job.
+const goal = (db, id, o = {}) => db.upsertTicket({ id, source: 'test', job: 'review', stage: 'new', ...o });
+const kid = (db, id, parent, o = {}) => db.upsertTicket({ id, source: 'test', job: 'build', parent, outcome: parent, ...o });
+
+test('an outcome runs in the lane of its home repository', () => {
+  const db = fresh();
+  goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1'); kid(db, 'ABC-3', 'ABC-1');
+  goal(db, 'ABC-4', { repo: 'api-svc' }); kid(db, 'ABC-5', 'ABC-4');
+  assert.deepEqual(ids(plan(db, L())), ['ABC-2@web', 'ABC-3@web', 'ABC-5@api']);
+});
+
+test('with no home on the outcome, the most common repo of its tickets picks the lane', () => {
+  const db = fresh();
+  goal(db, 'ABC-1'); kid(db, 'ABC-2', 'ABC-1', { repo: 'api-svc' }); kid(db, 'ABC-3', 'ABC-1', { repo: 'api-svc' }); kid(db, 'ABC-4', 'ABC-1', { repo: 'web-app' });
+  // Every build ticket of the outcome runs in its lane, whatever its own repo: api has 1 slot.
+  assert.deepEqual(ids(plan(db, L())), ['ABC-2@api']);
+});
+
+test('lanes by team route on the tracker team', () => {
+  const db = fresh();
+  const byTeam = layoutOf([{ id: 'one', key: 'team', values: ['ABC'], slots: 1 }, { id: 'two', key: 'team', values: ['XYZ'], slots: 1 }, { id: 'rest', catchAll: true, slots: 1 }], 0, []);
+  goal(db, 'ABC-1', { team: 'ABC' }); kid(db, 'ABC-2', 'ABC-1', { team: 'ABC' });
+  goal(db, 'XYZ-1', { team: 'XYZ' }); kid(db, 'XYZ-2', 'XYZ-1', { team: 'XYZ' });
+  assert.deepEqual(ids(plan(db, byTeam)), ['ABC-2@one', 'XYZ-2@two']);
+});
+
+test('an outcome no lane names runs in the catch-all lane; with no catch-all, no lane accepts it', () => {
+  const db = fresh();
+  goal(db, 'ABC-1', { repo: 'docs' }); kid(db, 'ABC-2', 'ABC-1'); kid(db, 'ABC-3', 'ABC-1');
+  assert.deepEqual(ids(plan(db, L())), ['ABC-2@rest']);
+  assert.equal(explain(db, 'ABC-3', L()), '2nd in rest, 1 slot');
+  const noCatch = layoutOf([{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }], 0, []);
+  assert.deepEqual(plan(db, noCatch), []);
+  assert.equal(explain(db, 'ABC-2', noCatch), 'no lane accepts it');
+});
+
+test('config refuses a value in two lanes, mixed key kinds, and two catch-alls', () => {
+  assert.throws(() => layoutOf([{ id: 'a', key: 'repo', values: ['web-app'], slots: 1 }, { id: 'b', key: 'repo', values: ['web-app'], slots: 1 }], 0, []), /value web-app is in lanes a and b/);
+  assert.throws(() => layoutOf([{ id: 'a', key: 'repo', values: ['web-app'], slots: 1 }, { id: 'b', key: 'team', values: ['ABC'], slots: 1 }], 0, []), /mix key kinds/);
+  assert.throws(() => layoutOf([{ id: 'a', catchAll: true, slots: 1 }, { id: 'b', catchAll: true, slots: 1 }], 0, []), /more than one catch-all/);
+  assert.deepEqual(checkLanes([{ id: 'a', catchAll: true, slots: 1 }], [{ id: 'p', jobs: ['review'], slots: 1 }, { id: 'q', jobs: ['review'], slots: 1 }]), ['job review is in pools p and q']);
+  assert.equal(L().total, 5); // the machine total is the sum of lane and pool slots
+});
+
+test('wave 2 of a lane waits until every wave 1 outcome there is done', () => {
+  const db = fresh();
+  goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1');
+  goal(db, 'ABC-3', { repo: 'web-app' }); kid(db, 'ABC-4', 'ABC-3');
+  goal(db, 'ABC-5', { repo: 'web-app' }); kid(db, 'ABC-6', 'ABC-5');
+  goal(db, 'XYZ-1', { repo: 'api-svc' }); kid(db, 'XYZ-2', 'XYZ-1');
+  db.placeOutcome('ABC-5', { wave: 2 });
+  db.placeOutcome('XYZ-1', { wave: 2 }); // alone in its lane: nothing holds it back
+  assert.deepEqual(ids(plan(db, L())), ['ABC-2@web', 'ABC-4@web', 'XYZ-2@api']);
+  assert.equal(explain(db, 'ABC-6', L()), 'Wave 2 in web: waits on ABC-1, ABC-3');
+  assert.equal(explain(db, 'ABC-5', L()), 'waits for 1 open child ticket');
+  db.setStage('ABC-2', 'done');
+  assert.equal(explain(db, 'ABC-6', L()), 'Wave 2 in web: waits on ABC-3');
+  db.setStage('ABC-4', 'stopped'); // every ticket done or stopped: the outcome is done
+  assert.ok(ids(plan(db, L())).includes('ABC-6@web'));
+});
+
+test('a reached outcome is done even with tickets still open', () => {
+  const db = fresh();
+  goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1');
+  goal(db, 'ABC-3', { repo: 'web-app' }); kid(db, 'ABC-4', 'ABC-3');
+  db.placeOutcome('ABC-3', { wave: 2 });
+  db.setStage('ABC-1', 'done');
+  assert.ok(board(db, L()).place.get('ABC-1').done);
+  assert.ok(ids(plan(db, L())).includes('ABC-4@web'));
+});
+
+test('inside a wave, free slots go by outcome order, then by ticket rank', () => {
+  const db = fresh();
+  goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1', { rank: 1 }); kid(db, 'ABC-3', 'ABC-1', { rank: 5 });
+  goal(db, 'XYZ-1', { repo: 'web-app' }); kid(db, 'XYZ-2', 'XYZ-1');
+  // By creation, ABC-1 goes first and takes both web slots.
+  assert.deepEqual(ids(plan(db, L())), ['ABC-3@web', 'ABC-2@web']);
+  db.placeOutcome('XYZ-1', { order: 0 }); // dragged to the top
+  assert.deepEqual(ids(plan(db, L())), ['XYZ-2@web', 'ABC-3@web']);
+  assert.equal(explain(db, 'ABC-2', L()), '3rd in web, 2 slots');
+});
+
+test('a job in a pool runs in the pool, whatever the lane; the review still waits for its tickets', () => {
+  const db = fresh();
+  goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1', { job: 'triage' }); kid(db, 'ABC-3', 'ABC-1');
+  goal(db, 'XYZ-1', { repo: 'api-svc' });
+  assert.deepEqual(ids(plan(db, L())), ['ABC-2@checks', 'ABC-3@web']);
+  assert.equal(explain(db, 'ABC-1', L()), 'waits for 2 open child tickets');
+  assert.equal(explain(db, 'XYZ-1', L()), '2nd in checks, 1 slot');
+});
+
+test('a ticket on a blocker or a question holds no slot; blockers cross lanes', () => {
+  const db = fresh();
+  goal(db, 'XYZ-1', { repo: 'api-svc' }); kid(db, 'XYZ-2', 'XYZ-1');
+  goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1', { blockers: ['XYZ-2'] }); kid(db, 'ABC-3', 'ABC-1'); kid(db, 'ABC-4', 'ABC-1'); kid(db, 'ABC-5', 'ABC-1');
+  ask(db, 'ABC-3', { text: 'which?' });
+  assert.deepEqual(ids(plan(db, L())), ['XYZ-2@api', 'ABC-4@web', 'ABC-5@web']);
+  assert.equal(explain(db, 'ABC-2', L()), 'Blocked by XYZ-2');
+  assert.equal(explain(db, 'ABC-3', L()), 'Waits for your answer');
+});
+
+test('a running ticket takes a slot of the lane it routes to', () => {
+  const db = fresh();
+  goal(db, 'ABC-1', { repo: 'web-app' }); for (const n of [2, 3, 4]) kid(db, `ABC-${n}`, 'ABC-1');
+  db.startRun({ id: 'ABC-2#1', ticket: 'ABC-2', job: 'build', lane: 'old-lane' }); db.setStage('ABC-2', 'running');
+  assert.deepEqual(ids(plan(db, L())), ['ABC-3@web']);
+  assert.equal(explain(db, 'ABC-4', L()), '2nd in web, 2 slots');
+  assert.equal(explain(db, 'ABC-2', L()), 'running now');
+});
+
+test('lanes by jobs migrate: review and triage lanes become pools, the rest one catch-all lane', () => {
+  const old = [{ id: 'main', outcomes: [], min: 1, max: 2, rank: 10 }, { id: 'builds', jobs: ['build'], min: 1, max: 2, rank: 5 },
+    { id: 'reviews', jobs: ['review'], min: 0, max: 1, rank: 8 }, { id: 'triage', jobs: ['triage'], min: 0, max: 2, rank: 1, outcomeMax: 1, aging: { after: 10, boost: 1 } }];
+  assert.deepEqual(migrateLanes(old, 4), { lanes: [{ id: 'main', catchAll: true, slots: 1 }], pools: [{ id: 'reviews', jobs: ['review'], slots: 1 }, { id: 'triage', jobs: ['triage'], slots: 2 }] });
+  assert.deepEqual(migrateLanes([{ id: 'all', min: 0, max: 9, rank: 1 }], 3).lanes, [{ id: 'all', catchAll: true, slots: 3 }]);
+  assert.deepEqual(layoutOf(old, 4).total, 4);
+});
+
+test('outcomeKey: the outcome, else the parent, else the ticket', () => {
+  assert.equal(outcomeKey({ id: 'ABC-2', outcome: 'ABC-1', parent: 'ABC-9' }), 'ABC-1');
+  assert.equal(outcomeKey({ id: 'ABC-2', outcome: null, parent: 'ABC-1' }), 'ABC-1');
+  assert.equal(outcomeKey({ id: 'ABC-1', outcome: null, parent: null }), 'ABC-1');
+});
+
 test('explain names the open blocker', () => {
   const db = fresh();
   db.upsertTicket(T('b')); db.upsertTicket(T('a', { blockers: ['b'] }));
-  assert.equal(explain(db, 'a', ALL, 1), 'blocker b is open');
+  assert.equal(explain(db, 'a', ALL, 1), 'Blocked by b');
 });
 
-test('explain names the open question round', () => {
+test('explain says when the ticket waits for an answer', () => {
   const db = fresh();
   db.upsertTicket(T('a'));
   ask(db, 'a', { text: 'which?' });
   db.addEntry({ ticket: 'a', kind: 'answer', round: 1, body: { text: 'this' } });
   ask(db, 'a', { text: 'and?' });
   db.setStage('a', 'ready');
-  assert.equal(explain(db, 'a', ALL, 1), 'question round 2 is open');
-});
-
-test('explain says when no lane accepts the ticket', () => {
-  const db = fresh();
-  db.upsertTicket(T('a', { outcome: 'z' }));
-  assert.equal(explain(db, 'a', [{ id: 'x', outcomes: ['a'], min: 0, max: 1, rank: 1 }], 1), 'no lane accepts it');
+  assert.equal(explain(db, 'a', ALL, 1), 'Waits for your answer');
 });
 
 test('explain says when the ticket has no job', () => {
@@ -38,18 +162,11 @@ test('explain says when the ticket has no job', () => {
   assert.equal(explain(db, 'a', ALL, 1), 'no job is set');
 });
 
-test('explain says when the lane is full', () => {
-  const db = fresh();
-  db.upsertTicket(T('r')); db.upsertTicket(T('a'));
-  db.startRun({ id: 'r#1', ticket: 'r', job: 'build', lane: 'all' }); db.setStage('r', 'running');
-  assert.equal(explain(db, 'a', [{ id: 'all', min: 0, max: 1, rank: 1 }], 5), 'lane all is full (1 of 1 running)');
-});
-
 test('explain says a picked ticket starts next, and a later one waits its turn', () => {
   const db = fresh();
   db.upsertTicket(T('a', { rank: 2 })); db.upsertTicket(T('b', { rank: 1 }));
-  assert.equal(explain(db, 'a', ALL, 1), 'starts next in lane all');
-  assert.equal(explain(db, 'b', ALL, 1), 'waits for a free slot (1 of 1 slots in use or planned)');
+  assert.equal(explain(db, 'a', ALL, 1), 'starts next in all');
+  assert.equal(explain(db, 'b', ALL, 1), '2nd in all, 1 slot');
 });
 
 test('explain says a missing ticket is missing', () => {
@@ -65,57 +182,7 @@ test('a blocker cycle is reported and never loops', () => {
   assert.deepEqual([...cycles[0]].sort(), ['a', 'b', 'c']);
   assert.deepEqual(plan(db, ALL, 5), []);
   assert.match(explain(db, 'a', ALL, 1), /^blocker cycle: a → b → c → a$/);
-  assert.equal(explain(db, 'd', ALL, 1), 'blocker a is open');
-});
-
-test('a ticket ready for longer than the set time gains rank', () => {
-  const now = clock();
-  const db = open(':memory:', { now });
-  const lanes = [{ id: 'all', min: 0, max: 9, rank: 1, aging: { after: 1000, boost: 1 } }];
-  db.upsertTicket(T('old', { rank: 0 }));
-  now.jump(5000);
-  db.upsertTicket(T('new', { rank: 3 }));
-  // old has waited 5 periods: rank 0 + 5 beats new at 3.
-  assert.equal(plan(db, lanes, 1)[0].ticket.id, 'old');
-  // Without aging, rank wins.
-  assert.equal(plan(db, [{ id: 'all', min: 0, max: 9, rank: 1 }], 1)[0].ticket.id, 'new');
-});
-
-test('aging counts from when the ticket became ready, not when it was made', () => {
-  const now = clock();
-  const db = open(':memory:', { now });
-  const lanes = [{ id: 'all', min: 0, max: 9, rank: 1, aging: { after: 1000, boost: 1 } }];
-  db.upsertTicket(T('blk'));
-  db.upsertTicket(T('old', { rank: 0, blockers: ['blk'] }));
-  now.jump(5000);
-  db.upsertTicket(T('new', { rank: 3 }));
-  db.setStage('blk', 'done');
-  // old became ready just now, so it has not aged: new keeps the slot.
-  assert.equal(plan(db, lanes, 1)[0].ticket.id, 'new');
-});
-
-test('a lane caps how many tickets of one outcome run at once', () => {
-  const db = fresh();
-  const lanes = [{ id: 'all', min: 0, max: 9, rank: 1, outcomeMax: 1 }];
-  db.upsertTicket(T('a1', { rank: 3 })); db.upsertTicket(T('a2', { rank: 2 })); db.upsertTicket(T('b1', { outcome: 'b', rank: 1 }));
-  assert.deepEqual(plan(db, lanes, 3).map(p => p.ticket.id), ['a1', 'b1']);
-  db.startRun({ id: 'a1#1', ticket: 'a1', job: 'build', lane: 'all' }); db.setStage('a1', 'running');
-  assert.equal(explain(db, 'a2', lanes, 3), 'outcome a is at its cap in lane all (1 of 1 running)');
-});
-
-test('the lane schema takes outcomeMax and aging', async () => {
-  const { check, SCHEMAS } = await import('../src/schema.mjs');
-  assert.deepEqual(check(SCHEMAS.lane, { id: 'l', min: 0, max: 1, rank: 1, outcomeMax: 1, aging: { after: 1000, boost: 1 } }), []);
-  assert.deepEqual(check(SCHEMAS.lane, { id: 'l', min: 0, max: 1, rank: 1, outcomeMax: { a: 2 } }), []);
-  assert.ok(check(SCHEMAS.lane, { id: 'l', min: 0, max: 1, rank: 1, aging: { after: 0 } }).length > 0);
-});
-
-test('a lane can cap one named outcome', () => {
-  const db = fresh();
-  const lanes = [{ id: 'all', min: 0, max: 9, rank: 1, outcomeMax: { a: 2 } }];
-  for (const i of [1, 2, 3]) db.upsertTicket(T(`a${i}`, { rank: 9 - i }));
-  db.upsertTicket(T('b1', { outcome: 'b' })); db.upsertTicket(T('b2', { outcome: 'b' }));
-  assert.deepEqual(plan(db, lanes, 9).map(p => p.ticket.id).sort(), ['a1', 'a2', 'b1', 'b2']);
+  assert.equal(explain(db, 'd', ALL, 1), 'Blocked by a');
 });
 
 test('GET /api/tickets/:id/why returns the plain reason', async () => {
@@ -126,87 +193,56 @@ test('GET /api/tickets/:id/why returns the plain reason', async () => {
   try {
     const res = await fetch(`http://127.0.0.1:${srv.address().port}/api/tickets/a/why`);
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { ticket: 'a', why: 'blocker b is open' });
+    assert.deepEqual(await res.json(), { ticket: 'a', why: 'Blocked by b', explain: 'Blocked by b' });
   } finally { srv.close(); }
 });
 
-// Property test: random graphs, lanes and runs; the plan keeps every invariant.
+// Property test: random outcomes, lanes, pools, waves and runs; the plan keeps every invariant.
 const rng = seed => () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
-test('random graphs keep the router invariants', () => {
+test('random boards keep the router invariants', () => {
   for (let seed = 1; seed <= 300; seed++) {
     const r = rng(seed);
     const pick = a => a[Math.floor(r() * a.length)];
-    const now = clock();
-    const db = open(':memory:', { now });
-    const outcomes = ['a', 'b', 'c'];
-    const lanes = Array.from({ length: 1 + Math.floor(r() * 3) }, (_, i) => {
-      const min = Math.floor(r() * 2), max = min + Math.floor(r() * 3);
-      const l = { id: `L${i}`, min, max, rank: Math.floor(r() * 5) };
-      if (r() < 0.5) l.outcomes = outcomes.filter(() => r() < 0.6);
-      if (r() < 0.3) l.outcomeMax = 1 + Math.floor(r() * 2);
-      if (r() < 0.3) l.aging = { after: 100, boost: 1 };
-      return l;
-    });
-    const n = 2 + Math.floor(r() * 12);
-    const ids = Array.from({ length: n }, (_, i) => `t${i}`);
-    for (const id of ids) {
-      const blockers = ids.filter(o => o !== id && r() < 0.15);
-      db.upsertTicket(T(id, { outcome: pick(outcomes), rank: Math.floor(r() * 4), blockers, job: r() < 0.9 ? 'build' : null, stage: pick(['new', 'ready', 'ready', 'done', 'waiting']) }));
-      now.jump(Math.floor(r() * 300));
+    const db = open(':memory:', { now: clock() });
+    const repos = ['r1', 'r2', 'r3', 'r4'];
+    const lanes = [{ id: 'A', key: 'repo', values: ['r1'], slots: Math.floor(r() * 3) }, { id: 'B', key: 'repo', values: ['r2', 'r3'], slots: Math.floor(r() * 3) }];
+    if (r() < 0.7) lanes.push({ id: 'C', catchAll: true, slots: Math.floor(r() * 3) });
+    const pools = r() < 0.6 ? [{ id: 'P', jobs: ['review'], slots: Math.floor(r() * 2) }] : [];
+    const lay = layoutOf(lanes, 0, pools);
+    const goals = Array.from({ length: 1 + Math.floor(r() * 4) }, (_, i) => `G-${i}`);
+    for (const g of goals) { goal(db, g, { repo: pick(repos), stage: pick(['new', 'ready', 'done']) }); db.placeOutcome(g, { wave: 1 + Math.floor(r() * 3), order: Math.floor(r() * 5) }); }
+    const kids = Array.from({ length: 2 + Math.floor(r() * 10) }, (_, i) => `K-${i}`);
+    for (const k of kids) kid(db, k, pick(goals), { rank: Math.floor(r() * 4), job: pick(['build', 'build', 'review', null]), stage: pick(['new', 'ready', 'ready', 'done', 'stopped', 'waiting']),
+      blockers: kids.filter(o => o !== k && r() < 0.1) });
+    const B0 = board(db, lay);
+    for (const k of kids) if (r() < 0.15 && !['done', 'stopped'].includes(db.ticket(k).stage) && B0.route(db.ticket(k))) {
+      db.startRun({ id: `${k}#r`, ticket: k, job: 'build', lane: B0.route(db.ticket(k)) }); db.setStage(k, 'running');
     }
-    for (const id of ids) if (r() < 0.15 && db.ticket(id).stage !== 'done') {
-      const t = db.ticket(id); const lane = laneFor(lanes, t);
-      if (lane) { db.startRun({ id: `${id}#r`, ticket: id, job: 'build', lane }); db.setStage(id, 'running'); }
-    }
-    const slots = Math.floor(r() * 6);
-    const picks = plan(db, lanes, slots);
-    const running = db.runs(`state='running'`);
     const ctx = `seed ${seed}`;
-    // At most the free slots, no ticket twice, every pick ready and in its own lane.
-    assert.ok(picks.length <= Math.max(0, slots - running.length), ctx);
+    const B = board(db, lay);
+    const picks = plan(db, lay);
+    const used = {};
+    for (const x of db.runs(`state='running'`)) used[B.route(db.ticket(x.ticket))] = (used[B.route(db.ticket(x.ticket))] ?? 0) + 1;
+    const runningBefore = { ...used };
     assert.equal(new Set(picks.map(p => p.ticket.id)).size, picks.length, ctx);
     for (const p of picks) {
       assert.ok(isReady(db, db.ticket(p.ticket.id)), ctx);
-      assert.equal(laneFor(lanes, p.ticket), p.lane, ctx);
+      assert.equal(B.route(p.ticket), p.lane, ctx);
+      assert.deepEqual(B.gate(outcomeKey(p.ticket)), [], `${ctx}: ${p.ticket.id} started before its wave opened`);
+      used[p.lane] = (used[p.lane] ?? 0) + 1;
     }
-    // No lane over its maximum, no outcome over its cap.
-    const used = {}, usedO = {};
-    for (const x of [...running.map(x => ({ lane: x.lane, outcome: db.ticket(x.ticket).outcome })), ...picks.map(p => ({ lane: p.lane, outcome: p.ticket.outcome }))]) {
-      used[x.lane] = (used[x.lane] ?? 0) + 1;
-      const k = `${x.lane}/${x.outcome}`; usedO[k] = (usedO[k] ?? 0) + 1;
-    }
-    const newIn = {};
-    for (const p of picks) newIn[p.lane] = (newIn[p.lane] ?? 0) + 1;
-    for (const l of lanes) {
-      if (newIn[l.id]) assert.ok(used[l.id] <= l.max, ctx);
-      if (typeof l.outcomeMax === 'number') for (const o of outcomes) if (picks.some(p => p.lane === l.id && p.ticket.outcome === o)) assert.ok(usedO[`${l.id}/${o}`] <= l.outcomeMax, ctx);
-    }
-    // A lane below its minimum is served before any lane at or above it.
-    const seen = { ...Object.fromEntries(lanes.map(l => [l.id, running.filter(x => x.lane === l.id).length])) };
-    let filledAbove = false;
-    for (const p of picks) {
-      const l = lanes.find(x => x.id === p.lane);
-      const under = seen[l.id] < l.min;
-      if (!under) filledAbove = true;
-      else assert.ok(!filledAbove, `${ctx}: a lane below its minimum came after one above it`);
-      seen[l.id]++;
-    }
-    // Work conserving: if a slot stays free, no ready ticket could take it.
-    const pickedIds = new Set(picks.map(p => p.ticket.id));
-    const freeLeft = slots - running.length - picks.length;
-    for (const id of ids) {
+    for (const x of [...lay.lanes, ...lay.pools]) if (used[x.id] > (runningBefore[x.id] ?? 0)) assert.ok(used[x.id] <= x.slots, `${ctx}: ${x.id} over its slots`);
+    // Work conserving: a ready ticket with an open wave that is not picked sits in a full lane or pool.
+    const picked = new Set(picks.map(p => p.ticket.id));
+    for (const id of [...goals, ...kids]) {
       const t = db.ticket(id);
-      const why = explain(db, id, lanes, slots);
-      assert.equal(typeof why, 'string', ctx);
-      assert.ok(why.length > 0, ctx);
-      if (pickedIds.has(id)) assert.match(why, /^starts next in lane /, ctx);
-      else if (isReady(db, t) && freeLeft > 0) assert.match(why, /^(no lane accepts it|lane .* is full|outcome .* is at its cap)/, `${ctx}: ${id} ${why}`);
-    }
-    // Every ticket in a cycle is never ready and never picked.
-    for (const c of blockerCycles(db)) for (const id of c) {
-      assert.ok(!pickedIds.has(id), ctx);
-      assert.notEqual(db.ticket(id).stage, 'done', ctx);
-      assert.equal(isReady(db, db.ticket(id)), false, ctx);
+      const why = explain(db, id, lay);
+      assert.ok(typeof why === 'string' && why.length > 0, ctx);
+      if (picked.has(id)) assert.match(why, /^starts next in /, ctx);
+      else if (isReady(db, t) && B.route(t) && !B.gate(outcomeKey(t)).length) {
+        assert.ok((used[B.route(t)] ?? 0) >= lay[lay.lanes.some(l => l.id === B.route(t)) ? 'lanes' : 'pools'].find(x => x.id === B.route(t)).slots, `${ctx}: ${id} left out of a free slot`);
+        assert.match(why, /^\d+(st|nd|rd|th) in \w+, \d+ slots?$/, `${ctx}: ${id} ${why}`);
+      }
     }
     db.close();
   }
@@ -223,4 +259,30 @@ test('a run that only re-checks its wait holds no slot, and a run that works doe
   // Once the wait has passed and a later step works, the run holds its slot again.
   db.setStep('w#1', 'build/merged', 'done', true);
   assert.deepEqual(plan(db, ALL, 1), []);
+});
+
+test('a ticket with an open run is never started twice', () => {
+  for (const state of ['running', 'waiting', 'interrupted', 'cancelling']) {
+    const db = fresh();
+    db.upsertTicket(T('r', { stage: 'ready' })); db.upsertTicket(T('x'));
+    db.startRun({ id: 'r#1', ticket: 'r', job: 'build', ttl: 1000 });
+    db.moveRun('r#1', ['running'], state);
+    if (state === 'running') db.setStep('r#1', 'build/merged', 'waiting'); // a wait re-check: no slot, and still not started again
+    assert.deepEqual(plan(db, ALL, 2).map(p => p.ticket.id), ['x'], state);
+  }
+});
+
+test('a fresh plan: work placed ahead takes the slot, equal work never swaps, a build the tracker closed keeps its slot', () => {
+  const db = fresh();
+  const lay = layoutOf([{ id: 'all', catchAll: true, slots: 1 }], 0, []);
+  db.upsertTicket(T('low', { outcome: 'b' }));
+  db.startRun({ id: 'low#1', ticket: 'low', job: 'build', ttl: 1000 }); db.setStage('low', 'running');
+  db.upsertTicket(T('peer', { outcome: 'b' }));
+  assert.deepEqual(ideal(db, lay).map(p => p.ticket.id), ['low'], 'at a tie the running build stays');
+  db.upsertTicket(T('high', { outcome: 'a' }));
+  assert.deepEqual(ideal(db, lay).map(p => p.ticket.id), ['low'], 'work behind it waits');
+  db.placeOutcome('a', { order: 0 });
+  assert.deepEqual(ideal(db, lay).map(p => p.ticket.id), ['high'], 'work placed ahead takes the slot');
+  db.setStage('low', 'done');
+  assert.deepEqual(ideal(db, lay), [], 'a build whose ticket the tracker closed keeps its slot');
 });

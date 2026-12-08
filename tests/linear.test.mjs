@@ -205,3 +205,9 @@ test('the push cursor lives in the work database, so a copied database keeps its
   assert.equal(await mk().push(db), 0, 'a new adapter on the same database resends nothing');
   assert.ok(db.raw.prepare(`SELECT value FROM intake WHERE name='linear:pushed'`).get());
 });
+
+test('each Linear ticket carries its team key', () => {
+  const t = linear({ team: ['ABC', 'XYZ'] });
+  assert.equal(t.toTicket(issue('ABC-12')).team, 'ABC');
+  assert.equal(t.toTicket(issue('XYZ-3')).team, 'XYZ');
+});

@@ -1,12 +1,86 @@
+// Lanes and pools. A lane is a row: a filter (repositories or tracker teams) and a fixed slot count.
+// One catch-all lane takes every outcome no other lane names. A pool runs some jobs (triage, review) for every lane.
+// An outcome lives in one lane; its build tickets run there, its pool jobs run in their pool. The machine total is
+// the sum of all slots.
+//
 // Lane modes, for moving work from another worker one lane at a time.
 // live: the engine starts work. plan-only: it plans and records what it would start, and starts nothing. off: neither.
-// A lane without a mode is live. Going back is one setting: of lane <id> <mode>.
+// A lane (or pool) without a mode is live. Going back is one setting: of lane <id> <mode>.
 import { readFileSync, writeFileSync, renameSync, watchFile, unwatchFile } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadConfig } from './config.mjs';
+import { assertValid } from './schema.mjs';
 
 export const MODES = ['live', 'plan-only', 'off'];
 export const modeOf = l => l.mode ?? 'live';
+export const KEYS = ['repo', 'team'];
+// The jobs a lane by jobs became a pool for, in the migration from lanes by jobs.
+export const POOL_JOBS = ['review', 'triage'];
+
+// A lane written before lanes were rows: it has min, max or rank and no slots.
+export const isLegacy = l => !('slots' in l) && !l.catchAll;
+
+// Map lanes by jobs and outcomes (min, max, rank, outcome caps, aging) to rows and pools.
+// A lane whose jobs are all review or triage becomes a pool with its max as slots. A lane that lists outcomes
+// stays a lane by outcomes: it keeps its id, outcomes, jobs, mode, rank and min, and its max (at most the old
+// machine total) as slots; lanes by outcomes share the old machine total. Every other lane folds into one
+// catch-all lane, which keeps the first such lane's id and takes the old machine total less the pool slots
+// (at least 1). Outcome caps and aging are dropped.
+export function migrateLanes(lanes = [], slots = 2) {
+  const pools = [], byOutcome = [], rest = [];
+  for (const l of lanes) (l.jobs?.length && l.jobs.every(j => POOL_JOBS.includes(j)) ? pools : l.outcomes?.length ? byOutcome : rest).push(l);
+  const mode = l => (l.mode && l.mode !== 'live' ? { mode: l.mode } : {});
+  const P = pools.map(l => ({ id: l.id, jobs: [...l.jobs], slots: l.max ?? 1, ...mode(l) }));
+  const inPools = P.reduce((n, p) => n + p.slots, 0);
+  const O = byOutcome.map(l => ({ id: l.id, outcomes: [...l.outcomes], ...(l.jobs?.length ? { jobs: [...l.jobs] } : {}), slots: Math.min(l.max ?? slots, slots),
+    ...(l.min ? { min: l.min } : {}), ...(l.rank !== undefined ? { rank: l.rank } : {}), ...mode(l) }));
+  const modes = [...new Set(rest.map(modeOf))];
+  const rank = O.length && rest.some(l => l.rank !== undefined) ? { rank: Math.max(...rest.map(l => l.rank ?? 0)) } : {};
+  const L = rest.length ? [{ id: rest[0].id, catchAll: true, slots: Math.max(1, slots - inPools), ...rank, ...(modes.length === 1 ? mode(rest[0]) : {}) }] : [];
+  return { lanes: [...O, ...L], pools: P };
+}
+
+// The problems with a set of lanes and pools; an empty list means it is good.
+export function checkLanes(lanes = [], pools = []) {
+  const out = [];
+  const kinds = [...new Set(lanes.filter(l => !l.catchAll && (l.values || !l.outcomes)).map(l => l.key))];
+  for (const k of kinds) if (!KEYS.includes(k)) out.push(`lane key ${k} is not one of ${KEYS.join(', ')}`);
+  if (kinds.length > 1) out.push(`lanes mix key kinds: ${kinds.join(' and ')}; use one kind per install`);
+  const catchAll = lanes.filter(l => l.catchAll);
+  if (catchAll.length > 1) out.push(`more than one catch-all lane: ${catchAll.map(l => l.id).join(', ')}`);
+  const where = {};
+  for (const l of lanes) if (!l.catchAll) for (const v of l.values ?? []) {
+    if (where[v] && where[v] !== l.id) out.push(`value ${v} is in lanes ${where[v]} and ${l.id}`);
+    else if (where[v] === l.id) out.push(`value ${v} is listed twice in lane ${l.id}`);
+    where[v] = l.id;
+  }
+  const home = {};
+  for (const l of lanes) for (const o of l.catchAll ? [] : l.outcomes ?? []) {
+    if (home[o] && home[o] !== l.id) out.push(`outcome ${o} is in lanes ${home[o]} and ${l.id}`);
+    home[o] = l.id;
+  }
+  const ids = {};
+  for (const x of [...lanes, ...pools]) { if (ids[x.id]) out.push(`id ${x.id} is used twice`); ids[x.id] = true; }
+  const jobAt = {};
+  for (const p of pools) for (const j of p.jobs ?? []) {
+    if (jobAt[j]) out.push(`job ${j} is in pools ${jobAt[j]} and ${p.id}`);
+    jobAt[j] = p.id;
+  }
+  for (const x of [...lanes, ...pools]) if (!Number.isInteger(x.slots) || x.slots < 0) out.push(`${x.id}: slots must be a whole number, 0 or more`);
+  return out;
+}
+
+// The layout the router reads: { key, lanes, pools, total }. Lanes by jobs are migrated first; a bad layout throws.
+export function layoutOf(lanes = [], slots = 2, pools = []) {
+  const m = lanes.some(isLegacy) ? migrateLanes(lanes, slots) : { lanes, pools };
+  const problems = checkLanes(m.lanes, m.pools);
+  if (problems.length) throw Object.assign(new Error(`lanes: ${problems.join('; ')}`), { status: 400 });
+  const key = m.lanes.find(l => !l.catchAll)?.key ?? 'repo';
+  const sum = [...m.lanes, ...m.pools].reduce((n, x) => n + x.slots, 0);
+  // Lanes by outcomes share the machine total (slots); every other layout's total is the sum of its slots.
+  const total = m.lanes.some(l => !l.catchAll && l.outcomes?.length) && slots > 0 ? Math.min(slots, sum) : sum;
+  return { key, lanes: m.lanes, pools: m.pools, total };
+}
 
 // The plan-only decisions, oldest first: one plan entry per ticket and lane.
 export function planDecisions(db) {
@@ -19,13 +93,52 @@ export function setLaneMode(file, id, mode) {
   if (!MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(', ')}`);
   const path = resolve(file);
   const raw = JSON.parse(readFileSync(path, 'utf8'));
-  const lane = (raw.lanes ?? []).find(l => l.id === id);
-  if (!lane) throw new Error(`no lane ${id}`);
+  const lane = [...(raw.lanes ?? []), ...(raw.pools ?? [])].find(l => l.id === id);
+  if (!lane) throw new Error(`no lane or pool ${id}`);
   lane.mode = mode;
   const tmp = `${path}.tmp`;
   writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n');
   renameSync(tmp, path);
   return lane;
+}
+
+// Save lanes and pools to the config file (the page's lane editor). body: { key, lanes: [{ id, values, slots, catchAll? }],
+// pools: [{ id, jobs, slots }] }. A lane or pool keeps its mode and description. Checked before it is written; written whole.
+export function saveLanes(file, body) {
+  const bad = m => { throw Object.assign(new Error(m), { status: 400 }); };
+  if (!body || typeof body !== 'object') bad('body must be an object');
+  const { key } = body;
+  if (!KEYS.includes(key)) bad(`key must be one of ${KEYS.join(', ')}`);
+  if (!Array.isArray(body.lanes)) bad('lanes must be a list');
+  if (body.pools !== undefined && !Array.isArray(body.pools)) bad('pools must be a list');
+  const path = file ? resolve(file) : null;
+  const raw = path ? JSON.parse(readFileSync(path, 'utf8')) : {};
+  const old = Object.fromEntries([...(raw.lanes ?? []), ...(raw.pools ?? [])].map(x => [x.id, x]));
+  const keep = id => Object.fromEntries(['mode', 'description'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
+  const lanes = body.lanes.map(l => {
+    if (!l || typeof l.id !== 'string' || !l.id) bad('each lane needs an id');
+    if (l.catchAll) return { id: l.id, catchAll: true, slots: l.slots, ...keep(l.id) };
+    if (l.key !== undefined && l.key !== key) bad(`lanes mix key kinds: ${key} and ${l.key}; use one kind per install`);
+    if (!Array.isArray(l.values) || !l.values.every(v => typeof v === 'string' && v)) bad(`lane ${l.id}: values must be a list of names`);
+    return { id: l.id, key, values: [...l.values], slots: l.slots, ...keep(l.id) };
+  });
+  const pools = (body.pools ?? []).map(p => {
+    if (!p || typeof p.id !== 'string' || !p.id) bad('each pool needs an id');
+    if (!Array.isArray(p.jobs) || !p.jobs.every(j => typeof j === 'string' && j)) bad(`pool ${p.id}: jobs must be a list of job names`);
+    return { id: p.id, jobs: [...p.jobs], slots: p.slots, ...keep(p.id) };
+  });
+  const problems = checkLanes(lanes, pools);
+  if (problems.length) bad(problems.join('; '));
+  if (path) {
+    raw.lanes = lanes;
+    raw.pools = pools;
+    delete raw.slots; // the machine total is the sum of the slots
+    try { assertValid('config', raw); } catch (e) { bad(e.message); }
+    const tmp = `${path}.tmp`;
+    writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n');
+    renameSync(tmp, path);
+  }
+  return layoutOf(lanes, 0, pools);
 }
 
 // Watch the config file. On a change: load and check it, then hand it over. A bad file keeps the old config.

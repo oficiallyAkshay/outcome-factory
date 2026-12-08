@@ -1,4 +1,4 @@
-// The work database: 5 tables (tickets, entries, runs, steps, events) and a small intake key-value table, SQLite in WAL mode.
+// The work database: 6 tables (tickets, entries, runs, steps, events, outcomes) and a small intake key-value table, SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
@@ -37,6 +37,13 @@ const MIGRATIONS = [
   `ALTER TABLE tickets ADD COLUMN repo TEXT;`,
   // 6: the small key-value table for intake cursors and the Linear push cursor.
   `CREATE TABLE IF NOT EXISTS intake (name TEXT PRIMARY KEY, value TEXT NOT NULL);`,
+  // 7: the tracker team of a ticket, and each outcome's place in its lane: its wave and its order inside the wave.
+  // An outcome's key is its outcome, else its parent, else the ticket itself. Order starts in creation order.
+  `ALTER TABLE tickets ADD COLUMN team TEXT;
+  CREATE TABLE IF NOT EXISTS outcomes (id TEXT PRIMARY KEY, wave INTEGER NOT NULL DEFAULT 1, ord INTEGER NOT NULL, created INTEGER NOT NULL);
+  INSERT OR IGNORE INTO outcomes (id, wave, ord, created)
+    SELECT k, 1, row_number() OVER (ORDER BY first), at FROM
+    (SELECT coalesce(outcome, parent, id) k, min(rowid) first, min(updated) at FROM tickets GROUP BY k);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -88,14 +95,27 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       assertValid('ticket', t);
       const cur = api.ticket(t.id) ?? {};
       const m = { stage: 'new', rank: 0, blockers: [], parent: null, lane: null, job: null, ...cur, ...t };
-      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,parent,blockers,rank,stage,lane,job,updated)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
-        title=excluded.title, body=excluded.body, repo=excluded.repo, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, stage=excluded.stage,
+      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,stage,lane,job,updated)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
+        title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, stage=excluded.stage,
         lane=excluded.lane, job=excluded.job, updated=excluded.updated`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.stage, m.lane, m.job, now());
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.stage, m.lane, m.job, now());
+      // A new outcome takes wave 1 and the next order, so outcomes start in the order they were made.
+      st(`INSERT OR IGNORE INTO outcomes (id,wave,ord,created) SELECT ?,1,coalesce(max(ord),0)+1,? FROM outcomes`)
+        .run(m.outcome ?? m.parent ?? m.id, now());
       return api.ticket(t.id);
     },
     ticket: id => row(st('SELECT * FROM tickets WHERE id=?').get(id)),
+    // Outcomes in their order: { id, wave, order, created }.
+    outcome: id => { const o = st('SELECT id, wave, ord, created FROM outcomes WHERE id=?').get(id); return o && { id: o.id, wave: o.wave, order: o.ord, created: o.created }; },
+    outcomes: () => st('SELECT id, wave, ord, created FROM outcomes ORDER BY ord, created, id').all().map(o => ({ id: o.id, wave: o.wave, order: o.ord, created: o.created })),
+    // Set an outcome's wave and order (the page's drag). A missing field keeps its value.
+    placeOutcome(id, { wave, order } = {}) {
+      const cur = api.outcome(id);
+      if (!cur) return null;
+      st('UPDATE outcomes SET wave=?, ord=? WHERE id=?').run(wave ?? cur.wave, order ?? cur.order, id);
+      return api.outcome(id);
+    },
     tickets: (where = '1=1', ...a) => st(`SELECT * FROM tickets WHERE ${where} ORDER BY rank DESC, id`).all(...a).map(row),
     setStage(id, stage, extra = {}) {
       api.upsertTicket({ ...api.ticket(id), ...extra, stage });
