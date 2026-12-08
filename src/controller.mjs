@@ -286,7 +286,7 @@ export function createController(db, cfg) {
       // The arm step names the alarm: the one that reads armed or MERGE_LATER, else the one that is called arm.
       const armId = (steps.find(x => x.output === 'armed' || x.output === MERGE_LATER) ?? steps.find(x => /(^|\/)arm$/.test(x.id)))?.id ?? 'arm';
       const done = () => {
-        db.meta(`disarmwait:${run}`, null); db.meta(`disarmfail:${run}`, null);
+        db.meta(`disarmwait:${run}`, null); db.meta(`disarmfail:${run}`, null); db.meta(`disarmtransient:${run}`, null);
         if (live) { disarmedHold.add(holdKey); for (const x of steps) if (x.output === 'armed') db.setStep(run, x.id, 'done', MERGE_LATER); }
         else db.meta(`disarmed:${run}`, 1);
       };
@@ -302,7 +302,7 @@ export function createController(db, cfg) {
         if (kindOf(e) === 'transient') {
           const n = Number(db.meta(`disarmtransient:${run}`) ?? 0) + 1;
           db.meta(`disarmtransient:${run}`, n);
-          db.meta(`disarmwait:${run}`, e?.retryAt ?? db.now() + backoff(n));
+          db.meta(`disarmwait:${run}`, e?.retryAt ?? db.now() + backoff(n, pol('stepBackoff'), pol('stepBackoffMax')));
           continue;
         }
         const tries = Number(db.meta(`disarmfail:${run}`) ?? 0) + 1;
