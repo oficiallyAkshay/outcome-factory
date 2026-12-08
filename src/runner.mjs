@@ -95,7 +95,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         return { state: 'failed', step: sid, error: String(e.message ?? e) };
       }
     }
-    if (db.renew) db.renew(run);
   }
   return { state: 'done', outputs };
 }
@@ -114,8 +113,7 @@ function redo(db, { run, runbook, ticket, step, sid, to, text }) {
 
 // Move a run that is still live to its end state; a run already cancelled keeps that state.
 function finishRun(db, id, state) {
-  return db.raw.prepare(`UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=? AND state IN ('running','cancelling')`)
-    .run(state, db.now(), id).changes === 1;
+  return db.moveRun(id, ['running', 'cancelling'], state);
 }
 
 // Run one claimed run to its next stop and write the result: done, waiting, failed, cancelled, or interrupted.
@@ -132,7 +130,7 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
   let cancelled = false;
   const check = () => {
     if (db.run(runId)?.state === 'cancelling') cancelled = true;
-    else db.raw.prepare(`UPDATE runs SET claim_until=? WHERE id=? AND state='running'`).run(db.now() + ttl, runId);
+    else db.moveRun(runId, ['running'], 'running', { claimUntil: db.now() + ttl });
   };
   check();
   const timer = setInterval(() => { try { check(); } catch {} }, beat);
@@ -160,7 +158,7 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
   else if (res.state === 'waiting') { finishRun(db, runId, 'waiting'); if (db.ticket(ticket.id)?.stage !== 'waiting') db.setStage(ticket.id, 'waiting'); }
   else if (res.state === 'interrupted') {
     // Shut down between steps: the run keeps its claim state so the next start resumes it at once.
-    db.raw.prepare(`UPDATE runs SET state='interrupted', claim_until=NULL WHERE id=? AND state='running'`).run(runId);
+    db.moveRun(runId, ['running'], 'interrupted');
   } else if (/^capacity:/.test(res.error ?? '')) {
     // No account has room: the run pauses and the ticket goes back to ready.
     finishRun(db, runId, 'paused'); db.setStage(ticket.id, 'ready');
@@ -174,11 +172,11 @@ export function cancelRun(db, id) {
   const run = db.run(id);
   if (!run) return { ok: false, error: 'no run' };
   if (run.state === 'running') {
-    db.raw.prepare(`UPDATE runs SET state='cancelling' WHERE id=? AND state='running'`).run(id);
+    db.moveRun(id, ['running'], 'cancelling');
     return { ok: true, state: 'cancelling' };
   }
   if (['waiting', 'interrupted'].includes(run.state)) {
-    db.raw.prepare(`UPDATE runs SET state='cancelled', ended=?, claim_until=NULL WHERE id=?`).run(db.now(), id);
+    db.moveRun(id, ['waiting', 'interrupted'], 'cancelled');
     db.setStage(run.ticket, 'stopped');
     return { ok: true, state: 'cancelled' };
   }

@@ -9,13 +9,12 @@ import { cancelRun } from './runner.mjs';
 import { createHooks } from './intake.mjs';
 import { plan as planOutcome } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
-import { integrations } from './integrations.mjs';
+import { integrations, httpError } from './integrations.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
 const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
-const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
 function page(url, max) {

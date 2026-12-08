@@ -74,7 +74,7 @@ export function createController(db, cfg) {
       if (run?.state === 'cancelling') settleCancel(run);
       else if (run?.state === 'running') {
         // The job died mid-step: let its claim lapse so the next tick resumes the run.
-        db.raw.prepare(`UPDATE runs SET claim_until=0 WHERE id=? AND state='running'`).run(runId);
+        db.moveRun(runId, ['running'], 'running', { claimUntil: 0 });
         log(`${runId} job ended (${signal ?? code}); resumes next tick`);
       }
       ok({ code, signal });
@@ -87,7 +87,7 @@ export function createController(db, cfg) {
   }
 
   function settleCancel(run) {
-    db.raw.prepare(`UPDATE runs SET state='cancelled', ended=?, claim_until=NULL WHERE id=? AND state='cancelling'`).run(db.now(), run.id);
+    db.moveRun(run.id, ['cancelling'], 'cancelled');
     db.setStage(run.ticket, 'stopped');
     log(`${run.ticket} cancelled`);
   }
@@ -116,7 +116,7 @@ export function createController(db, cfg) {
     for (const r of db.runs(`state='interrupted' OR (state='running' AND claim_until < ?)`, db.now())) {
       if (live.has(r.id)) continue;
       const took = r.state === 'interrupted'
-        ? db.raw.prepare(`UPDATE runs SET state='running', claim_until=?, owner=? WHERE id=? AND state='interrupted'`).run(db.now() + ttl, owner, r.id).changes === 1
+        ? db.moveRun(r.id, ['interrupted'], 'running', { claimUntil: db.now() + ttl, owner })
         : db.claim(r.id, { owner, ttl });
       if (!took) continue;
       // A shutdown stopped this run on purpose (a restart, an update): its cut-off step is not counted as a crash.
@@ -133,7 +133,7 @@ export function createController(db, cfg) {
       const held = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND state='waiting'`).get(r.id);
       const retryAt = held?.output ? JSON.parse(held.output)?.retryAt : null;
       if (retryAt && db.now() < retryAt) continue;
-      if (db.raw.prepare(`UPDATE runs SET state='running', claim_until=?, owner=? WHERE id=? AND state='waiting'`).run(db.now() + ttl, owner, r.id).changes !== 1) continue;
+      if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner })) continue;
       // The ticket keeps its stage while a wait is checked; the runner marks it running when real work starts again.
       launch(r.id); started++;
     }
@@ -170,7 +170,7 @@ export function createController(db, cfg) {
     clearTimeout(timer);
     for (const [id, h] of live) {
       if (h.child) signal(h.child, 'SIGKILL', true);
-      db.raw.prepare(`UPDATE runs SET state='interrupted', claim_until=NULL WHERE id=? AND state='running'`).run(id);
+      db.moveRun(id, ['running'], 'interrupted');
     }
     await Promise.race([Promise.all([...live.values()].filter(h => h.child).map(h => h.done)), new Promise(ok => setTimeout(ok, 2000).unref())]);
     return { left: live.size };

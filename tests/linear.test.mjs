@@ -168,3 +168,19 @@ test('one install reads many teams: each team keeps its own states, a team names
   const st = f.calls.find(c => /workflowStates/.test(c.query));
   assert.equal(st.variables.team, 'B');
 });
+
+test('the push cursor lives in the work database, so a copied database keeps its place', async () => {
+  const { open } = await import('../src/db.mjs');
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    const data = /workflowStates/.test(body.query) ? { workflowStates: { nodes: [{ id: 's1', name: 'In Progress', type: 'started' }] } } : { issueUpdate: { success: true } };
+    return new Response(JSON.stringify({ data }), { status: 200, headers: new Headers({ 'x-ratelimit-requests-remaining': '1000' }) });
+  };
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
+  db.setStage('T-1', 'running');
+  const mk = () => linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start' }); // no cursor file at all
+  assert.equal(await mk().push(db), 1);
+  assert.equal(await mk().push(db), 0, 'a new adapter on the same database resends nothing');
+  assert.ok(db.raw.prepare(`SELECT value FROM intake WHERE name='linear:pushed'`).get());
+});

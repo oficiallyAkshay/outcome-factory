@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { open, SCHEMA_VERSION } from '../src/db.mjs';
 import { plan } from '../src/router.mjs';
@@ -165,4 +166,41 @@ test('plan() over 10,000 tickets with blockers takes under 200 ms', () => {
   for (let k = 0; k < 3; k++) { const s = performance.now(); const p = plan(db, lanes, 30); runs.push(performance.now() - s); assert.equal(p.length, 30); }
   const best = Math.min(...runs);
   assert.ok(best < 200, `plan() took ${best.toFixed(1)} ms`);
+});
+
+test('moveRun moves a run only from the states it names, and sets the claim or the end the new state needs', () => {
+  let t = 1000;
+  const db = open(':memory:', { now: () => t });
+  db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100, owner: 'p1' });
+  assert.equal(db.moveRun('r', ['waiting'], 'cancelled'), false, 'a run not in the named state does not move');
+  assert.equal(db.run('r').state, 'running');
+  assert.equal(db.moveRun('r', ['running'], 'running', { claimUntil: 5000 }), true);
+  assert.deepEqual([db.run('r').claim_until, db.run('r').owner], [5000, 'p1'], 'a beat moves the claim and keeps the owner');
+  assert.equal(db.moveRun('r', ['running'], 'interrupted'), true);
+  assert.deepEqual([db.run('r').claim_until, db.run('r').ended], [null, null]);
+  assert.equal(db.moveRun('r', ['interrupted'], 'running', { claimUntil: 9000, owner: 'p2' }), true);
+  assert.deepEqual([db.run('r').claim_until, db.run('r').owner], [9000, 'p2']);
+  t = 2000;
+  assert.equal(db.moveRun('r', ['running', 'cancelling'], 'done'), true);
+  assert.deepEqual([db.run('r').state, db.run('r').ended, db.run('r').claim_until], ['done', 2000, null]);
+  assert.equal(db.moveRun('r', ['running', 'cancelling'], 'failed'), false, 'an ended run keeps its end state');
+});
+
+test('the run table is written only by db.mjs, and every table is made by a db migration', async () => {
+  const { readdirSync, readFileSync, statSync } = await import('node:fs');
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const files = d => readdirSync(join(root, d), { recursive: true }).map(f => join(d, f)).filter(f => /\.mjs$/.test(f) && statSync(join(root, f)).isFile());
+  const src = [...files('src'), ...files('bin'), ...files('adapters')];
+  const hits = (re, ok) => src.filter(f => !ok.includes(f) && re.test(readFileSync(join(root, f), 'utf8')));
+  assert.deepEqual(hits(/UPDATE runs/, ['src/db.mjs']), []);
+  // The account pool's own tables are due to go to Pool Shark; the intake table is made by migration 6.
+  assert.deepEqual(hits(/CREATE TABLE/, ['src/db.mjs', 'adapters/accounts/index.mjs']), []);
+});
+
+test('a new database has the intake table, and the cursor reads and writes it', async () => {
+  const { cursor } = await import('../src/intake.mjs');
+  const db = open();
+  assert.ok(db.raw.prepare(`SELECT name FROM sqlite_master WHERE name='intake'`).get());
+  cursor(db, 'x', 'y');
+  assert.equal(cursor(db, 'x'), 'y');
 });

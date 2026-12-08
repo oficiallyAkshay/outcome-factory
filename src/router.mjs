@@ -53,7 +53,7 @@ export function borrowedRanks(db, tickets, lanes, all = db.tickets()) {
 }
 
 // Blocker cycles among open tickets: each cycle is the list of its ticket ids. A cycle is reported, never followed.
-export function findCycles(db) {
+export function blockerCycles(db) {
   const open = Object.fromEntries(db.tickets().filter(t => t.stage !== 'done').map(t => [t.id, t]));
   const edges = id => (open[id].blockers ?? []).filter(b => b in open);
   // Tarjan's strongly connected components, iterative so a long chain never overflows the stack.
@@ -196,7 +196,7 @@ export function explain(db, ticketId, lanes = [], totalSlots = 1) {
   if (!t.job) return 'no job is set';
   const openKids = db.tickets('parent=?', t.id).filter(k => !['done', 'stopped'].includes(k.stage));
   if (openKids.length) return `waits for ${openKids.length} open child ticket${openKids.length > 1 ? 's' : ''}`;
-  const cycle = findCycles(db).find(c => c.includes(t.id));
+  const cycle = blockerCycles(db).find(c => c.includes(t.id));
   if (cycle) return `blocker cycle: ${cyclePath(db, t.id, cycle).join(' → ')}`;
   const openB = (t.blockers ?? []).filter(b => db.ticket(b)?.stage !== 'done');
   if (openB.length) return `blocker${openB.length > 1 ? 's' : ''} ${openB.join(', ')} ${openB.length > 1 ? 'are' : 'is'} open`;

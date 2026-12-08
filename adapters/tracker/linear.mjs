@@ -161,12 +161,13 @@ export function linear({
     // Returns how many entries it sent. The first push starts at "now" unless pushFrom is 'start'.
     async push(db) {
       const rows = q => db.raw.prepare(q);
-      if (cursor.pushed === undefined) {
-        cursor.pushed = pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m;
-        save();
-      }
+      // The push cursor lives in the work database, beside the entries it indexes. A cursor file from before keeps its value.
+      const stored = rows(`SELECT value FROM intake WHERE name='linear:pushed'`).get()?.value;
+      const pushed = stored !== undefined ? Number(stored) : cursor.pushed ?? (pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m);
+      const keep = n => rows(`INSERT INTO intake (name,value) VALUES ('linear:pushed',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`).run(String(n));
+      if (stored === undefined) keep(pushed);
       const list = rows(`SELECT e.rowid AS seq, e.ticket, e.kind, e.body FROM entries e JOIN tickets t ON t.id=e.ticket
-        WHERE t.source='linear' AND e.kind IN ('stage','question') AND e.rowid > ? ORDER BY e.rowid`).all(cursor.pushed);
+        WHERE t.source='linear' AND e.kind IN ('stage','question') AND e.rowid > ? ORDER BY e.rowid`).all(pushed);
       for (const e of list) {
         const body = JSON.parse(e.body);
         if (e.kind === 'stage') {
@@ -181,8 +182,7 @@ export function linear({
           const hint = body.suggestion ? `\nSuggestion: ${body.suggestion}` : '';
           await api.comment(e.ticket, `Question: ${body.text}${choices}${hint}\nReply in a comment.`);
         }
-        cursor.pushed = e.seq; // saved per entry, so a failure part way resends nothing already sent
-        save();
+        keep(e.seq); // saved per entry, so a failure part way resends nothing already sent
       }
       return list.length;
     },

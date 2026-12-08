@@ -18,7 +18,7 @@ export const TOOLS = [
     install: [['npm', ['install', '-g', 'poolshark']]] },
 ];
 
-const httpError = (status, message) => Object.assign(new Error(message), { status });
+export const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 export function integrations({ run = exec, os = process.platform } = {}) {
   const here = TOOLS.filter(t => !t.os || t.os.includes(os));
