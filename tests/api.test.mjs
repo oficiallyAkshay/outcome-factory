@@ -246,3 +246,19 @@ test('POST /api/tickets/:id/restart makes a stopped ticket ready; 409 when it is
   assert.equal((await post('NO')).status, 404);
   srv.close();
 });
+
+test('a blob is stored once by its content hash and served by /api/blobs/:hash', async () => {
+  const db = open();
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+  const hash = db.putBlob(png, 'image/png');
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  assert.equal(db.putBlob(png, 'image/png'), hash);
+  assert.equal(db.raw.prepare('SELECT count(*) n FROM blobs').get().n, 1);
+  const { srv, base } = await serve(db);
+  const r = await fetch(`${base}/api/blobs/${hash}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await r.arrayBuffer()), png);
+  assert.equal((await fetch(`${base}/api/blobs/${'0'.repeat(64)}`)).status, 404);
+  srv.close();
+});

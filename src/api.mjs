@@ -135,6 +135,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       db.addEvent({ key: `restart:${params.id}:${db.now()}`, source: 'ui', type: 'restart', ticket: params.id, payload: {} }); // wakes the controller
       json(res, 200, db.ticket(params.id));
     } },
+    { method: 'GET', path: '/api/blobs/:hash', handler: ({ params, res }) => {
+      const b = db.blob(params.hash);
+      if (!b) throw httpError(404, 'no blob');
+      // Content-addressed: the bytes behind a hash never change.
+      res.writeHead(200, { 'content-type': b.type, 'cache-control': 'public, max-age=31536000, immutable' });
+      res.end(b.data);
+    } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
       json(res, 200, db.runs('1=1 ORDER BY started DESC, id LIMIT ? OFFSET ?', limit, offset), { 'x-total-count': count('runs') });

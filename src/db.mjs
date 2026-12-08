@@ -1,8 +1,9 @@
-// The work database: 6 tables (tickets, entries, runs, steps, events, outcomes) and a small intake key-value table, SQLite in WAL mode.
+// The work database: 7 tables (tickets, entries, runs, steps, events, outcomes, blobs) and a small intake key-value table, SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 import { mkdirSync, existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
@@ -81,6 +82,8 @@ const MIGRATIONS = [
   CREATE INDEX IF NOT EXISTS entries_kind ON entries(kind, ticket);
   CREATE INDEX IF NOT EXISTS tickets_parent ON tickets(parent);
   CREATE INDEX IF NOT EXISTS tickets_updated ON tickets(updated);`,
+  // 13: blobs, a question's attachments: each file stored once by the SHA-256 of its bytes, served by /api/blobs/:hash.
+  `CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL, at INTEGER NOT NULL);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -217,6 +220,13 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
       .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: JSON.parse(r.body) })),
+    // Store a file once by its content hash; returns the hash. The same bytes again change nothing.
+    putBlob(data, type = 'application/octet-stream') {
+      const hash = createHash('sha256').update(data).digest('hex');
+      st('INSERT OR IGNORE INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run(hash, type, data, now());
+      return hash;
+    },
+    blob: hash => st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash),
     addEvent(ev) {
       assertValid('event', ev);
       const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at) VALUES (?,?,?,?,?,?)')
