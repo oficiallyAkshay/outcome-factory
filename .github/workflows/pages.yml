@@ -1,0 +1,56 @@
+# Pages workflow template. Lives in the package's own repo only, as .github/workflows/pages.yml.
+# Deploys the static folder site/ to GitHub Pages: by hand, on a merge that changes site/, and after each numbers run,
+# so the footer bar shows fresh numbers. The numbers file is copied from its store branch into site/numbers.json.
+# Every step after the checkout is skipped unless site/index.html exists
+# (hashFiles needs the checkout and is not available in a job-level if, so the guard sits on each step).
+# Read-only token apart from the two permissions Pages needs; no secret, no publish.
+#
+# Every action is pinned to the full commit of its release tag (configure-pages v6.0.0, upload-pages-artifact
+# v5.0.0, deploy-pages v5.0.1), each confirmed against the action's own repository.
+name: pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['site/**']
+  workflow_run:
+    workflows: [footfall]
+    types: [completed]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Put the repository numbers beside the page
+        if: hashFiles('site/index.html') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" footfall:refs/remotes/numbers/footfall \
+            && git show numbers/footfall:footfall.numbers.json > site/numbers.json \
+            || echo "No numbers yet: the bar stays hidden"
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+        if: hashFiles('site/index.html') != ''
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: hashFiles('site/index.html') != ''
+        with:
+          path: site
+      - id: deployment
+        if: hashFiles('site/index.html') != ''
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
