@@ -62,6 +62,7 @@ export function addGoal(db, { text, repo = null } = {}, { repos = null, source =
   if (!repo && names.length > 1) throw Object.assign(new Error(`name a repo with --repo: ${names.join(', ')}`), { status: 400 });
   const body = text.trim();
   const title = body.split('\n')[0].trim().slice(0, 200);
+  // The id is read and written in one transaction (BEGIN IMMEDIATE takes the write lock first), so two processes on one database cannot pick the same G-n.
   // The goal and its keyed event are one transaction: a retry finds both or neither. The payload keeps the request, so a reused key can be told from a replay.
   return db.tx(() => {
     const t = createOutcome(db, { id: nextId(db, 'G'), source: 'local', title, body, blockers: [], stage: 'ready', repo: repo ?? names[0] ?? null });
