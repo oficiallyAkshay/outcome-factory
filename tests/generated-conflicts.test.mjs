@@ -9,7 +9,7 @@ import { settleGenerated } from '../adapters/agent/worktree.mjs';
 // A remote with main, and a clone on a ticket branch that conflicts with main in the named files.
 function conflicted(files) {
   const root = mkdtempSync(join(tmpdir(), 'of-gen-'));
-  const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd, encoding: 'utf8' });
+  const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...a], { cwd, encoding: 'utf8' });
   const remote = join(root, 'remote.git'), work = join(root, 'work'), other = join(root, 'other');
   git(root, 'init', '-q', '--bare', '-b', 'main', remote);
   git(root, 'clone', '-q', remote, work);
@@ -23,7 +23,7 @@ function conflicted(files) {
   git(work, 'commit', '-q', '-am', 'ticket'); git(work, 'push', '-q', 'origin', 'of/T-1');
   return { work, git };
 }
-const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args] : args, { ...o, encoding: 'utf8' });
+const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...args] : args, { ...o, encoding: 'utf8' });
 
 test('a conflict only in generated files is settled without a session: main\'s lock file, regenerated, and a union changelog', async () => {
   const { work, git } = conflicted(['package-lock.json', 'CHANGELOG.md']);
