@@ -25,8 +25,9 @@ export function fixture({ incumbentKinds = ['conflict'], minDone = 2 } = {}) {
   run('r1', 'T-1', 'done', day, day + 2 * H);
   run('r2a', 'T-2', 'failed', day + H, day + H);
   run('r2b', 'T-2', 'done', day + H, day + 2 * H);
-  run('r3', 'T-3', 'failed', day + 3 * H, day + 4 * H);
+  run('r3', 'T-3', 'running', day + 3 * H, day + 4 * H); // a step is written only while its run is open; the run ends after it
   db.raw.prepare(`INSERT INTO steps (run, id, state, output, at) VALUES ('r3', 'push', 'failed', ?, ?)`).run(JSON.stringify({ error: 'checks failed', kind: 'checks-failed' }), day);
+  db.raw.prepare(`UPDATE runs SET state='failed' WHERE id='r3'`).run();
   db.addEntry({ ticket: 'T-1', kind: 'question', round: 1, body: { text: 'Which base?' } });
   db.addEntry({ ticket: 'T-4', kind: 'plan', body: { lane: 'web', job: 'build', rank: 0 }, key: 'plan:web:T-4' });
   db.close();

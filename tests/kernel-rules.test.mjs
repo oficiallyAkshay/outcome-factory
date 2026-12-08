@@ -108,3 +108,18 @@ test('a pull whose events fail to store does not move the read position', async 
   assert.equal(db.pendingEvents().length, 0, 'no half of the pull is stored');
   assert.match(warns[0], /pull failed/);
 });
+
+test('a done step is final and an ended run takes no step writes', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('K-9'));
+  db.startRun({ id: 'K-9#1', ticket: 'K-9', job: 'build' });
+  db.setStep('K-9#1', 's', 'running');
+  db.setStep('K-9#1', 's', 'done', true);
+  assert.throws(() => db.setStep('K-9#1', 's', 'running'), /final/, 'a stale writer cannot run a done step again');
+  db.setStep('K-9#1', 's', 'redo');
+  db.setStep('K-9#1', 's', 'running');
+  db.moveRun('K-9#1', ['running'], 'failed');
+  assert.throws(() => db.setStep('K-9#1', 's', 'done'), /run is open/, 'an ended run takes no step write');
+  assert.throws(() => db.setStep('K-9#1', 'new', 'running'), /run is open/);
+  assert.equal(db.endRun, undefined);
+});

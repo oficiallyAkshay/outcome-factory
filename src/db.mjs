@@ -125,6 +125,17 @@ const MIGRATIONS = [
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, NEW.at); END;
   CREATE TRIGGER IF NOT EXISTS lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`,
+  // 19: a step is written only while its run is open, and a done step is final (it may only be written done again,
+  // or sent back to redo by a redo). A stale writer cannot run a finished step again or write into an ended run.
+  `CREATE TRIGGER IF NOT EXISTS steps_run_open BEFORE INSERT ON steps
+    WHEN EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN ('done','failed','cancelled','superseded'))
+    BEGIN SELECT RAISE(ABORT, 'a step is written only while its run is open'); END;
+  CREATE TRIGGER IF NOT EXISTS steps_done_final BEFORE UPDATE OF state ON steps
+    WHEN OLD.state='done' AND NEW.state NOT IN ('done','redo')
+    BEGIN SELECT RAISE(ABORT, 'a done step is final'); END;
+  CREATE TRIGGER IF NOT EXISTS steps_run_open_update BEFORE UPDATE ON steps
+    WHEN EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN ('done','failed','cancelled','superseded'))
+    BEGIN SELECT RAISE(ABORT, 'a step is written only while its run is open'); END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -395,7 +406,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       st(`UPDATE runs SET model=coalesce(?,model), account=coalesce(?,account), cost=coalesce(cost,0)+?, tokens=coalesce(tokens,0)+?,
         repo_commit=coalesce(repo_commit,?) WHERE id=?`).run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, id);
     },
-    endRun: (id, state) => { st('UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=?').run(state, now(), id); changed('run'); },
     step: (run, id) => {
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);
       return r && { ...r, output: r.output ? JSON.parse(r.output) : null };

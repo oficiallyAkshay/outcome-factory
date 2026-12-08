@@ -94,7 +94,7 @@ test('stats give stage counts, slots per lane, and claim-to-done times', async (
   db.upsertTicket({ id: 'A', source: 't', stage: 'done' });
   db.upsertTicket({ id: 'B', source: 't', stage: 'done' });
   db.upsertTicket({ id: 'C', source: 't' });
-  for (let i = 0; i < 10; i++) { t = i * 1000; db.startRun({ id: `d${i}`, ticket: 'A', job: 'build', lane: 'main' }); t += (i + 1) * 10; db.endRun(`d${i}`, 'done'); }
+  for (let i = 0; i < 10; i++) { t = i * 1000; db.startRun({ id: `d${i}`, ticket: 'A', job: 'build', lane: 'main' }); t += (i + 1) * 10; db.moveRun(`d${i}`, ['running','waiting'], 'done'); }
   db.startRun({ id: 'live', ticket: 'C', job: 'build', lane: 'main' });
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], pools: [{ id: 'audits', jobs: ['audit'], slots: 1 }] });
   const s = await (await fetch(`${base}/api/stats`)).json();
@@ -239,7 +239,7 @@ test('POST /api/tickets/:id/restart makes a stopped ticket ready; 409 when it is
   const db = open();
   db.upsertTicket({ id: 'S-1', source: 't', job: 'build' });
   db.startRun({ id: 'S-1#1', ticket: 'S-1', job: 'build' });
-  db.endRun('S-1#1', 'failed'); db.refreshStage('S-1');
+  db.moveRun('S-1#1', ['running','waiting'], 'failed'); db.refreshStage('S-1');
   const { srv, base } = await serve(db);
   const post = id => fetch(`${base}/api/tickets/${id}/restart`, { method: 'POST' });
   const r = await post('S-1');
