@@ -402,3 +402,31 @@ test('a run resumes under the runbook it started with, not the edited live one',
   await executeRun(db, 'r2', { runbooks: { build: edited }, code });
   assert.deepEqual(ran, ['a', 'x', 'b']);
 });
+
+test('an end move from a job that lost its run after its last check moves nothing', async () => {
+  const { executeRun } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }] } };
+  db.upsertTicket(T('h', 'build'));
+  assert.ok(db.startRun({ id: 'r3', ticket: 'h', job: 'build', owner: 'old', ttl: 60_000 }));
+  const epoch0 = db.run('r3').epoch;
+  let masked = false; // the job is frozen after its own lost-check: it still sees the epoch it holds
+  const seen = { ...db, run: id => { const r = db.run(id); return masked && r ? { ...r, epoch: epoch0 } : r; } };
+  const code = { a: () => { db.raw.prepare(`UPDATE runs SET claim_until=1 WHERE id='r3'`).run(); assert.ok(db.claim('r3', { owner: 'new', ttl: 60_000 })); masked = true; return 'ok'; } };
+  await executeRun(seen, 'r3', { runbooks, code }, { ttl: 60_000, beat: 1e6 }).catch(() => {});
+  assert.equal(db.run('r3').state, 'running', 'the old job did not end the new holder run');
+  assert.equal(db.run('r3').owner, 'new');
+});
+
+test('a redo is all or nothing: a cut part-way leaves no instruction and no reset step', async () => {
+  const { runJob } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  db.upsertTicket(T('R-1', 'build'));
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'push', onFail: 'make' }, { id: 'open', kind: 'code', run: 'open' }] };
+  const cut = { ...db, setStep: (r, id, st, o, e) => { if (id === 'build/open' && st === 'redo') throw new Error('cut'); return db.setStep(r, id, st, o, e); } };
+  const adapters = { agent: { run: async () => ({ status: 'done' }) } };
+  const code = { push: async () => { throw new Error('refused'); }, open: async () => 'x' };
+  await runJob(cut, { run: 'r4', runbook, ticket: db.ticket('R-1'), code, adapters }).catch(() => {});
+  assert.equal(db.entries('R-1', 'instruction').length, 0, 'no redo instruction was kept');
+  assert.notEqual(db.step('r4', 'build/make')?.state, 'redo', 'the agent step was not reset alone');
+});
