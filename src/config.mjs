@@ -2,11 +2,17 @@
 // The engine ships no runbooks of its own.
 import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync } from 'node:fs';
 import { join, dirname, resolve, isAbsolute } from 'node:path';
-import { assertValid } from './schema.mjs';
+import { assertValid, SCHEMAS } from './schema.mjs';
 import { layoutOf } from './lanes.mjs';
 
 // The app's pages: an app-managed engine (OF_ENGINE_HOME) serves the page build the app installs beside it.
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
+
+// Defaults live once, in the config schema; every reader takes them from here.
+export const DEFAULTS = Object.fromEntries(['port', 'slots'].map(k => [k, SCHEMAS.config.properties[k].default]));
+
+// The port the engine listens on: OF_PORT (set by `serve --port` too, so job processes see it) over the file over the default.
+const portOf = cfg => Number(process.env.OF_PORT || cfg.port || DEFAULTS.port);
 
 export function loadConfig(file) {
   const path = resolve(file);
@@ -31,8 +37,8 @@ export function loadConfig(file) {
     runbooks[wf.id] ??= { id: wf.id, steps: [...file, ...wf.runbooks.map((r, i) => ({ id: `${i + 1}-${r}`, kind: 'workflow', workflow: r }))] };
   }
   // Lanes by jobs (min, max, rank) are migrated to rows and pools here; a value in two lanes or mixed key kinds refuse the file.
-  const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? 2, cfg.pools ?? []);
-  return { base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: cfg.port ?? 7420, web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, adapters: cfg.adapters ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows };
+  const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? DEFAULTS.slots, cfg.pools ?? []);
+  return { base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: portOf(cfg), web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, adapters: cfg.adapters ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows };
 }
 
 // The settings the app's page reads and writes: paused, slots and the companions (the helper program chosen for each
@@ -40,7 +46,7 @@ export function loadConfig(file) {
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
-  return { paused: raw.paused === true, slots: raw.slots ?? 2, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
+  return { paused: raw.paused === true, slots: raw.slots ?? DEFAULTS.slots, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
 }
 
 // Change paused, slots or companions in the config file: checked against the config schema first, then written whole

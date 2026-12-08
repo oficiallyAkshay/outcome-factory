@@ -116,8 +116,9 @@ const commands = {
     // One engine per Mac: when one already answers, this start is a no-op. A planned restart names the engine it replaces.
     const other = await running({ except: [Number(process.env.OF_REPLACES_PID)].filter(Boolean) });
     if (other) return console.log(`Outcome Factory already runs on port ${other.port} (pid ${other.pid})`);
+    if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
     const b = await boot();
-    const port = Number(o.port ?? process.env.OF_PORT ?? b.cfg.port);
+    const port = b.cfg.port;
     const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover });
     api.listen(port, '127.0.0.1', () => {

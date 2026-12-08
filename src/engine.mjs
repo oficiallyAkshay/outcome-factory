@@ -36,7 +36,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     // The outbound screen's settings (protected paths, deletion cap, known hosts, private word list file).
     screen: cfg.screen ?? {},
     // The engine's own address: links in posts (a question's attachments) point at its API.
-    base: `http://127.0.0.1:${cfg.port ?? 7420}`,
+    base: `http://127.0.0.1:${cfg.port}`,
   };
   const { code, waits } = await allSteps(cfg, adapters);
   return { runbooks: cfg.runbooks, adapters, code, waits };
