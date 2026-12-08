@@ -7,20 +7,25 @@ import { loadCodeSteps, workflowSteps } from './workflows.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { github } from '../adapters/github.mjs';
+import { PRESETS } from '../adapters/agent/presets.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
 import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
 
 export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
-  const a = cfg.adapters;
+  // The companions chosen in the app fill what adapters leave unset: companions.agent names the agent preset and
+  // companions.logins says whether the cswap logins are the pool. An adapters key always wins.
+  const co = cfg.companions ?? {};
+  const a = { ...cfg.adapters, ...(!cfg.adapters?.agent && PRESETS[co.agent] && { agent: { preset: co.agent } }) };
+  const swap = !co.logins || co.logins === 'claude-swap';
   // adapters.accounts: the pool agent runs draw from (see adapters/accounts). Not set: the logins cswap holds,
   // when it is installed and the agent is Claude Code. An empty list: the agent CLI's own login. The pool is made
   // at the first agent call, so a job that only checks a wait never reads the accounts.
   const claude = (a.agent?.preset ?? 'claude-code') === 'claude-code' && !a.agent?.cmd;
   let pool;
   const poolOf = () => (pool ??= (async () => {
-    const accounts = a.accounts ?? (claude ? await detect() : null);
+    const accounts = a.accounts ?? (claude && swap ? await detect() : null);
     return accounts?.length ? accountPool({ accounts, db }) : null;
   })());
   const agentCfg = { ...(a.agent ?? {}), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };

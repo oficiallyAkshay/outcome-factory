@@ -87,3 +87,16 @@ test('a job that only checks a wait reads no accounts', async () => {
   await adapters.agent.complete('hi').catch(() => {});
   assert.equal(reads, 1, 'the first agent call reads them, once');
 });
+
+test('the companions chosen in the app set the agent preset and the accounts pool', async () => {
+  let reads = 0;
+  const detect = async () => (reads++, null);
+  const cfg = (companions, adapters = {}) => ({ ...engineCfg(), adapters: { ...adapters }, companions });
+  const other = await buildEngine(cfg({ logins: 'some-other-tool' }), { detect });
+  await other.adapters.agent.complete('hi').catch(() => {});
+  assert.equal(reads, 0, 'a logins choice other than claude-swap reads no cswap accounts');
+  await (await buildEngine(cfg({ logins: 'claude-swap' }), { detect })).adapters.agent.complete('hi').catch(() => {});
+  assert.equal(reads, 1, 'claude-swap keeps the cswap pool');
+  assert.equal((await buildEngine(cfg({ agent: 'codex' }), { detect })).adapters.agent.name, 'codex');
+  assert.equal((await buildEngine(cfg({ agent: 'codex' }, { agent: { preset: 'gemini-cli' } }), { detect })).adapters.agent.name, 'gemini-cli', 'an adapters key wins');
+});
