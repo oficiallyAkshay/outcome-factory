@@ -20,13 +20,14 @@ import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
+import { running, claim, release, readClaim } from '../src/claim.mjs';
 import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 async function boot() {
@@ -42,7 +43,7 @@ async function boot() {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -99,9 +100,18 @@ const commands = {
   },
   async tick() { const b = await boot(); console.log(`started ${await pullAndTick(b)}`); await b.ctl.settle(); },
   async serve() {
+    // One engine per Mac: when one already answers, this start is a no-op. A planned restart names the engine it replaces.
+    const other = await running({ except: [Number(process.env.OF_REPLACES_PID)].filter(Boolean) });
+    if (other) return console.log(`Outcome Factory already runs on port ${other.port} (pid ${other.pid})`);
     const b = await boot();
+    const port = Number(o.port ?? process.env.OF_PORT ?? b.cfg.port);
     const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks) });
-    api.listen(b.cfg.port, '127.0.0.1', () => console.log(`api on http://127.0.0.1:${b.cfg.port}`));
+    api.listen(port, '127.0.0.1', () => {
+      const bound = api.address().port;
+      claim({ port: bound, version: VERSION });
+      console.log(`api on http://127.0.0.1:${bound}`);
+    });
+    process.once('exit', () => release());
     const one = serial(e => console.error(e.message)); // one tick at a time
     const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); });
     b.db.on('event', one(() => (b.cfg.paused ? 0 : b.ctl.tick()))); // a new event wakes the controller at once
@@ -119,10 +129,11 @@ const commands = {
       await new Promise(ok => api.close(ok));
       const { handed } = await b.ctl.handoff();
       b.db.close();
+      release(); // the new engine must not find this one's claim
       console.log(new Date().toISOString(), `updated to ${version}; restarting, ${handed.length} running job(s) keep running`);
       // A supervisor (the service, the Mac app) starts the new version; on its own, the engine starts it itself.
       if (process.env.OF_SUPERVISED) process.exit(75);
-      spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true }).unref();
+      spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true, env: { ...process.env, OF_REPLACES_PID: String(process.pid) } }).unref();
       process.exit(0);
     };
     const check = one(async () => {
@@ -145,12 +156,14 @@ const commands = {
   },
   version() { console.log(VERSION); },
   async status() {
+    const engine = await running();
     const { cfg, db } = await boot();
     const t = db.tickets();
     const by = {};
     for (const x of t) by[x.stage] = (by[x.stage] ?? 0) + 1;
     const next = plan(db, cfg.lanes, cfg.slots).map(p => `${p.ticket.id}@${p.lane}`);
-    console.log(o.json ? JSON.stringify({ stages: by, next }) : `tickets ${t.length} ${JSON.stringify(by)}\nnext ${next.join(' ') || '-'}`);
+    const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';
+    console.log(o.json ? JSON.stringify({ engine, stages: by, next }) : `${line}\ntickets ${t.length} ${JSON.stringify(by)}\nnext ${next.join(' ') || '-'}`);
   },
   async event([text]) { const { db } = await boot(); console.log(db.addEvent(JSON.parse(text)) ? 'added' : 'already there'); },
   schema([sub, ...files]) {
