@@ -58,11 +58,12 @@ export function capOutput(out, cap = OUTPUT_CAP) {
   return { truncated: true, bytes: Buffer.byteLength(json), head: text.slice(0, cap), ...(out?.keepOpen ? { keepOpen: true } : {}) };
 }
 
-export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? OUTPUT_CAP, resumes = policy.resumes ?? RESUMES }) {
+export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? OUTPUT_CAP, resumes = policy.resumes ?? RESUMES, scope = '' }) {
   assertValid('runbook', runbook);
   const outputs = {};
   for (const step of runbook.steps) {
-    const sid = `${runbook.id}/${step.id}`;
+    // A nested run of a runbook is scoped to the step that runs it, so a runbook twice in one run keeps two sets of rows.
+    const sid = `${scope}${runbook.id}/${step.id}`;
     const prior = db.step(run, sid);
     if (prior?.state === 'done') { outputs[step.id] = prior.output; continue; }
     if (shouldStop()) return { state: 'interrupted', step: sid };
@@ -100,7 +101,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           }
         }
         if ((e?.conflict || e?.checksFailed) && step.onConflict) {
-          const r = redo(db, { run, runbook, ticket, step, sid, to: step.onConflict, head: e.head,
+          const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head,
             text: e.conflict
               ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run the tests again and commit. ${String(e.message ?? e)}`
               : `The pull request's checks failed. Read each failing check's log (gh pr checks, gh run view --log-failed), fix the cause in this branch, run those tests again and commit. ${String(e.message ?? e)}` });
@@ -151,7 +152,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         } else if (step.kind === 'workflow') {
           const child = runbooks[step.workflow];
           if (!child) throw new Error(`no runbook: ${step.workflow}`);
-          const res = await runJob(db, { run, runbook: child, ticket, runbooks, code, waits, adapters, shouldStop, policy, cap, resumes });
+          const res = await runJob(db, { run, runbook: child, ticket, runbooks, code, waits, adapters, shouldStop, policy, cap, resumes, scope: `${sid}>` });
           if (res.state !== 'done') return res;
           out = res.outputs;
         }
@@ -181,7 +182,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (tries++ < (step.retries ?? 0)) continue;
         // A code step the repository refuses (a push its hooks reject) goes back to the agent with the reason (onFail).
         if (step.kind === 'code' && step.onFail) {
-          const r = redo(db, { run, runbook, ticket, step, sid, to: step.onFail,
+          const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail,
             text: `The ${step.id} step failed. Fix the cause in this branch, run the repository's checks again and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
           if (r) return r;
         }
@@ -211,12 +212,12 @@ function failStep(db, run, sid, e, classes) {
 // Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the
 // same worktree. maxRedo (default 2) bounds the redos each step asks for in a run (a refused push and failed
 // checks each have their own); null once it is used up.
-function redo(db, { run, runbook, ticket, step, sid, to, text, head }) {
+function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head }) {
   const target = runbook.steps.findIndex(s => s.id === to);
   const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
   if (target < 0 || redos >= (step.maxRedo ?? 2)) return null;
   db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}) } });
-  for (const s of runbook.steps.slice(target)) db.setStep(run, `${runbook.id}/${s.id}`, 'redo');
+  for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
   return { state: 'waiting', step: sid, redo: to };
 }
 
