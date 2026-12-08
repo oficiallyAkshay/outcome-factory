@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { planWorkflow, formatPlan, fileTickets, findCycles, checkConfig, loadCodeSteps, workflowSteps } from '../src/workflows.mjs';
+import { planWorkflow, formatPlan, fileTickets, workflowCycles, checkConfig, loadCodeSteps, workflowSteps } from '../src/workflows.mjs';
 import { fakeTracker } from '../adapters/tracker/fake.mjs';
 import { assertTracker } from '../adapters/tracker/interface.mjs';
 import { loadConfig } from '../src/config.mjs';
@@ -58,7 +58,7 @@ test('cycles between workflows are found and refused', () => {
   const w = world();
   w.workflows.a = { id: 'a', runbooks: ['b'] };
   w.workflows.b = { id: 'b', runbooks: ['build', 'a'] };
-  assert.deepEqual(findCycles(w), [['a', 'b', 'a']]);
+  assert.deepEqual(workflowCycles(w), [['a', 'b', 'a']]);
   assert.throws(() => planWorkflow('a', w), /cycle: a -> b -> a/);
 });
 
@@ -66,7 +66,7 @@ test('a cycle through a runbook workflow step is found too', () => {
   const w = world();
   w.runbooks.loop = rb('loop', { id: 'w', kind: 'workflow', workflow: 'wf' });
   w.workflows.wf = { id: 'wf', runbooks: ['loop'] };
-  assert.equal(findCycles(w).length, 1);
+  assert.equal(workflowCycles(w).length, 1);
 });
 
 test('filing creates tickets through the tracker with blockers between them', async () => {

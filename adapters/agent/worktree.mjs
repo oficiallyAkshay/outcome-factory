@@ -7,22 +7,23 @@ import { exec } from '../exec.mjs';
 export function worktrees({ repo, dir, base = 'HEAD', run = exec }) {
   const root = resolve(dir ?? join(repo, '.worktrees'));
   const name = id => String(id).replace(/[^\w.-]+/g, '-');
+  const branch = id => `of/${name(id)}`;
   const git = (...a) => run('git', ['-C', repo, ...a]);
   const has = branch => git('rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).then(() => true, () => false);
   return {
     path: id => join(root, name(id)),
     // The branch a run's work is committed on: the push step pushes this one.
-    branch: id => `of/${name(id)}`,
+    branch,
     async open(id) {
       const path = join(root, name(id));
       if (existsSync(path)) return path;
       mkdirSync(root, { recursive: true });
       await git('worktree', 'prune');
-      const branch = `of/${name(id)}`;
+      const b = branch(id);
       // No checkout hooks: a repository's install-on-checkout can hang or be paused, and the agent installs what it needs.
       const add = (...a) => git('-c', 'core.hooksPath=/dev/null', 'worktree', 'add', ...a);
-      if (await has(branch)) await add(path, branch);
-      else await add('-b', branch, path, base);
+      if (await has(b)) await add(path, b);
+      else await add('-b', b, path, base);
       return path;
     },
     async close(id) {

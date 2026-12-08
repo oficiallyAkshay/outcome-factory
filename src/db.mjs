@@ -1,4 +1,4 @@
-// The work database: 5 tables (tickets, entries, runs, steps, events), SQLite in WAL mode.
+// The work database: 5 tables (tickets, entries, runs, steps, events) and a small intake key-value table, SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
@@ -35,6 +35,8 @@ const MIGRATIONS = [
   `ALTER TABLE tickets ADD COLUMN body TEXT;`,
   // 5: the repository a ticket's work lands in (from a repo: label), for installs that span many.
   `ALTER TABLE tickets ADD COLUMN repo TEXT;`,
+  // 6: the small key-value table for intake cursors and the Linear push cursor.
+  `CREATE TABLE IF NOT EXISTS intake (name TEXT PRIMARY KEY, value TEXT NOT NULL);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -134,9 +136,17 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     run: id => st('SELECT * FROM runs WHERE id=?').get(id),
     runs: (where = '1=1', ...a) => st(`SELECT * FROM runs WHERE ${where}`).all(...a),
-    renew: (id, ttl = 15 * 60_000) => st('UPDATE runs SET claim_until=? WHERE id=?').run(now() + ttl, id),
+    // Every run transition goes through here: compare-and-set on the state, true when this call moved it.
+    // Moving to 'running' sets the claim (claimUntil, and owner when given; running to running only moves the claim),
+    // 'cancelling' touches nothing else, 'interrupted' drops the claim, and any other end state stamps ended too.
+    moveRun(id, from, to, { claimUntil, owner } = {}) {
+      const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)'] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
+        : ['ended=?', 'claim_until=NULL'];
+      const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
+      return st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
+        .run(to, ...args, id, ...from).changes === 1;
+    },
     endRun: (id, state) => st('UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=?').run(state, now(), id),
-    expiredRuns: () => st(`SELECT * FROM runs WHERE state='running' AND claim_until < ?`).all(now()),
     step: (run, id) => {
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);
       return r && { ...r, output: r.output ? JSON.parse(r.output) : null };

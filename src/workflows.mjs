@@ -20,7 +20,7 @@ function edges({ runbooks = {}, workflows = {} }) {
 }
 
 // Every cycle, each once, as a path that starts and ends on the same name.
-export function findCycles(world) {
+export function workflowCycles(world) {
   const g = edges(world);
   const state = new Map();
   const stack = [];
@@ -74,7 +74,7 @@ function resolveParams(wf, given, { strict }) {
 export function planWorkflow(id, { runbooks = {}, workflows = {}, params = {}, strict = true } = {}) {
   const g = edges({ runbooks, workflows });
   const near = reachable(g, id);
-  const cycle = findCycles({ runbooks, workflows }).find(c => c.some(n => near.has(n)));
+  const cycle = workflowCycles({ runbooks, workflows }).find(c => c.some(n => near.has(n)));
   if (cycle) throw new Error(`cycle: ${cycle.join(' -> ')}`);
   const walk = (wid, given, isTop) => {
     const wf = workflows[wid];
@@ -192,6 +192,6 @@ export function checkConfig(cfg, { code = {}, waits = {} } = {}) {
       try { fileOrder(files); } catch (e) { problems.push(`${wf.id}: ${e.message}`); }
     }
   }
-  for (const c of findCycles(cfg)) problems.push(`cycle: ${c.join(' -> ')}`);
+  for (const c of workflowCycles(cfg)) problems.push(`cycle: ${c.join(' -> ')}`);
   return problems;
 }
