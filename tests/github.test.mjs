@@ -289,3 +289,15 @@ test('a merge is held while the required check is red on main', async () => {
   const green = gh([head, main('success')], { requiredCheck: 'gate' });
   assert.equal(await green.g.armMerge(3), 'armed');
 });
+
+test('recent-merges-on-named-files: the adapter lists pull requests merged in the last 14 days that touched a named path', async () => {
+  const now = Date.parse('2026-01-20T00:00:00Z');
+  const { g, calls } = gh([['pr list', [
+    { number: 11, title: 'Change the parser', files: [{ path: 'src/parse.mjs' }] },
+    { number: 12, title: 'Docs only', files: [{ path: 'docs/readme.md' }] },
+    { number: 13, title: 'Touch a folder file', files: [{ path: 'lib/util/x.mjs' }] },
+  ]]]);
+  assert.deepEqual(await g.recentMerges(['src/parse.mjs', 'lib/util'], { now }), [{ number: 11, title: 'Change the parser' }, { number: 13, title: 'Touch a folder file' }]);
+  assert.ok(calls.some(c => c.includes('pr list --state merged --search merged:>=2026-01-06 --json number,title,files')));
+  assert.deepEqual(await (gh([]).g).recentMerges([]), []);
+});
