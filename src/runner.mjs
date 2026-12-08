@@ -20,10 +20,11 @@ export const TRANSIENT_TRIES = 6; // how many short faults in a row a code or ag
 
 // The kind of a step's error, which decides retry or stop: transient (the step waits and tries again), conflict and
 // checks-failed (the run goes back to fix them), billing (GitHub would not run the checks: the run stops and its
-// repository takes no new work until the owner answers), refused (a push the remote turned away), or fatal. An
-// adapter sets the kind on its error; an error with none is fatal.
+// repository takes no new work until the owner answers), refused (a push the remote turned away), silent (a process
+// alive with no output past its limit: stopped as hung), or fatal. An adapter sets the kind on its error; an error
+// with none is fatal.
 export function kindOf(e) {
-  if (['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'fatal'].includes(e?.kind)) return e.kind;
+  if (['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'silent', 'fatal'].includes(e?.kind)) return e.kind;
   if (e?.rateLimited || e?.retryAt) return 'transient';
   if (e?.conflict) return 'conflict';
   if (e?.checksFailed) return 'checks-failed';
