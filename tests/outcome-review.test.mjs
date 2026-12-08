@@ -172,3 +172,17 @@ test('each engine fault is one keyed alarm that counts up, and the outcome revie
   const read = code['outcome.children']({ db, ticket: db.ticket('G-1') });
   assert.equal(read.find(c => c.kind === 'outcome').alarms[0].count, 2, 'the review reads the alarms of the outcome');
 });
+
+test('the question shape in the shipped review index is accepted by outcome.apply', async () => {
+  const { readFileSync } = await import('node:fs');
+  const text = readFileSync(new URL('../template/index/review.md', import.meta.url), 'utf8');
+  const m = text.match(/"question":(\{[^}]*\})/);
+  assert.ok(m, 'the shipped index shows a question shape');
+  const question = JSON.parse(m[1]);
+  const db = open(':memory:');
+  const { code } = builtins({ tracker: fakeTracker() });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'running' });
+  const ctx = { db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'ask', result: 'r', question } } };
+  await code['outcome.apply'](ctx);
+  assert.equal(db.entries('G', 'question').length, 1);
+});
