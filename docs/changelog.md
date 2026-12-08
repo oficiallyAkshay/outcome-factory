@@ -2,6 +2,7 @@
 
 ## Next
 
+- Worktrees: every run's worktree lives under one parent folder beside the database, `worktrees.noindex/<repo>` (`adapters.agent.worktrees` names another), instead of inside each repository. A worktree an older engine made is removed when its branch is next opened.
 <<<<<<< HEAD
 - A cancelled check on a pull request that waits to merge runs again once per run (`gh run rerun --failed`) before it counts as failed.
 - Pause (`"paused": true`, hot reloaded) also ends running sessions, their tickets ready again when it lifts, and disarms armed auto-merges, which are armed again when their runs resume.
