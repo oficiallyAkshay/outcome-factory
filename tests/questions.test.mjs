@@ -178,3 +178,18 @@ test('the CLI agent passes instructions in its prompt and has a reply method', a
   assert.match(prompts[0], /skip the tests/);
   assert.equal(await a.reply({ ticket: { id: 'a' }, text: 'why?', question: null }), 'RESULT: done');
 });
+
+test('a note that fails to read does not stop the tick: later events apply, work starts, and the note is kept unread', async () => {
+  const db = open();
+  const c = createController(db, { lanes: [{ id: 'm', min: 0, max: 2, rank: 1 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'x' }] } }, code: { x: () => 1 },
+    adapters: { agent: { interpret: async () => { throw new Error('capacity: every account is exhausted'); } } } });
+  db.upsertTicket({ id: 'A', source: 't', job: 'build' });
+  ask(db, 'A', { text: 'q' });
+  db.addEvent({ key: 'n', source: 'linear', type: 'note', ticket: 'A', payload: { text: 'yes' } });
+  db.addEvent({ key: 't', source: 't', type: 'ticket.upsert', payload: { id: 'B', job: 'build' } });
+  await c.tick(); await c.settle();
+  assert.ok(db.ticket('B'), 'the later event was applied');
+  assert.equal(db.pendingEvents().length, 0, 'the failed event is handled, not retried forever');
+  assert.deepEqual(db.entries('A', 'note').map(e => e.body.read), [null]);
+  assert.ok(db.runs().length > 0, 'ready work started');
+});

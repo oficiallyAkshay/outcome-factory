@@ -56,8 +56,8 @@ function migrate(db) {
 export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
+  db.exec('PRAGMA busy_timeout=5000'); // first: switching to WAL takes a lock, and two processes opening at once must wait for it
   if (path !== ':memory:') db.exec('PRAGMA journal_mode=WAL');
-  db.exec('PRAGMA busy_timeout=5000');
   migrate(db);
   // Prepared statements are reused: plan() asks thousands of small questions per pass.
   const cache = new Map();

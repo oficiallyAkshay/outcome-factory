@@ -166,3 +166,18 @@ test('plan() over 10,000 tickets with blockers takes under 200 ms', () => {
   const best = Math.min(...runs);
   assert.ok(best < 200, `plan() took ${best.toFixed(1)} ms`);
 });
+
+test('opening a database waits on a lock another process holds, instead of failing at once', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db');
+    const holder = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e',
+      `import { DatabaseSync } from 'node:sqlite'; const d = new DatabaseSync(${JSON.stringify(path)}); d.exec('CREATE TABLE x(a); BEGIN EXCLUSIVE; INSERT INTO x VALUES (1)'); console.log('held'); setTimeout(() => { d.exec('COMMIT'); }, 400);`]);
+    await new Promise(r => holder.stdout.once('data', r));
+    const t0 = Date.now();
+    const db = open(path);
+    assert.ok(Date.now() - t0 >= 200, 'it waited for the lock');
+    db.close();
+    await new Promise(r => holder.on('exit', r));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
