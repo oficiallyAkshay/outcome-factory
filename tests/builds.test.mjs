@@ -306,6 +306,20 @@ test('the controller names the next deadline, so a retry, a lapsed claim and a p
   assert.equal(ctl.nextDue(), db.run('r2').claim_until - t);
 });
 
+test("the controller's next deadline includes a failed event's retry, so a retried note does not wait for a slow poll", () => {
+  let t = 2_000_000;
+  const db = open(':memory:', { now: () => t });
+  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {}, recheck: 600_000 });
+  assert.equal(ctl.nextDue(), null);
+  db.addEvent({ key: 'e1', source: 'test', type: 'note', payload: {} });
+  db.failEvent('e1'); // first failure: retry in 5 s
+  assert.equal(ctl.nextDue(), 5_000);
+  t += 5_001;
+  assert.equal(ctl.nextDue(), 0, 'a retry that is due is due now');
+  db.markHandled('e1');
+  assert.equal(ctl.nextDue(), null, 'a handled event holds no timer');
+});
+
 test('a billing refusal stops new claims for its repository and tells once, with no agent round', async () => {
   const db = open(':memory:');
   const posted = [];

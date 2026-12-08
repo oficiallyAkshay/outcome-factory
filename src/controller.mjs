@@ -327,13 +327,15 @@ export function createController(db, cfg) {
   }
 
   // How long until the next deadline the database or this controller holds falls due (ms, 0 = now), or null when
-  // none is pending: a retry time, an expired claim, the end of a capacity pause, the 15 s cancel escalation, the
+  // none is pending: a retry time, a failed event's retry, an expired claim, the end of a capacity pause, the 15 s cancel escalation, the
   // recheck of a wait. The caller arms one timer for it after every tick, so no deadline waits for a slow poll.
   function nextDue() {
     const now = db.now();
     const at = [];
     const held = pausedUntil();
     if (held > now && held !== Infinity) at.push(held);
+    const retry = db.nextEventRetry(); // a failed note or answer: its retry, not the next slow poll
+    if (retry != null) at.push(retry);
     for (const r of db.runs(`state='running'`)) if (r.claim_until != null && !live.has(r.id)) at.push(r.claim_until);
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
