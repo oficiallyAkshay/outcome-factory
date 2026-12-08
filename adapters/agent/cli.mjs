@@ -4,7 +4,8 @@
 // An agent step starts from an index file: the prompt names that file and the ticket, and asks for the RESULT line.
 // With a repo set, each run works in its own git worktree on its ticket's branch (branchPrefix, default "of/"), made
 // from a fresh fetch of the remote's default branch (or base); finish({ run }) removes it when the run ends.
-// Settings (config or step): timeout in seconds (the whole process tree is killed), maxTurns, permissionMode.
+// Settings (config or step): timeout in seconds (the whole process tree is killed), silent in seconds (no output that
+// long stops the run as hung; default 20 minutes, 0 = off), maxTurns, permissionMode.
 // env: a hook that picks the variables for each call, go => go(vars) (the account pool's env fits it).
 import { PRESETS } from './presets.mjs';
 import { parseStream } from './stream.mjs';
@@ -44,13 +45,13 @@ export function cliAgent(cfg = {}) {
   // Call the CLI; return its final text and, for stream-json, the parsed stream.
   async function call(prompt, { dir, step = {}, vars, account } = {}) {
     const set = k => step[k] ?? cfg[k];
-    const timeout = (set('timeout') ?? 30 * 60) * 1000;
+    const timeout = (set('timeout') ?? 30 * 60) * 1000, silent = (set('silent') ?? 20 * 60) * 1000;
     const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode') });
     let raw;
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
     // An account may run the CLI through its own launcher (cswap run <n> --), which starts `claude` itself.
     const [cmd, ...head] = account?.wrap && spec.cmd === 'claude' ? account.wrap : [spec.cmd];
-    try { raw = await run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, env: vars, input: prompt }); }
+    try { raw = await run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, silent, env: vars, input: prompt }); }
     catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) raw = e.out; else throw e; }
     if (spec.output !== 'stream-json') return { text: String(raw) };
     const s = parseStream(raw);
