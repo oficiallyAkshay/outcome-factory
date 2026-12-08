@@ -34,3 +34,11 @@ export function loadConfig(file) {
   const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? 2, cfg.pools ?? []);
   return { base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: cfg.port ?? 7420, web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, adapters: cfg.adapters ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows };
 }
+
+// The settings the app's page reads and writes: paused, slots and the companions (the helper program chosen for each
+// role; null when none is set).
+export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
+export function settings(file) {
+  const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
+  return { paused: raw.paused === true, slots: raw.slots ?? 2, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
+}

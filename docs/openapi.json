@@ -590,6 +590,24 @@
           }
         ]
       },
+      "Settings": {
+        "type": "object",
+        "required": ["paused", "slots", "companions"],
+        "properties": {
+          "paused": { "type": "boolean" },
+          "slots": { "type": "integer" },
+          "companions": {
+            "type": "object",
+            "description": "The helper program chosen for each role; null when none is set.",
+            "properties": {
+              "agent": { "type": ["string", "null"] },
+              "logins": { "type": ["string", "null"] },
+              "cleanup": { "type": ["string", "null"] },
+              "resources": { "type": ["string", "null"] }
+            }
+          }
+        }
+      },
       "Lesson": {
         "type": "object",
         "required": [
@@ -1944,6 +1962,26 @@
           },
           "409": {
             "description": "It cannot be installed yet."
+          }
+        }
+      }
+    },
+    "/api/config": {
+      "get": {
+        "summary": "The engine's settings from its config file: paused, slots and the companion chosen for each role (null when none).",
+        "responses": {
+          "200": {
+            "description": "The settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The engine runs without a config file."
           }
         }
       }
