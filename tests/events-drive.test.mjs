@@ -97,7 +97,7 @@ test('the stream pushes each committed change, entries included, and nothing tha
   // No timer reads the database: with no change, the stream's queries never run.
   const prepare = db.raw.prepare.bind(db.raw);
   let reads = 0;
-  db.raw.prepare = sql => { if (/^SELECT \* FROM (tickets|steps|entries) WHERE (updated|at) >=/.test(sql)) reads++; return prepare(sql); };
+  db.raw.prepare = sql => { if (/^SELECT \* FROM (tickets|steps|entries) WHERE change >/.test(sql)) reads++; return prepare(sql); };
   const seen = await readStream(`http://127.0.0.1:${srv.address().port}`, () => {
     try { db.tx(() => { db.upsertTicket(T('GONE')); throw new Error('roll back'); }); } catch {}
     db.upsertTicket(T('A-1'));
@@ -153,4 +153,83 @@ test('reading a note runs beside the tick, not inside it', async () => {
   assert.equal(woke, 1, 'a read note wakes the controller');
   assert.equal(db.pendingEvents().length, 0);
   assert.equal(db.entries('A-1', 'note').length, 1);
+});
+
+// Read events (with ids) from a stream, opened with the given headers, until `enough`.
+async function readIds(url, headers, act, enough) {
+  const ac = new AbortController();
+  const r = await fetch(url, { headers, signal: ac.signal });
+  const reader = r.body.getReader();
+  const seen = [];
+  let buf = '';
+  if (act) setTimeout(act, 20);
+  while (!enough(seen)) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += new TextDecoder().decode(value);
+    const parts = buf.split('\n\n'); buf = parts.pop();
+    for (const p of parts) {
+      const ev = /^event: (.+)$/m.exec(p)?.[1];
+      if (ev) seen.push({ id: Number(/^id: (.+)$/m.exec(p)[1]), event: ev, data: JSON.parse(/^data: (.+)$/m.exec(p)[1]) });
+    }
+  }
+  ac.abort();
+  return seen;
+}
+
+test('a stream that reconnects with Last-Event-ID gets every change it missed, steps, entries and drags included', async () => {
+  const db = open(':memory:', { now: clock() });
+  const srv = createApi(db).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  db.upsertTicket(T('A-1'));
+  const first = await readIds(`${base}/api/stream`, {}, () => db.upsertTicket(T('A-2')), s => s.some(e => e.event === 'ticket' && e.data.id === 'A-2'));
+  const lastId = first.filter(e => e.event === 'ticket').at(-1).id;
+  // Written while no client is connected: a ticket, a run, a step, an entry, a drag.
+  db.upsertTicket(T('A-3'));
+  db.startRun({ id: 'r1', ticket: 'A-3', job: 'ship' });
+  db.setStep('r1', 's1', 'running');
+  db.addEntry({ ticket: 'A-3', kind: 'note', body: { text: 'while away' }, key: 'n9' });
+  db.placeOutcome('A-3', { order: 7 });
+  const want = ['ticket', 'run', 'step', 'entry', 'outcome', 'board'];
+  const got = await readIds(`${base}/api/stream`, { 'last-event-id': String(lastId) }, null, s => want.every(k => s.some(e => e.event === k)));
+  for (const k of want) assert.ok(got.some(e => e.event === k), `${k} is replayed`);
+  assert.ok(!got.some(e => e.event === 'ticket' && e.data.id === 'A-2'), 'what the client had is not sent again');
+  assert.ok(got.every(e => e.id > lastId));
+  const ids = got.filter(e => e.event !== 'board').map(e => e.id);
+  assert.deepEqual(ids, [...ids].sort((a, b) => a - b), 'oldest change first');
+  assert.equal(got.filter(e => e.event === 'outcome' && e.data.id === 'A-3').at(-1).data.order, 7);
+  // ?since= does the same; a counter from another database resets; a bad one is refused.
+  const viaQuery = await readIds(`${base}/api/stream?since=${lastId}`, {}, null, s => s.some(e => e.data.key === 'n9'));
+  assert.equal(viaQuery.find(e => e.data.key === 'n9').data.body.text, 'while away');
+  const reset = await readIds(`${base}/api/stream?since=999999`, {}, null, s => s.some(e => e.event === 'reset'));
+  assert.equal(reset[0].event, 'reset');
+  assert.equal((await fetch(`${base}/api/stream?since=x`)).status, 400);
+  srv.close();
+});
+
+test('an event that fails once is tried again after a back-off, and recorded and parked only after five tries', async () => {
+  const db = open();
+  const c = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {} });
+  db.upsertTicket({ id: 'A', source: 't', job: 'build' });
+  const real = db.upsertTicket.bind(db);
+  let busy = true;
+  db.upsertTicket = t => { if (busy && t.id === 'B') throw new Error('SQLITE_BUSY'); return real(t); };
+  db.addEvent({ key: 'e', source: 't', type: 'ticket.upsert', ticket: 'A', payload: { id: 'B', job: 'build' } });
+  await c.tick();
+  assert.equal(db.ticket('B'), undefined);
+  assert.equal(db.pendingEvents().length, 0, 'not due yet: waits for its back-off');
+  assert.equal(db.raw.prepare(`SELECT handled, attempts FROM events WHERE key='e'`).get().handled, 0, 'a failure does not mark it handled');
+  busy = false;
+  db.raw.prepare(`UPDATE events SET retry_at=0 WHERE key='e'`).run();
+  await c.tick();
+  assert.ok(db.ticket('B'), 'the retry applies the change');
+  assert.equal(db.pendingEvents().length, 0);
+  // an event that always fails is parked after five tries, with one finding
+  busy = true;
+  db.addEvent({ key: 'f', source: 't', type: 'ticket.upsert', ticket: 'A', payload: { id: 'B', job: 'build', title: 'x' } });
+  for (let i = 0; i < 6; i++) { db.raw.prepare(`UPDATE events SET retry_at=0 WHERE key='f'`).run(); await c.tick(); }
+  const r = db.raw.prepare(`SELECT handled, attempts FROM events WHERE key='f'`).get();
+  assert.deepEqual({ ...r }, { handled: 1, attempts: 5 });
+  assert.equal(db.entries('A', 'finding').length, 1);
 });

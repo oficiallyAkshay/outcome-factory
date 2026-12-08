@@ -82,7 +82,7 @@ test('a claim is a compare-and-set: a live claim of another owner wins', () => {
   assert.equal(db.run('r').owner, 'p2');
   assert.equal(db.claim('r', { owner: 'p1', ttl: 100 }), false);
   assert.equal(db.claim('r', { owner: 'p2', ttl: 100 }), true, 'the owner renews its own claim');
-  db.moveRun('r', ['running'], 'done');
+  db.moveRun('r', ['running','waiting'], 'done');
   assert.equal(db.claim('r', { owner: 'p1' }), false, 'an ended run is not claimed');
 });
 
@@ -224,4 +224,16 @@ test('migrations give every outcome an order, in the order its tickets came, and
     assert.deepEqual(db.outcome('ABC-9'), { id: 'ABC-9', order: 3, created: db.outcome('ABC-9').created });
     assert.equal(db.ticket('ABC-1').team, null);
   } finally { db.close(); }
+});
+
+test('the account pool tables come from a migration, and the intake table has one accessor, db.kv', () => {
+  const db = open(':memory:');
+  const names = db.raw.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all().map(r => r.name);
+  assert.ok(names.includes('account_usage') && names.includes('account_state'));
+  assert.equal(db.kv('x:y'), null);
+  db.kv('x:y', 5);
+  assert.equal(db.kv('x:y'), '5');
+  db.kv('x:y', 'z');
+  assert.equal(db.kv('x:y'), 'z');
+  db.close();
 });

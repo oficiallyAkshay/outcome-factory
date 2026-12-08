@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, symlinkSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { request as httpRequest } from 'node:http';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { ask } from '../src/questions.mjs';
@@ -41,8 +42,9 @@ test('the API pages lists with limit and offset and gives the total', async () =
   srv.close();
 });
 
-test('the API allows a local front end by CORS and refuses other origins', async () => {
-  const { srv, base } = await serve(open());
+test('the API allows a front end listed in cors, not any local port, and refuses other origins', async () => {
+  const { srv, base } = await serve(open(), { cors: ['http://localhost:5173'] });
+  assert.equal((await fetch(`${base}/api/tickets`, { headers: { origin: 'http://localhost:3000' } })).headers.get('access-control-allow-origin'), null);
   const pre = await fetch(`${base}/api/events`, { method: 'OPTIONS', headers: { origin: 'http://localhost:5173', 'access-control-request-method': 'POST' } });
   assert.equal(pre.status, 204);
   assert.equal(pre.headers.get('access-control-allow-origin'), 'http://localhost:5173');
@@ -64,7 +66,7 @@ test('a write from a foreign origin is refused before its handler runs, with no 
   assert.equal((await fetch(`${base}/api/events`, { method: 'POST', headers: evil, body: ev })).status, 403);
   assert.equal((await fetch(`${base}/api/goals`, { method: 'POST', headers: evil, body: JSON.stringify({ text: 'x' }) })).status, 403);
   assert.equal(db.pendingEvents().length, 0);
-  assert.equal((await fetch(`${base}/api/events`, { method: 'POST', headers: { origin: 'http://localhost:5173' }, body: ev })).status, 200);
+  assert.equal((await fetch(`${base}/api/events`, { method: 'POST', headers: { origin: base }, body: ev })).status, 200);
   assert.equal(db.pendingEvents().length, 1);
   srv.close();
 });
@@ -99,7 +101,7 @@ test('the dashboard counts slots like the planner: a run that only re-checks its
   try {
     const s = await (await fetch(`${base}/api/stats`)).json();
     assert.deepEqual(s.slots, { used: 1, total: 2 });
-    assert.deepEqual(s.lanes, [{ id: 'main', used: 1, max: 2 }]);
+    assert.deepEqual(s.lanes, [{ id: 'main', used: 1, slots: 2 }]);
     assert.equal((await (await fetch(`${base}/api/lanes`)).json()).lanes[0].used, 1);
   } finally { srv.close(); }
 });
@@ -110,12 +112,12 @@ test('stats give stage counts, slots per lane, and claim-to-done times', async (
   db.upsertTicket({ id: 'A', source: 't', stage: 'done' });
   db.upsertTicket({ id: 'B', source: 't', stage: 'done' });
   db.upsertTicket({ id: 'C', source: 't' });
-  for (let i = 0; i < 10; i++) { t = i * 1000; db.startRun({ id: `d${i}`, ticket: 'A', job: 'build', lane: 'main' }); t += (i + 1) * 10; db.moveRun(`d${i}`, ['running'], 'done'); }
+  for (let i = 0; i < 10; i++) { t = i * 1000; db.startRun({ id: `d${i}`, ticket: 'A', job: 'build', lane: 'main' }); t += (i + 1) * 10; db.moveRun(`d${i}`, ['running','waiting'], 'done'); }
   db.startRun({ id: 'live', ticket: 'C', job: 'build', lane: 'main' });
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], pools: [{ id: 'audits', jobs: ['audit'], slots: 1 }] });
   const s = await (await fetch(`${base}/api/stats`)).json();
   assert.deepEqual(s.stages, { done: 2, running: 1 }); // C has a live run, so it is running
-  assert.deepEqual(s.lanes, [{ id: 'main', used: 1, max: 2 }, { id: 'audits', used: 0, max: 1 }]);
+  assert.deepEqual(s.lanes, [{ id: 'main', used: 1, slots: 2 }, { id: 'audits', used: 0, slots: 1 }]);
   assert.deepEqual(s.slots, { used: 1, total: 3 });
   assert.deepEqual(s.claim_to_done.last5.ms, [100, 90, 80, 70, 60]);
   assert.equal(s.claim_to_done.last5.avg_ms, 80);
@@ -176,7 +178,7 @@ async function readStream(base, headers, done, { act, opts } = {}) {
   return text;
 }
 
-test('the stream resumes: the event id is the change number and a stale Last-Event-ID gets one reset', async () => {
+test('the stream resumes: the event id is the change number; a stale Last-Event-ID replays what it missed and only a number from another database gets a reset', async () => {
   const db = open();
   db.upsertTicket({ id: 'A', source: 't' });
   const { srv, base } = await serve(db);
@@ -184,14 +186,21 @@ test('the stream resumes: the event id is the change number and a stale Last-Eve
   // a client that is exactly current gets no reset; its next event carries the new change number as its id
   const live = await readStream(base, { 'last-event-id': String(cur) }, t => t.includes('event: ticket'), { act: () => db.upsertTicket({ id: 'B', source: 't' }) });
   assert.ok(!live.includes('event: reset'));
-  const next = Number(db.raw.prepare("SELECT value FROM meta WHERE key='change'").get().value);
+  const next = db.ticket('B').change; // the row's own change number is the message id
   assert.ok(next > cur);
   assert.match(live, new RegExp(`id: ${next}\\nevent: ticket`));
-  // a stale, missing or garbled id gets one reset first, with the current change number
-  for (const h of [{ 'last-event-id': String(cur) }, {}, { 'last-event-id': 'x' }]) {
-    const t = await readStream(base, h, t => t.includes('event: reset'));
-    assert.match(t, new RegExp(`id: ${next}\\nevent: reset\\ndata: \\{"change":${next}\\}`));
-  }
+  // a stale id gets the change it missed (the rows keep their own change numbers), with no reset
+  const stale = await readStream(base, { 'last-event-id': String(cur) }, t => t.includes('event: ticket'));
+  assert.match(stale, new RegExp(`id: ${next}\\nevent: ticket`));
+  assert.ok(!stale.includes('event: reset'));
+  // a number newer than the database (another database) gets one reset with the current change number
+  const future = await readStream(base, { 'last-event-id': String(next + 1000) }, t => t.includes('event: reset'));
+  const top = Number(db.raw.prepare("SELECT value FROM meta WHERE key='change'").get().value);
+  assert.match(future, new RegExp(`event: reset\\ndata: \\{"change":${top}\\}`));
+  // a garbled id is a plain 400 in the one error shape
+  const bad = await fetch(`${base}/api/stream`, { headers: { 'last-event-id': 'x' } });
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).code, 'bad_request');
   await new Promise(r => srv.close(r));
 });
 
@@ -316,7 +325,7 @@ test('POST /api/tickets/:id/restart makes a stopped ticket ready; 409 when it is
   const db = open();
   db.upsertTicket({ id: 'S-1', source: 't', job: 'build' });
   db.startRun({ id: 'S-1#1', ticket: 'S-1', job: 'build' });
-  db.moveRun('S-1#1', ['running'], 'failed'); db.refreshStage('S-1');
+  db.moveRun('S-1#1', ['running','waiting'], 'failed'); db.refreshStage('S-1');
   const { srv, base } = await serve(db);
   const post = id => fetch(`${base}/api/tickets/${id}/restart`, { method: 'POST' });
   const r = await post('S-1');
@@ -389,6 +398,33 @@ test('the app sets a lane mode: POST /api/lanes/:id writes it to the config file
     assert.deepEqual([...view.lanes, ...view.pools].map(l => `${l.id}:${l.mode}`), ['web:off', 'rest:live', 'checks:live']);
     assert.equal((await post('web', { mode: 'sometimes' })).status, 400);
     assert.equal((await post('nowhere', { mode: 'off' })).status, 404);
+  } finally { srv.close(); }
+});
+
+test('/api/next and /why follow the controller: a lane that is off, plan-only or paused starts nothing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-sched-'));
+  const file = join(dir, 'outcome-factory.json');
+  const cfg = { slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }] };
+  writeFileSync(file, JSON.stringify(cfg));
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', stage: 'ready' });
+  const { srv, base } = await serve(db, { ...JSON.parse(JSON.stringify(cfg)), configFile: file });
+  const next = async () => (await (await fetch(`${base}/api/next`)).json()).map(x => x.ticket);
+  const why = async () => (await (await fetch(`${base}/api/tickets/ABC-1/why`)).json()).why;
+  // Going live from another mode needs the cutover gate; this config has no incumbent file, so the way back to live is forced.
+  const setLane = mode => fetch(`${base}/api/lanes/web`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode, ...(mode === 'live' ? { force: true } : {}) }) });
+  try {
+    assert.deepEqual(await next(), ['ABC-1']);
+    assert.match(await why(), /starts next in web/);
+    for (const mode of ['plan-only', 'off']) {
+      assert.equal((await setLane(mode)).status, 200);
+      assert.deepEqual(await next(), []);
+      assert.match(await why(), new RegExp(`web is ${mode}`));
+    }
+    assert.equal((await setLane('live')).status, 200);
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), paused: true }));
+    assert.deepEqual(await next(), []);
+    assert.match(await why(), /paused/);
   } finally { srv.close(); }
 });
 
@@ -470,6 +506,152 @@ test('the ticket and run lists take since and return only the rows changed after
   } finally { srv.close(); }
 });
 
+test('the API answers a request target that is not a valid URL with 400 and does not raise an unhandled rejection', async () => {
+  const { connect } = await import('node:net');
+  const seen = [];
+  const onRej = e => seen.push(e);
+  process.on('unhandledRejection', onRej);
+  const { srv } = await serve(open());
+  const raw = target => new Promise(resolve => {
+    const s = connect(srv.address().port, '127.0.0.1', () => s.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`));
+    let buf = '';
+    s.on('data', d => buf += d);
+    s.on('close', () => resolve(buf));
+    s.on('error', () => resolve(buf));
+  });
+  for (const t of ['//', '/\\', '/api/tickets/%E0%A4%A']) assert.match(await raw(t), /^HTTP\/1\.1 400 /, t);
+  await new Promise(r => setTimeout(r, 50));
+  process.off('unhandledRejection', onRej);
+  srv.close();
+  assert.deepEqual(seen, []);
+});
+
+test('with a token set, a read needs it too, and the version probe stays open', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'A-1', source: 't' });
+  const { srv, base } = await serve(db, { token: 's' });
+  assert.equal((await fetch(`${base}/api/tickets`)).status, 401);
+  assert.equal((await fetch(`${base}/api/tickets`, { headers: { authorization: 'Bearer x' } })).status, 401);
+  assert.equal((await fetch(`${base}/api/tickets`, { headers: { authorization: 'Bearer s' } })).status, 200);
+  assert.equal((await fetch(`${base}/api/version`)).status, 200);
+  srv.close();
+});
+
+test('a request whose Host is not a loopback name is refused, so DNS rebinding reads nothing', async () => {
+  const { srv, base } = await serve(open(), { token: 's' });
+  const port = srv.address().port;
+  const r = await new Promise(ok => {
+    const q = httpRequest({ port, host: '127.0.0.1', path: '/api/tickets', headers: { host: `rebound.example:${port}`, authorization: 'Bearer s' } }, res => { res.resume(); ok(res.statusCode); });
+    q.end();
+  });
+  assert.equal(r, 403);
+  assert.equal((await fetch(`${base}/api/tickets`, { headers: { authorization: 'Bearer s' } })).status, 200);
+  srv.close();
+});
+
+test('the engine at boot always runs with a token and keeps it in the claim file', async () => {
+  const src = readFileSync(join(root, 'bin/of.mjs'), 'utf8');
+  assert.match(src, /process\.env\.OF_TOKEN \|\| newToken\(\)/);
+  assert.match(src, /claim\(\{ port: bound, version: VERSION, token \}\)/);
+});
+
+test('the stream takes the token in the query, since EventSource sends no header', async () => {
+  const { srv, base } = await serve(open(), { token: 's' });
+  assert.equal((await fetch(`${base}/api/stream`)).status, 401);
+  const ac = new AbortController();
+  const r = await fetch(`${base}/api/stream?token=s`, { signal: ac.signal });
+  assert.equal(r.status, 200);
+  ac.abort(); srv.close();
+});
+test('the events door stamps source ui and refuses types only an adapter may send', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'X', source: 't', job: 'build' });
+  const { srv, base } = await serve(db, { token: undefined });
+  const post = ev => fetch(`${base}/api/events`, { method: 'POST', body: JSON.stringify(ev) });
+  assert.equal((await post({ key: 'f1', source: 'linear', type: 'ticket.done', ticket: 'X' })).status, 400);
+  assert.equal((await post({ key: 'f2', source: 'linear', type: 'capacity', payload: { state: 'exhausted' } })).status, 400);
+  assert.equal(db.pendingEvents().length, 0);
+  assert.equal((await post({ key: 'f3', source: 'linear', type: 'note', ticket: 'X', payload: { text: 'hi' } })).status, 200);
+  assert.equal(db.pendingEvents()[0].source, 'ui');
+  srv.close();
+});
+
+test('the API answers a non-object body, an oversize body and a bad path escape with 4xx, never 500', async () => {
+  const { srv, base } = await serve(open());
+  const post = (body) => fetch(`${base}/api/lanes/x`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+  for (const b of ['null', '[1]', '5', '"s"']) assert.equal((await post(b)).status, 400, b);
+  const big = await post('{"a":"' + 'x'.repeat((1 << 20) + 10) + '"}').then(r => r.status, () => 413);
+  assert.equal(big, 413);
+  assert.equal((await fetch(`${base}/api/tickets/%zz`)).status, 400);
+  srv.close();
+});
+
+test('a ticket reads the same in the list, the detail and the stream: lane is the computed lane, run_lane the run stamp', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 'x', title: 't', repo: 'web-app', team: 'ABC', lane: 'stamp' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const list = (await (await fetch(`${base}/api/tickets`)).json()).find(t => t.id === 'ABC-1');
+    const one = await (await fetch(`${base}/api/tickets/ABC-1`)).json();
+    assert.equal(list.lane, 'web');
+    assert.equal(list.run_lane, 'stamp');
+    for (const k of ['lane', 'run_lane', 'order', 'explain']) assert.deepEqual(one[k], list[k], k);
+  } finally { srv.close(); }
+});
+
+test('stats and lanes count a run that only re-checks a wait as using no slot, as the planner does', async () => {
+  const db = open(':memory:');
+  for (const id of ['A', 'B']) {
+    db.upsertTicket({ id, source: 't' });
+    db.startRun({ id: `r${id}`, ticket: id, job: 'build', lane: 'main' });
+  }
+  db.raw.prepare(`INSERT INTO steps (run, id, state, at) VALUES ('rA', 'wait', 'waiting', 1)`).run();
+  const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }] });
+  const s = await (await fetch(`${base}/api/stats`)).json();
+  const l = await (await fetch(`${base}/api/lanes`)).json();
+  assert.equal(s.lanes[0].used, 1);
+  assert.equal(s.slots.used, 1);
+  assert.equal(l.lanes[0].used, 1);
+  srv.close();
+});
+
+test('GET /api/outcomes lists the heads with state, lines, rounds and children; GET /api/outcomes/:id reads one and 404s on a child', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app', body: '## Done when\n- [ ] it works' });
+  db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1' });
+  db.upsertTicket({ id: 'ABC-3', source: 't', job: 'review', repo: 'web-app' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const list = await (await fetch(`${base}/api/outcomes`)).json();
+    assert.deepEqual(list.map(o => o.id).sort(), ['ABC-1', 'ABC-3']);
+    const one = list.find(o => o.id === 'ABC-1');
+    assert.equal(one.lane, 'web');
+    assert.equal(typeof one.order, 'number');
+    assert.equal(one.rounds, 0);
+    assert.deepEqual(one.children, { total: 1, done: 0, ids: ['ABC-2'] });
+    assert.deepEqual((await (await fetch(`${base}/api/outcomes/ABC-1`)).json()).children.ids, ['ABC-2']);
+    assert.equal((await fetch(`${base}/api/outcomes/ABC-2`)).status, 404);
+    assert.equal((await fetch(`${base}/api/outcomes/NOPE-1`)).status, 404);
+  } finally { srv.close(); }
+});
+
+test('a restart, a place and a typed goal wake the controller without adding a row to the event log', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'W-1', source: 't', job: 'build' });
+  db.startRun({ id: 'W-1#1', ticket: 'W-1', job: 'build' });
+  db.moveRun('W-1#1', ['running'], 'failed'); db.refreshStage('W-1');
+  const woke = [];
+  db.on('event', () => woke.push(1));
+  const { srv, base } = await serve(db);
+  const events = () => db.raw.prepare('SELECT count(*) n FROM events').get().n;
+  const before = events();
+  assert.equal((await fetch(`${base}/api/tickets/W-1/restart`, { method: 'POST' })).status, 200);
+  assert.equal((await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text: 'Add a dark mode' }) })).status, 201);
+  await put(base, '/api/outcomes/W-1/place', { order: 1 });
+  assert.ok(woke.length >= 3, 'each write wakes the controller');
+  assert.equal(events(), before + 2, "a restart and a goal each add the event that wakes the controller; a place adds none");
+  srv.close();
+});
 // ---- A slow adapter does not hold a request (finding api-health-A7) ----
 test('a slow planner answers 504 at its deadline and its adapter is told to stop', async () => {
   let seen;

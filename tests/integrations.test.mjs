@@ -50,7 +50,7 @@ test('a page from another origin cannot start an install', async () => {
   await new Promise(ok => server.listen(0, '127.0.0.1', ok));
   const url = `http://127.0.0.1:${server.address().port}/api/integrations/poolshark/install`;
   assert.equal((await fetch(url, { method: 'POST', headers: { origin: 'https://evil.example' } })).status, 403);
-  assert.equal((await fetch(url, { method: 'POST', headers: { origin: 'http://localhost:5000' } })).status, 200);
+  assert.equal((await fetch(url, { method: 'POST', headers: { origin: new URL(url).origin } })).status, 200);
   assert.equal(installs, 1);
   server.close();
 });

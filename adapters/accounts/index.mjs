@@ -10,9 +10,6 @@ const LIMIT = /rate.?limit|usage limit|limit reached|quota|too many requests|\b4
 
 export const isLimitError = e => LIMIT.test(String(e?.message ?? e) + ' ' + String(e?.err ?? ''));
 
-const DDL = `CREATE TABLE IF NOT EXISTS account_usage (key TEXT PRIMARY KEY, account TEXT NOT NULL, amount REAL NOT NULL, at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS account_state (account TEXT PRIMARY KEY, exhausted_until INTEGER);`;
-
 function check(a) {
   if (!a?.name) throw new Error('account needs a name');
   if (!KINDS.includes(a.kind)) throw new Error(`account ${a.name}: kind must be ${KINDS.join(' or ')}`);
@@ -24,7 +21,6 @@ export function accountPool({ accounts = [], db, now = db?.now ?? Date.now, envi
   const list = accounts.map(check);
   const byName = Object.fromEntries(list.map(a => [a.name, a]));
   const raw = db?.raw;
-  if (raw) raw.exec(DDL);
   // Without a work database the pool keeps its state in memory.
   const mem = { usage: new Map(), until: {} };
   let seq = 0;
