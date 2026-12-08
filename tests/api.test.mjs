@@ -753,6 +753,20 @@ test('a rapid burst on a process route is capped: calls past the in-flight limit
   await new Promise(r => srv.close(r));
 });
 
+test('slow model calls do not lock the cheap process routes out with 429', async () => {
+  const agent = { complete: (p, o) => new Promise((_, no) => o?.signal?.addEventListener('abort', () => no(new Error('aborted')))) };
+  const tools = { list: async () => [] };
+  const srv = createApi(open(), { agent, tools, jobs: ['build'], limits: { model: 400, busy: 1 } }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const slow = fetch(`${base}/api/planner`, { method: 'POST', body: JSON.stringify({ message: 'x' }) }).catch(() => {});
+  await new Promise(r => setTimeout(r, 100));
+  const r = await fetch(`${base}/api/integrations`);
+  assert.equal(r.status, 200, 'a model call in flight leaves the process slot free');
+  await slow;
+  srv.closeAllConnections?.(); await new Promise(r => srv.close(r));
+});
+
 test('a client that leaves aborts the work behind an integrations call', async () => {
   let signal;
   const tools = { list: o => { signal = o.signal; return new Promise(() => {}); } };

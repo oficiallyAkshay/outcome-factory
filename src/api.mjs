@@ -451,15 +451,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
   ];
   // The routes that call a model or start a process: each has a deadline (504 when it passes), an abort signal that
-  // fires when the client leaves or the deadline passes, and a share of a small in-flight limit (429 above it).
+  // fires when the client leaves or the deadline passes, and a share of a small in-flight limit per class, model or process (429 above it).
   const MODEL = limits.model ?? 200_000, PROC = limits.process ?? 30_000;
-  const guards = new Map([['POST /api/planner', MODEL], ['POST /api/planner/stream', MODEL], ['GET /api/integrations', PROC],
-    ['POST /api/integrations/:id/install', limits.install ?? 6 * 60_000], ['GET /api/roles', PROC], ['POST /api/roles/:role', PROC]]);
+  const guards = new Map([['POST /api/planner', ['model', MODEL]], ['POST /api/planner/stream', ['model', MODEL]], ['GET /api/integrations', ['process', PROC]],
+    ['POST /api/integrations/:id/install', ['process', limits.install ?? 6 * 60_000]], ['GET /api/roles', ['process', PROC]], ['POST /api/roles/:role', ['process', PROC]]]);
+  // Each class (model calls, process routes) has its own in-flight count, so slow planner calls cannot take every
+  // slot and lock the cheap settings reads out.
   const maxBusy = limits.busy ?? 4;
-  let busy = 0;
-  const guarded = async (ms, handler, ctx) => {
-    if (busy >= maxBusy) return fail(ctx.res, httpError(429, 'busy', { code: 'busy' }), { 'retry-after': '5' });
-    busy++;
+  const busyBy = { model: 0, process: 0 };
+  const guarded = async ([cls, ms], handler, ctx) => {
+    if (busyBy[cls] >= maxBusy) return fail(ctx.res, httpError(429, 'busy', { code: 'busy' }), { 'retry-after': '5' });
+    busyBy[cls]++;
     const ac = new AbortController();
     const left = () => { if (!ctx.res.writableEnded) ac.abort(httpError(499, 'client left')); };
     ctx.res.on('close', left);
@@ -469,7 +471,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const work = handler({ ...ctx, signal: ac.signal });
     work.catch(() => {}); // when the deadline wins, a late failure of the work is not reported again
     try { return await Promise.race([work, stop]); }
-    finally { clearTimeout(timer); ctx.res.off('close', left); busy--; if (!ac.signal.aborted) ac.abort(); }
+    finally { clearTimeout(timer); ctx.res.off('close', left); busyBy[cls]--; if (!ac.signal.aborted) ac.abort(); }
   };
   const compiled = routes.map(r => ({ ...r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) }));
 
@@ -534,8 +536,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         // With a token set, every /api/ route needs it, reads included; only the version probe and a blob (its SHA-256 is the capability, so a link in a comment or an <img> works) are open.
         if (token && !(req.method === 'GET' && (p === '/api/version' || /^\/api\/blobs\/[^/]+$/.test(p))) && !tokenOk(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : ''))) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeParam(v)]));
-        const ms = guards.get(`${hit.r.method} ${hit.r.path}`);
-        return await (ms ? guarded(ms, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params }));
+        const guard = guards.get(`${hit.r.method} ${hit.r.path}`);
+        return await (guard ? guarded(guard, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params }));
       }
       if (!web) return fail(res, httpError(404, 'no web'));
       if (p === '/' || !root) root = await realpath(web);
