@@ -231,3 +231,18 @@ test('order is a 0-based position inside a lane, and a renumbered lane reads bac
     assert.deepEqual(await orders(), { 'ABC-1': ['web', 1], 'ABC-2': ['web', 2], 'ABC-3': ['web', 0], 'XYZ-1': ['rest', 0] });
   } finally { srv.close(); }
 });
+
+test('POST /api/tickets/:id/restart makes a stopped ticket ready; 409 when it is not stopped, 404 when unknown', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'S-1', source: 't', job: 'build' });
+  db.startRun({ id: 'S-1#1', ticket: 'S-1', job: 'build' });
+  db.endRun('S-1#1', 'failed'); db.refreshStage('S-1');
+  const { srv, base } = await serve(db);
+  const post = id => fetch(`${base}/api/tickets/${id}/restart`, { method: 'POST' });
+  const r = await post('S-1');
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).stage, 'ready');
+  assert.equal((await post('S-1')).status, 409);
+  assert.equal((await post('NO')).status, 404);
+  srv.close();
+});

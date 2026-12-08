@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | service | schema check | runbook check | workflow plan <id> | lanes | lane
+// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | restart <id> | service | schema check | runbook check | workflow plan <id> | lanes | lane
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
@@ -43,7 +43,7 @@ async function boot() {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -200,6 +200,15 @@ const commands = {
     const params = Object.fromEntries((o.param ?? []).map(kv => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
     const p = planWorkflow(id, { runbooks: cfg.runbooks, workflows: cfg.workflows, params });
     console.log(o.json ? JSON.stringify(p, null, 2) : formatPlan(p));
+  },
+  // Restart a stopped ticket: it becomes ready, so a new run can start.
+  restart([id]) {
+    if (!id) return console.log('usage: restart <id>');
+    const db = open(loadConfig(o.config).db);
+    if (!db.ticket(id)) { console.error(`no ticket ${id}`); process.exit(1); }
+    if (!db.reopen(id)) { console.error(`${id} is ${db.ticket(id).stage}, not stopped`); process.exit(1); }
+    db.addEvent({ key: `restart:${id}:${db.now()}`, source: 'cli', type: 'restart', ticket: id, payload: {} }); // wakes the controller
+    console.log(`${id} is ready`);
   },
   lanes() {
     const { lanes, pools, laneKey } = loadConfig(o.config);

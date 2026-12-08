@@ -26,10 +26,11 @@ export function stageOf(ticket, { open = null, last = null, asked = false } = {}
   if (intent === 'cancelled') return 'stopped';
   if (open) return open.state === 'waiting' ? 'waiting' : 'running';
   if (asked) return 'waiting';
-  if (last?.state === 'done' && !last.keepOpen) return 'done';
+  // A reopen (the tracker, or a restart) comes after the end it lifts, even within the same millisecond.
+  const reopened = ticket.opened != null && ticket.opened >= (last?.ended ?? 0);
+  if (last?.state === 'done' && !last.keepOpen && !reopened) return 'done';
   const stop = last?.state === 'failed' || (last?.state === 'cancelled' && !last.withdrawn);
-  // A reopen comes after the stop it lifts, even within the same millisecond.
-  if (stop && !(ticket.opened != null && ticket.opened >= (last.ended ?? 0))) return 'stopped';
+  if (stop && !reopened) return 'stopped';
   if (intent !== 'open' || !ticket.job || ticket.kind === 'gate') return 'new';
   return 'ready';
 }

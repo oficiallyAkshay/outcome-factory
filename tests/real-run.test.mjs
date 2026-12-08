@@ -366,11 +366,11 @@ test('a conflicting pull request does not fail the arm step; the merged wait sen
   assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(33), MERGE_LATER);
 });
 
-test('Linear write-back: by default a finished ticket moves to Done and a started one to In Progress, with no comment per stage', async () => {
+test('Linear write-back: by default a finished ticket moves to Done, a started one to In Progress and a stopped one to Canceled, with no comment per stage', async () => {
   const calls = [];
   const fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body); calls.push(body);
-    const data = /workflowStates/.test(body.query) ? { workflowStates: { nodes: [{ id: 's-prog', name: 'In Progress', type: 'started' }, { id: 's-done', name: 'Done', type: 'completed' }] } }
+    const data = /workflowStates/.test(body.query) ? { workflowStates: { nodes: [{ id: 's-prog', name: 'In Progress', type: 'started' }, { id: 's-done', name: 'Done', type: 'completed' }, { id: 's-cancel', name: 'Canceled', type: 'canceled' }] } }
       : /commentCreate/.test(body.query) ? { commentCreate: { success: true } } : { issueUpdate: { success: true } };
     return new Response(JSON.stringify({ data }), { status: 200, headers: new Headers({ 'x-ratelimit-requests-remaining': '1000' }) });
   };
@@ -387,8 +387,8 @@ test('Linear write-back: by default a finished ticket moves to Done and a starte
   const muts = calls.filter(c => /mutation/.test(c.query));
   const moves = muts.filter(c => /issueUpdate/.test(c.query)).map(c => `${c.variables.i}>${c.variables.s}`);
   assert.equal(moves[0], 'T-1>s-prog');
-  assert.equal(moves.at(-1), 'T-1>s-done');
-  assert.ok(moves.every(m => m.startsWith('T-1>')));
+  assert.equal(moves.filter(m => m.startsWith('T-1>')).at(-1), 'T-1>s-done');
+  assert.deepEqual(moves.filter(m => m.startsWith('T-2>')), ['T-2>s-cancel']);
   const comments = muts.filter(c => /commentCreate/.test(c.query)).map(c => `${c.variables.i}: ${c.variables.b}`);
   assert.equal(comments.length, 1);
   assert.match(comments[0], /^T-2: .*stopped/);
@@ -486,7 +486,7 @@ test('the pull request body closes the ticket, so the tracker closes it on merge
   assert.match(body, /^Closes T-7\b/m);
 });
 
-test('a tracker reopen of a ticket the engine finished does not start a second build', async () => {
+test('a tracker reopen of a ticket the engine finished makes it ready for a new build', async () => {
   const { createController } = await import('../src/controller.mjs');
   const db = open();
   const c = createController(db, { lanes: [], slots: 0 });
@@ -495,7 +495,7 @@ test('a tracker reopen of a ticket the engine finished does not start a second b
   db.endRun('D-1#1', 'done');
   db.addEvent({ key: 'r1', source: 'linear', type: 'ticket.upsert', ticket: 'D-1', payload: { id: 'D-1', job: 'build', stage: 'ready' } });
   await c.tick();
-  assert.equal(db.ticket('D-1').stage, 'done');
+  assert.equal(db.ticket('D-1').stage, 'ready');
 });
 
 test('a run waiting on a merge does not flip its ticket to running and back on each check', async () => {

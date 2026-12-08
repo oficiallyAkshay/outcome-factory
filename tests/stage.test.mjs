@@ -105,3 +105,30 @@ test('a run left waiting on a ticket the tracker stopped or closed is cancelled'
   await c.tick();
   assert.equal(db.ticket('T-1').stage, 'ready');
 });
+
+test('a tracker reopen of a closed ticket the engine finished restarts it', async () => {
+  const db = open(':memory:');
+  const c = createController(db, { lanes: [], slots: 0 });
+  db.upsertTicket(ticket('T-1'));
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.endRun('T-1#1', 'done'); db.refreshStage('T-1');
+  db.setIntent('T-1', 'closed');
+  assert.equal(db.ticket('T-1').stage, 'done');
+  db.addEvent({ key: 'r', source: 'tracker', type: 'ticket.upsert', ticket: 'T-1', payload: { id: 'T-1', intent: 'open' } });
+  await c.tick();
+  assert.equal(db.ticket('T-1').stage, 'ready', 'a reopen is a restart: the done run before it no longer ends the ticket');
+});
+
+test('restart makes a stopped ticket ready and leaves any other ticket as it is', () => {
+  const db = open(':memory:');
+  db.upsertTicket(ticket('T-1'));
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.endRun('T-1#1', 'failed'); db.refreshStage('T-1');
+  db.upsertTicket(ticket('T-2', { intent: 'cancelled' }));
+  db.upsertTicket(ticket('T-3', { intent: 'closed' }));
+  assert.equal(db.reopen('T-1'), 'ready', 'a failed run no longer stops it');
+  assert.equal(db.reopen('T-2'), 'ready', 'a ticket the tracker cancelled is open again');
+  assert.equal(db.ticket('T-2').intent, 'open');
+  assert.equal(db.reopen('T-3'), null, 'a done ticket is not stopped, so restart refuses it');
+  assert.equal(db.ticket('T-3').stage, 'done');
+});
