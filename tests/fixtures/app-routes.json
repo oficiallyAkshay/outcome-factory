@@ -2,8 +2,7 @@
   "routes": [
     {
       "method": "GET",
-      "path": "/api/config",
-      "pending": "pause and slots settings"
+      "path": "/api/config"
     },
     {
       "method": "GET",
@@ -15,13 +14,11 @@
     },
     {
       "method": "GET",
-      "path": "/api/lessons",
-      "pending": "the lesson store"
+      "path": "/api/lessons"
     },
     {
       "method": "GET",
-      "path": "/api/metrics",
-      "pending": "Done-when line values"
+      "path": "/api/metrics"
     },
     {
       "method": "GET",
@@ -57,8 +54,7 @@
     },
     {
       "method": "POST",
-      "path": "/api/config",
-      "pending": "pause and slots settings"
+      "path": "/api/config"
     },
     {
       "method": "POST",
@@ -79,8 +75,7 @@
     },
     {
       "method": "POST",
-      "path": "/api/lessons/{id}",
-      "pending": "the lesson store"
+      "path": "/api/lessons/{id}"
     },
     {
       "method": "POST",

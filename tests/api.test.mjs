@@ -524,6 +524,14 @@ test('every route the app calls is in docs/openapi.json, unless the app marks it
   assert.deepEqual(routes.filter(r => !r.pending && !documented.has(`${r.method} ${shape(r.path)}`)).map(r => `${r.method} ${r.path}`), []);
 });
 
+test('a route the app marks pending is one openapi lacks: a shipped route drops its mark', () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  const shape = p => p.replace(/\{\w+\}/g, '{}');
+  const documented = new Set(Object.entries(spec.paths).flatMap(([p, ops]) => Object.keys(ops).map(m => `${m.toUpperCase()} ${shape(p)}`)));
+  const { routes } = JSON.parse(readFileSync(`${root}tests/fixtures/app-routes.json`, 'utf8'));
+  assert.deepEqual(routes.filter(r => r.pending && documented.has(`${r.method} ${shape(r.path)}`)).map(r => `${r.method} ${r.path}`), []);
+});
+
 test('the engine serves the app pages on its own port, fresh on each page load', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-pages-'));
   for (const v of ['1', '2']) { mkdirSync(join(dir, v)); writeFileSync(join(dir, v, 'index.html'), `page ${v}`); writeFileSync(join(dir, v, 'app.js'), `js ${v}`); }
