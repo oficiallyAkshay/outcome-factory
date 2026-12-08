@@ -41,16 +41,20 @@ export function builtins(adapters) {
       return !q || db.entries(ticket.id, 'answer').some(a => a.round === q.round);
     },
     // Met when every check passes; waits while any run; fails the job on a failed check or a conflict.
-    'github.checks.green': wakesOn(['check.finished'], patient(async ({ ticket, outputs, step }) => {
+    'github.checks.green': wakesOn(['check.finished'], patient(async ({ db, run, ticket, outputs, step }) => {
       if (noPr(outputs)) return true;
       const n = prNumber(outputs);
       if (await hub(ticket).conflicts(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       const { state, failing } = await hub(ticket).checks(n);
-      if (state === 'fail') throw Object.assign(new Error(`checks failed: ${failing.join(', ')}`), { kind: 'checks-failed' });
+      if (state === 'fail') {
+        const head = await hub(ticket).head?.(n);
+        if (await rerunUnchanged(db, run, ticket, n, head)) return false;
+        throw Object.assign(new Error(`checks failed: ${failing.join(', ')}`), { kind: 'checks-failed', head });
+      }
       return state === 'pass' || (state === 'none' && !!step.allowNone);
     })),
     // A merge is armed once the checks pass, so a finished check wakes the merge wait too.
-    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], patient(async ({ ticket, outputs }) => {
+    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], patient(async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const n = prNumber(outputs);
       const { state, mergeable, mergeStateStatus, statusCheckRollup } = await hub(ticket).pr(n);
@@ -59,8 +63,11 @@ export function builtins(adapters) {
       if (mergeable === 'CONFLICTING') throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
       const checks = summarizeChecks(statusCheckRollup);
-      if (checks.failing.length && !checks.pending.length)
-        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed' });
+      if (checks.failing.length && !checks.pending.length) {
+        const head = await hub(ticket).head?.(n);
+        if (await rerunUnchanged(db, run, ticket, n, head)) return false;
+        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', head });
+      }
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date.
       if (mergeStateStatus === 'BEHIND') { await hub(ticket).updateBranch?.(n); return false; }
       // Armed by hand (the repo has no auto-merge): merge once the checks pass; armMerge waits again while they run.
@@ -68,6 +75,16 @@ export function builtins(adapters) {
       return false;
     })),
   };
+  // Checks that failed on a head a fix round already went out for: the round changed nothing, so the failed jobs run
+  // again, once per head, instead of another fix round. True when it re-ran them.
+  async function rerunUnchanged(db, run, ticket, n, head) {
+    if (!head || !db.entries(ticket.id, 'instruction').some(e => e.key.startsWith(`redo:${run}:`) && e.body.head === head)) return false;
+    const key = `rerun:${run}:${head}`;
+    if (db.entries(ticket.id, 'note').some(e => e.key === key)) return false;
+    await hub(ticket).rerunFailed(n);
+    db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { rerun: head } });
+    return true;
+  }
   return { code, waits };
 }
 

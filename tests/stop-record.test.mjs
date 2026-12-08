@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { executeRun } from '../src/runner.mjs';
+import { executeRun, runJob } from '../src/runner.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -121,4 +121,21 @@ test('each engine fault is one keyed alarm record, and the outcome review reads 
   db.alarm('O-1-1', 'event:k1', 'event ticket.upsert failed: bad payload');
   const read = builtins({}).code['outcome.children']({ db, ticket: db.ticket('O-1') });
   assert.deepEqual(read.find(c => c.id === 'O-1-1').alarms, ['event ticket.upsert failed: bad payload']);
+});
+
+test('a fix round with no change re-runs the failed jobs once instead of another fix round', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'b' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'b' });
+  const reruns = [];
+  const github = { conflicts: async () => false, checks: async () => ({ state: 'fail', failing: ['test'], pending: [] }), head: async () => 'abc', rerunFailed: async n => reruns.push(n) };
+  const { code, waits } = builtins({ github });
+  const runbook = { id: 'b', steps: [{ id: 'pr', kind: 'code', run: 'pr' }, { id: 'fix', kind: 'code', run: 'noop' }, { id: 'green', kind: 'wait', until: 'github.checks.green', onConflict: 'fix' }] };
+  const go = () => runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), code: { ...code, pr: () => 'https://github.com/o/r/pull/7', noop: () => 'same' }, waits });
+  assert.equal((await go()).redo, 'fix', 'the first failure on a head is a fix round');
+  assert.equal((await go()).state, 'waiting', 'the same head failing after the round re-runs its failed jobs');
+  assert.deepEqual(reruns, [7]);
+  const third = await go();
+  assert.equal(third.redo, 'fix', 'a re-run that fails again goes back to a fix round');
+  assert.deepEqual(reruns, [7], 'the failed jobs are re-run once per head');
 });

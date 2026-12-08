@@ -56,8 +56,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (kindOf(e) === 'transient') return holdTransient(db, { run, sid, prior, e });
         // A conflict sends the run back to an earlier step (onConflict), with an instruction to rebase.
         // Failed checks go back the same way, with the failing checks named.
-        if ((e?.conflict || e?.checksFailed) && step.onConflict) {
-          const r = redo(db, { run, runbook, ticket, step, sid, to: step.onConflict,
+        if ((e?.conflict || e?.checksFailed || e?.kind === 'checks-failed') && step.onConflict) {
+          const r = redo(db, { run, runbook, ticket, step, sid, to: step.onConflict, head: e.head,
             text: e.conflict
               ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run the tests again and commit. ${String(e.message ?? e)}`
               : `The pull request's checks failed. Read each failing check's log (gh pr checks, gh run view --log-failed), fix the cause in this branch, run those tests again and commit. ${String(e.message ?? e)}` });
@@ -163,11 +163,12 @@ function failStep(db, run, sid, e, classes) {
 // Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the
 // same worktree. maxRedo (default 2) bounds the redos each step asks for in a run (a refused push and failed
 // checks each have their own); null once it is used up.
-function redo(db, { run, runbook, ticket, step, sid, to, text }) {
+// head: the commit whose checks failed, so a round that changes nothing is known (steps.mjs rerunUnchanged).
+function redo(db, { run, runbook, ticket, step, sid, to, text, head }) {
   const target = runbook.steps.findIndex(s => s.id === to);
   const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
   if (target < 0 || redos >= (step.maxRedo ?? 2)) return null;
-  db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${sid}:${redos + 1}`, body: { text } });
+  db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head && { head }) } });
   for (const s of runbook.steps.slice(target)) db.setStep(run, `${runbook.id}/${s.id}`, 'redo');
   return { state: 'waiting', step: sid, redo: to };
 }

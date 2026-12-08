@@ -147,6 +147,13 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
     async checks(number) {
       return summarizeChecks((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
     },
+    // The pull request's head commit.
+    async head(number) { return (await json('pr', 'view', String(number), '--json', 'headRefOid'))?.headRefOid ?? null; },
+    // Run the failed jobs of the pull request's head commit again.
+    async rerunFailed(number) {
+      for (const { databaseId } of (await json('run', 'list', '--commit', await this.head(number), '--status', 'failure', '--json', 'databaseId')) ?? [])
+        await gh('run', 'rerun', String(databaseId), '--failed');
+    },
     // true: conflicts with the base; false: merges cleanly; null: GitHub has not worked it out yet.
     async conflicts(number) {
       const { mergeable } = await json('pr', 'view', String(number), '--json', 'mergeable,mergeStateStatus');
