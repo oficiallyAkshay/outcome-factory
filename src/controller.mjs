@@ -240,6 +240,28 @@ export function createController(db, cfg) {
     return started;
   }
 
+  // How long until the next deadline the database or this controller holds falls due (ms, 0 = now), or null when
+  // none is pending: a retry time, an expired claim, the end of a capacity pause, the 15 s cancel escalation, the
+  // recheck of a wait. The caller arms one timer for it after every tick, so no deadline waits for a slow poll.
+  function nextDue() {
+    const now = db.now();
+    const at = [];
+    if (pausedUntil > now && pausedUntil !== Infinity) at.push(pausedUntil);
+    for (const r of db.runs(`state='running'`)) if (r.claim_until != null && !live.has(r.id)) at.push(r.claim_until);
+    for (const r of db.runs(`state='cancelling'`)) {
+      const h = live.get(r.id);
+      if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + 15_001 - Date.now()) : 0));
+      else if (!h) at.push(r.claim_until ?? 0);
+    }
+    for (const r of db.runs(`state='waiting'`)) {
+      if (openQuestion(db, r.ticket)) continue;
+      const held = db.raw.prepare(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(r.id);
+      const out = held?.output ? JSON.parse(held.output) ?? {} : {};
+      at.push(!held ? now : out.retryAt ?? held.at + recheck);
+    }
+    return at.length ? Math.max(0, Math.min(...at) - now) : null;
+  }
+
   // Wait until every job started so far, and every note being read, has ended.
   async function settle() {
     while (live.size || chores.size) await Promise.all([...live.values()].map(h => h.done).concat([...chores.values()]));
@@ -276,5 +298,5 @@ export function createController(db, cfg) {
     return { handed: ids };
   }
 
-  return { tick, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
+  return { tick, nextDue, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
 }
