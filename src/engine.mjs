@@ -101,5 +101,5 @@ export async function allSteps(cfg, adapters) {
 
 // The entry a job process loads: config file and the job's database in, engine out.
 export default async function engine({ config, db }) {
-  return buildEngine(loadConfig(config), { db });
+  return buildEngine(loadConfig(config, { job: true }), { db });
 }
