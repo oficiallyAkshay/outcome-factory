@@ -20,7 +20,7 @@ function edges({ runbooks = {}, workflows = {} }) {
 }
 
 // Every cycle, each once, as a path that starts and ends on the same name.
-export function findCycles(world) {
+export function workflowCycles(world) {
   const g = edges(world);
   const state = new Map();
   const stack = [];
@@ -74,7 +74,7 @@ function resolveParams(wf, given, { strict }) {
 export function planWorkflow(id, { runbooks = {}, workflows = {}, params = {}, strict = true } = {}) {
   const g = edges({ runbooks, workflows });
   const near = reachable(g, id);
-  const cycle = findCycles({ runbooks, workflows }).find(c => c.some(n => near.has(n)));
+  const cycle = workflowCycles({ runbooks, workflows }).find(c => c.some(n => near.has(n)));
   if (cycle) throw new Error(`cycle: ${cycle.join(' -> ')}`);
   const walk = (wid, given, isTop) => {
     const wf = workflows[wid];
@@ -136,7 +136,7 @@ export async function fileTickets(plan, tracker, { parent = null } = {}) {
   if (typeof tracker?.create !== 'function') throw new Error('no tracker with a create call');
   const ids = {};
   for (const f of order) {
-    const { id } = await tracker.create({ title: f.title, text: f.text ?? '', parent, blockers: (f.blockedBy ?? []).map(b => ids[b]), job: f.runbook ?? null });
+    const { id } = await tracker.create({ title: f.title, body: f.text ?? null, parent, blockers: (f.blockedBy ?? []).map(b => ids[b]), job: f.runbook ?? null });
     ids[f.key] = id;
   }
   return ids;
@@ -156,7 +156,7 @@ export function workflowSteps(adapters, cfg) {
 // Code steps and wait checks from the config's own module: `"code": "./steps.mjs"`.
 // The module exports `code` and `waits`, or a default function (adapters) => ({ code, waits }).
 export async function loadCodeSteps(cfg, adapters = {}) {
-  const rel = cfg.raw?.code;
+  const rel = cfg.code;
   if (!rel) return { code: {}, waits: {} };
   const file = resolve(cfg.base, rel);
   if (!existsSync(file)) throw new Error(`no code module: ${rel}`);
@@ -192,6 +192,6 @@ export function checkConfig(cfg, { code = {}, waits = {} } = {}) {
       try { fileOrder(files); } catch (e) { problems.push(`${wf.id}: ${e.message}`); }
     }
   }
-  for (const c of findCycles(cfg)) problems.push(`cycle: ${c.join(' -> ')}`);
+  for (const c of workflowCycles(cfg)) problems.push(`cycle: ${c.join(' -> ')}`);
   return problems;
 }

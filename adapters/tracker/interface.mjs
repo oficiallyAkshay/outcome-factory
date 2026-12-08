@@ -1,7 +1,7 @@
 // The tracker interface. Every tracker adapter gives these calls:
 //   pull()                     -> events (ticket.upsert and note) for the engine to take in
 //   comment(ticketId, body)    -> writes a comment on a ticket
-//   create({ title, text, parent, blockers, job }) -> { id }: files a new ticket.
+//   create({ title, body, parent, blockers, job }) -> { id }: files a new ticket.
 //     parent is a ticket id or null; blockers are ids of tickets that must finish first;
 //     job names the runbook the new ticket runs.
 export const TRACKER_CALLS = ['pull', 'comment', 'create'];

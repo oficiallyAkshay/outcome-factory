@@ -62,7 +62,7 @@ test('install clones a config repository from a git url, and pulls it the next t
 
 test('doctor passes a good setup and names the fix for each failure', async () => {
   const src = configRepo();
-  const good = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k' }, node: '22.12.0' });
+  const good = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k' }, node: '22.13.0' });
   assert.deepEqual(good.lines.filter(l => !l.ok).map(l => l.name), []);
   assert.deepEqual(good.lines.map(l => l.name), ['node', 'node:sqlite', 'gh auth', 'agent cli', 'tracker key', 'config', 'port']);
 
@@ -84,14 +84,14 @@ test('doctor reads the tracker key from the platform secret store first', async 
   const src = configRepo();
   const file = join(src, 'outcome-factory.json');
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), adapters: { tracker: { kind: 'linear', team: 'TEAM' } } }));
-  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: {}, node: '22.12.0', secret: async n => (n === 'LINEAR_API_KEY' ? 'k' : null) });
+  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: {}, node: '22.13.0', secret: async n => (n === 'LINEAR_API_KEY' ? 'k' : null) });
   assert.ok(r.lines.find(l => l.name === 'tracker key').ok);
 });
 
 test('doctor fails a config whose agent step names a missing index file', async () => {
   const src = configRepo();
   writeFileSync(join(src, 'runbooks/build.json'), readFileSync(join(src, 'runbooks/build.json'), 'utf8').replace('index/build.md', 'index/gone.md'));
-  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k' }, node: '22.12.0' });
+  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k' }, node: '22.13.0' });
   const line = r.lines.find(l => l.name === 'config');
   assert.equal(line.ok, false);
   assert.match(line.detail, /gone\.md/);
@@ -102,10 +102,10 @@ test('the template has a lane per job kind and a README that explains every fiel
   const jobs = new Set(cfg.lanes.flatMap(l => l.jobs ?? []));
   for (const id of Object.keys(cfg.runbooks)) assert.ok(jobs.has(id), `no lane for job ${id}`);
   const readme = readFileSync(join(root, 'template/README.md'), 'utf8');
-  for (const k of Object.keys(cfg.raw)) assert.match(readme, new RegExp('`' + k + '`'), `README misses ${k}`);
+  for (const k of Object.keys(JSON.parse(readFileSync(join(root, 'template/outcome-factory.json'), 'utf8')))) assert.match(readme, new RegExp('`' + k + '`'), `README misses ${k}`);
   for (const k of ['id', 'outcomes', 'jobs', 'min', 'max', 'rank']) assert.match(readme, new RegExp('`' + k + '`'));
   assert.ok(Array.isArray(JSON.parse(readFileSync(join(root, 'template/tools.json'), 'utf8'))));
-  for (const from of Object.keys(cfg.raw.dotfiles)) assert.ok(existsSync(join(root, 'template', from)));
+  for (const from of Object.keys(cfg.dotfiles)) assert.ok(existsSync(join(root, 'template', from)));
 });
 
 test('the CLI runs doctor and prints a pass or fail line per check', () => {
@@ -120,4 +120,10 @@ test('the CLI runs doctor and prints a pass or fail line per check', () => {
 
 test('exec survives a command that exits before it reads its input', async () => {
   for (let i = 0; i < 5; i++) assert.equal(await exec('true', [], { input: 'x'.repeat(1 << 20) }), '');
+});
+
+test('doctor refuses a Node 22 release older than the one that loads node:sqlite without a flag', async () => {
+  const src = mkdtempSync(join(tmpdir(), 'of-node-'));
+  const r = await doctor(join(src, 'outcome-factory.json'), { run: async () => '', env: {}, node: '22.12.0', secret: async () => null });
+  assert.equal(r.lines.find(l => l.name === 'node').ok, false);
 });

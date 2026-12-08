@@ -55,3 +55,12 @@ test('an app-managed engine unpacks the new version beside the old one and switc
   assert.equal(readlinkSync(join(home, 'current')), '0.2.0');
   assert.equal(JSON.parse(readFileSync(join(home, 'current', 'package.json'), 'utf8')).version, '0.2.0');
 });
+
+test('every npm and tar call of an update has a timeout, and a hung npm leaves the update failed', async () => {
+  const seen = [];
+  const exec = (cmd, args, o) => { seen.push(o.timeout); return { status: null, error: new Error('spawnSync npm ETIMEDOUT'), stderr: '' }; };
+  const r = await update({ current: '0.1.0', repo: 'o/r', exec, fetchImpl: release('v0.2.0'), isGlobal: () => true });
+  assert.equal(r.state, 'failed');
+  assert.match(r.error, /ETIMEDOUT/);
+  assert.ok(seen.length && seen.every(t => t > 0));
+});

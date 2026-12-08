@@ -5,11 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { planWorkflow, formatPlan, fileTickets, findCycles, checkConfig, loadCodeSteps, workflowSteps } from '../src/workflows.mjs';
-import { fakeTracker } from '../adapters/tracker/fake.mjs';
+import { planWorkflow, formatPlan, fileTickets, workflowCycles, checkConfig, loadCodeSteps, workflowSteps } from '../src/workflows.mjs';
+import { fakeTracker } from './fixtures/fake-tracker.mjs';
 import { assertTracker } from '../adapters/tracker/interface.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { open } from '../src/db.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { exec } from '../adapters/exec.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 
@@ -56,7 +58,7 @@ test('cycles between workflows are found and refused', () => {
   const w = world();
   w.workflows.a = { id: 'a', runbooks: ['b'] };
   w.workflows.b = { id: 'b', runbooks: ['build', 'a'] };
-  assert.deepEqual(findCycles(w), [['a', 'b', 'a']]);
+  assert.deepEqual(workflowCycles(w), [['a', 'b', 'a']]);
   assert.throws(() => planWorkflow('a', w), /cycle: a -> b -> a/);
 });
 
@@ -64,7 +66,7 @@ test('a cycle through a runbook workflow step is found too', () => {
   const w = world();
   w.runbooks.loop = rb('loop', { id: 'w', kind: 'workflow', workflow: 'wf' });
   w.workflows.wf = { id: 'wf', runbooks: ['loop'] };
-  assert.equal(findCycles(w).length, 1);
+  assert.equal(workflowCycles(w).length, 1);
 });
 
 test('filing creates tickets through the tracker with blockers between them', async () => {
@@ -73,7 +75,7 @@ test('filing creates tickets through the tracker with blockers between them', as
   const made = await fileTickets(p, tracker, { parent: 'P-1' });
   assert.deepEqual(Object.keys(made), ['docs', 'ship']);
   assert.equal(tracker.created.length, 2);
-  assert.deepEqual(tracker.created[0], { id: 'FAKE-1', title: 'Write docs for api 1.0', text: '', parent: 'P-1', blockers: [], job: 'build' });
+  assert.deepEqual(tracker.created[0], { id: 'FAKE-1', title: 'Write docs for api 1.0', body: '', parent: 'P-1', blockers: [], job: 'build' });
   assert.deepEqual(tracker.created[1].blockers, ['FAKE-1']);
 });
 
@@ -123,7 +125,7 @@ test('code steps come from the config module', async () => {
   assert.equal(code.hello(), 'hi');
   assert.equal(waits.always(), true);
   writeFileSync(join(dir, 'fn.mjs'), 'export default (adapters) => ({ code: { who: () => adapters.name } });\n');
-  const two = await loadCodeSteps({ base: dir, raw: { code: './fn.mjs' } }, { name: 'x' });
+  const two = await loadCodeSteps({ base: dir, code: './fn.mjs' }, { name: 'x' });
   assert.equal(two.code.who(), 'x');
 });
 
@@ -149,4 +151,17 @@ test('the CLI checks runbooks and plans a workflow', () => {
   assert.match(cli('workflow', 'plan', 'ship'), /workflow ship[\s\S]*runbook audit[\s\S]*runbook build/);
   writeFileSync(join(dir, 'workflows/bad.json'), JSON.stringify({ id: 'bad', runbooks: ['bad'] }));
   assert.throws(() => cli('runbook', 'check'), /cycle: bad -> bad/);
+});
+
+test('a ticket a workflow files keeps its text as its body on the local board', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'P', source: 'local', job: 'review' });
+  const ids = await fileTickets({ files: [{ key: 'a', title: 'T', text: 'the work' }] }, local({ db }), { parent: 'P' });
+  assert.equal(db.ticket(ids.a).body, 'the work');
+});
+
+test('exec settles with a rejection when the command ignores SIGTERM and a child holds the pipes', async () => {
+  const t0 = Date.now();
+  await assert.rejects(exec('sh', ['-c', 'trap "" TERM; sleep 30 & sleep 30'], { timeout: 200, grace: 200 }), e => e.timedOut === true);
+  assert.ok(Date.now() - t0 < 5000);
 });

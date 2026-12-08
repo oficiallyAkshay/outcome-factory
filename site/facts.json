@@ -3,7 +3,7 @@
  "lines": 2949,
  "files": 30,
  "dependencies": 0,
- "node": "22.5",
+ "node": "22.13",
  "license": "MIT",
  "rows": [
   {
@@ -111,7 +111,7 @@
    "lines": 21
   },
   {
-   "file": "adapters/tracker/fake.mjs",
+   "file": "tests/fixtures/fake-tracker.mjs",
    "lines": 20
   },
   {

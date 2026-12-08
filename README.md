@@ -38,7 +38,7 @@ Outcome Factory splits the goal into pieces, builds each one, and merges it into
 <details>
 <summary>From a terminal (for developers)</summary>
 
-Needs Node 22.5 or newer, Claude Code signed in, and the GitHub CLI signed in (`gh auth login`).
+Needs Node 22.13 or newer, Claude Code signed in, and the GitHub CLI signed in (`gh auth login`).
 
 ```bash
 npm install -g outcome-factory
@@ -80,7 +80,7 @@ Look elsewhere when:
 - You want to drive several coding agents by hand from one terminal: [smtg-ai/claude-squad](https://github.com/smtg-ai/claude-squad) does that.
 - You want a board to plan and review each agent's diff yourself: [BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban) does that.
 
-On a Mac, the app is all you need. From a terminal, it needs Node 22.5 or newer on a Mac or a Linux machine: install it from npm as the outcome-factory package, then follow [CONTRIBUTING](.github/CONTRIBUTING.md) to write your first config.
+On a Mac, the app is all you need. From a terminal, it needs Node 22.13 or newer on a Mac or a Linux machine: install it from npm as the outcome-factory package, then follow [CONTRIBUTING](.github/CONTRIBUTING.md) to write your first config.
 
 ## How it compares
 
