@@ -83,3 +83,32 @@ test('GET /api/metrics gives the newest measured value of each done-when line of
     assert.equal((await fetch(`${base}/api/metrics`)).status, 400);
   } finally { srv.close(); }
 });
+
+test('GET /api/lessons gives each lesson its level and its status history', async () => {
+  const db = open();
+  const mine = db.keepLesson({ text: 'Ask before you spend money', source: 'planner' });
+  db.keepLesson({ text: 'Run the tests before a push', source: 'run-1' });
+  db.keepLesson({ text: 'Name the repository', source: 'file:rules.md', status: 'kept' });
+  db.setLesson(mine, 'kept');
+  db.setLesson(mine, 'kept', 'Ask before you spend any money'); // a text change is no status change
+  db.setLesson(mine, 'retired');
+  const { srv, base } = await serve(db);
+  try {
+    const byText = Object.fromEntries((await (await fetch(`${base}/api/lessons`)).json()).map(l => [l.text, l]));
+    assert.equal(byText['Ask before you spend any money'].level, 'you');
+    assert.equal(byText['Run the tests before a push'].level, 'review');
+    assert.equal(byText['Name the repository'].level, 'runbook');
+    assert.deepEqual(byText['Ask before you spend any money'].history.map(h => h.status), ['proposed', 'kept', 'retired']);
+    assert.ok(byText['Ask before you spend any money'].history.every(h => typeof h.at === 'number'));
+    assert.deepEqual(byText['Name the repository'].history.map(h => h.status), ['kept']);
+  } finally { srv.close(); }
+});
+
+test('a database from before the lesson history gives each lesson its current status as its history', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'of-page-')), 'work.db');
+  const db = open(file);
+  db.keepLesson({ text: 'Older lesson', status: 'kept' });
+  db.raw.exec(`DROP TRIGGER IF EXISTS lesson_status_new; DROP TRIGGER IF EXISTS lesson_status_change; DROP TABLE IF EXISTS lesson_status; UPDATE meta SET value='16' WHERE key='version'`);
+  db.raw.close();
+  assert.deepEqual(open(file).lessons().map(l => [l.text, l.history.map(h => h.status)]), [['Older lesson', ['kept']]]);
+});

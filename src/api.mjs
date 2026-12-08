@@ -22,10 +22,12 @@ const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascrip
 const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // The API version: raise it when a route is added or changes, with info.version in docs/openapi.json. A page names
 // the lowest API it needs, and the app reads this from the engine that answers.
-// A lesson as the app reads it: 'repo:web' becomes scope 'repo' and repo 'web'; runs become sources.
-const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs }; };
+// A lesson as the app reads it: 'repo:web' becomes scope 'repo' and repo 'web'; runs become sources. Its level is
+// where it came from: runbook (imported from a file), you (the owner: the planner chat, or no source) or review (runs).
+const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !runs.length || runs.includes('planner') ? 'you' : 'review';
+const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
-export const API_VERSION = '0.4.0';
+export const API_VERSION = '0.5.0';
 
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
