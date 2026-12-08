@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { startOf } from '../src/proc-start.mjs';
 import { claim, release, running, readClaim, claimFile, lock, lockFile, engineHome } from '../src/claim.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -18,13 +19,13 @@ test('the claim holds pid, port, url, version and start time, and OF_HOME picks 
   const home = tmp();
   assert.equal(engineHome({ OF_HOME: home }), home);
   const c = claim({ home, port: 7420, version: '1.2.3', now: new Date('2026-01-02T03:04:05Z') });
-  assert.deepEqual(readClaim(home), { pid: process.pid, port: 7420, url: 'http://127.0.0.1:7420', version: '1.2.3', startedAt: '2026-01-02T03:04:05.000Z' });
+  assert.deepEqual(readClaim(home), { pid: process.pid, port: 7420, url: 'http://127.0.0.1:7420', version: '1.2.3', startedAt: '2026-01-02T03:04:05.000Z', procStart: startOf(process.pid) });
   assert.deepEqual(JSON.parse(readFileSync(claimFile(home), 'utf8')), c);
 });
 
 test('a live pid that answers refuses a second engine; a stale claim is replaced', async () => {
   const home = tmp();
-  const srv = createServer((q, r) => r.end('[]'));
+  const srv = createServer((q, r) => r.end(JSON.stringify({ version: '1' })));
   const port = await listen(srv);
   claim({ home, port, version: '1' });
   assert.equal((await running({ home }))?.port, port);
@@ -50,7 +51,7 @@ test('release removes the claim only while it names this process', () => {
 
 test('a planned restart is not refused by the engine it replaces', async () => {
   const home = tmp();
-  const srv = createServer((q, r) => r.end('[]'));
+  const srv = createServer((q, r) => r.end(JSON.stringify({ version: '1' })));
   const port = await listen(srv);
   claim({ home, port, version: '1' }); // the old engine, still answering
   assert.equal(await running({ home }) !== null, true);
@@ -146,4 +147,33 @@ test('serve exits non-zero and frees its lock when the port cannot be bound', as
     assert.equal(readClaim(home), null);
     assert.ok(!existsSync(lockFile(home)));
   } finally { p.kill('SIGKILL'); await new Promise(ok => squatter.close(ok)); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a pid reused by another process does not hold the lock or the claim', async () => {
+  const home = tmp();
+  // the lock names a live pid (this process) with a start time it never had: the number was reused
+  writeFileSync(lockFile(home), `${process.pid}\nMon Jan  1 00:00:00 1990\n`);
+  assert.equal(lock({ home, pid: deadPid() }), true, 'a lock whose pid now has another start time is stale');
+  rmSync(lockFile(home), { force: true });
+  // the same pid and the same start time is a live holder
+  writeFileSync(lockFile(home), `${process.pid}\n${startOf(process.pid)}\n`);
+  assert.equal(lock({ home, pid: deadPid() }), false);
+  // the claim: a live pid with a wrong start time is not the engine, even when the port answers
+  const srv = createServer((q, r) => r.end(JSON.stringify({ version: '1' })));
+  const port = await listen(srv);
+  try {
+    claim({ home, port, version: '1' });
+    writeFileSync(claimFile(home), JSON.stringify({ ...readClaim(home), procStart: 'Mon Jan  1 00:00:00 1990' }));
+    assert.equal(await running({ home }), null);
+  } finally { await new Promise(ok => srv.close(ok)); }
+});
+
+test('a service on the old port that is not the engine does not count as the engine', async () => {
+  const home = tmp();
+  const srv = createServer((q, r) => r.end('<html>hello</html>'));
+  const port = await listen(srv);
+  try {
+    claim({ home, port, version: '1' });
+    assert.equal(await running({ home }), null);
+  } finally { await new Promise(ok => srv.close(ok)); }
 });
