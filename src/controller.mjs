@@ -31,6 +31,8 @@ export function createController(db, cfg) {
   let stopping = false;
   let pausedUntil = 0; // a capacity event: every account is exhausted, so no new job starts until then
   let swept = null; // runs that ended after this time still get their worktree removed (see sweep)
+  // Every run move writes its ticket's stage, so only a stage an older engine stored can differ: heal it once here.
+  db.healStages();
 
   function handle(ev) {
     const p = ev.payload;
@@ -204,9 +206,6 @@ export function createController(db, cfg) {
       chores.set(ev.key, reading.catch(e => failed(ev, e)).finally(() => { db.markHandled(ev.key); chores.delete(ev.key); db.wake(); }));
     }
     holdAdopted();
-    // Heal every ticket whose stored stage differs from its derived stage (a stage an older engine left, a run
-    // another process ended), so the plan reads true stages.
-    db.healStages();
     withdraw();
     // A run left waiting on a ticket the tracker stopped or closed is cancelled: no job holds it, so it ends now,
     // and a later reopen finds no waiting run in its way.

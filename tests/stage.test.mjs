@@ -1,5 +1,5 @@
 // The derived stage: the tracker owns a ticket's intent (open, held, closed, cancelled); the kernel owns its runs and
-// questions. One function computes the stage from both; the stored stage is a cache it writes, healed every tick.
+// questions. One function computes the stage from both; the stored stage is a cache it writes, healed when the controller starts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -54,13 +54,12 @@ test('a ticket in a tracker state the config does not map is not buildable', asy
   assert.equal(db.runs(`ticket='T-2'`).length, 1, 'a ticket in a mapped open state starts');
 });
 
-test('each tick heals a cached stage that differs from the derived stage', async () => {
+test('a stage an older engine stored heals when the controller starts', () => {
   const db = open(':memory:');
-  const c = createController(db, { lanes: [], slots: 0 });
   db.upsertTicket(ticket('T-1'));
   // A stage an older engine stored: running with no run.
   db.raw.prepare(`UPDATE tickets SET stage='running' WHERE id='T-1'`).run();
-  await c.tick();
+  createController(db, { lanes: [], slots: 0 });
   assert.equal(db.ticket('T-1').stage, 'ready');
 });
 
