@@ -173,12 +173,36 @@ test('a failing tracker pull or push still runs the tick, so a posted ui event b
   assert.equal(h.push.error, 'Linear is down');
   assert.equal(h.pull.failures, 1);
   tracker.pull = async () => [];
-  await pullAndTick({ cfg: {}, db, adapters: { tracker }, ctl }, { warn: () => {} });
+  await pullAndTick({ cfg: { pullBackoffSeconds: 0 }, db, adapters: { tracker }, ctl }, { warn: () => {} });
   assert.equal(trackerHealth(db).pull.error, null, 'a good pull clears the error');
   assert.ok(trackerHealth(db).pull.ok > 0);
   const srv = createApi(db).listen(0);
   const base = `http://127.0.0.1:${srv.address().port}`;
   assert.equal((await (await fetch(`${base}/api/stats`)).json()).tracker.push.error, 'Linear is down');
   srv.close();
+  db.close();
+});
+
+test('a failing tracker pull backs off, doubling per failure in a row, and a good pull resets it', async () => {
+  const db = open(':memory:');
+  const ctl = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
+  let pulls = 0, fail = true;
+  const tracker = { pull: async () => { pulls++; if (fail) throw new Error('rate limited'); return []; } };
+  const run = cfg => pullAndTick({ cfg, db, adapters: { tracker }, ctl }, { warn: () => {} });
+  await run({}); await run({}); await run({});
+  assert.equal(pulls, 1, 'ticks right after a failure do not pull again');
+  const key = 'tracker:pull', h = JSON.parse(cursor(db, key));
+  cursor(db, key, JSON.stringify({ ...h, at: Date.now() - 61_000 })); // one failure: wait 60 s, passed
+  await run({});
+  assert.equal(pulls, 2);
+  cursor(db, key, JSON.stringify({ ...JSON.parse(cursor(db, key)), at: Date.now() - 61_000 })); // two failures: wait 120 s, not passed
+  await run({});
+  assert.equal(pulls, 2, 'the wait doubled');
+  cursor(db, key, JSON.stringify({ ...JSON.parse(cursor(db, key)), failures: 30, at: Date.now() - 16 * 60_000 })); // capped at 15 minutes
+  fail = false;
+  await run({});
+  assert.equal(pulls, 3, 'the wait is capped');
+  await run({});
+  assert.equal(pulls, 4, 'success resets: next tick pulls at once');
   db.close();
 });
