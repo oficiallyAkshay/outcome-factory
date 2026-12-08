@@ -10,6 +10,7 @@ import { github } from '../adapters/github.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
+import { assertAdapters } from '../adapters/contracts.mjs';
 import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
 
 export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
@@ -38,6 +39,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     // The engine's own address: links in posts (a question's attachments) point at its API.
     base: `http://127.0.0.1:${cfg.port ?? 7420}`,
   };
+  assertAdapters(adapters);
   const { code, waits } = await allSteps(cfg, adapters);
   return { runbooks: cfg.runbooks, adapters, code, waits };
 }

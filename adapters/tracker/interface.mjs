@@ -4,10 +4,9 @@
 //   create({ title, body, parent, blockers, job }) -> { id }: files a new ticket.
 //     parent is a ticket id or null; blockers are ids of tickets that must finish first;
 //     job names the runbook the new ticket runs.
-export const TRACKER_CALLS = ['pull', 'comment', 'create'];
+import { CONTRACTS, assertAdapter } from '../contracts.mjs';
 
-export function assertTracker(t) {
-  const lacks = TRACKER_CALLS.filter(c => typeof t?.[c] !== 'function');
-  if (lacks.length) throw new Error(`tracker lacks: ${lacks.join(', ')}`);
-  return t;
-}
+// The full contract (required and optional members) is in adapters/contracts.mjs.
+export const TRACKER_CALLS = CONTRACTS.tracker.required;
+
+export const assertTracker = t => assertAdapter('tracker', t);
