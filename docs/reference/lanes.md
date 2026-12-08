@@ -4,7 +4,7 @@
 outcome-factory lanes [--json]
 ```
 
-Lists the lanes with their mode, minimum, maximum and rank.
+Lists the lanes with their mode, slots and what each one takes (the repositories or teams of a lane, the jobs of a pool).
 
 | Flag | What it does |
 | --- | --- |
