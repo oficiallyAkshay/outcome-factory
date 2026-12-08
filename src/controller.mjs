@@ -151,16 +151,28 @@ export function createController(db, cfg) {
   function settleExit(runId, launched, code, signal) {
     const run = db.run(runId);
     if (run?.state === 'cancelling') settleCancel(run);
+    else if (run && run.state !== 'running') db.meta(`startfails:${runId}`, null); // it moved on (a wait): the count starts again
     else if (run?.state === 'running') {
       // The job died: let its claim lapse so the next tick resumes the run. A job that died before any step wrote
       // (a full disk, a newer schema, a crash at load) is counted: it resumes after a growing wait, then fails the run.
       const key = `startfails:${runId}`;
       // Exit 2 is a local fault (a full disk, a locked database): it backs off and counts whatever the job wrote first.
       const localFault = code === 2;
+      // Exit 3: the job could not load (a half-edited module or runbook). That is the environment's fault, not the run's:
+      // the run is not charged. One global count sets a growing wait for every run, and the first one is logged as an alarm.
+      if (code === 3) {
+        const g = Number(db.meta('loadfaults') ?? 0) + 1;
+        db.meta('loadfaults', g);
+        const wait = backoff(g, pol('stepBackoff'), pol('stepBackoffMax'));
+        db.moveRun(runId, ['running'], 'running', { claimUntil: db.now() + wait });
+        log(`${runId} job could not load (fault ${g}); ${g === 1 ? 'ALARM: ' : ''}resumes in ${Math.round(wait / 1000)} s, not charged to the run`);
+        return;
+      }
       const wrote = db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
       const progressed = wrote && !localFault;
       const n = progressed ? 0 : Number(db.meta(key) ?? 0) + 1;
       db.meta(key, n || null);
+      if (progressed) db.meta('loadfaults', null); // a job that wrote steps shows the loader works again
       if (n >= pol('startFails')) {
         const error = `job ${runId} died ${n} times ${wrote ? 'on a local fault' : 'before any step wrote'} (${signal ?? code})`;
         if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
@@ -525,5 +537,5 @@ export function createController(db, cfg) {
     return { handed: ids };
   }
 
-  return { tick, nextDue, isPaused: () => paused, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
+  return { settleExit, tick, nextDue, isPaused: () => paused, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
 }

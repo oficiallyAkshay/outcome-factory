@@ -59,10 +59,10 @@ try {
   engine = await (mod.default ?? mod.engine)({ config: o.config, db });
 } catch (e) {
   // The job could not load (a runbook half written by an edit or a pull, a transient read fault). That is a fault of
-  // the environment, not of the run: the run stays as it is and the job exits 2, so the controller retries it with
-  // its backoff and fails it only after its limit of start failures.
+  // the environment, not of the run: the run stays as it is and the job exits 3, so the controller retries it with a global wait, not charged to the run,
+  // its backoff and and the run is never failed for it.
   console.error(`job ${o.run}: ${e.message ?? e}`);
-  process.exitCode = 2;
+  process.exitCode = 3;
 }
 if (engine) {
   try {
