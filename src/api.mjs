@@ -166,8 +166,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // Restart a stopped ticket: it becomes ready, so a new run can start. 409 when it is not stopped.
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      if (!db.reopen(params.id)) throw httpError(409, 'the ticket is not stopped');
-      db.addEvent({ key: `restart:${params.id}:${db.now()}`, source: 'ui', type: 'restart', ticket: params.id, payload: {} }); // wakes the controller
+      if (!db.reopen(params.id, 'ui')) throw httpError(409, 'the ticket is not stopped');
       json(res, 200, db.ticket(params.id));
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
@@ -244,8 +243,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // A typed goal: a parent ticket that runs the outcome review. Body: { text, repo? }.
     { method: 'POST', path: '/api/goals', handler: async ({ req, res }) => {
       const b = await body(req);
-      const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
-      db.addEvent({ key: `goal:${t.id}`, source: 'ui', type: 'goal', ticket: t.id, payload: {} }); // wakes the controller
+      const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos, source: 'ui' });
       json(res, 201, t);
     } },
     // The planner behind the New outcome page: one model call per message. Body: { outcome, message, history }.
