@@ -780,6 +780,24 @@
         }
       }
     },
+    "/api/tickets/{id}/answer": {
+      "post": {
+        "summary": "Answer an open question: a choice it offers and free text, recorded with no agent in between.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["round"], "properties": {
+          "round": { "type": "integer", "minimum": 1 },
+          "choice": { "type": ["string", "null"], "description": "The label of one of the question's choices." },
+          "text": { "type": "string", "description": "Free text; needed when there is no choice." } } } } } },
+        "responses": {
+          "201": { "description": "Answer recorded.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" } } } } } },
+          "200": { "description": "That round already has its answer; nothing added.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" } } } } } },
+          "400": { "description": "A choice the question does not offer, or neither a choice nor text.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "No question in that round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/blobs/{hash}": {
       "get": {
         "summary": "One stored file (a question attachment) by the SHA-256 of its bytes.",

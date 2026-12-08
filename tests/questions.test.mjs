@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { ask, raise, takeNote, replyJob, takeInstructions, questionThread } from '../src/questions.mjs';
+import { ask, raise, answer, takeNote, replyJob, takeInstructions, questionThread } from '../src/questions.mjs';
 import { runJob } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -273,4 +273,22 @@ test('a blocked agent asks the way a review does: its question reaches the track
   assert.match(f.comments[0].body, /Which colour\?\nChoices: Blue \/ Green/);
   assert.equal(f.posts.length, 1);
   assert.equal(questionThread(db, 'L-1', 1), 't1');
+});
+
+test('a typed answer reaches the blocked agent as its choice and text when the run resumes', async () => {
+  const db = open();
+  const seen = [];
+  let calls = 0;
+  const run = async () => (++calls === 1 ? 'RESULT: {"status":"blocked","result":"Which colour?","choices":["Blue","Green"]}' : 'RESULT: {"status":"done","result":"ok"}');
+  const base = cliAgent({ preset: 'codex', run });
+  const agent = { run: async ctx => { seen.push(ctx.instructions ?? []); return base.run(ctx); } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
+  db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
+  await c.tick(); await c.settle();
+  assert.equal(answer(db, 'L-1', { round: 1, choice: 'Green', text: 'a darker one' }), true);
+  await c.tick(); await c.settle();
+  assert.equal(calls, 2);
+  assert.match(seen[1].join('\n'), /The owner answered: Green: a darker one/);
+  assert.equal(db.ticket('L-1').stage, 'done');
 });

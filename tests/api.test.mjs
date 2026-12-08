@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
+import { ask } from '../src/questions.mjs';
+import { openQuestion } from '../src/router.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -260,5 +262,29 @@ test('a blob is stored once by its content hash and served by /api/blobs/:hash',
   assert.equal(r.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await r.arrayBuffer()), png);
   assert.equal((await fetch(`${base}/api/blobs/${'0'.repeat(64)}`)).status, 404);
+  srv.close();
+});
+
+test('a typed answer is recorded through the answer route with no agent in between', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'A-1', source: 't' });
+  ask(db, 'A-1', { text: 'Which colour?', choices: ['Blue', { label: 'Green', description: 'darker' }] });
+  const { srv, base } = await serve(db, { token: 's' });
+  const post = (id, body) => fetch(`${base}/api/tickets/${id}/answer`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify(body) });
+  assert.equal((await post('NO', { round: 1, choice: 'Blue' })).status, 404);
+  assert.equal((await post('A-1', { round: 2, choice: 'Blue' })).status, 409, 'no question in that round');
+  assert.equal((await post('A-1', { round: 1, choice: 'Red' })).status, 400, 'a choice the question does not offer');
+  assert.equal((await post('A-1', { round: 1 })).status, 400, 'neither a choice nor text');
+  const r = await post('A-1', { round: 1, choice: 'Green', text: 'and a thin border' });
+  assert.equal(r.status, 201);
+  assert.deepEqual(await r.json(), { round: 1, added: true });
+  const a = db.entries('A-1', 'answer');
+  assert.equal(a.length, 1);
+  assert.deepEqual([a[0].round, a[0].body.choice, a[0].body.text], [1, 'Green', 'and a thin border']);
+  assert.equal(db.pendingEvents().length, 0, 'no note for an agent to read');
+  assert.equal(openQuestion(db, 'A-1'), null);
+  const again = await post('A-1', { round: 1, choice: 'Blue' });
+  assert.equal(again.status, 200);
+  assert.deepEqual(await again.json(), { round: 1, added: false });
   srv.close();
 });

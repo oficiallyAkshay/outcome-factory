@@ -10,6 +10,7 @@ import { cancelRun } from './runner.mjs';
 import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
+import { answer } from './questions.mjs';
 import { integrations, httpError } from './integrations.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
@@ -134,6 +135,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!db.reopen(params.id)) throw httpError(409, 'the ticket is not stopped');
       db.addEvent({ key: `restart:${params.id}:${db.now()}`, source: 'ui', type: 'restart', ticket: params.id, payload: {} }); // wakes the controller
       json(res, 200, db.ticket(params.id));
+    } },
+    { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      const { round, choice = null, text = '' } = await body(req);
+      const q = db.entries(params.id, 'question').find(e => e.round === round);
+      if (!q) throw httpError(409, 'no question in that round');
+      if (choice !== null && !q.body.choices?.some(c => (c.label ?? c) === choice)) throw httpError(400, 'choice is not one the question offers');
+      if (typeof text !== 'string' || (choice === null && !text.trim())) throw httpError(400, 'a choice or text is required');
+      const added = answer(db, params.id, { round, choice, text });
+      json(res, added ? 201 : 200, { round, added });
     } },
     { method: 'GET', path: '/api/blobs/:hash', handler: ({ params, res }) => {
       const b = db.blob(params.hash);

@@ -75,7 +75,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // A step that asked the owner resumes with the answer as an instruction for its agent.
     if (prior?.state === 'waiting' && prior.output?.asked) {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === prior.output.asked);
-      if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${run}:${sid}:${prior.output.asked}`, body: { text: `You asked: ${prior.output.question ?? ''}\nThe owner answered: ${a.body?.text ?? ''}` } });
+      if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${run}:${sid}:${prior.output.asked}`, body: { text: `You asked: ${prior.output.question ?? ''}\nThe owner answered: ${[a.body?.choice, a.body?.text].filter(Boolean).join(': ')}` } });
     }
     let tries = 0;
     for (;;) {

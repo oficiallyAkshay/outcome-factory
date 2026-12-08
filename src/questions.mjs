@@ -47,6 +47,17 @@ export function questionText(ticket, round, { text, choices = [], suggestion = n
     'Reply in your own words.'].filter(Boolean).join('\n');
 }
 
+// A typed answer: the choice (a label the question offers) and free text, recorded with no agent in between.
+// Returns false when that round already has its answer.
+export function answer(db, ticket, { round, choice = null, text = '' }) {
+  return db.tx(() => {
+    if (db.entries(ticket, 'answer').some(a => a.round === round)) return false;
+    db.addEntry({ ticket, kind: 'answer', round, body: { choice, text }, key: `a:${ticket}:${round}` });
+    db.refreshStage(ticket);
+    return true;
+  });
+}
+
 // interpret(note, question) -> { kind: 'answer' | 'question' | 'instruction', text }
 // The agent adapter supplies it; a plain fallback treats every note as an answer.
 // A note that is a question gets the reply job when `reply` holds the adapters ({ agent, tracker, chat }).
