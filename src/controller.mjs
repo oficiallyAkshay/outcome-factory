@@ -22,8 +22,8 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
 // A tick call to an adapter ends after this long, so one hung call cannot stall the serial chain.
-export const TICK_CALL_MS = 120_000;
-const bounded = (p, ms = TICK_CALL_MS) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`timed out after ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
+export const TICK_CALL_MS = DEFAULT_POLICY.callTimeout;
+const bounded = (p, ms) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`timed out after ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
 
 export const START_FAILS = DEFAULT_POLICY.startFails;
 // Free bytes on the volume that holds a path (the nearest folder that exists, so a worktree root not made yet counts).
@@ -38,6 +38,7 @@ export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
     minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir) } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
+  const bound = p => bounded(p, pol('callTimeout'));
   // Hot reload: swap lanes, pools, slots, paused and runbooks between ticks; a running job keeps what it started with.
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); }; // a reload (a cleared pause) wakes the tick
   // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
@@ -51,7 +52,7 @@ export function createController(db, cfg) {
   // heartbeat timer restarts after wake. Healthy claims then look lapsed for one beat. When the wall gap since the last
   // tick exceeds the monotonic gap by more than `clockJump`, no claim is reclaimed or killed until a ttl has passed.
   const mono = cfg.mono ?? (() => performance.now());
-  const clockJump = policy.clockJump ?? 5000;
+  const clockJump = pol('clockJump');
   let lastWall = null, lastMono = null, graceUntil = 0;
   // A capacity event: every account is exhausted, so no new job starts until then. The time is kept in the database
   // (meta), so a restart does not forget it. An event with no time pauses for one recheck, never for ever.
@@ -180,7 +181,7 @@ export function createController(db, cfg) {
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
     for (const r of runs.values()) {
       if (live.has(r.id)) continue;
-      try { await bounded(adapters.agent.finish({ run: r.id, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } })); unswept.delete(r.id); }
+      try { await bound(adapters.agent.finish({ run: r.id, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } })); unswept.delete(r.id); }
       catch (e) { unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`); }
     }
   }
@@ -246,7 +247,7 @@ export function createController(db, cfg) {
       try {
         let n = null;
         try { n = prNumber(Object.fromEntries(db.runSteps(run).map(x => [x.id, x.output]))); } catch { /* no pull request */ }
-        if (n !== null) await bounded(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(n)));
+        if (n !== null) await bound(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(n)));
         if (OPEN_RUN.includes(state)) db.setStep(run, id, 'done', MERGE_LATER);
         else db.meta(`disarmed:${run}:${id}`, 1);
         log(`${ticket.id} merge disarmed: ${why}`);
@@ -307,7 +308,7 @@ export function createController(db, cfg) {
     // A cancelled run must not leave its pull request armed: it would merge while the tracker says stopped.
     await disarmArmed(['cancelled'], 'cancelled');
     // A question whose tracker post failed is posted again, paused or not: the owner still has to see it.
-    await bounded(repost(db, adapters)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
+    await bound(repost(db, adapters)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     if (stopping || db.now() < pausedUntil()) return 0;
     const wall = db.now(), m = mono();
     if (lastWall != null && (wall - lastWall) - (m - lastMono) > clockJump) {

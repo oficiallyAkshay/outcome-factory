@@ -32,8 +32,8 @@ export function kindOf(e) {
   return isShortFault(e) ? 'transient' : 'fatal';
 }
 
-// The wait before try n+1 after n short faults in a row: 15 s, doubled each time, at most 15 minutes.
-export const backoff = (n, base = 15_000, max = 15 * 60_000) => Math.min(base * 2 ** Math.max(0, n - 1), max);
+// The wait before try n+1 after n short faults in a row: base, doubled each time, at most max (the policy values by default).
+export const backoff = (n, base = DEFAULT_POLICY.stepBackoff, max = DEFAULT_POLICY.stepBackoffMax) => Math.min(base * 2 ** Math.max(0, n - 1), max);
 
 // A step output larger than the cap is kept as its first part, marked as cut.
 export function capOutput(out, cap = DEFAULT_POLICY.outputCap) {

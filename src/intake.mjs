@@ -2,6 +2,8 @@
 // Each payload becomes one engine event with a stable key, so a webhook and a pull of the same change add it once.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { linear, MARKER } from '../adapters/tracker/linear.mjs';
+import { DEFAULT_POLICY } from './policy.mjs';
+import { backoff } from './runner.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
@@ -140,14 +142,14 @@ export function trackerHealth(db) {
 // (no LINEAR_API_KEY, Linear down) logs one line, is recorded for status and /api/stats, and never stops the tick, so events posted to
 // /api/events still become tickets and jobs.
 // After a failed pull the next pull waits, doubling per failure in a row (see backedOff), so a down or rate-limited tracker is not hit every tick.
-// With webhooks registered (hooked), the pull is a slow fallback: once per webhooks.fallbackMinutes (default 10).
+// With webhooks registered (hooked), the pull is a slow fallback: once per webhooks.fallbackMinutes (default in src/policy.mjs).
 export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m), pull: pulls = true } = {}) {
   // { pull: false } is the event wake: tick, then push at once; the pull stays on the slow beat.
   if (cfg.paused) return ctl.tick(); // paused: read and serve only; the tick ends running sessions and starts no job
   const pull = trackerHealth(db)?.pull;
-  const due = !hooked || Date.now() - (pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? 10) * 60_000;
-  // After failures in a row the pull waits base * 2^failures (base cfg.pullBackoffSeconds, default 30; at most cfg.pullBackoffMaxMinutes, default 15) from the last failure.
-  const wait = pull?.failures ? Math.min((cfg.pullBackoffSeconds ?? 30) * 1000 * 2 ** pull.failures, (cfg.pullBackoffMaxMinutes ?? 15) * 60_000) : 0;
+  const due = !hooked || Date.now() - (pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes != null ? cfg.webhooks.fallbackMinutes * 60_000 : DEFAULT_POLICY.webhookFallback);
+  // After failures in a row the pull waits base * 2^failures (base cfg.pullBackoffSeconds, at most cfg.pullBackoffMaxMinutes; defaults in src/policy.mjs) from the last failure.
+  const wait = pull?.failures ? backoff(pull.failures + 1, cfg.pullBackoffSeconds != null ? cfg.pullBackoffSeconds * 1000 : DEFAULT_POLICY.pullBackoff, cfg.pullBackoffMaxMinutes != null ? cfg.pullBackoffMaxMinutes * 60_000 : DEFAULT_POLICY.pullBackoffMax) : 0;
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
   if (pulls && adapters.tracker && due && !backedOff) {
     try { const evs = await adapters.tracker.pull(db); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }

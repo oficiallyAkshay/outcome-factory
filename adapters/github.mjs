@@ -81,10 +81,11 @@ export const MERGE_LATER = 'merge-when-green';
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
 // requiredCheck: the one check that decides a merge; empty = every check counts.
-export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST, limits = {} } = {}) {
+  const { callMs = 120_000, pushMs = 300_000, grace } = limits; // the policy's call and push timeouts and kill grace (the engine passes them)
   // No gh or git call waits the exec default of 30 minutes: reads stop after 2 minutes, a push after 5. A call that
   // timed out is a short fault (see errorKind), so the step waits and tries again.
-  const run = (cmd, args, opts) => runWith(cmd, args, { timeout: cmd === 'git' && args[0] === 'push' ? 300_000 : 120_000, ...opts });
+  const run = (cmd, args, opts) => runWith(cmd, args, { timeout: cmd === 'git' && args[0] === 'push' ? pushMs : callMs, ...(grace != null && { grace }), ...opts });
   const gh = async (...a) => {
     await guard.before(run);
     // gh api takes the repository in its path, never as --repo.
