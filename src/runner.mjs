@@ -181,7 +181,7 @@ function redo(db, { run, runbook, ticket, step, sid, to, text }) {
 
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction, so no reader
 // sees the run ended with the ticket's stage from before. A run already cancelled keeps that state.
-function finishRun(db, id, state, ticket) {
+function finishRun(db, id, state) {
   return db.moveRun(id, ['running', 'cancelling'], state);
 }
 
@@ -193,7 +193,7 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
   if (!run || !ticket) return { state: 'failed', error: `no run ${runId}` };
   const runbook = engine.runbooks?.[run.job];
   if (!runbook) {
-    finishRun(db, runId, 'failed', ticket.id); log(`no runbook ${run.job}`);
+    finishRun(db, runId, 'failed'); log(`no runbook ${run.job}`);
     return { state: 'failed', error: `no runbook ${run.job}` };
   }
   let cancelled = false;
@@ -214,21 +214,21 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
   }
   if (db.run(runId)?.state === 'cancelling') cancelled = true;
   if (cancelled) {
-    finishRun(db, runId, 'cancelled', ticket.id);
+    finishRun(db, runId, 'cancelled');
     res = { state: 'cancelled' };
   } else if (res.state === 'done') {
     // A review that wrote more work or asked keeps its outcome open (a keepOpen step output): it waits for its
     // children or the answer. The derived stage reads that.
-    finishRun(db, runId, 'done', ticket.id);
+    finishRun(db, runId, 'done');
   }
-  else if (res.state === 'waiting') finishRun(db, runId, 'waiting', ticket.id);
+  else if (res.state === 'waiting') finishRun(db, runId, 'waiting');
   else if (res.state === 'interrupted') {
     // Shut down between steps: the run keeps its claim state so the next start resumes it at once.
     db.moveRun(runId, ['running'], 'interrupted');
   } else if (/^capacity:/.test(res.error ?? '')) {
     // No account has room: the run pauses and the ticket goes back to ready.
-    finishRun(db, runId, 'paused', ticket.id);
-  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); finishRun(db, runId, 'failed', ticket.id); }
+    finishRun(db, runId, 'paused');
+  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); finishRun(db, runId, 'failed'); }
   // A run that ended (done, failed, cancelled, or paused, whose result is a failure) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
   if (['done', 'failed', 'cancelled'].includes(res.state)) {
