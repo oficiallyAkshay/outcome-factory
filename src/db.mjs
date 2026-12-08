@@ -548,6 +548,19 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     // Every step of a run, oldest first, with its parsed output: what a reader that joined late needs to see the run's steps.
     runSteps: run => st('SELECT * FROM steps WHERE run=? ORDER BY at, rowid').all(run).map(r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
+    // The handle a job writes through: every run-scoped or ticket-scoped write it makes starts, inside the write's own
+    // transaction, by checking that the run is still at the epoch the job holds, and throws (lost) when it is not.
+    // The rule lives here, in the kernel, so no writer reaches the database around it.
+    forRun(run, epoch) {
+      const lost = () => Object.assign(new Error(`run ${run} was taken over`), { kind: 'fatal', lost: true });
+      const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
+      const h = { ...api };
+      for (const m of ['judgeLines', 'noteRun', 'recordInputs', 'addEntry', 'upsertTicket', 'setIntent', 'alarm', 'keepLesson', 'putBlob', 'tx'])
+        if (typeof api[m] === 'function') h[m] = (...a) => api.tx(() => { held(); return api[m](...a); });
+      h.setStep = (r, id, state, output) => api.setStep(r, id, state, output, epoch);
+      h.moveRun = (id, from, to, o = {}) => api.moveRun(id, from, to, { ...o, epoch });
+      return h;
+    },
     // A job passes the epoch it holds: the write is refused (and throws) once the run was taken over, in the same
     // statement, so a job that lost its run cannot overwrite the new holder's step.
     setStep(run, id, state, output, epoch) {
