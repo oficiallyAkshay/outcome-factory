@@ -125,6 +125,17 @@ A question entry's `body` is a typed record:
   "attachments": [{ "hash": "<sha-256>", "name": "logo.png", "type": "image/png" }] }
 ```
 
+A question from the outbound screen also holds `screen`: the hash of the exact lines it stopped, with choices
+`Approve` and `Refuse`. Before the engine pushes a branch it screens the branch's diff (protected paths, more net
+removed lines than the cap, a host the base never named, a private word); before it writes a branch name, a pull
+request title or body, a comment or a ticket's text it screens that text for private words. The question names
+the rule and, for a private word, only the place. `Approve` lets those exact lines through, on this run and later
+ones; a changed line asks again. `Refuse` ends the step as `refused` with the reason. Settings, in the config's
+`screen`: `protected` (path globs, none by default), `maxDeletions` (150), `hosts` (hosts that are never new) and
+`wordsFile` (a private word list, one regular expression a line, kept outside every repository; a file set but
+unreadable refuses). `outcome-factory screen history <repo>` names each commit of a repository whose message,
+added lines or file names hold a private word, before the repository goes public.
+
 Older questions may hold choices as plain strings; read a string as its label. An attachment is a blob:
 show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`.
 An agent that ends blocked names its attachments as file paths in its worktree (`"attachments": ["shot.png"]` in
