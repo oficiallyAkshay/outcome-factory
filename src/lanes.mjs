@@ -40,6 +40,9 @@ export function migrateLanes(lanes = [], slots = 2) {
   return { lanes: [...O, ...L], pools: P };
 }
 
+// The keys a lane carries that no longer apply (outcome caps and aging), as `lane <id>: <key>`.
+export const droppedKeys = (lanes = []) => lanes.flatMap(l => ['outcomeMax', 'aging'].filter(k => l[k] !== undefined).map(k => `lane ${l.id}: ${k}`));
+
 // The problems with a set of lanes and pools; an empty list means it is good.
 export function checkLanes(lanes = [], pools = []) {
   const out = [];
@@ -178,6 +181,7 @@ export function watchConfig(file, onChange, log = () => {}, { interval = 1000, d
       last = next;
       onChange(next);
       log(`config reloaded from ${path}`);
+      for (const d of droppedKeys(next.lanes)) log(`config key dropped, no longer applies: ${d}`);
       for (const k of keys) log(`restart needed: ${k}`);
     }
     catch (e) { log(`config not reloaded, old config kept: ${e.message}`); }

@@ -343,7 +343,6 @@ export function createController(db, cfg) {
     for (const r of db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
       const held = db.waitingStep(r.id);
-      const out = held?.output ?? {};
       const since = (sql, ...a) => !!db.raw.prepare(sql).get(r.ticket, held.at, ...a);
       const due = !held || db.now() >= waitAt(held) || (!out.retryAt && (since(`SELECT 1 FROM entries WHERE ticket=? AND at>=? AND kind='answer'`)
         || (out.wake && since(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`, JSON.stringify(out.wake)))));
