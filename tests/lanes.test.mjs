@@ -127,6 +127,36 @@ test('a running build whose lane goes off stops at once and is ready again when 
   assert.equal(db.ticket('w1').stage, 'done');
 });
 
+test('a withdrawn build stays ready when the tracker still says it is in progress, and starts again', async () => {
+  // Live 2026-12-08: after a reorder withdrew a build, the tracker's "In Progress" read back as running;
+  // 81 tickets sat at running with no build, and a blocker held five tickets behind it.
+  const db = open(':memory:', { now: clock() });
+  db.upsertTicket(T('w3', { outcome: 'x' }));
+  let release;
+  const slow = { ok: () => new Promise(ok => { release = () => ok({ ok: true }); }) };
+  const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code: slow });
+  assert.equal(await ctl.tick(), 1);
+  assert.ok(await until(() => release));
+  ctl.configure({ lanes: [lane('x', 'off')] });
+  await ctl.tick();
+  release();
+  await ctl.settle();
+  await ctl.tick();
+  assert.equal(db.ticket('w3').stage, 'ready');
+  db.addEvent({ key: 'e-echo', source: 'linear', type: 'ticket.upsert', ticket: 'w3', payload: { ...db.ticket('w3'), stage: 'running' } });
+  await ctl.tick();
+  assert.equal(db.ticket('w3').stage, 'ready', 'the tracker echo does not mark it running');
+  db.setStage('w3', 'running'); // a stage an older engine left behind heals on the next tick
+  await ctl.tick();
+  assert.equal(db.ticket('w3').stage, 'ready');
+  ctl.configure({ lanes: [lane('x', 'live')] });
+  release = null;
+  assert.equal(await ctl.tick(), 1, 'it starts again once its lane is live');
+  release && release();
+  await ctl.settle();
+  assert.equal(db.ticket('w3').stage, 'done');
+});
+
 test('a running build whose ticket the tracker stops ends at once and stays stopped', async () => {
   const db = open(':memory:', { now: clock() });
   db.upsertTicket(T('w2', { outcome: 'x' }));

@@ -36,8 +36,11 @@ export function createController(db, cfg) {
       // A ticket the engine stopped stays stopped while the tracker still shows it in progress: only a move to a
       // ready state starts it again. Otherwise "In Progress" reads back as running and it never restarts.
       const stopped = p.stage === 'running' && db.ticket(p.id)?.stage === 'stopped' && !db.runs(`ticket=? AND state IN ('running','waiting','interrupted','cancelling')`, p.id).length;
+      // A ticket the engine built before and has no run for now is not running, whatever the tracker says: its
+      // "In Progress" is the echo of an earlier start (a withdrawn build is ready again, and must stay ready).
+      const echo = p.stage === 'running' && !busy && !['running', undefined].includes(db.ticket(p.id)?.stage) && db.runs('ticket=?', p.id).length > 0;
       const { stage, ...rest } = p;
-      db.upsertTicket({ ...(busy || finished || stopped ? rest : p), source: ev.source });
+      db.upsertTicket({ ...(busy || finished || stopped || echo ? rest : p), source: ev.source });
     }
     if (ev.type === 'ticket.done' && ev.ticket) db.setStage(ev.ticket, 'done');
     if (ev.type === 'capacity') pausedUntil = p.state === 'exhausted' ? (p.until ?? Infinity) : 0;
@@ -118,7 +121,8 @@ export function createController(db, cfg) {
     for (const e of db.raw.prepare(`SELECT ticket, body FROM entries WHERE kind='withdrawn'`).all()) {
       const { run } = JSON.parse(e.body);
       const last = db.raw.prepare(`SELECT id, state FROM runs WHERE ticket=? ORDER BY started DESC, rowid DESC LIMIT 1`).get(e.ticket);
-      if (db.ticket(e.ticket)?.stage === 'stopped' && last?.id === run && last.state === 'cancelled') db.setStage(e.ticket, 'ready');
+      // A stage left at 'running' by an older engine (the tracker's echo) is ready again the same way.
+      if (['stopped', 'running'].includes(db.ticket(e.ticket)?.stage) && last?.id === run && last.state === 'cancelled') db.setStage(e.ticket, 'ready');
     }
   }
 
