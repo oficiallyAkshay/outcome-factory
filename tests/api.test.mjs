@@ -1274,7 +1274,6 @@ test('a capacity pause shows in stats, why and next; a guard reason shows in sta
   } finally { srv.close(); }
 });
 
-<<<<<<< HEAD
 test('the events door refuses a ticket.upsert for a ticket another source owns', async () => {
   const db = open();
   db.upsertTicket({ id: 'ABC-12', source: 'linear', title: 'tracker title', blockers: ['ABC-1'] });
@@ -1289,7 +1288,9 @@ test('the events door refuses a ticket.upsert for a ticket another source owns',
     assert.equal(t.source, 'linear'); assert.equal(t.title, 'tracker title'); assert.deepEqual(t.blockers, ['ABC-1']);
     assert.equal((await post({ type: 'ticket.upsert', key: 'k2', payload: { id: 'UI-1', title: 'edited' } })).status, 201);
     assert.throws(() => db.upsertTicket({ id: 'ABC-12', source: 'ui', title: 'x' }), /owned/);
-=======
+  } finally { srv.close(); }
+});
+
 test('an outcome grouped by project is listed, read and placed by its outcome key, with the head ticket as an optional field', async () => {
   const db = open();
   db.upsertTicket({ id: 'WEB-1', source: 't', job: 'build', repo: 'web-app', outcome: 'Web' });
@@ -1308,6 +1309,5 @@ test('an outcome grouped by project is listed, read and placed by its outcome ke
     assert.deepEqual([o.id, o.lane, o.members], ['Web', 'web', 2]);
     assert.equal(db.outcome('Web').order, 4);
     assert.equal((await put(base, '/api/outcomes/Nope/place', { order: 0 })).status, 404);
->>>>>>> origin/fix/z-outcome-read
   } finally { srv.close(); }
 });
