@@ -27,10 +27,10 @@ export function builtins(adapters) {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id } })).trim().slice(-2000);
     },
-    'tracker.comment': async ({ db, ticket, outputs }) => {
+    'tracker.comment': async ({ db, run, ticket, outputs }) => {
       const text = report(outputs);
       say(db, ticket, { comment: text });
-      return adapters.tracker?.comment?.(ticket.id, text);
+      return adapters.tracker?.comment?.(ticket.id, text, `report:${run}`);
     },
     // A push passes the screen first: the branch name, and the diff against the base.
     'github.push': async ({ db, ticket, outputs, step }) => {
@@ -54,8 +54,14 @@ export function builtins(adapters) {
     'github.pr.merge': async ({ ticket, outputs, step }) => hub(ticket).merge(prNumber(outputs), { auto: !!step.auto }),
     'github.pr.conflicts': async ({ ticket, outputs }) => ({ conflicting: await hub(ticket).conflicts(prNumber(outputs)) }),
     // The outcome review. children: what the review reads. apply: act on its verdict (met, more or ask).
-    // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome).
-    'outcome.children': ({ db, ticket }) => db.tickets('parent=?', ticket.id).map(t => ({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, blockers: t.blockers })),
+    // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
+    // its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
+    'outcome.children': ({ db, ticket }) => {
+      const alarmed = t => { const a = db.alarms(t.id); return a.length ? { ...t, alarms: a } : t; };
+      const own = db.alarms(ticket.id);
+      return [...db.tickets('parent=?', ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, blockers: t.blockers })),
+        ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : [])];
+    },
     // with.rounds: the review rounds that may write work before the outcome asks its owner (default 3).
     'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, { rounds: step.rounds ?? REVIEW_ROUNDS }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
@@ -134,7 +140,7 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
     if (had) { ids.push(had.body.id); continue; }
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);
     const made = adapters.tracker?.create
-      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) })
+      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}), key })
       : childTicket(db, { title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) });
     db.upsertTicket({ stage: 'new', ...made, source: adapters.tracker?.name ?? ticket.source });
     db.addEntry({ ticket: ticket.id, kind: 'made', key, body: { id: made.id } });

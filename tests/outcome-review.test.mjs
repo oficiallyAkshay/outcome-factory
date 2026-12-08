@@ -152,3 +152,23 @@ test('Linear: a parent gets parentJob, and create makes an issue under its paren
   const rel = calls.find(c => /issueRelationCreate/.test(c.query));
   assert.deepEqual(rel.variables, { a: 'uuid-T-2', b: 'uuid-new' });
 });
+
+test('each engine fault is one keyed alarm that counts up, and the outcome review reads it', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'G-1', source: 'local', title: 'Goal', stage: 'ready' });
+  db.upsertTicket({ id: 'G-1-1', source: 'local', parent: 'G-1', outcome: 'G-1', title: 'Child', stage: 'ready' });
+  db.upsertTicket({ id: 'X-1', source: 'local', title: 'Held', blockers: ['G-1'], stage: 'ready' });
+  db.setIntent('G-1-1', 'closed');
+  const { closeOutcome } = await import('../src/outcomes.mjs');
+  const tracker = { unblock: async () => { throw new Error('tracker down'); } };
+  await closeOutcome(db, db.ticket('G-1'), { tracker });
+  await closeOutcome(db, db.ticket('G-1'), { tracker });
+  const alarms = db.alarms();
+  assert.equal(alarms.length, 1, 'one record for one fault key');
+  assert.equal(alarms[0].count, 2, 'a repeat counts up');
+  assert.equal(alarms[0].ticket, 'G-1');
+  assert.match(alarms[0].text, /tracker down/);
+  const { code } = builtins({});
+  const read = code['outcome.children']({ db, ticket: db.ticket('G-1') });
+  assert.equal(read.find(c => c.kind === 'outcome').alarms[0].count, 2, 'the review reads the alarms of the outcome');
+});
