@@ -82,7 +82,7 @@ A config with the old lanes by jobs (`min`, `max`, `rank`) still loads, mapped l
 | A lane that lists `outcomes` | Stays a lane by outcomes: it keeps its id, outcomes, jobs, mode, `rank` and `min`. |
 | `outcomeMax`, `aging` | Dropped. |
 
-Save the lanes once from the web page, or by hand, to write the new form.
+Save the lanes once from the web page, or by hand, to write the new form. The page refuses to save over a lane by outcomes (it would drop the outcomes): edit the file by hand.
 
 ## Fit
 
