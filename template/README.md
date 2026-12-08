@@ -79,10 +79,17 @@ old `slots` total less the pool slots (at least 1). Outcome caps and aging are d
 page writes the new form.
 
 An outcome is a parent ticket. On the local board (`"tracker": { "kind": "local" }`, the default) a typed goal
-(`outcome-factory goal "..."`) is one. With Linear, `parentJob: "review"` gives a parent the same job. A parent runs the `review` runbook:
-its open child tickets hold it, and once they all settle the review checks its "Done when" lines. It then
-closes the outcome, writes the next tickets under it (with their blockers), or asks one question on it.
-Each review is one run, so an outcome measured by a number keeps writing rounds until the number is reached.
+(`outcome-factory goal "..."`) is one, and so is a head made in the app. With Linear, a parent gets the review job too
+(`parentJob`, `"review"` by default). A parent runs the `review` runbook: its open work children hold it, and once
+they all settle the review checks its "Done when" lines. It then closes the outcome, writes the next tickets under it
+(with their blockers), or asks one question on it. Each review is one run, so an outcome measured by a number keeps
+writing rounds until the number is reached, up to the round cap (3 by default; set `"with": { "rounds": n }` on the
+`outcome.apply` step). At the cap the outcome asks its owner whether to go on.
+
+A child is work or a gate. A gate (a closing ticket, a round review) never runs and never holds the review; it is
+closed when its outcome closes. When the outcome closes, the blocks it holds on other tickets are released too.
+A child is a gate when the tracker's gate rule matches it (`tracker.gateTitles`, `tracker.gateLabels`) or when it
+says `kind: "gate"`.
 A child ticket can itself be an outcome: a goal of goals is the same review, one level up.
 
 ### `adapters`
@@ -92,7 +99,10 @@ A child ticket can itself be an outcome: a goal of goals is the same review, one
 | `tracker.kind` | The board. `local` (the default, also when `tracker` is left out): tickets live in the work database. Or `linear`. |
 | `tracker.team` | Linear only: the team key, or a list of keys. One install then reads every listed team. |
 | `tracker.teamRepos` | Linear only: `{ "<team key>": "<repo name>" }`, the repository a ticket with no `repo:` label lands in. |
-| `tracker.skipTitles` | Linear only: title patterns (regular expressions) never built, such as a board's own closing tickets. |
+| `tracker.skipTitles` | Linear only: title patterns (regular expressions) never built. A skipped child still holds its outcome's review; a closing ticket is a gate instead. |
+| `tracker.gateTitles` | Title patterns (regular expressions) that make a child a gate: it never runs and never holds its outcome's review, and it closes with the outcome. None by default. |
+| `tracker.gateLabels` | Linear only: labels that make a child a gate. A gate the review files gets the first one. None by default. |
+| `tracker.parentJob` | Linear only: the job a parent ticket runs. `review` by default, so every outcome is reviewed. |
 | `tracker.outcomes` | Linear only: the outcome ids this install works. When set, only those outcomes and their child tickets are read. |
 | `tracker.apiKey` | Linear only. Leave it out. The key comes from the platform secret store, else from `LINEAR_API_KEY` in the environment. |
 | `github.repo` | `owner/name` of the repository the pull requests go to. |
