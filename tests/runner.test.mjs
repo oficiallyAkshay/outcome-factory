@@ -402,3 +402,24 @@ test('a run resumes under the runbook it started with, not the edited live one',
   await executeRun(db, 'r2', { runbooks: { build: edited }, code });
   assert.deepEqual(ran, ['a', 'x', 'b']);
 });
+
+test('a workflow run resumes under the child runbooks it started with, not the edited live ones', async () => {
+  const { executeRun, bundleOf } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  const top = { id: 'ship', steps: [{ id: '1-build', kind: 'workflow', workflow: 'build' }] };
+  const child = { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }, { id: 'b', kind: 'code', run: 'b' }] };
+  const edited = { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }, { id: 'x', kind: 'code', run: 'x' }, { id: 'b', kind: 'code', run: 'b' }] };
+  const ran = [];
+  const code = { a: () => (ran.push('a'), 'ok'), b: () => (ran.push('b'), 'ok'), x: () => (ran.push('x'), 'ok') };
+  db.upsertTicket(T('f', 'ship'));
+  assert.ok(db.startRun({ id: 'r1', ticket: 'f', job: 'ship', runbook: bundleOf({ ship: top, build: child }, 'ship') }));
+  // The owner edits the child runbook, then the run resumes.
+  const res = await executeRun(db, 'r1', { runbooks: { ship: top, build: edited }, code });
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.deepEqual(ran, ['a', 'b'], 'the child kept its own step list');
+  // A child that is deleted does not fail the run.
+  db.upsertTicket(T('g', 'ship'));
+  assert.ok(db.startRun({ id: 'r2', ticket: 'g', job: 'ship', runbook: bundleOf({ ship: top, build: child }, 'ship') }));
+  ran.length = 0;
+  const r2 = await executeRun(db, "r2", { runbooks: { ship: top }, code }); assert.equal(r2.state, "done", JSON.stringify(r2));
+});
