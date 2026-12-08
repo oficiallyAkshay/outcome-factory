@@ -9,7 +9,7 @@ import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, openQuestion, hasPr } from './router.mjs';
-import { executeRun, backoff, bundleOf } from './runner.mjs';
+import { executeRun, backoff, bundleOf, kindOf } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
@@ -260,7 +260,12 @@ export function createController(db, cfg) {
     const runs = db.raw.prepare(`SELECT r.id, r.state FROM runs r WHERE r.state IN (${states.map(() => '?').join(',')}) AND EXISTS (SELECT 1 FROM steps s WHERE s.run=r.id AND s.output LIKE '%/pull/%')`).all(...states);
     for (const { id: run, state } of runs) {
       const live = OPEN_RUN.includes(state);
-      if (disarmedHold.has(run) || (!live && db.meta(`disarmed:${run}`))) continue;
+      // The once-per-pause memory is keyed by run and state: a run that moves to 'cancelled' in the pause (its in-flight
+      // arm landed after the first disarm) is disarmed again, under the ended-run record.
+      const holdKey = `${run}:${state}`;
+      if (disarmedHold.has(holdKey) || (!live && db.meta(`disarmed:${run}`))) continue;
+      // A short fault waits out its retry time; it never counts toward the give-up.
+      if (Number(db.meta(`disarmwait:${run}`) ?? 0) > db.now()) continue;
       const ticket = db.ticket(db.run(run).ticket);
       const steps = db.runSteps(run);
       let n = null;
@@ -269,7 +274,8 @@ export function createController(db, cfg) {
       // The arm step names the alarm: the one that reads armed or MERGE_LATER, else the one that is called arm.
       const armId = (steps.find(x => x.output === 'armed' || x.output === MERGE_LATER) ?? steps.find(x => /(^|\/)arm$/.test(x.id)))?.id ?? 'arm';
       const done = () => {
-        if (live) { disarmedHold.add(run); for (const x of steps) if (x.output === 'armed') db.setStep(run, x.id, 'done', MERGE_LATER); }
+        db.meta(`disarmwait:${run}`, null); db.meta(`disarmfail:${run}`, null);
+        if (live) { disarmedHold.add(holdKey); for (const x of steps) if (x.output === 'armed') db.setStep(run, x.id, 'done', MERGE_LATER); }
         else db.meta(`disarmed:${run}`, 1);
       };
       try {
@@ -278,8 +284,15 @@ export function createController(db, cfg) {
         log(`${ticket.id} merge disarmed: ${why}`);
       } catch (e) {
         log(`${ticket.id} merge not disarmed: ${e.message ?? e}`);
-        // A disarm that keeps failing (a repository no longer mapped) is tried a few times, then given up with one alarm,
-        // so the scan does not call the tracker on every tick for ever.
+        // A short fault (rate limit, server, network) is tried again after its retry time or a growing back-off, with no
+        // cap: giving up would leave the pull request armed. A fault that keeps failing for good (a repository no longer
+        // mapped) is tried a few times, then given up with one alarm, so the scan does not call the tracker on every tick.
+        if (kindOf(e) === 'transient') {
+          const n = Number(db.meta(`disarmtransient:${run}`) ?? 0) + 1;
+          db.meta(`disarmtransient:${run}`, n);
+          db.meta(`disarmwait:${run}`, e?.retryAt ?? db.now() + backoff(n));
+          continue;
+        }
         const tries = Number(db.meta(`disarmfail:${run}`) ?? 0) + 1;
         if (tries < 5) db.meta(`disarmfail:${run}`, tries);
         else {
