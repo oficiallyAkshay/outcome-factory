@@ -19,13 +19,14 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 
 | Member | Required | What it does |
 |---|---|---|
-| `name` | yes | The event source, for example `'linear'`. Tickets it makes carry `source: name`. |
+| `name` | yes (a non-empty string; checked at boot) | The event source, for example `'linear'`. Tickets it makes carry `source: name`. |
 | `pull()` | yes | Returns new events since the last pull (see below). Must be safe to call again: every event has a stable `key`, and the engine ignores a key it has seen. |
-| `comment(ticketId, text)` | yes | Posts a comment. Every comment it posts carries the adapter's `marker`. |
+| `comment(ticketId, text, key)` | yes | Posts a comment. `key` is a stable id: a repeat with the same key posts once. Every comment it posts carries the adapter's `marker`, if it has one. |
 | `push(db)` | no | Sends what the engine did since the last push (stage changes, questions) back to the tracker. Returns how many entries it sent. |
-| `marker` | yes, if `comment` | The text that marks a comment as the engine's own. `pull()` skips any comment that holds it, so the engine never reads its own words back as a note. |
+| `marker` | no | The text that marks a comment as the engine's own. An adapter whose `pull()` reads comments needs it: `pull()` skips any comment that holds it, so the engine never reads its own words back as a note. |
+| `webhook(url, secret)` | no | Registers a webhook with the tracker. `serve` calls it when webhooks are set up. |
 | `toTicket(item)` | no | Maps one tracker item to an engine ticket. Exported so tests and tools can use it. |
-| `create({ title, body, parent, blockers, job, kind })` | yes, for the review | Files a ticket under an outcome. `kind: 'gate'` files a gate. |
+| `create({ title, body, parent, blockers, job, kind, key })` | yes | Files a ticket under an outcome. `kind: 'gate'` files a gate. |
 | `unblock(blocker, blocked)` | no | Removes the block of `blocker` on `blocked`. A closed outcome calls it for each ticket it held. |
 | `tick(ticketId, line, text)` | no | Ticks the checkbox of Done-when line `line` (from 1) when it still reads `text`. Nothing else in the text changes. The review calls it once for each met line. |
 
