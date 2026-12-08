@@ -108,7 +108,7 @@ test('a database from before the lesson history gives each lesson its current st
   const file = join(mkdtempSync(join(tmpdir(), 'of-page-')), 'work.db');
   const db = open(file);
   db.keepLesson({ text: 'Older lesson', status: 'kept' });
-  db.raw.exec(`DROP TRIGGER IF EXISTS lesson_status_new; DROP TRIGGER IF EXISTS lesson_status_change; DROP TABLE IF EXISTS lesson_status; UPDATE meta SET value='17' WHERE key='version'`);
+  db.raw.exec(`DROP TRIGGER IF EXISTS lesson_status_new; DROP TRIGGER IF EXISTS lesson_status_change; DROP TABLE IF EXISTS lesson_status; ALTER TABLE runs DROP COLUMN ci_minutes; ALTER TABLE runs DROP COLUMN ci_cost; DROP TABLE IF EXISTS alarms; UPDATE meta SET value='17' WHERE key='version'`);
   db.raw.close();
   assert.deepEqual(open(file).lessons().map(l => [l.text, l.history.map(h => h.status)]), [['Older lesson', ['kept']]]);
 });
