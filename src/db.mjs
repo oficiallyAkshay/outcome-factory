@@ -9,6 +9,7 @@ import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, intentOfStage, OPEN_RUN } from './stage.mjs';
 import { doneWhen } from './outcomes.mjs';
+import { DEFAULT_POLICY } from './policy.mjs';
 
 
 // Append only: never edit a shipped migration; add the next number.
@@ -443,7 +444,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
     // Start a run; its ticket's stage is written in the same transaction.
-    startRun({ id, ticket, job, lane, ttl = 15 * 60_000, owner, runbook }) {
+    startRun({ id, ticket, job, lane, ttl = DEFAULT_POLICY.claimTtl, owner, runbook }) {
       return api.tx(() => {
         const rbHash = runbook ? api.putBlob(JSON.stringify(runbook), 'application/json') : null;
         const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner,runbook_hash) VALUES (?,?,?,?,'running',?,?,?,?)`)
@@ -455,7 +456,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     // Take or renew the claim on a running run. Compare-and-set on claim_until and owner: of two processes
     // that read the same expired claim, only the first write matches, so only one wins.
-    claim(id, { owner, ttl = 15 * 60_000 } = {}) {
+    claim(id, { owner, ttl = DEFAULT_POLICY.claimTtl } = {}) {
       const cur = st('SELECT state, claim_until, owner FROM runs WHERE id=?').get(id);
       if (!cur || cur.state !== 'running') return false;
       if (cur.owner !== (owner ?? null) && cur.claim_until != null && cur.claim_until >= now()) return false;
