@@ -66,8 +66,11 @@ test('pause-disarms-the-merge-of-a-run-it-withdraws', async () => {
   assert.equal(db.run('T-1#1').state, 'cancelled');
   assert.deepEqual(disarmed, [9], 'its pull request is disarmed in the pause');
   assert.equal(db.step('T-1#1', 'build/arm').output, MERGE_LATER);
+  // The run ended cancelled in the same pause: its pull request is disarmed once more, since a job's in-flight arm may have landed.
   await c.tick();
-  assert.deepEqual(disarmed, [9]);
+  assert.deepEqual(disarmed, [9, 9]);
+  await c.tick();
+  assert.deepEqual(disarmed, [9, 9], 'and only once in the ended state');
 });
 
 test('pause-disarms-a-pull-request-whose-arm-step-holds-no-armed-record', async () => {
@@ -214,4 +217,49 @@ test('a-disarm-that-keeps-failing-is-given-up-after-five-tries-with-one-alarm', 
   await c.settle();
   assert.equal(calls, 5, 'five tries, then the run leaves the scan');
   assert.equal(db.alarms().filter(a => a.key === 'disarm:T-1#1:build/arm').length, 1);
+});
+
+test('a-transient-disarm-fault-never-gives-up-the-merge-and-waits-for-its-retry-time', async () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/4');
+  db.setStep('T-1#1', 'build/arm', 'done', 'armed');
+  db.moveRun('T-1#1', ['running'], 'cancelling', { reason: 'withdrawn' });
+  db.moveRun('T-1#1', ['cancelling'], 'cancelled');
+  let calls = 0, fail = true;
+  const github = { disarmMerge: async () => { calls++; if (fail) { const e = new Error('rate limit low'); e.rateLimited = true; e.retryAt = t + 60_000; throw e; } } };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true, log: () => {} });
+  for (let i = 0; i < 12; i++) await c.tick();
+  assert.equal(calls, 1, 'no try before the retry time');
+  for (let i = 0; i < 12; i++) { t += 61_000; await c.tick(); }
+  assert.ok(calls >= 12, 'a transient fault is retried with no cap');
+  assert.equal(db.alarms().length, 0, 'no alarm and no give-up');
+  assert.equal(db.meta('disarmed:T-1#1'), null);
+  fail = false; t += 24 * 3600_000;
+  await c.tick();
+  assert.equal(Number(db.meta('disarmed:T-1#1')), 1, 'it is disarmed once the fault clears');
+});
+
+test('a-live-run-disarmed-in-a-pause-is-disarmed-again-when-it-ends-cancelled', async () => {
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/4');
+  db.moveRun('T-1#1', ['running'], 'waiting');
+  const disarmed = [];
+  const github = { disarmMerge: async n => disarmed.push(n) };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true, log: () => {} });
+  await c.tick();
+  assert.deepEqual(disarmed, [4], 'disarmed while live');
+  // The job's in-flight arm lands after the disarm; the run then ends cancelled.
+  db.moveRun('T-1#1', ['waiting'], 'cancelling', { reason: 'withdrawn' });
+  db.moveRun('T-1#1', ['cancelling'], 'cancelled');
+  await c.tick();
+  assert.deepEqual(disarmed, [4, 4], 'disarmed again in the ended state');
+  await c.tick();
+  assert.deepEqual(disarmed, [4, 4], 'and only once there');
 });

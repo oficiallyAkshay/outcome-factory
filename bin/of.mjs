@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { loadConfig, pinConfig } from '../src/config.mjs';
+import { loadConfig, pinConfig, prunePins } from '../src/config.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { schedule } from '../src/router.mjs';
@@ -141,6 +141,7 @@ const commands = {
     const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); release(); process.exit(1); };
     if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
     const b = await boot();
+    prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: b.cfg.paused,
@@ -209,7 +210,7 @@ const commands = {
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
     // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
     sched.own(watchConfig(o.config, cfg => { cfg = bootView(b.pinned, guardReload(b.db, b.cfg, cfg, b.pinned.cutover)); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
-      if (!restartKeys(b.pinned, cfg, ['boot']).length) { b.proc.config = pinConfig(o.config, cfg.text).path; b.pinned = cfg; } b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }) }));
+      if (!restartKeys(b.pinned, cfg, ['boot']).length) { b.proc.config = pinConfig(o.config, cfg.text).path; b.pinned = cfg; } prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }) }));
   },
   async update() {
     const r = await update({ install: !o.check });

@@ -143,7 +143,7 @@ export function createPlatform({
   async function freeBytes() {
     if (os !== 'darwin') return sys.freemem();
     try {
-      const out = await run('vm_stat', []);
+      const out = await run('vm_stat', [], { timeout: 5000 });
       const page = Number(out.match(/page size of (\d+)/)?.[1] ?? 4096);
       const n = k => Number(out.match(new RegExp(`Pages ${k}:\\s+(\\d+)`))?.[1] ?? 0);
       return (n('free') + n('inactive') + n('speculative')) * page;
