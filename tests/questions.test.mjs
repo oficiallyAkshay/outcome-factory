@@ -329,3 +329,20 @@ test('a reply posted to the tracker carries a stable key, so a retried write pos
   await replyJob(db, 'r', { id: 'n1', text: 'Why?' }, { agent: { reply: async () => 'Because.' }, tracker: { comment: async (id, body, key) => { keys.push(key); } } });
   assert.deepEqual(keys, ['r:r:n1']);
 });
+
+test('a question whose tracker post fails is recorded and posted again under its stable key', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const keys = [];
+  let down = true;
+  const tracker = { comment: async (id, body, key) => { if (down) throw new Error('tracker down'); keys.push(key); } };
+  const c = createController(db, { adapters: { tracker } });
+  await raise(db, 'a', { text: 'Which one?' }, { tracker });
+  assert.equal(db.entries('a', 'note').find(e => e.key === 'qf:a:1')?.body.error, 'tracker down');
+  await c.tick();
+  assert.deepEqual(keys, []);
+  down = false;
+  await c.tick();
+  await c.tick();
+  assert.deepEqual(keys, ['q:a:1']);
+});

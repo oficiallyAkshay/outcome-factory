@@ -147,9 +147,12 @@ unreadable refuses). `outcome-factory screen history <repo>` names each commit o
 added lines or file names hold a private word, before the repository goes public.
 
 Older questions may hold choices as plain strings; read a string as its label. An attachment is a blob:
-show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`.
+show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`. The tracker comment and chat post of a
+question link each attachment at `webhooks.publicUrl` when it is set, else at the engine's local address.
 An agent that ends blocked names its attachments as file paths in its worktree (`"attachments": ["shot.png"]` in
 its RESULT); the engine stores each as a blob. A path outside the worktree is dropped.
+A tracker comment that fails leaves a `note` entry on the ticket (`{ "unposted": "tracker", "error": "..." }`); each
+tick posts it again under the key `q:<ticket>:<round>` while the question is open, so it lands once.
 
 Answer with a choice, free text, or both:
 

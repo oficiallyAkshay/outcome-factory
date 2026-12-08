@@ -91,7 +91,8 @@ export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_W
       } },
     github: { secret: githubSecret, sig: h => h['x-hub-signature-256'], toEvent: (body, h) => fromGithub(h['x-github-event'], body, { ...(prefix && { prefix }), ...(ticketFor && { ticketFor }) }) },
   };
-  return async (req, res, name) => {
+  // names: the sources served at /hooks/<name>.
+  return Object.assign(async (req, res, name) => {
     const s = sources[name];
     if (!s) return reply(res, 404, { error: 'no hook' });
     if (!s.secret) return reply(res, 503, { error: 'hook has no secret' });
@@ -104,7 +105,7 @@ export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_W
     if (ev?.refuse) return reply(res, 401, { error: ev.refuse });
     if (!ev) return reply(res, 202, { ignored: true });
     return reply(res, 200, { added: db.addEvent(ev), key: ev.key });
-  };
+  }, { names: Object.keys(sources) });
 }
 
 // Run fn one at a time; calls that come while a run waits to start share it, a call during a run queues one more.

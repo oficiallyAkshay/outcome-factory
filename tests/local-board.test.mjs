@@ -189,3 +189,9 @@ test('a restart and a goal each add their own wake event, once', () => {
   const evs = db.raw.prepare(`SELECT type, source, ticket FROM events WHERE type IN ('restart','goal') ORDER BY rowid`).all();
   assert.deepEqual(evs.map(e => ({ ...e })), [{ type: 'restart', source: 'cli', ticket: 'T-1' }, { type: 'goal', source: 'ui', ticket: g.id }]);
 });
+
+test('attachment links use the public address when one is set, else the local one', async () => {
+  const db = open();
+  assert.equal((await buildEngine({ ...cfgOf(), webhooks: { publicUrl: 'https://engine.example/' } }, { db })).adapters.base, 'https://engine.example');
+  assert.equal((await buildEngine({ ...cfgOf(), port: 7999 }, { db })).adapters.base, 'http://127.0.0.1:7999');
+});

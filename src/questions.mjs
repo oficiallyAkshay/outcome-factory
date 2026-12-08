@@ -28,12 +28,33 @@ export async function raise(db, ticket, q, { tracker, chat, base = '' } = {}) {
   if (before) return round;
   const text = questionText(ticket, round, openQuestion(db, ticket).body, base);
   const [, posted] = await Promise.allSettled([
-    tracker?.comment?.(ticket, text, `q:${ticket}:${round}`),
+    toTracker(db, ticket, round, { tracker, base }),
     chat?.post?.(`${ticket}: ${text}`),
   ]);
   const thread = posted.status === 'fulfilled' ? posted.value?.thread : undefined;
   if (thread) db.addEntry({ ticket, kind: 'note', round, body: { posted: 'chat', thread }, key: `qp:${ticket}:${round}` });
   return round;
+}
+
+// Post a question to the tracker under its stable key. A post that fails is recorded (qf:) and posted again by
+// repost until it lands (qt:); the key keeps a retry from posting twice.
+async function toTracker(db, ticket, round, { tracker, base = '' }) {
+  if (!tracker?.comment) return;
+  try {
+    await tracker.comment(ticket, questionText(ticket, round, openQuestion(db, ticket).body, base), `q:${ticket}:${round}`);
+    if (db.entries(ticket, 'note').some(e => e.key === `qf:${ticket}:${round}`))
+      db.addEntry({ ticket, kind: 'note', round, body: { posted: 'tracker' }, key: `qt:${ticket}:${round}` });
+  } catch (e) {
+    db.addEntry({ ticket, kind: 'note', round, body: { unposted: 'tracker', error: String(e.message ?? e) }, key: `qf:${ticket}:${round}` });
+  }
+}
+
+// Post again each open question whose tracker post failed.
+export async function repost(db, adapters) {
+  const failed = db.raw.prepare(`SELECT ticket, round FROM entries f WHERE kind='note' AND key LIKE 'qf:%'
+    AND NOT EXISTS (SELECT 1 FROM entries WHERE key = 'qt:' || substr(f.key, 4))`).all();
+  for (const { ticket, round } of failed)
+    if (openQuestion(db, ticket)?.round === round) await toTracker(db, ticket, round, adapters);
 }
 
 // The chat thread a question was posted in, if chat returned one.

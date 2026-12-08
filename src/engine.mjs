@@ -35,8 +35,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     chat: chat(a.chat ?? {}),
     // The outbound screen's settings (protected paths, deletion cap, known hosts, private word list file).
     screen: cfg.screen ?? {},
-    // The engine's own address: links in posts (a question's attachments) point at its API.
-    base: `http://127.0.0.1:${cfg.port ?? 7420}`,
+    // The engine's address that links in posts (a question's attachments) point at: the public one when set.
+    base: cfg.webhooks?.publicUrl?.replace(/\/+$/, '') || `http://127.0.0.1:${cfg.port ?? 7420}`,
   };
   const { code, waits } = await allSteps(cfg, adapters);
   return { runbooks: cfg.runbooks, adapters, code, waits };
