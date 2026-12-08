@@ -125,6 +125,12 @@ const MIGRATIONS = [
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, NEW.at); END;
   CREATE TRIGGER IF NOT EXISTS lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`,
+  // 19: why a run ended, as a field of the run: 'withdrawn' (cancelled because other work ranks ahead, not stopped) or
+  // 'keep_open' (a review that wrote more work or asked). It is written in the same statement as the move to the
+  // state. Runs from before get it from the step outputs and entries that held it.
+  `ALTER TABLE runs ADD COLUMN end_reason TEXT;
+  UPDATE runs SET end_reason='keep_open' WHERE EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND json_valid(s.output) AND json_extract(s.output,'$.keepOpen')=1);
+  UPDATE runs SET end_reason='withdrawn' WHERE EXISTS (SELECT 1 FROM entries e WHERE e.ticket=runs.ticket AND e.key='withdrawn:' || runs.id);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -398,11 +404,13 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // 'cancelling' touches nothing else, 'interrupted' drops the claim, and any other end state stamps ended too.
     // The ticket's stage is written in the same transaction, so no reader sees a run moved and its ticket's stage
     // not yet (a claim renewal, running to running, changes no stage; keepStage leaves it for a wait check).
-    moveRun(id, from, to, { claimUntil, owner, keepStage = false } = {}) {
+    moveRun(id, from, to, { claimUntil, owner, keepStage = false, reason } = {}) {
       return api.tx(() => {
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)'] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
+      // The reason the run ends (end_reason) is written by the same statement as the move.
+      if (reason) { set.push('end_reason=?'); args.push(reason); }
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
         .run(to, ...args, id, ...from).changes === 1;
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }

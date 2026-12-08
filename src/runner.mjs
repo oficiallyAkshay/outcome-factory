@@ -37,7 +37,8 @@ export function capOutput(out, cap = OUTPUT_CAP) {
   const json = JSON.stringify(out);
   if (json === undefined || json.length <= cap) return out ?? null;
   const text = typeof out === 'string' ? out : json;
-  return { truncated: true, bytes: Buffer.byteLength(json), head: text.slice(0, cap) };
+  // keepOpen survives the cut: it says why the run ends open.
+  return { truncated: true, bytes: Buffer.byteLength(json), head: text.slice(0, cap), ...(out?.keepOpen ? { keepOpen: true } : {}) };
 }
 
 export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? OUTPUT_CAP, resumes = policy.resumes ?? RESUMES }) {
@@ -183,7 +184,9 @@ function redo(db, { run, runbook, ticket, step, sid, to, text }) {
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction, so no reader
 // sees the run ended with the ticket's stage from before. A run already cancelled keeps that state.
 function finishRun(db, id, state, ticket) {
-  return db.moveRun(id, ['running', 'cancelling'], state);
+  // A review that wrote more work or asked ends with the reason keep_open, written with the move to done.
+  const keepOpen = state === 'done' && db.raw.prepare(`SELECT 1 FROM steps WHERE run=? AND json_valid(output) AND json_extract(output,'$.keepOpen')=1`).get(id);
+  return db.moveRun(id, ['running', 'cancelling'], state, keepOpen ? { reason: 'keep_open' } : {});
 }
 
 // Run one claimed run to its next stop and write the result: done, waiting, failed, cancelled, or interrupted.
