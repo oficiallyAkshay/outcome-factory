@@ -18,6 +18,7 @@ export default async function engine({ config }) {
       return 'released';
     },
     slow: async () => { log('slow-start'); await sleep(400); log('slow-end'); return 'slow'; },
+    long: async () => { log('long-start'); await sleep(2500); log('long-end'); return 'long'; },
     three: () => { log('three'); return 3; },
     // An agent the real way: a CLI in its own process group. Its pid is written so a test can see it end.
     agent: async () => {
@@ -29,6 +30,7 @@ export default async function engine({ config }) {
   const runbooks = {
     hang: { id: 'hang', steps: [step('one'), step('hang'), step('three')] },
     slow: { id: 'slow', steps: [step('one'), step('slow'), step('three')] },
+    long: { id: 'long', steps: [step('long'), step('three')] },
     agent: { id: 'agent', steps: [step('agent'), step('three')] },
   };
   return { runbooks, code, waits: {}, adapters: {} };

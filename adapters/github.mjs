@@ -13,9 +13,9 @@ export class RateLimited extends Error {
 
 // Reads `gh api rate_limit` only on the first call, every `every` calls, when the reading is older
 // than `maxAge`, or after its reset time; between readings it counts calls down from the last one.
-// When fewer than `floor` calls are left it sleeps until the reset if that is within `maxWait`,
-// and otherwise throws RateLimited so the caller can try again later. An unreadable limit never blocks.
-export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, maxWait = 60_000, now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+// When fewer than `floor` calls are left it throws RateLimited with the reset time, never sleeping: the run's
+// step waits and the controller resumes it after the reset. An unreadable limit never blocks.
+export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, now = Date.now } = {}) {
   let remaining = null, reset = 0, readAt = 0, calls = 0;
   async function read(run) {
     let r;
@@ -28,13 +28,7 @@ export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, maxWai
     async before(run) {
       const t = now();
       if (remaining === null || calls >= every || t - readAt >= maxAge || (t >= reset && remaining - calls <= floor)) await read(run);
-      if (remaining - calls <= floor) {
-        const wait = reset - now();
-        if (wait > maxWait) throw new RateLimited(reset);
-        if (wait > 0) await sleep(wait);
-        await read(run);
-        if (remaining - calls <= floor) throw new RateLimited(Math.max(reset, now() + maxWait));
-      }
+      if (remaining - calls <= floor) throw new RateLimited(Math.max(reset, now() + 1000));
       calls++;
     },
     // GitHub said the limit is hit: treat it as spent until the reset, or a minute if unknown.
@@ -77,8 +71,6 @@ function pushError(e, branch) {
   return Object.assign(new Error(`push of ${branch} ${kind === 'refused' ? 'refused' : 'failed'}: ${msg}`), { kind, out: e?.out, err: e?.err });
 }
 
-const SERVER_TRIES = [2000, 8000, 30000];
-
 // GitHub's two wordings for a merge method the repository refuses.
 const NOT_ALLOWED = /merge method \w+ merging is not allowed|\w+ merges are not allowed/i;
 const METHODS = ['squash', 'rebase', 'merge'];
@@ -93,15 +85,13 @@ const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 // requiredCheck: the one check that decides a merge; empty = every check counts.
 export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST } = {}) {
   const gh = async (...a) => {
-    for (let i = 0; ; i++) {
-      await guard.before(run);
-      // gh api takes the repository in its path, never as --repo.
-      try { return await run('gh', [...a, ...(repo && a[0] !== 'api' ? ['--repo', repo] : [])], cwd ? { cwd } : undefined); }
-      catch (e) {
-        if (isRateError(e)) guard.exhausted();
-        if (!isServerError(e) || i >= SERVER_TRIES.length) throw withKind(e);
-        await sleep(SERVER_TRIES[i]);
-      }
+    await guard.before(run);
+    // gh api takes the repository in its path, never as --repo.
+    try { return await run('gh', [...a, ...(repo && a[0] !== 'api' ? ['--repo', repo] : [])], cwd ? { cwd } : undefined); }
+    catch (e) {
+      if (isRateError(e)) guard.exhausted();
+      // A server fault is not slept out here: it leaves as a transient error and the runner holds the step and tries again.
+      throw withKind(e);
     }
   };
   const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
