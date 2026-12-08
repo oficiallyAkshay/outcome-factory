@@ -196,22 +196,25 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
     finishRun(db, runId, 'failed', ticket.id); log(`no runbook ${run.job}`);
     return { state: 'failed', error: `no runbook ${run.job}` };
   }
-  let cancelled = false;
+  let cancelled = false, lost = false;
+  const epoch = run.epoch ?? 0;
   const check = () => {
     if (db.run(runId)?.state === 'cancelling') cancelled = true;
-    else db.moveRun(runId, ['running'], 'running', { claimUntil: db.now() + ttl });
+    else if (!db.renewClaim(runId, epoch, ttl)) lost = true; // another controller took this run: stop, write nothing more
   };
   check();
   const timer = setInterval(() => { try { check(); } catch {} }, beat);
   timer.unref?.();
   let res;
   try {
-    res = await runJob(db, { run: runId, runbook, ticket, runbooks: engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, shouldStop: () => cancelled || stopping() });
+    res = await runJob(db, { run: runId, runbook, ticket, runbooks: engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, shouldStop: () => cancelled || lost || stopping() });
   } catch (e) {
     res = { state: 'failed', error: String(e.message ?? e) };
   } finally {
     clearInterval(timer);
   }
+  if (db.run(runId)?.state === 'running' && db.run(runId).epoch !== epoch) lost = true;
+  if (lost) { log(`${runId} lost its claim`); return { state: 'lost' }; }
   if (db.run(runId)?.state === 'cancelling') cancelled = true;
   if (cancelled) {
     finishRun(db, runId, 'cancelled', ticket.id);
