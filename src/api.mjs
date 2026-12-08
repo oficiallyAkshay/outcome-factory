@@ -7,6 +7,7 @@ import { join, extname, normalize } from 'node:path';
 import { plan, explain } from './router.mjs';
 import { cancelRun } from './runner.mjs';
 import { createHooks } from './intake.mjs';
+import { plan as planOutcome } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
@@ -75,7 +76,7 @@ function createWatcher(db, every) {
   };
 }
 
-export function createApi(db, { lanes = [], slots = 1, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000, hooks: hookOpts, repos = null } = {}) {
+export function createApi(db, { lanes = [], slots = 1, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000, hooks: hookOpts, repos = null, agent = null, jobs = [] } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
@@ -131,6 +132,13 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
       const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
       db.addEvent({ key: `goal:${t.id}`, source: 'ui', type: 'goal', ticket: t.id, payload: {} }); // wakes the controller
       json(res, 201, t);
+    } },
+    // The planner behind the New outcome page: one model call per message. Body: { outcome, message, history }.
+    { method: 'POST', path: '/api/planner', handler: async ({ req, res }) => {
+      const b = await body(req);
+      if (typeof b.message !== 'string' || !b.message.trim()) throw httpError(400, 'message is required');
+      const r = await planOutcome(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, message: b.message, history: b.history }, { jobs });
+      json(res, r.status, r.body);
     } },
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => json(res, 200, { added: db.addEvent(await body(req)) }) },
   ];

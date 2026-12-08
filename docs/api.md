@@ -18,6 +18,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/stats` | Counts by stage, slots used per lane, claim-to-done times. |
 | GET | `/api/stream` | Live changes as Server-Sent Events. |
 | POST | `/api/goals` | Type a goal (`{ text, repo? }`). It becomes a ticket `G-<n>` that runs the outcome review. |
+| POST | `/api/planner` | Plan an outcome in chat (`{ outcome, message, history }`). One agent call answers with a reply, follow-up questions, new done-when lines, a plan and lessons. 501 with no agent; 502 when the agent fails. |
 | POST | `/api/events` | Add an event. The same key twice adds it once. |
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.

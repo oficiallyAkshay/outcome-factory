@@ -46,6 +46,7 @@ function routedAgent(repos, cfg) {
     finish: async ctx => { for (const a of Object.values(made)) await a.finish?.(ctx); },
     interpret: (...x) => cliAgent(cfg).interpret?.(...x),
     reply: (...x) => cliAgent(cfg).reply?.(...x),
+    complete: (...x) => cliAgent(cfg).complete?.(...x),
   };
 }
 const hubs = {};
