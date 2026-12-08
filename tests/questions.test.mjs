@@ -392,3 +392,20 @@ test('a-question-carries-class-recommendation-and-evidence', async () => {
   assert.equal(db.entries('d', 'question')[0].body.class, 'other'); // a class outside the list
   assert.match(posted[0], /Class: money\n[\s\S]*Suggested: Yes\nEvidence: costs rose 20%/);
 });
+
+test('an instruction an agent step never finished with is given again to the next run', async () => {
+  // Round 5: a redo instruction was marked given when taken; a run withdrawn before the step ended left the new run without it.
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  db.addEntry({ ticket: 'a', kind: 'instruction', body: { text: 'fix the failing check' }, key: 'redo:r1:b/s1:1' });
+  const runbook = { id: 'b', steps: [{ id: 's1', kind: 'agent', index: 'i.md' }] };
+  const seen = [];
+  const dies = { run: async args => { seen.push(args.instructions); throw Object.assign(new Error('stopped'), { rateLimited: true }); } };
+  await runJob(db, { run: 'r1', runbook, ticket: db.ticket('a'), adapters: { agent: dies } });
+  const ok = { run: async args => { seen.push(args.instructions); return { result: 'ok' }; } };
+  await runJob(db, { run: 'r2', runbook, ticket: db.ticket('a'), adapters: { agent: ok } });
+  assert.deepEqual(seen, [['fix the failing check'], ['fix the failing check']]);
+  const again = [];
+  await runJob(db, { run: 'r3', runbook, ticket: db.ticket('a'), adapters: { agent: { run: async args => { again.push(args.instructions); return { result: 'ok' }; } } } });
+  assert.deepEqual(again, [[]], 'once a step finished with it, it is given for good');
+});

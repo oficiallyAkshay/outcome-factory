@@ -209,7 +209,8 @@ export function ideal(db, lanes, slots, pools) {
 function planState(db, L, { fresh = false } = {}) {
   const working = workingRuns(db);
   const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done') : working;
-  const inc = new Set(fresh ? [...working, ...db.runs(`state='interrupted'`)].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
+  // A waiting run with no step left to wait on (a redo) is about to resume into agent work: it competes like a running build.
+  const inc = new Set(fresh ? [...working, ...db.runs(`state='interrupted'`), ...db.runs(`state='waiting'`).filter(r => !db.waitingStep(r.id))].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
   // A ticket whose run is still open (a wait re-check, a resume) is never started twice.
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();

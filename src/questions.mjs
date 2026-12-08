@@ -161,18 +161,22 @@ export async function replyJob(db, ticket, note, { agent, tracker, chat } = {}) 
   return text;
 }
 
-// The instructions an agent step receives: every instruction not yet given to another step.
-// A step that runs again (a retry, a resume) receives the same instructions again.
-export function takeInstructions(db, ticket, run, step) {
+// The instructions an agent step receives: every instruction not yet given. An instruction counts as given only
+// once an agent step finished with it (giveInstructions): a step that runs again (a retry, a resume) and a new run
+// after a stopped one receive it again. `taken` collects the keys the step received.
+export function takeInstructions(db, ticket, run, step, taken = []) {
   const all = db.entries(ticket, 'instruction');
-  const given = new Map(all.filter(e => e.body.given).map(e => [e.body.given, e.body]));
+  const given = new Set(all.filter(e => e.body.given).map(e => e.body.given));
   const out = [];
   for (const e of all) {
-    if (e.body.given) continue;
-    const g = given.get(e.key);
-    if (g && (g.run !== run || g.step !== step)) continue;
-    if (!g) db.addEntry({ ticket, kind: 'instruction', body: { given: e.key, run, step }, key: `g:${e.key}` });
+    if (e.body.given || given.has(e.key)) continue;
+    taken.push(e.key);
     out.push(e.body.text);
   }
   return out;
+}
+
+// Mark the instructions a finished agent step received as given.
+export function giveInstructions(db, ticket, run, step, keys) {
+  for (const k of keys) db.addEntry({ ticket, kind: 'instruction', body: { given: k, run, step }, key: `g:${k}` });
 }

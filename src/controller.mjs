@@ -340,9 +340,13 @@ export function createController(db, cfg) {
     // A waiting run resumes only when what it waits for came: its retry time, an answer on its ticket, or an
     // event its wait names (a merged pull request, a finished check) on its ticket since it last checked. A wait no
     // event woke is checked again after `recheck`. Its finished steps are skipped.
+    let wanted; // the tickets a fresh plan picks, read once and only when a run with no wait left needs it
     for (const r of db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
       const held = db.waitingStep(r.id);
+      // No step left to wait on (a redo after failed checks): the run goes back to agent work, which needs a slot.
+      // It resumes only when the planner would pick its ticket, so withdraw() never cancels it on the next tick.
+      if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) continue;
       const out = held?.output ?? {};
       const since = (sql, ...a) => !!db.raw.prepare(sql).get(r.ticket, held.at, ...a);
       const due = !held || db.now() >= waitAt(held) || (!out.retryAt && (since(`SELECT 1 FROM entries WHERE ticket=? AND at>=? AND kind='answer'`)
