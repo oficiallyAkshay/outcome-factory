@@ -9,7 +9,7 @@ import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs
 import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
 import { cancelRun } from './runner.mjs';
 import { createHooks, trackerHealth } from './intake.mjs';
-import { plan as planOutcome } from './planner.mjs';
+import { plan as planOutcome, intake } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { answer } from './questions.mjs';
 import { integrations, httpError } from './integrations.mjs';
@@ -246,6 +246,18 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const r = await planOutcome(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, message: b.message, history: b.history }, { jobs });
       for (const text of r.body.lessons ?? []) db.keepLesson({ text, source: 'planner' }); // proposed, for the owner to keep or retire
       json(res, r.status, r.body);
+    } },
+    // The intake chat of the New outcome page, as an AI SDK UI message stream (protocol v1). Body: { outcome, messages }
+    // (UI messages). The planner asks one question at a time (an askQuestion tool part) until the outcome is clear,
+    // then sends a proposeOutcome tool part with the title, done-when lines and plan.
+    { method: 'POST', path: '/api/planner/stream', handler: async ({ req, res }) => {
+      const b = await body(req);
+      const msgs = Array.isArray(b.messages) ? b.messages : [];
+      if (!msgs.some(m => m?.role === 'user')) throw httpError(400, 'a user message is required');
+      if (!agent?.complete) return json(res, 501, { error: 'no agent configured' });
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });
+      for (const c of await intake(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, messages: msgs }, { jobs })) res.write(`data: ${JSON.stringify(c)}\n\n`);
+      res.end('data: [DONE]\n\n');
     } },
     // Lessons, newest first, in the app's shape: scope is all, repo or board, with the repo or board name beside it;
     // sources are the runs (or files) it came from. ?scope= takes a kind (repo) or a kind and name (repo:web); ?status= filters.
