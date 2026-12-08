@@ -249,6 +249,18 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       });
     },
     runInputs: run => st('SELECT step, role, hash, at FROM run_inputs WHERE run=? ORDER BY rowid').all(run),
+    // A run's record: the run, the inputs each step used last, and each input that changed when the run resumed.
+    runRecord(id) {
+      const r = api.run(id);
+      if (!r) return null;
+      const last = new Map(), changed = [];
+      for (const i of api.runInputs(id)) {
+        const k = `${i.step}\0${i.role}`, prev = last.get(k);
+        if (prev) changed.push({ step: i.step, role: i.role, from: prev.hash, to: i.hash, at: i.at });
+        last.set(k, i);
+      }
+      return { ...r, inputs: [...last.values()], changed };
+    },
     addEvent(ev) {
       assertValid('event', ev);
       const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at) VALUES (?,?,?,?,?,?)')

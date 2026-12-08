@@ -56,3 +56,15 @@ test('run-records-model-account-cost-tokens-commit: an agent run records what it
   assert.equal(r.tokens, 48917 * 2);
   assert.equal(r.repo_commit, start);
 });
+
+test('resume-records-changed-inputs: a resumed run whose inputs changed records the change', async () => {
+  const { db, home, go } = setup();
+  await go();
+  assert.deepEqual(db.runRecord('T-1#1').changed, []);
+  writeFileSync(join(home, 'build.md'), 'Build the change, with tests.');
+  await go();
+  const rec = db.runRecord('T-1#1');
+  assert.deepEqual(rec.changed.map(c => [c.step, c.role, c.from, c.to]), [['code', 'rules', sha('Build the change.'), sha('Build the change, with tests.')]]);
+  assert.equal(rec.inputs.find(i => i.role === 'rules').hash, sha('Build the change, with tests.'));
+  assert.equal(rec.inputs.length, 3);
+});
