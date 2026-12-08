@@ -24,7 +24,7 @@ test('a plan-only lane records what it would start and starts nothing', async ()
   const ctl = createController(db, { lanes: [lane('sh', 'plan-only')], slots: 2, runbooks, code });
   assert.equal(await ctl.tick(), 0);
   assert.equal(db.runs().length, 0);
-  assert.equal(db.ticket('s1').stage, 'new');
+  assert.equal(db.ticket('s1').stage, 'ready');
   assert.deepEqual(planDecisions(db).map(d => [d.ticket, d.lane]), [['s1', 'sh'], ['s2', 'sh']]);
   await ctl.tick(); // a second tick records the same decision once
   assert.equal(planDecisions(db).length, 2);
@@ -37,7 +37,7 @@ test('a plan-only lane takes no slot from a live lane', async () => {
   assert.equal(await ctl.tick(), 1);
   await ctl.settle();
   assert.equal(db.ticket('l1').stage, 'done');
-  assert.equal(db.ticket('s1').stage, 'new');
+  assert.equal(db.ticket('s1').stage, 'ready');
 });
 
 test('an off lane neither starts nor records work; going back is one setting', async () => {
@@ -232,6 +232,6 @@ test('a live install with lanes by outcomes still loads and keeps each lane, its
   assert.deepEqual(picks[0], ['c1-0', 'column-1'], 'the higher-ranked lane goes first');
   assert.ok(picks.slice(1).every(([t, l]) => t.startsWith('c4-') && l === 'column-4'), JSON.stringify(picks));
   assert.deepEqual(planDecisions(db).map(d => [d.ticket, d.lane]), [['c5-0', 'column-5']]);
-  assert.equal(db.ticket('x-0').stage, 'new', 'an outcome no lane lists gets no lane');
+  assert.equal(db.ticket('x-0').stage, 'ready', 'an outcome no lane lists gets no lane');
   await c.settle();
 });

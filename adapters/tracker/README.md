@@ -36,14 +36,16 @@ outcome's review, and closes with its outcome. A parent ticket gets the review j
 
 ```js
 { key: 'linear:T-1:2026-12-01T00:00:00.000Z', source: 'linear', type: 'ticket.upsert', ticket: 'T-1',
-  payload: { id, title, parent, blockers, rank, outcome, job, stage? } }
+  payload: { id, title, parent, blockers, rank, outcome, job, intent, stage? } }
 { key: 'linear:comment:<id>', source: 'linear', type: 'note', ticket: 'T-1', payload: { text } }
 ```
 
 - Put the item's last-change time in the `ticket.upsert` key, so a change makes a new event and a
   repeat makes none.
-- Send `stage` only when the tracker state means something to the engine (done, cancelled, stopped).
-  With no `stage`, the engine keeps the stage it has.
+- Send `intent`: the tracker owns only whether the item is `open` (buildable), `held` (open in a state the
+  config does not map: never built), `closed` (done) or `cancelled`. The engine derives the stage from
+  the intent and its own runs; the tracker never makes a ticket `running` or `waiting`.
+- Send `stage: 'ready'` only for a state mapped to `ready`: it starts a stopped ticket again.
 - `rank`: higher goes first. Convert the tracker's own order to this.
 
 ### Incremental pull
@@ -63,9 +65,9 @@ of times. Take `sleep` and `now` as options so tests run without real waits.
 
 Two maps, both configurable:
 
-- `states.in`: a tracker state (by name first, then by type) to an engine stage. Map only states a
-  person sets, such as Done or Canceled. A state the engine itself causes (In Progress) must not
-  map back, or the tracker would override the engine with a stale copy.
+- `states.in`: a tracker state (by name first, then by type) to an intent (`open`, `held`, `closed`,
+  `cancelled`) or a stage name that stands for one (`done` is closed, `stopped` is cancelled, `new` is
+  held; `ready`, `running` and `waiting` are open). A state not listed is held, so it is never built.
 - `states.out`: an engine stage to a tracker state name. `push()` moves the item there.
 
 ### Picking the job
@@ -97,5 +99,7 @@ see `tests/linear.test.mjs`.
 
 The API key comes from `LINEAR_API_KEY`. The pull cursor file is `linear-cursor.json` next to the
 database; the push cursor is kept in the database. `pushFrom: "now"` makes the first push skip history; `"start"` sends all of it.
-Defaults for `states.in` are `completed -> done` and `canceled -> cancelled`; `states.out` is empty.
+Defaults for `states.in` are `unstarted -> open`, `started -> open`, `completed -> done`, `canceled -> stopped`
+and `duplicate -> stopped`: backlog and triage states are held. `states.out` defaults to `running -> In Progress`
+and `done -> Done`.
 The first full pull skips canceled issues; later pulls carry them so a cancel reaches the engine.

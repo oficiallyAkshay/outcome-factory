@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import { mkdirSync, existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
+import { stageOf, stageFacts, intentOfStage } from './stage.mjs';
 
 const DAY = 86_400_000;
 
@@ -49,6 +50,14 @@ const MIGRATIONS = [
   `ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'work';`,
   // 9: waves are gone. An outcome has only its lane and its order there; it waits on another only through blockers.
   `ALTER TABLE outcomes DROP COLUMN wave;`,
+  // 10: the tracker's intent for a ticket (open, held, closed, cancelled) and when it was last reopened; the stage
+  // becomes a cache derived from intent and runs. A done ticket was closed; a stopped ticket with no failed or
+  // cancelled run was cancelled by the tracker; every other ticket is open, so its runs decide its stage.
+  `ALTER TABLE tickets ADD COLUMN intent TEXT NOT NULL DEFAULT 'open';
+  ALTER TABLE tickets ADD COLUMN opened INTEGER;
+  UPDATE tickets SET intent='closed' WHERE stage='done';
+  UPDATE tickets SET intent='cancelled' WHERE stage='stopped'
+    AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.ticket=tickets.id AND runs.state IN ('failed','cancelled'));`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -96,15 +105,24 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       db.exec('BEGIN IMMEDIATE');
       try { const out = fn(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; }
     },
+    // A ticket's intent comes from `intent`, or from a stage name that differs from the cached one (a caller that
+    // states a ticket by stage: done is closed, stopped is cancelled, any other is open). The stage itself is never
+    // taken from the caller: refreshStage derives it.
     upsertTicket(t) {
       assertValid('ticket', t);
       const cur = api.ticket(t.id) ?? {};
-      const m = { stage: 'new', rank: 0, blockers: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
-      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,stage,lane,job,kind,updated)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
-        title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, stage=excluded.stage,
-        lane=excluded.lane, job=excluded.job, kind=excluded.kind, updated=excluded.updated`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.stage, m.lane, m.job, m.kind ?? 'work', now());
+      const m = { rank: 0, blockers: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
+      const intent = t.intent ?? (t.stage !== undefined && t.stage !== cur.stage ? intentOfStage(t.stage) : cur.intent ?? 'open');
+      // A reopen (closed or cancelled, then open) is a restart: a run that stopped before it no longer stops the ticket.
+      const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
+      // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
+      const first = cur.stage ?? stageOf({ ...m, intent, opened }, stageFacts(db, [m.id]).get(m.id));
+      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,stage,lane,job,kind,intent,opened,updated)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
+        title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank,
+        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, updated=excluded.updated`)
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, first, m.lane, m.job, m.kind ?? 'work', intent, opened, now());
+      api.refreshStage(t.id);
       // A new outcome takes the next order, so outcomes start in the order they were made.
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());
@@ -122,9 +140,43 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       return api.outcome(id);
     },
     tickets: (where = '1=1', ...a) => st(`SELECT * FROM tickets WHERE ${where} ORDER BY rank DESC, id`).all(...a).map(row),
+    // The one writer of the stage cache: derive the ticket's stage (stage.mjs) and store it when it differs, with a
+    // stage entry that the tracker push reads. Returns the stage.
+    refreshStage(id, facts = stageFacts(db, [id]).get(id)) {
+      const t = api.ticket(id);
+      if (!t) return null;
+      const stage = stageOf(t, facts);
+      if (stage !== t.stage) {
+        st('UPDATE tickets SET stage=?, updated=? WHERE id=?').run(stage, now(), id);
+        api.addEntry({ ticket: id, kind: 'stage', body: { stage }, key: `stage:${id}:${stage}:${now()}` });
+      }
+      return stage;
+    },
+    // Heal every ticket whose cached stage differs from its derived stage; returns the ids it changed.
+    healStages() {
+      const facts = stageFacts(db);
+      const changed = [];
+      for (const t of st('SELECT id, stage FROM tickets').all())
+        if (api.refreshStage(t.id, facts.get(t.id) ?? {}) !== t.stage) changed.push(t.id);
+      return changed;
+    },
+    // The tracker's intent for a ticket: open, held, closed or cancelled. The stage follows from it and the runs.
+    setIntent(id, intent) {
+      const t = api.ticket(id);
+      if (t) api.upsertTicket({ ...t, intent });
+      return api.ticket(id)?.stage ?? null;
+    },
+    // Start a stopped ticket again: a run that stopped before now no longer stops it.
+    reopen(id) {
+      const t = api.ticket(id);
+      if (!t) return null;
+      st('UPDATE tickets SET opened=? WHERE id=?').run(now(), id);
+      return api.refreshStage(id);
+    },
+    // A ticket stated by a stage name (done, stopped, or open), then its stage refreshed. lane: the lane it runs in.
     setStage(id, stage, extra = {}) {
-      api.upsertTicket({ ...api.ticket(id), ...extra, stage });
-      api.addEntry({ ticket: id, kind: 'stage', body: { stage }, key: `stage:${id}:${stage}:${now()}` });
+      const t = api.ticket(id);
+      if (t) api.upsertTicket({ ...t, ...extra, intent: intentOfStage(stage) });
     },
     addEntry(e) {
       assertValid('entry', e);

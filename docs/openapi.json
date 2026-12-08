@@ -75,7 +75,18 @@
             "type": "number"
           },
           "stage": {
-            "type": "string"
+            "type": "string",
+            "enum": ["new", "ready", "running", "waiting", "done", "stopped"],
+            "description": "Derived from intent and the engine's runs, never copied from the tracker: running is an open run that runs, waiting an open run that waits or an open question."
+          },
+          "intent": {
+            "type": "string",
+            "enum": ["open", "held", "closed", "cancelled"],
+            "description": "The tracker's intent. A held ticket (a tracker state the config does not map) is never built."
+          },
+          "opened": {
+            "type": ["integer", "null"],
+            "description": "When the ticket was last reopened (ms since epoch); a run that stopped before it no longer stops the ticket."
           },
           "lane": {
             "type": [

@@ -58,9 +58,9 @@ test('a Linear issue update becomes a ticket upsert with the poll key', () => {
   assert.equal(ev.key, 'linear:ENG-12:2026-12-07T11:59:59.000Z');
   assert.equal(ev.type, 'ticket.upsert');
   assert.equal(ev.ticket, 'ENG-12');
-  assert.deepEqual(ev.payload, { id: 'ENG-12', title: 'Fix login', team: 'ENG', rank: 40.5, outcome: 'Auth', job: 'build', parent: 'ENG-10' });
+  assert.deepEqual(ev.payload, { id: 'ENG-12', title: 'Fix login', team: 'ENG', rank: 40.5, outcome: 'Auth', job: 'build', intent: 'open', parent: 'ENG-10' });
   const done = fromLinear(linearIssue({ data: { ...linearIssue().data, state: { type: 'completed' } } }), { db });
-  assert.equal(done.payload.stage, 'done');
+  assert.equal(done.payload.intent, 'closed');
 });
 
 test('a Linear comment becomes a note on its issue, keyed like the poll', () => {

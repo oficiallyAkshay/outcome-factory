@@ -9,7 +9,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, cap = f
   if (open) return open.round;
   const round = db.entries(ticket, 'question').length + 1;
   db.addEntry({ ticket, kind: 'question', round, body: { text, choices, suggestion, ...(cap ? { cap: true } : {}) }, key: `q:${ticket}:${round}` });
-  db.setStage(ticket, 'waiting');
+  db.refreshStage(ticket);
   return round;
 }
 
@@ -61,7 +61,7 @@ export async function takeNote(db, ticket, note, { interpret = async n => ({ kin
     return { kind: read.kind, round: q?.round ?? null, followUp: read.kind === 'question' };
   }
   db.addEntry({ ticket, kind: 'answer', round: q.round, body: { text: read.text, note: note.text }, key });
-  if (db.ticket(ticket).stage === 'waiting') db.setStage(ticket, 'ready');
+  db.refreshStage(ticket);
   return { kind: read.kind, round: q.round };
 }
 
