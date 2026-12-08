@@ -8,7 +8,7 @@
  "db":{"x-reload":"boot","type":"string","minLength":1,"maxLength":1000},
  "web":{"x-reload":"boot","type":["string","null"],"maxLength":1000},
  "runbooks":{"x-reload":"boot","type":"string","minLength":1,"maxLength":1000},
- "workflows":{"x-reload":"job","type":"string","minLength":1,"maxLength":1000},
+ "workflows":{"x-reload":"live","type":"string","minLength":1,"maxLength":1000},
  "code":{"x-reload":"job","type":"string","minLength":1,"maxLength":1000},
  "lanes":{"x-reload":"live","type":"array","items":{"$ref":"lane"}},
  "pools":{"x-reload":"live","type":"array","items":{"$ref":"pool"}},
