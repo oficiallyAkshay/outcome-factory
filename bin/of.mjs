@@ -22,6 +22,7 @@ import { install, doctor, format } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
 import { running, claim, release, readClaim } from '../src/claim.mjs';
 import { importLessons, learn } from '../src/lessons.mjs';
+import { register, secrets } from '../src/webhooks.mjs';
 import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
@@ -40,11 +41,12 @@ async function boot() {
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: resolve(o.config) };
   const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
     guard: () => platform.busy(cfg.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
-  return { cfg, db, adapters, ctl };
+  const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
+  return { cfg, db, adapters, ctl, hooks, hooked: !!hooks };
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | webhooks register | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -94,6 +96,13 @@ const commands = {
     for (const l of d.lines) console.log(format(l));
     process.exitCode = r.ok && d.ok ? 0 : 1;
   },
+  async webhooks([sub]) {
+    if (sub !== 'register') return commands.help();
+    const cfg = loadConfig(o.config);
+    const { adapters } = await buildEngine(cfg);
+    const made = await register(cfg, { tracker: adapters.tracker });
+    console.log(`webhooks made for ${made.join(', ') || 'nothing (no Linear tracker, no GitHub repository)'}; restart the engine to use them`);
+  },
   async doctor() {
     const d = await doctor(o.config);
     for (const l of d.lines) console.log(format(l));
@@ -107,7 +116,7 @@ const commands = {
     const b = await boot();
     const port = Number(o.port ?? process.env.OF_PORT ?? b.cfg.port);
     const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
-      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix } });
+      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks } });
     api.listen(port, '127.0.0.1', () => {
       const bound = api.address().port;
       claim({ port: bound, version: VERSION });
