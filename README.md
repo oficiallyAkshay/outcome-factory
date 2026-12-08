@@ -1,5 +1,15 @@
 # Outcome Factory
 
+Your taste, at full scale. More ideas than hours: write a goal, and Outcome Factory breaks it into what done means, works on its own until each line is met, and asks you only what only you can decide.
+
+- **Your order holds.** Goals run in the order you rank them. Only what a goal is blocked on jumps the line, for that goal.
+- **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts.
+- **It asks, you decide.** A question comes with options and a recommendation. Only the branch that needs your answer waits.
+- **Bring your own tools.** Your tracker, your code host, your coding agents, your chat, on your machine.
+- **Small enough to read.** About 2,900 lines in 30 files, no dependencies.
+
+## How it works
+
 An engine for outcomes. You put goals in as tickets; it runs agentic workflows on them until each goal is met.
 
 - **Work tracker** (Linear now) holds what a ticket is: title, text, parent, blockers, order.
@@ -29,6 +39,10 @@ Node 22.5 or newer. No dependencies.
 ## API
 
 `GET /api/tickets`, `GET /api/tickets/:id`, `GET /api/runs`, `GET /api/lanes`, `GET /api/next`, `POST /api/events` (Bearer `OF_TOKEN`).
+
+## Website
+
+`site/` is the public website: static files, no build step. Serve the folder with any static server to preview it. `node site/facts.mjs` recounts the engine's lines into `site/facts.json`, which the page reads, so the size it shows stays real.
 
 ## License
 
