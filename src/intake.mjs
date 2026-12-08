@@ -71,11 +71,11 @@ export function fromGithub(event, body, { prefix = 'of/', ticketFor = ticketIn(p
   return null;
 }
 
-const readRaw = req => new Promise((ok, no) => {
+export const readRaw = req => new Promise((ok, no) => {
   const parts = []; let n = 0;
   req.on('data', d => { n += d.length; if (n > LIMIT) { no(Object.assign(new Error('too large'), { status: 413 })); req.destroy(); } else parts.push(d); });
   req.on('end', () => ok(Buffer.concat(parts).toString('utf8')));
-  req.on('error', no);
+  req.on('error', no); req.on('aborted', () => no(Object.assign(new Error('aborted'), { status: 400 })));
 });
 
 // The /hooks/<source> handler. Secrets come from the environment; a hook with no secret takes nothing.
