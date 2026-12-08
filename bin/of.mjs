@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | restart <id> | service | schema check | runbook check | workflow plan <id> | lanes | lane | lessons import <folder> | learn
+// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | restart <id> | service | schema check | runbook check | workflow plan <id> | lanes | lane | lessons import <folder> | learn | compare
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
@@ -23,13 +23,14 @@ import { update, VERSION } from '../src/update.mjs';
 import { running, claim, release, readClaim } from '../src/claim.mjs';
 import { importLessons, learn } from '../src/lessons.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
+import { compareLane, formatCompare } from '../src/compare.mjs';
 import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, lane: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 async function boot() {
@@ -46,7 +47,7 @@ async function boot() {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | webhooks register | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | webhooks register | compare [--lane <id>] [--since <date>] [--json] | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -116,7 +117,7 @@ const commands = {
     const b = await boot();
     const port = Number(o.port ?? process.env.OF_PORT ?? b.cfg.port);
     const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
-      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks } });
+      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover });
     api.listen(port, '127.0.0.1', () => {
       const bound = api.address().port;
       claim({ port: bound, version: VERSION });
@@ -246,6 +247,18 @@ const commands = {
     if (!adapters.agent?.complete) { console.error('no agent configured'); process.exitCode = 1; return; }
     const r = await learn(db, adapters.agent);
     console.log(`${r.runs} runs read, ${r.proposed} lessons proposed`);
+  },
+  // Each lane's cutover gates beside the incumbent worker's: owner stops per 100 done, median time to merge, failures by kind.
+  compare() {
+    const cfg = loadConfig(o.config);
+    const since = o.since ? Date.parse(o.since) : 0;
+    if (Number.isNaN(since)) { console.error(`--since ${o.since} is not a date`); process.exit(1); }
+    const ids = o.lane ? [o.lane] : [...cfg.lanes, ...cfg.pools].map(l => l.id);
+    const db = open(cfg.db);
+    try {
+      const all = ids.map(id => compareLane(db, id, { ...cfg.cutover, since }));
+      console.log(o.json ? JSON.stringify(all) : all.map(formatCompare).join('\n\n'));
+    } finally { db.close(); }
   },
   lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|plan-only|off>');

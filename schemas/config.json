@@ -15,6 +15,7 @@
  "tools":{"type":"string","minLength":1,"maxLength":1000},
  "update":{"type":"object","additionalProperties":false,"properties":{"auto":{"type":"boolean"},"everyHours":{"type":"number","exclusiveMinimum":0}}},
  "learn":{"type":"object","additionalProperties":false,"properties":{"everyHours":{"type":"number","exclusiveMinimum":0}}},
+ "cutover":{"type":"object","additionalProperties":false,"properties":{"incumbent":{"type":"string","minLength":1,"maxLength":1000},"minDone":{"type":"integer","minimum":1}}},
  "cors":{"type":"array","items":{"type":"string","minLength":1,"maxLength":1000},"maxItems":100},
  "webhooks":{"type":"object","additionalProperties":false,"properties":{"publicUrl":{"type":"string","pattern":"^https?://","maxLength":1000},"fallbackMinutes":{"type":"number","minimum":1,"maximum":1440}}},
  "guard":{"type":"object","additionalProperties":false,"properties":{"maxLoad":{"type":"number","minimum":0},"minFree":{"type":"number","minimum":0,"maximum":1}}},
