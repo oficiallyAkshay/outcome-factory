@@ -268,7 +268,11 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (id) await gh('run', 'rerun', id, '--failed');
     },
     // Turns auto-merge off again (a pause): the pull request stays open and unmerged.
-    async disarmMerge(number) { await gh('pr', 'merge', String(number), '--disable-auto'); },
+    async disarmMerge(number) {
+      // A pull request that is merged or closed has no armed merge: it counts as already disarmed.
+      try { const pr = await this.pr(number); if (pr?.state && pr.state !== 'OPEN') return; } catch { /* read failed: try the disarm itself */ }
+      await gh('pr', 'merge', String(number), '--disable-auto');
+    },
     // Merges main into a branch that is behind it (a repository that wants branches up to date).
     async updateBranch(number) { await gh('pr', 'update-branch', String(number)); },
     async merged(number) { return (await this.pr(number)).state === 'MERGED'; },
