@@ -8,7 +8,7 @@ import { statfsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, openQuestion } from './router.mjs';
-import { executeRun } from './runner.mjs';
+import { executeRun, bundleOf } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
@@ -344,7 +344,7 @@ export function createController(db, cfg) {
   }
 
   // The runbook a new run keeps. A runbook that cannot load is not kept here: the job meets the same fault and the start-failure count handles it.
-  function runbookOf(job) { try { return runbooks[job]; } catch { return undefined; } }
+  function runbookOf(job) { try { return bundleOf(runbooks, job); } catch { return undefined; } }
 
   // How long until the next deadline the database or this controller holds falls due (ms, 0 = now), or null when
   // none is pending: a retry time, a failed event's retry, an expired claim, the end of a capacity pause, the 15 s cancel escalation, the

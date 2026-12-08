@@ -56,8 +56,19 @@ export function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
   return { truncated: true, bytes: Buffer.byteLength(json), head: text.slice(0, cap), ...(out?.keepOpen ? { keepOpen: true } : {}) };
 }
 
+// A run's runbook with every runbook it reaches through workflow steps copied in (`children`), so a resume after an
+// edit or a delete of a child runbook runs the steps the run started with.
+export function bundleOf(runbooks, job) {
+  const top = runbooks?.[job];
+  if (!top) return top;
+  const children = {};
+  const walk = rb => { for (const s of rb.steps ?? []) if (s.kind === 'workflow' && !children[s.workflow] && runbooks[s.workflow]) { children[s.workflow] = runbooks[s.workflow]; walk(runbooks[s.workflow]); } };
+  walk(top);
+  return Object.keys(children).length ? { ...top, children } : top;
+}
+
 export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '' }) {
-  assertValid('runbook', runbook);
+  assertValid('runbook', (({ children, ...rb }) => rb)(runbook)); // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field
   const outputs = {};
   for (const step of runbook.steps) {
     // A nested run of a runbook is scoped to the step that runs it, so a runbook twice in one run keeps two sets of rows.
@@ -264,7 +275,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   timer.unref?.();
   let res;
   try {
-    res = await runJob(db, { run: runId, runbook, ticket, runbooks: engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, policy: engine.policy, shouldStop: () => cancelled || lost || stopping() });
+    res = await runJob(db, { run: runId, runbook, ticket, runbooks: runbook.children ?? engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, policy: engine.policy, shouldStop: () => cancelled || lost || stopping() });
   } catch (e) {
     res = { state: 'failed', error: String(e.message ?? e) };
   } finally {
