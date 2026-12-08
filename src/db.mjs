@@ -4,7 +4,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { mkdirSync, existsSync, writeFileSync, watch } from 'node:fs';
+import { mkdirSync, writeFileSync, watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, intentOfStage } from './stage.mjs';
@@ -374,7 +374,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       st(`UPDATE runs SET model=coalesce(?,model), account=coalesce(?,account), cost=coalesce(cost,0)+?, tokens=coalesce(tokens,0)+?,
         repo_commit=coalesce(repo_commit,?) WHERE id=?`).run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, id);
     },
-    endRun: (id, state) => { st('UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=?').run(state, now(), id); changed('run'); },
     step: (run, id) => {
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);
       return r && { ...r, output: r.output ? JSON.parse(r.output) : null };
@@ -403,14 +402,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // The kept lessons a ticket's run reads: those for all, its repository and its board (its team, else its source).
     lessonsFor: t => st(`SELECT * FROM lessons WHERE status='kept' AND scope IN ('all', ?, ?) ORDER BY at, id`)
       .all(`repo:${t.repo ?? ''}`, `board:${t.team ?? t.source ?? ''}`).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
-    version: () => Number(st(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0),
-    // A consistent copy of the live database, safe while other processes write. Refuses to overwrite.
-    backup(to) {
-      if (existsSync(to)) throw new Error(`backup target exists: ${to}`);
-      mkdirSync(dirname(to), { recursive: true });
-      st('VACUUM INTO ?').run(to);
-      return to;
-    },
     close: () => { watcher?.close(); cache.clear(); db.close(); },
   };
   // A ticket stored before the line records (or whose text no write has read since) gets its lines read now.

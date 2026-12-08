@@ -4,10 +4,7 @@ import { spawn } from 'node:child_process';
 
 // Every agent group this process started and that still runs. A cancel of the job stops them before the job ends:
 // a group of its own is not reached by a kill of the job's group.
-export const agentGroups = (globalThis[Symbol.for('outcome-factory.agent-groups')] ??= new Set());
-export function killAgentGroups(sig = 'SIGKILL') {
-  for (const pid of agentGroups) { try { process.kill(-pid, sig); } catch {} }
-}
+const agentGroups = (globalThis[Symbol.for('outcome-factory.agent-groups')] ??= new Set());
 
 export function runTree(cmd, args, { cwd, env, input, timeout = 30 * 60_000, grace = 5000, onStdout } = {}) {
   return new Promise((resolve, reject) => {

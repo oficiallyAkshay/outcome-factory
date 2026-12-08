@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
-import { verify, fromLinear, fromGithub, poll, serial, cursor, pullAndTick, trackerHealth } from '../src/intake.mjs';
+import { verify, fromLinear, fromGithub, serial, cursor, pullAndTick, trackerHealth } from '../src/intake.mjs';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
 const sign = (secret, raw) => createHmac('sha256', secret).update(raw).digest('hex');
@@ -143,19 +143,6 @@ test('a new event wakes the controller loop at once, and wakes in a burst run on
   await settle();
   assert.equal(ticks, 2);
   assert.deepEqual(db.tickets().map(t => t.id).sort(), ['A', 'B', 'C']);
-});
-
-test('the poll keeps a cursor in the database and asks only for what changed since', async () => {
-  const db = open();
-  const seen = [];
-  const pullSince = async since => {
-    seen.push(since);
-    return since ? { events: [], cursor: since } : { events: [{ key: 'k1', source: 'x', type: 't' }, { key: 'k2', source: 'x', type: 't' }], cursor: '2026-12-07T10:00:00.000Z' };
-  };
-  assert.equal(await poll(db, 'x', pullSince), 2);
-  assert.equal(await poll(db, 'x', pullSince), 0);
-  assert.deepEqual(seen, [null, '2026-12-07T10:00:00.000Z']);
-  assert.equal(cursor(db, 'poll:x'), '2026-12-07T10:00:00.000Z');
 });
 
 test('a failing tracker pull or push still runs the tick, so a posted ui event becomes a ticket', async () => {

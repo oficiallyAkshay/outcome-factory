@@ -82,12 +82,6 @@ export function layoutOf(lanes = [], slots = 2, pools = []) {
   return { key, lanes: m.lanes, pools: m.pools, total };
 }
 
-// The plan-only decisions, oldest first: one plan entry per ticket and lane.
-export function planDecisions(db) {
-  return db.raw.prepare(`SELECT ticket, body, at FROM entries WHERE kind='plan' ORDER BY at, rowid`).all()
-    .map(r => ({ ticket: r.ticket, at: r.at, ...JSON.parse(r.body) }));
-}
-
 // Set one lane's mode in the config file. The file is checked before it is written, and written whole.
 export function setLaneMode(file, id, mode) {
   if (!MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(', ')}`);

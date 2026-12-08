@@ -169,7 +169,7 @@ test('the restart command makes a stopped ticket ready and refuses one that is n
   let db = open(join(dir, 'state/work.db'));
   db.upsertTicket({ id: 'T-1', source: 'local', job: 'build' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
-  db.endRun('T-1#1', 'failed'); db.refreshStage('T-1');
+  db.moveRun('T-1#1', ['running'], 'failed'); db.refreshStage('T-1');
   db.close();
   const of = () => execFileSync(process.execPath, ['--no-warnings', bin, 'restart', 'T-1', '--config', config], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   assert.match(of(), /T-1 is ready/);
