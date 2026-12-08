@@ -256,11 +256,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       res.write('retry: 2000\n\n');
       watcher.add(res, req.headers['last-event-id']);
     } },
-    // A typed goal: a parent ticket that runs the outcome review. Body: { text, repo? }.
+    // A typed goal: a parent ticket that runs the outcome review. Body: { text, repo?, key? }; key or the Idempotency-Key header makes a retry return the same goal.
     { method: 'POST', path: '/api/goals', handler: async ({ req, res }) => {
       const b = await body(req);
+      // A client key (body.key or the Idempotency-Key header) makes a retry safe: a repeat returns the goal it made, status 200.
+      const hk = req.headers['idempotency-key'];
+      const ck = typeof b.key === 'string' && b.key ? b.key : typeof hk === 'string' && hk ? hk : null;
+      const evKey = ck ? `goal:key:${ck}` : null;
+      const seen = evKey ? db.raw.prepare('SELECT ticket FROM events WHERE key=?').get(evKey) : null;
+      if (seen?.ticket && db.ticket(seen.ticket)) return json(res, 200, db.ticket(seen.ticket));
       const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
-      db.addEvent({ key: `goal:${t.id}`, source: 'ui', type: 'goal', ticket: t.id, payload: {} }); // wakes the controller
+      db.addEvent({ key: evKey ?? `goal:${t.id}`, source: 'ui', type: 'goal', ticket: t.id, payload: {} }); // wakes the controller
       json(res, 201, t);
     } },
     // The planner behind the New outcome page: one model call per message. Body: { outcome, message, history }.
