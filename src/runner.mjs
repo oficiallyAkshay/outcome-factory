@@ -24,7 +24,20 @@ export function kindOf(e) {
   if (e?.rateLimited || e?.retryAt) return 'transient';
   if (e?.conflict) return 'conflict';
   if (e?.checksFailed) return 'checks-failed';
-  return 'fatal';
+  return isNetworkFault(e) ? 'transient' : 'fatal';
+}
+
+// A network fault, a timeout or a 5xx answer is short for every adapter, whether or not the adapter set a kind.
+const NET_CODES = /^(ECONN\w*|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ENETUNREACH|EHOSTUNREACH|UND_ERR_\w+)$/;
+function isNetworkFault(e) {
+  for (let x = e, i = 0; x && i < 3; x = x.cause, i++) {
+    if (NET_CODES.test(String(x.code ?? ''))) return true;
+    if (['AbortError', 'TimeoutError'].includes(x.name)) return true;
+  }
+  const status = Number(e?.status ?? e?.statusCode);
+  if (status >= 500 && status <= 599) return true;
+  const m = String(e?.message ?? '');
+  return /fetch failed|network error|socket hang up|\bHTTP 5\d\d\b|\b(ECONN\w+|ETIMEDOUT)\b/i.test(m);
 }
 
 // The wait before try n+1 after n short faults in a row: 15 s, doubled each time, at most 15 minutes.

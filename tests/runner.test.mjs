@@ -323,3 +323,16 @@ test('a job whose run was taken over stops, renews nothing and writes no end sta
   assert.equal(db.run('r1').state, 'running', 'the old job did not end the run');
   assert.equal(db.run('r1').owner, 'new');
 });
+
+test('an unclassified network, timeout or 5xx error is transient: the step waits and the run does not fail', async () => {
+  const { kindOf } = await import('../src/runner.mjs');
+  for (const e of [new Error('linear: HTTP 502'), new TypeError('fetch failed'), Object.assign(new Error('x'), { code: 'ECONNRESET' }),
+    Object.assign(new Error('x'), { cause: { code: 'ETIMEDOUT' } }), Object.assign(new Error('timed out'), { name: 'TimeoutError' }), Object.assign(new Error('x'), { status: 503 })])
+    assert.equal(kindOf(e), 'transient', String(e.message));
+  assert.equal(kindOf(new Error('linear: Entity not found')), 'fatal');
+  assert.equal(kindOf(Object.assign(new Error('HTTP 502'), { kind: 'fatal' })), 'fatal');
+  const db = open(':memory:');
+  const runbook = { id: 'x', steps: [{ id: 'report', kind: 'code', run: 'c' }] };
+  const res = await runJob(db, { run: 'r', runbook, ticket: T('N-1', 'x'), code: { c: () => { throw new Error('linear: HTTP 502'); } } });
+  assert.equal(res.state, 'waiting'); assert.equal(res.kind, 'transient');
+});
