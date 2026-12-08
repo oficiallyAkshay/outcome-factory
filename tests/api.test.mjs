@@ -409,4 +409,23 @@ test('a goal posted twice with the same key makes one goal', async () => {
   assert.equal((await d.json()).id, (await c.json()).id);
   assert.equal(db.raw.prepare("SELECT count(*) n FROM tickets WHERE id GLOB 'G-*'").get().n, 2);
   srv.close();
+test('the ticket list pages by an after cursor that never skips a row while ranks change, and defaults to 100', async () => {
+  const db = open();
+  for (let i = 0; i < 150; i++) db.upsertTicket({ id: `P-${String(i).padStart(3, '0')}`, source: 't', rank: i });
+  const { srv, base } = await serve(db);
+  try {
+    const get = async path => { const r = await fetch(`${base}${path}`); return { total: r.headers.get('x-total-count'), rows: await r.json() }; };
+    assert.equal((await get('/api/tickets')).rows.length, 100);
+    const seen = [];
+    let after = 0;
+    for (let n = 0; n < 10; n++) {
+      const page = await get(`/api/tickets?after=${after}&limit=40`);
+      if (!page.rows.length) break;
+      seen.push(...page.rows.map(t => t.id));
+      after = page.rows.at(-1).change;
+      db.upsertTicket({ ...db.ticket('P-000'), rank: 1000 + n });
+    }
+    assert.equal(new Set(seen).size, 150);
+    assert.equal((await fetch(`${base}/api/tickets?after=x`)).status, 400);
+  } finally { srv.close(); }
 });
