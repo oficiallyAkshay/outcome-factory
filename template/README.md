@@ -26,7 +26,9 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `paused` | `false` | When true, the engine reads and serves but starts no job. |
+| `paused` | `false` | When true, the engine reads and serves but starts no job, ends running sessions and turns off armed auto-merges. |
+| `minFreeGb` | `5` | The free disk space in gigabytes under which the engine starts no new job. |
+| `classes` | the built-in list | The owner's classes a stop or a question may carry; a class outside the list becomes `other`. |
 | `port` | `7420` | The port of the API and the web view, on 127.0.0.1 only. |
 | `db` | `state/work.db` | The SQLite file, relative to this folder. Keep `state/` out of git. |
 | `web` | `null` | A folder of web files to serve, or `null` for none. |

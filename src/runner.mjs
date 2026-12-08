@@ -3,8 +3,10 @@
 import { assertValid } from './schema.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
-import { takeInstructions, raise } from './questions.mjs';
+import { takeInstructions, raise, classOf } from './questions.mjs';
 import { httpError } from './integrations.mjs';
+import { settleGenerated } from '../adapters/agent/worktree.mjs';
+import { billingHold, billingKey } from './router.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -18,10 +20,12 @@ export const RESUMES = 3; // how many times a step cut off by a crash is tried a
 export const TRANSIENT_TRIES = 6; // how many short faults in a row a code or agent step waits out before it fails
 
 // The kind of a step's error, which decides retry or stop: transient (the step waits and tries again), conflict and
-// checks-failed (the run goes back to fix them), refused (a push the remote turned away), or fatal. An adapter
-// sets the kind on its error; an error with none is fatal.
+// checks-failed (the run goes back to fix them), billing (GitHub would not run the checks: the run stops and its
+// repository takes no new work until the owner answers), refused (a push the remote turned away), silent (a process
+// alive with no output past its limit: stopped as hung), or fatal. An adapter sets the kind on its error; an error
+// with none is fatal.
 export function kindOf(e) {
-  if (['transient', 'conflict', 'checks-failed', 'refused', 'fatal'].includes(e?.kind)) return e.kind;
+  if (['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'silent', 'fatal'].includes(e?.kind)) return e.kind;
   if (e?.rateLimited || e?.retryAt) return 'transient';
   if (e?.conflict) return 'conflict';
   if (e?.checksFailed) return 'checks-failed';
@@ -59,16 +63,37 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
         // checks again after a backoff that grows with each fault in a row.
         if (kindOf(e) === 'transient') return holdTransient(db, { run, sid, prior, e });
+        // A billing refusal is no fault of the branch: no agent round. One alarm per repository tells the owner once.
+        if (kindOf(e) === 'billing') {
+          if (!billingHold(db, ticket.repo)) {
+            const round = await raise(db, ticket.id, { text: `GitHub would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: ['Billing fixed'], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters);
+            db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
+          }
+          return failStep(db, run, sid, e, adapters.classes);
+        }
         // A conflict sends the run back to an earlier step (onConflict), with an instruction to rebase.
         // Failed checks go back the same way, with the failing checks named.
+        // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
+        const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
+        if (cwd && (await settleGenerated({ cwd, generated: adapters.generated }).catch(() => false))) return holdTransient(db, { run, sid, prior, e });
+        // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
+        // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
+        if (e?.checksFailed && e.head) {
+          const before = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).at(-1)?.body.head;
+          if (before === e.head && db.addEntry({ ticket: ticket.id, kind: 'finding', key: `rerun:${run}:${sid}:${e.head}`, body: { rerun: e.pr, before, after: e.head } })) {
+            await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
+            db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null);
+            return { state: 'waiting', step: sid };
+          }
+        }
         if ((e?.conflict || e?.checksFailed) && step.onConflict) {
-          const r = redo(db, { run, runbook, ticket, step, sid, to: step.onConflict,
+          const r = redo(db, { run, runbook, ticket, step, sid, to: step.onConflict, head: e.head,
             text: e.conflict
               ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run the tests again and commit. ${String(e.message ?? e)}`
               : `The pull request's checks failed. Read each failing check's log (gh pr checks, gh run view --log-failed), fix the cause in this branch, run those tests again and commit. ${String(e.message ?? e)}` });
           if (r) return r;
         }
-        return failStep(db, run, sid, e);
+        return failStep(db, run, sid, e, adapters.classes);
       }
       // The waiting step names the events that wake it (its check's `wake`); the controller checks it again only then.
       if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null); return { state: 'waiting', step: sid }; }
@@ -147,7 +172,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             text: `The ${step.id} step failed. Fix the cause in this branch, run the repository's checks again and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
           if (r) return r;
         }
-        return failStep(db, run, sid, e);
+        return failStep(db, run, sid, e, adapters.classes);
       }
     }
   }
@@ -162,21 +187,22 @@ function holdTransient(db, { run, sid, prior, e }) {
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
 
-// A failed step and its run's result carry the error kind.
-function failStep(db, run, sid, e) {
-  const error = String(e?.message ?? e), kind = kindOf(e);
-  db.setStep(run, sid, 'failed', { error, kind });
-  return { state: 'failed', step: sid, error, kind };
+// A failed step and its run's result carry the error kind and the owner's class (from the install's list; a class
+// outside it, or none, is 'other').
+function failStep(db, run, sid, e, classes) {
+  const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes);
+  db.setStep(run, sid, 'failed', { error, kind, class: cls });
+  return { state: 'failed', step: sid, error, kind, class: cls };
 }
 
 // Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the
 // same worktree. maxRedo (default 2) bounds the redos each step asks for in a run (a refused push and failed
 // checks each have their own); null once it is used up.
-function redo(db, { run, runbook, ticket, step, sid, to, text }) {
+function redo(db, { run, runbook, ticket, step, sid, to, text, head }) {
   const target = runbook.steps.findIndex(s => s.id === to);
   const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
   if (target < 0 || redos >= (step.maxRedo ?? 2)) return null;
-  db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${sid}:${redos + 1}`, body: { text } });
+  db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}) } });
   for (const s of runbook.steps.slice(target)) db.setStep(run, `${runbook.id}/${s.id}`, 'redo');
   return { state: 'waiting', step: sid, redo: to };
 }
@@ -231,8 +257,8 @@ export async function executeRun(db, runId, engine, { ttl = engine.policy?.claim
     db.moveRun(runId, ['running'], 'interrupted');
   } else if (/^capacity:/.test(res.error ?? '')) {
     // No account has room: the run pauses and the ticket goes back to ready.
-    finishRun(db, runId, 'paused');
-  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); finishRun(db, runId, 'failed'); }
+    finishRun(db, runId, 'paused', ticket.id);
+  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: { kind: 'fatal', class: 'other', ...res } }); finishRun(db, runId, 'failed', ticket.id); }
   // A run that ended (done, failed, cancelled, or paused, whose result is a failure) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
   if (['done', 'failed', 'cancelled'].includes(res.state)) {

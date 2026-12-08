@@ -184,8 +184,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // Restart a stopped ticket: it becomes ready, so a new run can start. 409 when it is not stopped.
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      if (!db.reopen(params.id)) throw httpError(409, 'the ticket is not stopped');
-      db.addEvent({ key: `restart:${params.id}:${db.now()}`, source: 'ui', type: 'restart', ticket: params.id, payload: {} }); // wakes the controller
+      if (!db.reopen(params.id, 'ui')) throw httpError(409, 'the ticket is not stopped');
       json(res, 200, db.ticket(params.id));
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
@@ -270,8 +269,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const evKey = ck ? `goal:key:${ck}` : null;
       const seen = evKey ? db.raw.prepare('SELECT ticket FROM events WHERE key=?').get(evKey) : null;
       if (seen?.ticket && db.ticket(seen.ticket)) return json(res, 200, db.ticket(seen.ticket));
-      const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
-      db.addEvent({ key: evKey ?? `goal:${t.id}`, source: 'ui', type: 'goal', ticket: t.id, payload: {} }); // wakes the controller
+      const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos, source: 'ui', key: evKey });
       json(res, 201, t);
     } },
     // The planner behind the New outcome page: one model call per message. Body: { outcome, message, history }.
@@ -385,6 +383,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       lanes: [...L.lanes, ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, max: l.slots })),
       slots: { used: running.length, total: L.total },
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
+      // Each stopped ticket with its stop: the kind, the owner's class and the error of its last finding.
+      stopped: db.raw.prepare(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(({ id }) => {
+        const { kind = null, class: cls = null, error = null } = db.entries(id, 'finding').at(-1)?.body ?? {};
+        return { id, kind, class: cls, error };
+      }),
       ...(trackerHealth(db) && { tracker: trackerHealth(db) }),
     };
   }
@@ -447,7 +450,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   });
   // A config reload hands over new lanes and pools.
   server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); };
-  server.routes = routes.map(({ method, path }) => ({ method, path }));
+  server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
   server.close = cb => { watcher.close(); return close(cb); };
   return server;

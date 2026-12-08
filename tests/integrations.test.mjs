@@ -100,3 +100,12 @@ test('the companions chosen in the app set the agent preset and the accounts poo
   assert.equal((await buildEngine(cfg({ agent: 'codex' }), { detect })).adapters.agent.name, 'codex');
   assert.equal((await buildEngine(cfg({ agent: 'codex' }, { agent: { preset: 'gemini-cli' } }), { detect })).adapters.agent.name, 'gemini-cli', 'an adapters key wins');
 });
+
+test('every repository keeps its worktrees under one parent folder beside the database', async () => {
+  const db = join(tmpdir(), 'of-wt-parent', 'of.db');
+  const repos = { a: { path: '/repos/a' }, b: { path: '/repos/b' } };
+  const { adapters } = await buildEngine({ adapters: { repos, accounts: [] }, runbooks: {}, workflows: {}, base: process.cwd(), db }, { detect: async () => [] });
+  const parent = join(tmpdir(), 'of-wt-parent', 'worktrees.noindex');
+  assert.equal(adapters.agent.dir({ run: 'T-1#1', ticket: { repo: 'a' } }), join(parent, 'a', 'T-1-1'));
+  assert.equal(adapters.agent.dir({ run: 'T-2#1', ticket: { repo: 'b' } }), join(parent, 'b', 'T-2-1'));
+});

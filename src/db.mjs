@@ -125,7 +125,15 @@ const MIGRATIONS = [
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, NEW.at); END;
   CREATE TRIGGER IF NOT EXISTS lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`,
-  // 19: why a run ended, as a field of the run: 'withdrawn' (cancelled because other work ranks ahead, not stopped) or
+  // 19: the CI a run's pull requests used: minutes of their finished workflow runs, and the spend. Old runs keep none.
+  `ALTER TABLE runs ADD COLUMN ci_minutes REAL;
+  ALTER TABLE runs ADD COLUMN ci_cost REAL;`,
+  // 20: alarms. Each engine fault is one row by its key: the ticket it is about (or none), its latest text, how many
+  // times it came, and when it came first and last. A repeat counts up and writes no new row.
+  `CREATE TABLE IF NOT EXISTS alarms (key TEXT PRIMARY KEY, ticket TEXT, text TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1,
+    first INTEGER NOT NULL, last INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS alarms_ticket ON alarms(ticket);`,
+  // 21: why a run ended, as a field of the run: 'withdrawn' (cancelled because other work ranks ahead, not stopped) or
   // 'keep_open' (a review that wrote more work or asked). It is written in the same statement as the move to the
   // state. Runs from before get it from the step outputs and entries that held it.
   `ALTER TABLE runs ADD COLUMN end_reason TEXT;
@@ -292,11 +300,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       return api.ticket(id)?.stage ?? null;
     },
     // Restart a stopped ticket: a ticket the tracker cancelled is open again, and a run that stopped before now no
-    // longer stops it. Returns the new stage, or null when the ticket is not stopped.
-    reopen(id) {
+    // longer stops it. A restart event wakes the controller. Returns the new stage, or null when the ticket is not stopped.
+    reopen(id, source = 'cli') {
       return api.tx(() => {
         if (api.ticket(id)?.stage !== 'stopped') return null;
         st(`UPDATE tickets SET intent=CASE intent WHEN 'cancelled' THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(now(), id);
+        api.addEvent({ key: `restart:${id}:${now()}`, source, type: 'restart', ticket: id, payload: {} });
         return api.refreshStage(id);
       });
     },
@@ -335,6 +344,16 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (r.changes === 1) changed('entry');
       return r.changes === 1;
     },
+    // An engine fault: one alarm per key; a repeat counts up and keeps the latest text.
+    alarm({ key, ticket = null, text }) {
+      st(`INSERT INTO alarms (key,ticket,text,count,first,last) VALUES (?,?,?,1,?,?) ON CONFLICT(key) DO UPDATE
+        SET text=excluded.text, count=alarms.count+1, last=excluded.last`).run(key, ticket, String(text), now(), now());
+    },
+    // The alarms, newest first; with ticket ids, only those about them.
+    alarms: (...tickets) => st(`SELECT * FROM alarms ${tickets.length ? `WHERE ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
+    // The entries whose key starts with prefix, oldest first (an alarm keyed by what it holds, not by ticket).
+    keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
+      .map(r => ({ ...r, body: JSON.parse(r.body) })),
     entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
       .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: JSON.parse(r.body) })),
     // Store a file once by its content hash; returns the hash. The same bytes again change nothing.
@@ -420,9 +439,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     // What an agent call of a run used: the latest model and account, its cost and tokens added up, and the repository
     // commit the run started from (the first one kept).
-    noteRun(id, { model, account, cost, tokens, commit } = {}) {
+    noteRun(id, { model, account, cost, tokens, commit, ciMinutes, ciCost } = {}) {
       st(`UPDATE runs SET model=coalesce(?,model), account=coalesce(?,account), cost=coalesce(cost,0)+?, tokens=coalesce(tokens,0)+?,
-        repo_commit=coalesce(repo_commit,?) WHERE id=?`).run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, id);
+        repo_commit=coalesce(repo_commit,?), ci_minutes=CASE WHEN ? IS NULL THEN ci_minutes ELSE coalesce(ci_minutes,0)+? END,
+        ci_cost=CASE WHEN ? IS NULL THEN ci_cost ELSE coalesce(ci_cost,0)+? END WHERE id=?`)
+        .run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, ciMinutes ?? null, ciMinutes ?? null, ciCost ?? null, ciCost ?? null, id);
     },
     endRun: (id, state) => { st('UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=?').run(state, now(), id); changed('run'); },
     step: (run, id) => {
@@ -456,14 +477,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // The kept lessons a ticket's run reads: those for all, its repository and its board (its team, else its source).
     lessonsFor: t => st(`SELECT * FROM lessons WHERE status='kept' AND scope IN ('all', ?, ?) ORDER BY at, id`)
       .all(`repo:${t.repo ?? ''}`, `board:${t.team ?? t.source ?? ''}`).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
-    version: () => Number(st(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0),
-    // A consistent copy of the live database, safe while other processes write. Refuses to overwrite.
-    backup(to) {
-      if (existsSync(to)) throw new Error(`backup target exists: ${to}`);
-      mkdirSync(dirname(to), { recursive: true });
-      st('VACUUM INTO ?').run(to);
-      return to;
-    },
     close: () => { watcher?.close(); cache.clear(); db.close(); },
   };
   // A ticket stored before the line records (or whose text no write has read since) gets its lines read now.

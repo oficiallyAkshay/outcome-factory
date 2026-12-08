@@ -2,5 +2,7 @@
  "text":{"type":"string","minLength":1},
  "choices":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["label"],"properties":{"label":{"type":"string","minLength":1},"description":{"type":"string"}}}},
  "suggestion":{"type":["string","null"]},
+ "class":{"type":"string","minLength":1},
+ "evidence":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
  "attachments":{"type":"array","items":{"type":"object","required":["hash","name","type"],"properties":{"hash":{"type":"string","minLength":1},"name":{"type":"string"},"type":{"type":"string"}}}},
  "cap":{"type":"boolean"},"screen":{"type":"string"}}}

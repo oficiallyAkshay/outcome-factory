@@ -337,6 +337,20 @@
             ],
             "description": "The repository commit the run started from."
           },
+          "ci_minutes": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Billable minutes of the CI its pull requests used, added once their checks finished (null before)."
+          },
+          "ci_cost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "US dollars the CI its pull requests used, at adapters.github.minuteCost by runner OS (null before)."
+          },
           "owner": {
             "type": [
               "string",
@@ -1560,6 +1574,19 @@
                         "type": "integer"
                       }
                     },
+                    "stopped": {
+                      "type": "array",
+                      "description": "Each stopped ticket, newest first, with its stop: the error kind, the owner's class and the error of its last finding.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "string" },
+                          "kind": { "type": ["string", "null"] },
+                          "class": { "type": ["string", "null"] },
+                          "error": { "type": ["string", "null"] }
+                        }
+                      }
+                    },
                     "tracker": {
                       "type": "object",
                       "description": "Present once a tracker call has run: per call (pull, push) the last success time in ms, the last error and the failures in a row.",
@@ -2332,6 +2359,38 @@
               }
             }
           }
+        }
+      }
+    },
+    "/hooks/linear": {
+      "post": {
+        "summary": "A signed Linear webhook; needs no token. The linear-signature header carries an HMAC SHA-256 of the exact body. See docs/api.md, Webhooks.",
+        "security": [],
+        "parameters": [{ "name": "linear-signature", "in": "header", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": {
+          "200": { "description": "Taken as an event; the same change sent twice adds it once.", "content": { "application/json": { "schema": { "type": "object", "properties": { "added": { "type": "boolean" }, "key": { "type": "string" } } } } } },
+          "202": { "description": "Not an event the engine takes.", "content": { "application/json": { "schema": { "type": "object", "properties": { "ignored": { "type": "boolean" } } } } } },
+          "400": { "description": "Not JSON.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "A bad signature, or a Linear timestamp more than 60 seconds off.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "413": { "description": "The body is too large.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "503": { "description": "The hook has no secret set.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/hooks/github": {
+      "post": {
+        "summary": "A signed GitHub webhook; needs no token. The x-hub-signature-256 header carries an HMAC SHA-256 of the exact body. See docs/api.md, Webhooks.",
+        "security": [],
+        "parameters": [{ "name": "x-hub-signature-256", "in": "header", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": {
+          "200": { "description": "Taken as an event; the same change sent twice adds it once.", "content": { "application/json": { "schema": { "type": "object", "properties": { "added": { "type": "boolean" }, "key": { "type": "string" } } } } } },
+          "202": { "description": "Not an event the engine takes.", "content": { "application/json": { "schema": { "type": "object", "properties": { "ignored": { "type": "boolean" } } } } } },
+          "400": { "description": "Not JSON.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "A bad signature, or a Linear timestamp more than 60 seconds off.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "413": { "description": "The body is too large.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "503": { "description": "The hook has no secret set.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     }

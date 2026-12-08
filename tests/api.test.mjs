@@ -110,7 +110,7 @@ test('stats give stage counts, slots per lane, and claim-to-done times', async (
   db.upsertTicket({ id: 'A', source: 't', stage: 'done' });
   db.upsertTicket({ id: 'B', source: 't', stage: 'done' });
   db.upsertTicket({ id: 'C', source: 't' });
-  for (let i = 0; i < 10; i++) { t = i * 1000; db.startRun({ id: `d${i}`, ticket: 'A', job: 'build', lane: 'main' }); t += (i + 1) * 10; db.endRun(`d${i}`, 'done'); }
+  for (let i = 0; i < 10; i++) { t = i * 1000; db.startRun({ id: `d${i}`, ticket: 'A', job: 'build', lane: 'main' }); t += (i + 1) * 10; db.moveRun(`d${i}`, ['running'], 'done'); }
   db.startRun({ id: 'live', ticket: 'C', job: 'build', lane: 'main' });
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], pools: [{ id: 'audits', jobs: ['audit'], slots: 1 }] });
   const s = await (await fetch(`${base}/api/stats`)).json();
@@ -221,6 +221,15 @@ test('docs/openapi.json describes exactly the routes the API serves', () => {
   assert.deepEqual(documented, served);
 });
 
+test('docs/openapi.json lists the webhook routes /hooks/linear and /hooks/github', () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  const served = createApi(open()).routes.map(r => `${r.method} ${r.path}`);
+  for (const p of ['/hooks/linear', '/hooks/github']) {
+    assert.ok(spec.paths[p]?.post, `${p} is documented`);
+    assert.ok(served.includes(`POST ${p}`), `${p} is in the served routes`);
+  }
+});
+
 const LANES = { lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }], pools: [{ id: 'checks', jobs: ['review'], slots: 1 }] };
 const put = (base, path, body) => fetch(`${base}${path}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
@@ -307,7 +316,7 @@ test('POST /api/tickets/:id/restart makes a stopped ticket ready; 409 when it is
   const db = open();
   db.upsertTicket({ id: 'S-1', source: 't', job: 'build' });
   db.startRun({ id: 'S-1#1', ticket: 'S-1', job: 'build' });
-  db.endRun('S-1#1', 'failed'); db.refreshStage('S-1');
+  db.moveRun('S-1#1', ['running'], 'failed'); db.refreshStage('S-1');
   const { srv, base } = await serve(db);
   const post = id => fetch(`${base}/api/tickets/${id}/restart`, { method: 'POST' });
   const r = await post('S-1');
@@ -337,7 +346,7 @@ test('a blob is stored once by its content hash and served by /api/blobs/:hash',
 test('a typed answer is recorded through the answer route with no agent in between', async () => {
   const db = open();
   db.upsertTicket({ id: 'A-1', source: 't' });
-  ask(db, 'A-1', { text: 'Which colour?', choices: ['Blue', { label: 'Green', description: 'darker' }] });
+  ask(db, 'A-1', { suggestion: 'yes', evidence: 'a test', text: 'Which colour?', choices: ['Blue', { label: 'Green', description: 'darker' }] });
   const { srv, base } = await serve(db, { token: 's' });
   const post = (id, body) => fetch(`${base}/api/tickets/${id}/answer`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify(body) });
   assert.equal((await post('NO', { round: 1, choice: 'Blue' })).status, 404);

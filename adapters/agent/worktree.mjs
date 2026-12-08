@@ -2,8 +2,8 @@
 // the remote's default branch, or reuses it when the run resumes; close removes the worktree and keeps the branch,
 // which holds the work while its pull request is open. A retry or a redo is a new run on the same branch, so it
 // updates the same pull request instead of opening a second one.
-import { existsSync, mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { exec } from '../exec.mjs';
 
 // A ticket id as a git branch name: only letters, digits, '.', '_' and '-', no '..', no leading or trailing '.'.
@@ -99,4 +99,42 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         await git('branch', '-D', b);
     },
   };
+}
+
+// Generated files whose conflicts settle without a session: a lock file takes main's version and is regenerated
+// (run), a changelog keeps both sides' lines (union). Config: adapters.github.generated.
+export const GENERATED = [
+  { name: 'package-lock.json', take: 'main', run: 'npm install --package-lock-only --ignore-scripts' },
+  { name: 'pnpm-lock.yaml', take: 'main', run: 'pnpm install --lockfile-only --ignore-scripts' },
+  { name: 'yarn.lock', take: 'main', run: 'yarn install --mode update-lockfile' },
+  { name: 'CHANGELOG.md', take: 'union' }, { name: 'changelog.md', take: 'union' },
+];
+
+// Merges the remote's main into the branch in cwd and pushes it when every conflict is in a generated file; true when
+// the branch now holds main. Any other conflict undoes the merge and gives false: the session resolves it.
+export async function settleGenerated({ cwd, generated = GENERATED, remote = 'origin', base = 'main', run = exec }) {
+  const git = (...a) => run('git', a, { cwd });
+  await git('fetch', '--quiet', remote, base);
+  const merged = await git('merge', '--no-edit', `${remote}/${base}`).then(() => true, () => false);
+  if (!merged) {
+    const files = String(await git('diff', '--name-only', '--diff-filter=U')).split('\n').filter(Boolean);
+    const how = f => generated.find(g => g.name === basename(f));
+    if (!files.length || !files.every(how)) { await git('merge', '--abort'); return false; }
+    for (const f of files) {
+      if (how(f).take === 'union') {
+        const stage = async n => String(await git('show', `:${n}:${f}`));
+        const dir = String(await git('rev-parse', '--absolute-git-dir')).trim();
+        const [o, b, t] = ['ours', 'base', 'theirs'].map(n => join(dir, `of-${n}`));
+        writeFileSync(o, await stage(2)); writeFileSync(b, await stage(1)); writeFileSync(t, await stage(3));
+        writeFileSync(join(cwd, f), String(await git('merge-file', '-p', '--union', o, b, t)));
+      } else {
+        await git('checkout', '--theirs', '--', f);
+        if (how(f).run) await run('sh', ['-c', how(f).run], { cwd });
+      }
+      await git('add', '--', f);
+    }
+    await git('commit', '--no-edit');
+  }
+  await git('push', remote, 'HEAD');
+  return true;
 }

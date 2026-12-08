@@ -118,7 +118,7 @@ test('POST /api/runs/:id/cancel stops a running job and ends a waiting run', asy
   assert.equal((await post(`/api/runs/${encodeURIComponent(runId)}/cancel`)).status, 409);
   db.upsertTicket(T('w', 'hang'));
   db.startRun({ id: 'w#1', ticket: 'w', job: 'hang' });
-  db.endRun('w#1', 'waiting');
+  db.moveRun('w#1', ['running'], 'waiting');
   assert.equal((await (await post('/api/runs/w%231/cancel')).json()).state, 'cancelled');
   assert.equal(db.ticket('w').stage, 'stopped');
 });

@@ -91,7 +91,8 @@ export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_W
       } },
     github: { secret: githubSecret, sig: h => h['x-hub-signature-256'], toEvent: (body, h) => fromGithub(h['x-github-event'], body, { ...(prefix && { prefix }), ...(ticketFor && { ticketFor }) }) },
   };
-  return async (req, res, name) => {
+  // names: the sources served at /hooks/<name>.
+  return Object.assign(async (req, res, name) => {
     const s = sources[name];
     if (!s) return reply(res, 404, { error: 'no hook' });
     if (!s.secret) return reply(res, 503, { error: 'hook has no secret' });
@@ -104,18 +105,7 @@ export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_W
     if (ev?.refuse) return reply(res, 401, { error: ev.refuse });
     if (!ev) return reply(res, 202, { ignored: true });
     return reply(res, 200, { added: db.addEvent(ev), key: ev.key });
-  };
-}
-
-// The poll fallback for any source: pullSince(cursor, db) gives { events, cursor }; the cursor is kept in the database.
-// (The Linear adapter's pull already reads only what changed since its own cursor.)
-export async function poll(db, name, pullSince) {
-  const since = cursor(db, `poll:${name}`);
-  const { events, cursor: next } = await pullSince(since, db);
-  let added = 0;
-  for (const ev of events) if (db.addEvent(ev)) added++;
-  if (next && next !== since) cursor(db, `poll:${name}`, next);
-  return added;
+  }, { names: Object.keys(sources) });
 }
 
 // Run fn one at a time; calls that come while a run waits to start share it, a call during a run queues one more.
@@ -150,7 +140,7 @@ export function trackerHealth(db) {
 // /api/events still become tickets and jobs.
 // With webhooks registered (hooked), the pull is a slow fallback: once per webhooks.fallbackMinutes (default 10).
 export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m) } = {}) {
-  if (cfg.paused) return 0; // paused: read and serve only, start no job
+  if (cfg.paused) return ctl.tick(); // paused: read and serve only; the tick ends running sessions and starts no job
   const due = !hooked || Date.now() - (trackerHealth(db)?.pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? 10) * 60_000;
   if (adapters.tracker && due) {
     try { const evs = await adapters.tracker.pull(); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
