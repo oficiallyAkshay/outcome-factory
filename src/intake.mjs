@@ -34,7 +34,6 @@ export function fromLinear(body, { db, tracker = linear({}) } = {}) {
     const issue = { ...d, project: d.project ?? null, parent: parent ? { identifier: parent } : null,
       inverseRelations: { nodes: [] }, labels: { nodes: d.labels ?? [] }, children: { nodes: kids ? [{ id: 'known' }] : [] } };
     const { blockers, parent: _, ...t } = tracker.toTicket(issue);
-    if (t.outcome == null) t.outcome = d.team?.key ?? null;
     const payload = { ...t, ...(parent ? { parent } : {}) };
     return { key: `linear:${d.identifier}:${d.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: d.identifier, payload };
   }
