@@ -394,12 +394,15 @@ export function createController(db, cfg) {
     const at = [];
     const held = pausedUntil();
     if (!paused && held > now && held !== Infinity) at.push(held); // a paused tick settles neither a capacity pause nor a wait
-    const retry = db.nextEventRetry(); // a failed note or answer: its retry, not the next slow poll
+    // A paused tick reads no event and retakes no claim, so a failed event's retry stays in the past: not listed while paused.
+    const retry = paused ? null : db.nextEventRetry(); // a failed note or answer: its retry, not the next slow poll
     if (retry != null) at.push(retry);
-    // While a capacity pause or a stop holds, tick returns before it retakes a claim or resumes a wait: those
-    // deadlines stay in the past, so listing them would arm a 0 ms timer for the whole pause.
-    const idle = stopping || now < held;
-    for (const r of idle ? [] : db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until);
+    // While a pause, a capacity pause or a stop holds, tick returns before it retakes a claim or resumes a wait: those
+    // deadlines stay in the past, so listing them would arm a 0 ms timer for the whole pause. A clock-jump grace
+    // window skips expired running claims the same way, so they are due when it ends.
+    const idle = paused || stopping || now < held;
+    const graced = t => (now < graceUntil ? Math.max(t, graceUntil + 1) : t);
+    for (const r of idle ? [] : db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(graced(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until));
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
       if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + pol('cancelKill') + 1 - Date.now()) : 0));
