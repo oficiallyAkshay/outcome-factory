@@ -23,8 +23,10 @@ function fake(replies) {
   return { run, calls };
 }
 const plenty = ['api rate_limit', { resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } }];
+// The head the engine pushed: a merge reads the pull request's head and the local branch tip, and pins to it.
+const pushed = [['headRefOid', { headRefName: 'b', headRefOid: 'abc', isCrossRepository: false }], ['rev-parse --verify refs/heads/b', 'abc\n']];
 const gh = (replies, opts = {}) => {
-  const f = fake([plenty, ...replies]);
+  const f = fake([plenty, ...replies, ...pushed]);
   return { ...f, g: github({ repo: 'o/r', run: f.run, guard: rateGuard(), ...opts }) };
 };
 
@@ -63,17 +65,17 @@ test('the GitHub adapter merges with squash now, or arms auto-merge', async () =
   const { g, calls } = gh([]);
   await g.merge(4);
   await g.merge(5, { auto: true });
-  assert.ok(calls.includes('gh pr merge 4 --squash --subject Pull request #4 --body  --repo o/r'));
-  assert.ok(calls.includes('gh pr merge 5 --auto --squash --subject Pull request #5 --body  --repo o/r'));
+  assert.ok(calls.includes('gh pr merge 4 --squash --match-head-commit abc --subject Pull request #4 --body  --repo o/r'));
+  assert.ok(calls.includes('gh pr merge 5 --auto --squash --match-head-commit abc --subject Pull request #5 --body  --repo o/r'));
 });
 
 test('the GitHub adapter merges now when the repository does not allow auto-merge and checks pass', async () => {
   const { g, calls } = gh([
     ['--auto', GH.autoOff()],
-    ['pr view', { statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
+    ['--json statusCheckRollup', { statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
   ]);
   assert.equal(await g.armMerge(4), 'merged');
-  assert.ok(calls.includes('gh pr merge 4 --squash --subject Pull request #4 --body  --repo o/r'));
+  assert.ok(calls.includes('gh pr merge 4 --squash --match-head-commit abc --subject Pull request #4 --body  --repo o/r'));
 });
 
 test('armMerge answers each recorded gh refusal the way the merged wait expects', async () => {
@@ -215,7 +217,7 @@ test('the rate guard lets calls through when the limit cannot be read', async ()
 });
 
 test('a squash merge writes only the title and number as its commit message, so no tracker id or pull request text reaches the history', async () => {
-  const { g, calls } = gh([['pr view 9 --json title', { title: 'Fix the bin link' }]]);
+  const { g, calls } = gh([['pr view 9 --json title', { title: 'Fix the bin link', headRefName: 'b', headRefOid: 'abc' }]]);
   await g.merge(9, { auto: true, method: 'squash' });
   const m = calls.find(c => c.includes('pr merge 9'));
   assert.ok(m.includes('--subject Fix the bin link (#9)'), m);
@@ -234,4 +236,56 @@ test('a GitHub server error is tried again and the call goes on; any other error
   const bad = gh([['pr list', new Error('gh exited 1: no such repository')]], { sleep: async () => {} });
   await assert.rejects(() => bad.g.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), /no such repository/);
   assert.equal(bad.calls.filter(c => c.includes('pr list')).length, 1, 'an error that is not a server fault is not tried again');
+});
+
+test('a merge is pinned to the head the engine pushed and refuses a fork or a moved head', async () => {
+  const head = (over = {}) => ['pr view', { title: 't', headRefName: 'of/T-1', headRefOid: 'abc', isCrossRepository: false, ...over }];
+  const ours = ['rev-parse', 'abc\n'];
+  const { g, calls } = gh([head(), ours]);
+  await g.merge(4);
+  assert.ok(calls.includes('gh pr merge 4 --squash --match-head-commit abc --subject t (#4) --body  --repo o/r'));
+  await assert.rejects(gh([head({ isCrossRepository: true }), ours]).g.merge(4), e => e.kind === 'refused' && /fork/.test(e.message));
+  await assert.rejects(gh([head({ headRefOid: 'zzz' }), ours]).g.merge(4), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
+});
+
+test('a merged pull request has its branch deleted', async () => {
+  const { g, calls } = gh([['git/refs', new Error('gh: Reference does not exist (HTTP 422)')]]);
+  await g.deleteBranch('of/T-1'); // already gone: not an error
+  assert.ok(calls.includes('gh api -X DELETE repos/o/r/git/refs/heads/of/T-1'), calls.join('\n'));
+  const gone = [];
+  const w = builtins({ github: fakeHub({ pr: async () => ({ state: 'MERGED', headRefName: 'of/T-1' }), deleteBranch: async b => gone.push(b) }) }).waits['github.pr.merged'];
+  assert.equal(await w(ctx()), true);
+  assert.deepEqual(gone, ['of/T-1']);
+});
+
+test('a merge reads the methods the repository allows and uses only those', async () => {
+  const { g, calls } = gh([['api repos/o/r', { allow_squash_merge: false, allow_rebase_merge: true, allow_merge_commit: false }]]);
+  assert.equal(await g.armMerge(3), 'armed');
+  await g.merge(4);
+  const merges = calls.filter(c => c.includes('pr merge'));
+  assert.deepEqual(merges, ['gh pr merge 3 --auto --rebase --match-head-commit abc --repo o/r', 'gh pr merge 4 --rebase --match-head-commit abc --repo o/r']);
+  assert.equal(calls.filter(c => c.startsWith('gh api repos/o/r')).length, 1, 'read once');
+});
+
+test('only the one required check named in config decides', async () => {
+  const run = (rollup, requiredCheck) => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck }).g;
+  const gate = c => ({ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: c });
+  const lint = { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' };
+  assert.equal((await run([gate('SUCCESS'), lint], 'gate').checks(3)).state, 'pass');
+  assert.equal((await run([gate('FAILURE'), lint], 'gate').checks(3)).state, 'fail');
+  assert.equal((await run([lint], 'gate').checks(3)).state, 'none', 'a missing required check has not run yet');
+  assert.deepEqual((await run([gate('SUCCESS'), lint], 'gate').pr(3)).statusCheckRollup, [gate('SUCCESS')]);
+  assert.equal((await run([gate('SUCCESS'), lint]).checks(3)).state, 'fail', 'no name: every check counts');
+});
+
+test('a merge is held while the required check is red on main', async () => {
+  const head = ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false }];
+  const main = conclusion => ['commits/main/check-runs', { check_runs: [{ id: 2, status: 'COMPLETED', conclusion }, { id: 1, status: 'completed', conclusion: 'success' }] }];
+  const red = gh([head, main('failure')], { requiredCheck: 'gate' });
+  assert.equal(await red.g.armMerge(3), 'merge-when-green');
+  await assert.rejects(red.g.merge(3), e => e.mainRed && e.kind === 'transient' && /gate is red on main/.test(e.message));
+  assert.ok(!red.calls.some(c => c.includes('pr merge')), 'nothing merged or armed');
+  assert.ok(red.calls.includes('gh api repos/o/r/commits/main/check-runs?check_name=gate'));
+  const green = gh([head, main('success')], { requiredCheck: 'gate' });
+  assert.equal(await green.g.armMerge(3), 'armed');
 });

@@ -85,13 +85,15 @@ test('arming a merge in a repository that forbids squash arms again with a metho
     const line = [cmd, ...args].join(' ');
     calls.push(line);
     if (line.includes('rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.includes('headRefOid')) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
+    if (line.includes('rev-parse')) return 'abc';
     if (line.includes('--squash')) throw GH.methodRefused();
     if (line.includes('repo view')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
     return '';
   };
   assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(9), 'armed');
-  assert.ok(calls.includes('gh pr merge 9 --auto --rebase --repo o/r'));
-  assert.ok(!calls.some(c => /pr merge 9 --(squash|rebase) --repo/.test(c)), 'never merges at once');
+  assert.ok(calls.includes('gh pr merge 9 --auto --rebase --match-head-commit abc --repo o/r'));
+  assert.ok(!calls.some(c => /pr merge 9 --(squash|rebase) --match-head-commit abc --repo/.test(c)), 'never merges at once');
 });
 
 test('a pull request whose checks already passed also merges with a method the repository allows', async () => {
@@ -101,12 +103,14 @@ test('a pull request whose checks already passed also merges with a method the r
     const line = [cmd, ...args].join(' ');
     calls.push(line);
     if (line.includes('rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.includes('headRefOid')) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
+    if (line.includes('rev-parse')) return 'abc';
     if (line.includes('--squash')) throw GH.squashRefused();
     if (line.includes('repo view')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
     return '';
   };
   assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(9), 'armed');
-  assert.ok(calls.includes('gh pr merge 9 --auto --rebase --repo o/r'));
+  assert.ok(calls.includes('gh pr merge 9 --auto --rebase --match-head-commit abc --repo o/r'));
 });
 
 test('a canceled Linear issue becomes a ticket the database accepts', () => {
@@ -307,6 +311,8 @@ test('a repo without auto-merge: arming with pending checks waits, and the merge
   const { builtins } = await import('../src/steps.mjs');
   let checks = 'PENDING', merged = false;
   const run = async (cmd, args) => {
+    if (args.includes('title,headRefName,headRefOid,baseRefName,isCrossRepository')) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
+    if (args.includes('rev-parse')) return 'abc';
     if (args.includes('merge')) {
       if (args.includes('--auto')) throw GH.autoOff();
       merged = true; return '';
@@ -332,6 +338,8 @@ test('a repo without auto-merge and without squash: the direct merge uses a meth
   const { github } = await import('../adapters/github.mjs');
   let used = null;
   const run = async (cmd, args) => {
+    if (args.some(a => a.includes('headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
+    if (args.includes('rev-parse')) return 'abc';
     if (args.includes('merge')) {
       if (args.includes('--auto')) throw GH.autoOffBare();
       if (args.includes('--squash')) throw GH.squashRefused();
@@ -349,6 +357,8 @@ test('a ruleset refuses squash though the repo flags allow it: arming tries the 
   const { github } = await import('../adapters/github.mjs');
   let used = null;
   const run = async (cmd, args) => {
+    if (args.some(a => a.includes('headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
+    if (args.includes('rev-parse')) return 'abc';
     if (args.includes('merge')) {
       if (args.includes('--squash')) throw GH.squashRefused();
       used = args.filter(a => a.startsWith('--') && a !== '--repo').join(' '); return '';
@@ -356,12 +366,14 @@ test('a ruleset refuses squash though the repo flags allow it: arming tries the 
     return '[]';
   };
   assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(7), 'armed');
-  assert.equal(used, '--auto --rebase');
+  assert.equal(used, '--auto --rebase --match-head-commit');
 });
 
 test('a conflicting pull request does not fail the arm step; the merged wait sends it back to rebase', async () => {
   const { github, MERGE_LATER } = await import('../adapters/github.mjs');
   const run = async (cmd, args) => {
+    if (args.some(a => a.includes('headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
+    if (args.includes('rev-parse')) return 'abc';
     if (args.includes('merge')) throw GH.notMergeable();
     return '[]';
   };
@@ -407,6 +419,8 @@ test('the report step posts a readable line: the result and the pull request, no
 test('a direct merge that loses a race with another merge waits and tries again, not fails', async () => {
   const { github, MERGE_LATER } = await import('../adapters/github.mjs');
   const run = async (cmd, args) => {
+    if (args.some(a => a.includes('headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
+    if (args.includes('rev-parse')) return 'abc';
     if (args.includes('merge')) throw (args.includes('--auto') ? GH.autoOffBare() : GH.baseModified());
     if (args.includes('statusCheckRollup')) return JSON.stringify({ statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
     return '[]';
