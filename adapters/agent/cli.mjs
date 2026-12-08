@@ -4,7 +4,9 @@
 // An agent step starts from an index file: the prompt names that file and the ticket, and asks for the RESULT line.
 // With a repo set, each run works in its own git worktree on its ticket's branch (branchPrefix, default "of/"), made
 // from a fresh fetch of the remote's default branch (or base); finish({ run }) removes it when the run ends.
-// Settings (config or step): timeout in seconds (the whole process tree is killed), maxTurns, permissionMode.
+// Settings (config or step): timeout in seconds (the whole process tree is killed), maxTurns, permissionMode, model.
+// model: a step's own, else the config's models[purpose] (purpose: build, plan, interpret), else the config's model,
+// else none (the CLI's default). A call that has no model sets no flag.
 // env: a hook that picks the variables for each call, go => go(vars) (the account pool's env fits it).
 import { PRESETS } from './presets.mjs';
 import { parseStream } from './stream.mjs';
@@ -34,18 +36,19 @@ export function cliAgent(cfg = {}) {
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
   const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
 
-  function argv({ maxTurns, permissionMode }) {
+  function argv({ maxTurns, permissionMode, model }) {
     const a = [...spec.args];
+    if (model && spec.model) a.push(spec.model, String(model));
     if (maxTurns && spec.maxTurns) a.push(spec.maxTurns, String(maxTurns));
     if (permissionMode && spec.permissionMode) a.push(spec.permissionMode, permissionMode);
     return a;
   }
 
   // Call the CLI; return its final text and, for stream-json, the parsed stream.
-  async function call(prompt, { dir, step = {}, vars, account } = {}) {
+  async function call(prompt, { dir, step = {}, vars, account, purpose = 'build' } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = (set('timeout') ?? 30 * 60) * 1000;
-    const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode') });
+    const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model });
     let raw;
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
     // An account may run the CLI through its own launcher (cswap run <n> --), which starts `claude` itself.
@@ -100,11 +103,11 @@ export function cliAgent(cfg = {}) {
     async reply({ ticket, text, question }) {
       const prompt = `A person asked a question on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +
         `Open question to them: ${JSON.stringify(question)}.\nTheir question: ${JSON.stringify(text)}\nAnswer it in a few plain lines.`;
-      return env(async (vars, account) => (await call(prompt, { vars, account, step: { timeout: 300 } })).text.trim());
+      return env(async (vars, account) => (await call(prompt, { vars, account, purpose: 'interpret', step: { timeout: 300 } })).text.trim());
     },
     // One model call: a prompt in, the reply text out. The planner uses it.
     async complete(prompt) {
-      return (await env((vars, account) => call(prompt, { vars, account, step: { maxTurns: 1, timeout: 180 } }))).text.trim();
+      return (await env((vars, account) => call(prompt, { vars, account, purpose: 'plan', step: { maxTurns: 1, timeout: 180 } }))).text.trim();
     },
     // Read a note for what it asks. It never matches the note to the offered choices.
     async interpret(note, question) {
@@ -112,7 +115,7 @@ export function cliAgent(cfg = {}) {
       const q = question ? { text: question.text, choices: question.choices, suggestion: question.suggestion } : null;
       const prompt = `A person wrote a note on a ticket. Open question: ${JSON.stringify(q)}.\nNote: ${JSON.stringify(note.text)}\n` +
         'Say what the note does. Reply with JSON only: {"kind":"answer"|"question"|"instruction","text":"<what it says, in plain words>"}';
-      const { text: out } = await env((vars, account) => call(prompt, { vars, account, step: { maxTurns: 1, timeout: 120 } }));
+      const { text: out } = await env((vars, account) => call(prompt, { vars, account, purpose: 'interpret', step: { maxTurns: 1, timeout: 120 } }));
       try { return JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch { return { kind: 'answer', text: note.text }; }
     },
   };
