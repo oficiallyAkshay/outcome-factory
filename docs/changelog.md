@@ -9,6 +9,7 @@
 - README, CONTRIBUTING, AGENTS.md and these docs, written to the readmerlin rules.
 - Outcome review: a parent ticket is reviewed once its children settle, and closes, writes the next tickets, or asks.
 - An agent CLI that exits non-zero reports its result line, with proof.
+- A tracker pull or push that fails (no LINEAR_API_KEY, Linear down) logs one line; the tick still runs, so events posted to `/api/events` still become tickets.
 
 ## 0.1.0
 
