@@ -21,7 +21,7 @@
  "guard":{"type":"object","additionalProperties":false,"properties":{"maxLoad":{"type":"number","minimum":0},"minFree":{"type":"number","minimum":0,"maximum":1}}},
  "adapters":{"type":"object","additionalProperties":{"type":"object"},"properties":{
   "tracker":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},"team":{"anyOf":[{"type":"string","maxLength":100},{"type":"array","items":{"type":"string","maxLength":100},"maxItems":50}]}}},
-  "github":{"type":"object","properties":{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"strays":{"enum":["close","adopt"]}}},
+  "github":{"type":"object","properties":{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"strays":{"enum":["close","adopt"]},"generated":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","take"],"properties":{"name":{"type":"string","minLength":1},"take":{"enum":["main","union"]},"run":{"type":"string"}}}}}},
   "agent":{"type":"object","properties":{"preset":{"type":"string","maxLength":100}}},
   "chat":{"type":"object"},
   "repos":{"type":"object","additionalProperties":{"type":"object","additionalProperties":false,"required":["path","github"],"properties":{

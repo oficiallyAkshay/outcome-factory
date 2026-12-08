@@ -1,0 +1,58 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { settleGenerated } from '../adapters/agent/worktree.mjs';
+
+// A remote with main, and a clone on a ticket branch that conflicts with main in the named files.
+function conflicted(files) {
+  const root = mkdtempSync(join(tmpdir(), 'of-gen-'));
+  const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd, encoding: 'utf8' });
+  const remote = join(root, 'remote.git'), work = join(root, 'work'), other = join(root, 'other');
+  git(root, 'init', '-q', '--bare', '-b', 'main', remote);
+  git(root, 'clone', '-q', remote, work);
+  for (const f of files) writeFileSync(join(work, f), 'base\n');
+  git(work, 'add', '.'); git(work, 'commit', '-q', '-m', 'base'); git(work, 'push', '-q', 'origin', 'HEAD:main');
+  git(root, 'clone', '-q', remote, other);
+  for (const f of files) writeFileSync(join(other, f), 'base\nmain\n');
+  git(other, 'commit', '-q', '-am', 'main'); git(other, 'push', '-q', 'origin', 'HEAD:main');
+  git(work, 'checkout', '-q', '-b', 'of/T-1');
+  for (const f of files) writeFileSync(join(work, f), 'base\nticket\n');
+  git(work, 'commit', '-q', '-am', 'ticket'); git(work, 'push', '-q', 'origin', 'of/T-1');
+  return { work, git };
+}
+const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args] : args, { ...o, encoding: 'utf8' });
+
+test('a conflict only in generated files is settled without a session: main\'s lock file, regenerated, and a union changelog', async () => {
+  const { work, git } = conflicted(['package-lock.json', 'CHANGELOG.md']);
+  const generated = [{ name: 'package-lock.json', take: 'main', run: 'echo regenerated >> package-lock.json' }, { name: 'CHANGELOG.md', take: 'union' }];
+  assert.equal(await settleGenerated({ cwd: work, generated, run }), true);
+  assert.equal(readFileSync(join(work, 'package-lock.json'), 'utf8'), 'base\nmain\nregenerated\n');
+  assert.equal(readFileSync(join(work, 'CHANGELOG.md'), 'utf8'), 'base\nticket\nmain\n');
+  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1')); // pushed
+});
+
+test('a conflict in any other file is left to the session: the merge is undone', async () => {
+  const { work, git } = conflicted(['CHANGELOG.md', 'app.js']);
+  const head = git(work, 'rev-parse', 'HEAD');
+  assert.equal(await settleGenerated({ cwd: work, run }), false);
+  assert.equal(git(work, 'rev-parse', 'HEAD'), head);
+  assert.equal(git(work, 'status', '--porcelain'), '');
+});
+
+test('a run whose pull request conflicts only in generated files goes on waiting, with no redo for the session', async () => {
+  const { open } = await import('../src/db.mjs');
+  const { runJob } = await import('../src/runner.mjs');
+  const { work, git } = conflicted(['CHANGELOG.md']);
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'tracker', job: 'build', intent: 'open' });
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
+  const runbook = { id: 'build', steps: [{ id: 'agent', kind: 'code', run: 'noop' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'agent' }] };
+  const waits = { merged: async () => { throw Object.assign(new Error('merge conflict'), { conflict: true, kind: 'conflict' }); } };
+  const r = await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), code: { noop: () => 1 }, waits, adapters: { agent: { dir: async () => work } } });
+  assert.equal(r.state, 'waiting');
+  assert.equal(db.entries('T-1', 'instruction').length, 0);
+  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1'));
+});
