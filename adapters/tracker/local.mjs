@@ -22,11 +22,11 @@ export function childTicket(db, { title, body = null, parent, blockers = [], job
     job: kind === 'gate' ? null : job, kind, outcome: p?.outcome ?? parent ?? null, repo: p?.repo ?? null, stage: 'new' };
 }
 
-export function local({ db, gateTitles = [] }) {
+export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 'build' }) {
   if (!db) throw new Error('the local board needs the work database');
   const gates = gateTitles.map(x => new RegExp(x));
   return {
-    name: 'local',
+    name: 'local', parentJob, defaultJob, // the config's job names; the controller, the review filing step and the goal command read them
     async pull() { return []; },
     async comment(id, text) { db.addEntry({ ticket: id, kind: 'finding', body: { text, by: 'engine' } }); },
     async create(t) {
@@ -36,7 +36,7 @@ export function local({ db, gateTitles = [] }) {
       return db.tx(() => {
         const had = t.key && t.parent && db.entries(t.parent, 'made').find(e => e.key === t.key);
         if (had && db.ticket(had.body.id)) return db.ticket(had.body.id);
-        const made = db.upsertTicket(childTicket(db, { ...t, kind }));
+        const made = db.upsertTicket(childTicket(db, { job: defaultJob, ...t, kind }));
         if (t.key && t.parent) db.addEntry({ ticket: t.parent, kind: 'made', key: t.key, body: { id: made.id } });
         return made;
       });
@@ -55,7 +55,7 @@ export function local({ db, gateTitles = [] }) {
 
 // A typed goal: a parent ticket G-<n> that runs the outcome review. Its first line is the title; the whole text is the body.
 // repos: the config's adapters.repos. With one repo the goal takes it; with several the goal must name one.
-export function addGoal(db, { text, repo = null } = {}, { repos = null, source = 'cli', key = null } = {}) {
+export function addGoal(db, { text, repo = null } = {}, { repos = null, source = 'cli', key = null, job = undefined } = {}) {
   if (typeof text !== 'string' || !text.trim()) throw Object.assign(new Error('text is required: what the goal is and when it is done'), { status: 400 });
   const names = Object.keys(repos ?? {});
   if (repo && names.length && !names.includes(repo)) throw Object.assign(new Error(`no repo ${repo}; known: ${names.join(', ')}`), { status: 400 });
@@ -65,7 +65,7 @@ export function addGoal(db, { text, repo = null } = {}, { repos = null, source =
   // The id is read and written in one transaction (BEGIN IMMEDIATE takes the write lock first), so two processes on one database cannot pick the same G-n.
   // The goal and its keyed event are one transaction: a retry finds both or neither. The payload keeps the request, so a reused key can be told from a replay.
   return db.tx(() => {
-    const t = createOutcome(db, { id: nextId(db, 'G'), source: 'local', title, body, blockers: [], stage: 'ready', repo: repo ?? names[0] ?? null });
+    const t = createOutcome(db, { id: nextId(db, 'G'), source: 'local', title, body, blockers: [], stage: 'ready', repo: repo ?? names[0] ?? null }, { job });
     db.addEvent({ key: key ?? `goal:${t.id}`, source, type: 'goal', ticket: t.id, payload: { text: body, repo: repo ?? null } }); // wakes the controller
     return t;
   });
