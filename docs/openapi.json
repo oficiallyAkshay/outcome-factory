@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
