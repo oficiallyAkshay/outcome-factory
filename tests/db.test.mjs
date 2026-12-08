@@ -237,3 +237,14 @@ test('the account pool tables come from a migration, and the intake table has on
   assert.equal(db.kv('x:y'), 'z');
   db.close();
 });
+
+test('a step restart after a wait or a redo does not count as a crash cut-off', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'a', source: 'test', job: 'build', outcome: 'x' });
+  db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100 });
+  for (let i = 0; i < 3; i++) { db.setStep('r', 's', 'running'); db.setStep('r', 's', 'waiting', { wake: 'x' }); }
+  db.setStep('r', 's', 'running');
+  assert.equal(db.step('r', 's').attempts, 1, 'waits do not add up');
+  db.setStep('r', 's', 'running'); // a restart from running: a crash
+  assert.equal(db.step('r', 's').attempts, 2);
+});
