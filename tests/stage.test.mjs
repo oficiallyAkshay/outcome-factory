@@ -84,7 +84,7 @@ test('a resume of an interrupted run never moves a done ticket back to running',
   assert.equal(running(), before, 'no running stage after the close');
 });
 
-test('a run left waiting on a ticket the tracker stopped or closed is cancelled', async () => {
+test('a run left waiting on a ticket the tracker stopped is cancelled, and on one it closed it keeps waiting for its merge', async () => {
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
   let checks = 0;
@@ -97,8 +97,8 @@ test('a run left waiting on a ticket the tracker stopped or closed is cancelled'
   }
   await c.tick(); await c.settle();
   assert.equal(db.run('T-1#1').state, 'cancelled');
-  assert.equal(db.run('T-2#1').state, 'cancelled');
-  assert.equal(checks, 0, 'neither wait is checked again');
+  assert.equal(db.run('T-2#1').state, 'waiting', 'a closed ticket still waits for its merge, then runs its later steps');
+  assert.equal(checks, 0, 'neither wait is checked before it is due');
   assert.equal(db.ticket('T-1').stage, 'stopped');
   assert.equal(db.ticket('T-2').stage, 'done');
   // Moved back to a ready state, the stopped ticket starts again: no waiting run holds it.

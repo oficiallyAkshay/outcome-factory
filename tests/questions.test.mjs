@@ -362,7 +362,7 @@ test('a question whose tracker post fails is recorded and posted again under its
   const tracker = { comment: async (id, body, key) => { if (down) throw new Error('tracker down'); keys.push(key); } };
   const c = createController(db, { adapters: { tracker } });
   await raise(db, 'a', { text: 'Which one?', suggestion: 'The first', evidence: 'it is the smaller change' }, { tracker });
-  assert.equal(db.entries('a', 'note').find(e => e.key.startsWith('qe:a:1:'))?.body.error, 'tracker down');
+  assert.equal(db.entries('a', 'note').find(e => e.key === 'qf:a:1')?.body.error, 'tracker down');
   await c.tick();
   assert.deepEqual(keys, []);
   down = false;

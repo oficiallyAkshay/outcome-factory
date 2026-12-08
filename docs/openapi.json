@@ -376,6 +376,20 @@
               "null"
             ],
             "description": "The hash of the runbook the run started with (a blob); a resume runs those steps, not the edited live runbook. Null for a run made before this."
+          },
+          "job_pid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The process id of the job process that holds the run; a takeover stops that process group when its start time still matches. Null before a job starts."
+          },
+          "job_started": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The start time of that process, as ps reports it, so a reused process id is never stopped."
           }
         }
       },
