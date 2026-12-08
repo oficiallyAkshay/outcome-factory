@@ -278,6 +278,8 @@ export function createController(db, cfg) {
       try {
         if (!db.failEvent(ev.key, pol('eventTries'), pol('eventRetry'))) return;
         const p = ev.payload ?? {};
+        // Always an alarm: an event with no stored ticket (a UI upsert, a tracker upsert not yet stored) would leave no trace.
+        db.alarm({ key: `event:${ev.key}`, ticket: ev.ticket && db.ticket(ev.ticket) ? ev.ticket : null, text: `event ${ev.type} failed ${pol('eventTries')} times and was dropped: ${e.message ?? e}` });
         if (ev.ticket && db.ticket(ev.ticket))
           db.addEntry(ev.type === 'note'
             ? { ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` }
