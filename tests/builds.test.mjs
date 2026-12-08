@@ -403,3 +403,25 @@ test('a capacity pause lists no claim or wait deadline that its early return can
   await ctl.tick();
   assert.equal(ctl.nextDue(), 3 * 3600_000, 'the only timer in a pause is its end');
 });
+
+test('a failed worktree removal, and the sweep watermark, survive an engine restart', async () => {
+  const db = open(':memory:');
+  const calls = [];
+  let fail = true;
+  const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { calls.push(run); if (fail) throw new Error('index.lock'); } };
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  db.upsertTicket({ id: 'T-31', source: 'test', job: 'build', outcome: 'a', stage: 'stopped' });
+  db.startRun({ id: 'T-31#1', ticket: 'T-31', job: 'build' });
+  db.moveRun('T-31#1', ['running'], 'cancelled');
+  const make = () => createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent } });
+  await make().tick();
+  assert.ok(calls.includes('T-31#1'), 'the first sweep tries the removal');
+  // The engine sleeps for three days: the run ended long before the next boot's 24 hour look-back.
+  db.raw.prepare(`UPDATE runs SET ended=ended-3*24*3600000 WHERE id='T-31#1'`).run();
+  db.meta('swept_at', Number(db.meta('swept_at')) - 3 * 24 * 3600_000);
+  fail = false;
+  calls.length = 0;
+  const c = make(); // a restart: a new controller on the same database
+  await c.tick(); await c.settle();
+  assert.ok(calls.includes('T-31#1'), 'the removal that failed before the restart is tried again');
+});
