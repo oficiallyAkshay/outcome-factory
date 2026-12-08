@@ -102,4 +102,6 @@ It uses the logins you already have: your coding agent's own login, the GitHub C
 - ❌ sends telemetry. It talks only to your tracker, GitHub, your chat and your coding agent
 - ❌ runs in a cloud. Its memory is one local file on your machine
 
+The coding agent runs unattended in its own git worktree, with leave to edit files and run commands there (tests, commits, pushes) without asking. Set `adapters.agent.permissionMode` to a stricter mode if you want a prompt, but an unattended run then stops at the first command.
+
 By default its API listens on your own machine only, and a change through it needs the token you set; reads need none.
