@@ -20,20 +20,35 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, attachm
   });
 }
 
-// Ask and post: a new question goes to the tracker (a comment) and to chat. An open question is not posted again.
-// One channel that fails does not stop the other. base: the engine's address, which attachment links point at.
-export async function raise(db, ticket, q, { tracker, chat, base = '' } = {}) {
-  const before = openQuestion(db, ticket);
+// Ask and post: a new question goes to the tracker (a comment) and to chat. One channel that fails does not stop
+// the other. base: the engine's address, which attachment links point at.
+// Each delivery is recorded (`qd:` entries) only after it succeeds, so deliverQuestions sends again whatever an
+// earlier post or a crash left undelivered. An open question that is fully delivered is not posted again.
+export async function raise(db, ticket, q, adapters = {}) {
   const round = ask(db, ticket, q);
-  if (before) return round;
-  const text = questionText(ticket, round, openQuestion(db, ticket).body, base);
-  const [, posted] = await Promise.allSettled([
-    tracker?.comment?.(ticket, text, `q:${ticket}:${round}`),
-    chat?.post?.(`${ticket}: ${text}`),
-  ]);
-  const thread = posted.status === 'fulfilled' ? posted.value?.thread : undefined;
-  if (thread) db.addEntry({ ticket, kind: 'note', round, body: { posted: 'chat', thread }, key: `qp:${ticket}:${round}` });
+  await deliverQuestions(db, adapters, ticket);
   return round;
+}
+
+// Deliver the open question of one ticket (every ticket with no argument) to each channel not yet delivered.
+// The tracker comment carries the key `q:<ticket>:<round>`, so a repeat never makes a second comment.
+export async function deliverQuestions(db, { tracker, chat, base = '' } = {}, only = null, graceMs = 0) {
+  const tickets = only ? [only] : [...new Set(db.raw.prepare(`SELECT ticket FROM entries WHERE kind='question'`).all().map(r => r.ticket))];
+  for (const ticket of tickets) {
+    const open = openQuestion(db, ticket);
+    // A question younger than the grace is still being posted by its own raise.
+    if (!open || db.now() - open.at < graceMs) continue;
+    const round = open.round;
+    const done = ch => db.entries(ticket, 'note').some(e => e.key === `qd:${ticket}:${round}:${ch}`);
+    const text = questionText(ticket, round, open.body, base);
+    const mark = (ch, body = {}) => db.addEntry({ ticket, kind: 'note', round, body: { delivered: ch, ...body }, key: `qd:${ticket}:${round}:${ch}` });
+    const [, posted] = await Promise.allSettled([
+      !done('tracker') && tracker?.comment ? tracker.comment(ticket, text, `q:${ticket}:${round}`).then(() => mark('tracker')) : null,
+      !done('chat') && chat?.post ? chat.post(`${ticket}: ${text}`).then(r => { mark('chat'); return r; }) : null,
+    ]);
+    const thread = posted.status === 'fulfilled' ? posted.value?.thread : undefined;
+    if (thread) db.addEntry({ ticket, kind: 'note', round, body: { posted: 'chat', thread }, key: `qp:${ticket}:${round}` });
+  }
 }
 
 // The chat thread a question was posted in, if chat returned one.

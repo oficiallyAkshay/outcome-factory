@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { ask, raise, answer, takeNote, replyJob, takeInstructions, questionThread } from '../src/questions.mjs';
+import { ask, raise, deliverQuestions, answer, takeNote, replyJob, takeInstructions, questionThread } from '../src/questions.mjs';
 import { runJob } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -328,4 +328,29 @@ test('a reply posted to the tracker carries a stable key, so a retried write pos
   const keys = [];
   await replyJob(db, 'r', { id: 'n1', text: 'Why?' }, { agent: { reply: async () => 'Because.' }, tracker: { comment: async (id, body, key) => { keys.push(key); } } });
   assert.deepEqual(keys, ['r:r:n1']);
+});
+
+test('a question whose posts failed is delivered again, and a delivered one is not posted twice', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const f = fakes();
+  const down = { tracker: { comment: async () => { throw new Error('down'); } }, chat: { post: async () => { throw new Error('down'); } } };
+  assert.equal(await raise(db, 'a', { text: 'Which name?' }, down), 1);
+  assert.equal(f.comments.length + f.posts.length, 0);
+  await deliverQuestions(db, f);
+  assert.equal(f.comments.length, 1);
+  assert.equal(f.posts.length, 1);
+  assert.equal(questionThread(db, 'a', 1), 't1');
+  await deliverQuestions(db, f);
+  assert.equal(f.comments.length + f.posts.length, 2);
+});
+
+test('only the failed channel is sent again', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const f = fakes();
+  await raise(db, 'a', { text: 'Which?' }, { tracker: f.tracker, chat: { post: async () => { throw new Error('down'); } } });
+  await deliverQuestions(db, f);
+  assert.equal(f.comments.length, 1);
+  assert.equal(f.posts.length, 1);
 });
