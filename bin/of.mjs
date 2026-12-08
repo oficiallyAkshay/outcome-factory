@@ -111,7 +111,13 @@ const commands = {
     for (const l of d.lines) console.log(format(l));
     process.exitCode = d.ok ? 0 : 1;
   },
-  async tick() { const b = await boot(); console.log(`started ${await pullAndTick(b)}`); await b.ctl.settle(); },
+  async tick() {
+    // One controller per Mac: a tick beside a running engine would read the same pending events twice, so it stands down.
+    const other = await running();
+    if (other) { console.error(`Outcome Factory already runs on port ${other.port} (pid ${other.pid}); it ticks by itself. Post an event to it instead of running a second controller.`); process.exitCode = 1; return; }
+    const b = await boot();
+    console.log(`started ${await pullAndTick(b)}`); await b.ctl.settle();
+  },
   async serve() {
     // One engine per Mac: when one already answers, this start is a no-op. A planned restart names the engine it replaces.
     const other = await running({ except: [Number(process.env.OF_REPLACES_PID)].filter(Boolean) });
