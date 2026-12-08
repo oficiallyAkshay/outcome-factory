@@ -188,26 +188,26 @@ test('an agent CLI that exits non-zero with a result on stdout reports that resu
 test('the agent output names the branch of its run worktree, so the push finds the work the agent committed', async () => {
   const { repo } = gitRepo();
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
-  // The sample's RESULT line names another branch (of/T-1): the worktree's own branch wins, as it holds the commits.
+  // The sample's RESULT line names a branch too: the worktree's own branch (one per ticket) wins, as it holds the commits.
   const agent = cliAgent({ repo, worktrees: dir, run: async () => sample });
-  const out = await agent.run({ run: 'OSS-1809#1796702574813-3', index: 'i.md', ticket, outputs: {} });
-  assert.equal(out.branch, 'of/run-1796702574813-3');
-  const p = join(dir, 'OSS-1809-1796702574813-3');
+  const out = await agent.run({ run: 'T-9#1796702574813-3', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} });
+  assert.equal(out.branch, 'of/T-9');
+  const p = join(dir, 'T-9-1796702574813-3');
   assert.equal(execFileSync('git', ['-C', p, 'branch', '--show-current']).toString().trim(), out.branch);
-  await agent.finish({ run: 'OSS-1809#1796702574813-3' });
+  await agent.finish({ run: 'T-9#1796702574813-3' });
 });
 
-test('a run branch carries no ticket id, and a resumed run keeps the branch its worktree already has', async () => {
+test('a run branch is named for its ticket, and a resumed run keeps the branch its worktree already has', async () => {
   const { repo, g } = gitRepo();
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
   const wt = worktrees({ repo, dir });
-  const p = await wt.open('OSS-1809#1796702574813-3');
+  const p = await wt.open('T-9#1796702574813-3');
   const now = execFileSync('git', ['-C', p, 'branch', '--show-current']).toString().trim();
-  assert.equal(now, 'of/run-1796702574813-3');
-  assert.equal(await wt.branchAt('OSS-1809#1796702574813-3'), now);
+  assert.equal(now, 'of/T-9');
+  assert.equal(await wt.branchAt('T-9#1796702574813-3'), now);
   // A worktree made before this naming keeps its own branch.
   const old = join(dir, 'T-2-5-1');
-  g('-C', repo, 'worktree', 'add', '-q', '-b', 'of/T-2-5-1', old);
+  g('-C', repo, 'worktree', 'add', '-q', '-b', 'of/run-5-1', old);
   assert.equal(await wt.open('T-2#5-1'), old);
-  assert.equal(await wt.branchAt('T-2#5-1'), 'of/T-2-5-1');
+  assert.equal(await wt.branchAt('T-2#5-1'), 'of/run-5-1');
 });

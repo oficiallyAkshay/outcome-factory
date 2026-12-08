@@ -1,7 +1,8 @@
 // The coding-agent adapter for any CLI. Claude Code is the default: `claude -p --output-format stream-json`.
 // Another CLI: pick a preset (presets.mjs) or pass cmd, args ("{prompt}" marks the prompt) and output.
 // An agent step starts from an index file: the prompt names that file and the ticket, and asks for the RESULT line.
-// With a repo set, each run works in its own git worktree; finish({ run }) removes it when the run is done.
+// With a repo set, each run works in its own git worktree on its ticket's branch (branchPrefix, default "of/"), made
+// from a fresh fetch of the remote's default branch (or base); finish({ run }) removes it when the run ends.
 // Settings (config or step): timeout in seconds (the whole process tree is killed), maxTurns, permissionMode.
 // env: a hook that picks the variables for each call, go => go(vars) (the account pool's env fits it).
 import { PRESETS } from './presets.mjs';
@@ -15,14 +16,14 @@ import { resolve } from 'node:path';
 export { PRESETS };
 
 export function cliAgent(cfg = {}) {
-  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, git, env = go => go({}), home = process.cwd() } = cfg;
+  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd() } = cfg;
   // The index file lives in the install folder (home), outside the repo worktree the agent works in: its text goes
   // into the prompt, so the agent never needs leave to read it. A file that is not there is named, as before.
   const indexText = index => { try { return readFileSync(resolve(home, index), 'utf8'); } catch { return null; } };
   const p = PRESETS[preset];
   if (!p && !cfg.cmd) throw new Error(`unknown agent preset: ${preset}`);
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
-  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, ...(git ? { run: git } : {}) }) : null;
+  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
 
   function argv(prompt, { maxTurns, permissionMode }) {
     const a = typeof spec.args === 'function' ? spec.args(prompt) : spec.args.map(x => (x === '{prompt}' ? prompt : x));
@@ -50,7 +51,7 @@ export function cliAgent(cfg = {}) {
   return {
     name: preset,
     async run({ db, run: runId, step = {}, index, ticket, outputs, instructions = [] }) {
-      const dir = wt && runId ? await wt.open(runId) : undefined;
+      const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;
       const told = instructions.length ? `Instructions from a person on this ticket:\n${instructions.map(i => `- ${i}`).join('\n')}\n` : '';
       const text = index ? indexText(index) : null;
       const prompt = `${index ? (text ? `Your instructions (from ${index}):\n${text}\n\n` : `Start from the index file ${index}. `) : ''}Work on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +
@@ -69,14 +70,14 @@ export function cliAgent(cfg = {}) {
         // A blocked agent asks: the runner turns its result into a question for the owner (choices and suggestion when given).
         if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], suggestion: r.suggestion ?? null } } : {}) });
         // The run's worktree branch holds the commits, whatever branch the agent names: the push step reads it from here.
-        if (dir) r.branch = await wt.branchAt(runId);
+        if (dir) r.branch = await wt.branchAt(runId, ticket?.id);
         return proof ? { ...r, proof: { usage: proof.usage, costUsd: proof.costUsd, turns: proof.turns, sessionId: proof.sessionId } } : r;
       });
     },
     // The run's worktree, for steps that work in it (the check before a push).
     dir: ({ run: runId }) => (wt && runId ? wt.path(runId) : cwd ?? repo ?? null),
-    // Remove the run's worktree. The controller calls it when the run is done.
-    async finish({ run: runId }) { if (wt) await wt.close(runId); },
+    // Remove the run's worktree. The runner calls it whenever the run ends (done, failed, cancelled, paused).
+    async finish({ run: runId, done = false, ticket }) { if (wt) await wt.close(runId, { done, ticket: ticket?.id }); },
     // Answer a note that is itself a question. The text it returns is posted where the note came from.
     async reply({ ticket, text, question }) {
       const prompt = `A person asked a question on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +
