@@ -193,7 +193,7 @@ test('GET /api/tickets/:id/why returns the plain reason', async () => {
   try {
     const res = await fetch(`http://127.0.0.1:${srv.address().port}/api/tickets/a/why`);
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { ticket: 'a', why: 'Blocked by b' });
+    assert.deepEqual(await res.json(), { ticket: 'a', why: 'Blocked by b', explain: 'Blocked by b' });
   } finally { srv.close(); }
 });
 

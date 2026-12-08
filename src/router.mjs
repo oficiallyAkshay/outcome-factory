@@ -113,6 +113,10 @@ export function board(db, L, all = db.tickets()) {
     const row = rows.get(k) ?? { wave: 1, order: Infinity, created: 0 };
     place.set(k, { id: k, lane: (home && laneOfValue.get(home)) ?? catchAll, wave: row.wave, order: row.order, created: row.created, home, done, tickets: ts });
   }
+  // An outcome's position in its (lane, wave) cell, from 0: the order the page shows and sets.
+  const cells = new Map();
+  for (const p of place.values()) { const c = `${p.lane}\u0000${p.wave}`; if (!cells.has(c)) cells.set(c, []); cells.get(c).push(p); }
+  for (const c of cells.values()) c.sort((a, b) => a.order - b.order || a.created - b.created || a.id.localeCompare(b.id)).forEach((p, i) => { p.pos = i; });
   const route = t => poolOfJob.get(t.job) ?? place.get(outcomeKey(t))?.lane ?? null;
   // The open outcomes of lower waves in the same lane: they hold a later wave back.
   const gate = key => {
@@ -172,27 +176,35 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // One plain line on why a ticket is not starting (or that it starts next).
 export function explain(db, ticketId, lanes = [], slots = 1, pools = []) {
   const t = db.ticket(ticketId);
-  if (!t) return `no ticket ${ticketId}`;
-  if (t.stage === 'done') return 'done';
-  if (t.stage === 'running') return 'running now';
-  if (openQuestion(db, t.id)) return 'Waits for your answer';
-  if (!['new', 'ready'].includes(t.stage)) return `stage is ${t.stage}`;
-  if (!t.job) return 'no job is set';
-  const openKids = db.tickets('parent=?', t.id).filter(k => !settled(k));
-  if (openKids.length) return `waits for ${plural(openKids.length, 'open child ticket')}`;
-  const cycle = blockerCycles(db).find(c => c.includes(t.id));
-  if (cycle) return `blocker cycle: ${cyclePath(db, t.id, cycle).join(' → ')}`;
-  const openB = (t.blockers ?? []).filter(b => db.ticket(b)?.stage !== 'done');
-  if (openB.length) return `Blocked by ${openB.join(', ')}`;
-  const L = asLayout(lanes, slots, pools);
-  const s = planState(db, L);
-  const at = s.B.route(t);
-  if (!at) return 'no lane accepts it';
-  const p = s.B.place.get(outcomeKey(t));
-  const held = s.B.gate(p.id);
-  if (held.length) return `Wave ${p.wave} in ${p.lane}: waits on ${held.join(', ')}`;
-  if (s.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}`;
-  const line = s.ready.filter(x => s.B.route(x) === at);
-  const n = line.findIndex(x => x.id === t.id) + 1;
-  return `${nth(n || line.length + 1)} in ${at}, ${plural(s.cap[at], 'slot')}`;
+  return t ? explainer(db, asLayout(lanes, slots, pools))(t) : `no ticket ${ticketId}`;
+}
+
+// The same lines for many tickets: the plan, cycles and children are read once.
+export function explainer(db, L) {
+  let s, cycles, kids;
+  const state = () => (s ??= planState(db, L));
+  return t => {
+    if (t.stage === 'done') return 'done';
+    if (t.stage === 'running') return 'running now';
+    if (openQuestion(db, t.id)) return 'Waits for your answer';
+    if (!['new', 'ready'].includes(t.stage)) return `stage is ${t.stage}`;
+    if (!t.job) return 'no job is set';
+    if (!kids) { kids = new Map(); for (const k of db.tickets('parent IS NOT NULL')) if (!settled(k)) kids.set(k.parent, (kids.get(k.parent) ?? 0) + 1); }
+    if (kids.get(t.id)) return `waits for ${plural(kids.get(t.id), 'open child ticket')}`;
+    cycles ??= blockerCycles(db);
+    const cycle = cycles.find(c => c.includes(t.id));
+    if (cycle) return `blocker cycle: ${cyclePath(db, t.id, cycle).join(' → ')}`;
+    const openB = (t.blockers ?? []).filter(b => db.ticket(b)?.stage !== 'done');
+    if (openB.length) return `Blocked by ${openB.join(', ')}`;
+    const st = state();
+    const at = st.B.route(t);
+    if (!at) return 'no lane accepts it';
+    const p = st.B.place.get(outcomeKey(t));
+    const held = st.B.gate(p.id);
+    if (held.length) return `Wave ${p.wave} in ${p.lane}: waits on ${held.join(', ')}`;
+    if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}`;
+    const line = st.ready.filter(x => st.B.route(x) === at);
+    const n = line.findIndex(x => x.id === t.id) + 1;
+    return `${nth(n || line.length + 1)} in ${at}, ${plural(st.cap[at], 'slot')}`;
+  };
 }

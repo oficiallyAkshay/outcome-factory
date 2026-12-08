@@ -201,15 +201,35 @@ test('PUT /api/outcomes/:id/place sets wave and order; tickets carry lane, wave,
     const r = await put(base, '/api/outcomes/ABC-1/place', { wave: 2, order: 5 });
     assert.equal(r.status, 200);
     const o = await r.json();
-    assert.deepEqual([o.id, o.lane, o.wave, o.order], ['ABC-1', 'web', 2, 5]);
+    // order is the position from 0 inside the (lane, wave) cell: ABC-1 is alone in web, wave 2.
+    assert.deepEqual([o.id, o.lane, o.wave, o.order], ['ABC-1', 'web', 2, 0]);
     const ts = await (await fetch(`${base}/api/tickets`)).json();
     const goal = ts.find(t => t.id === 'ABC-1'), kid = ts.find(t => t.id === 'ABC-2');
-    assert.deepEqual([goal.lane, goal.wave, goal.order, goal.team], ['web', 2, 5, 'ABC']);
+    assert.deepEqual([goal.lane, goal.wave, goal.order, goal.team], ['web', 2, 0, 'ABC']);
+    assert.equal(goal.explain, 'waits for 1 open child ticket');
+    assert.equal(kid.explain, 'starts next in web');
     assert.equal(kid.wave, undefined);
     assert.equal(kid.team, 'ABC');
+    assert.deepEqual(await (await fetch(`${base}/api/tickets/ABC-2/why`)).json(), { ticket: 'ABC-2', why: 'starts next in web', explain: 'starts next in web' });
     assert.equal((await put(base, '/api/outcomes/ABC-1/place', { wave: 0 })).status, 400);
     assert.equal((await put(base, '/api/outcomes/ABC-1/place', { order: 1.5 })).status, 400);
     assert.equal((await put(base, '/api/outcomes/ABC-1/place', {})).status, 400);
     assert.equal((await put(base, '/api/outcomes/XYZ-9/place', { wave: 1 })).status, 404);
+  } finally { srv.close(); }
+});
+
+test('order is a 0-based position inside a (lane, wave) cell, and a renumbered cell reads back as sent', async () => {
+  const db = open();
+  for (const id of ['ABC-1', 'ABC-2', 'ABC-3']) db.upsertTicket({ id, source: 't', job: 'review', repo: 'web-app' });
+  db.upsertTicket({ id: 'XYZ-1', source: 't', job: 'review', repo: 'docs' }); // no lane names docs: the catch-all
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const orders = async () => Object.fromEntries((await (await fetch(`${base}/api/tickets`)).json()).map(t => [t.id, [t.lane, t.wave, t.order]]));
+    assert.deepEqual(await orders(), { 'ABC-1': ['web', 1, 0], 'ABC-2': ['web', 1, 1], 'ABC-3': ['web', 1, 2], 'XYZ-1': ['rest', 1, 0] });
+    // The page moves ABC-3 to the top and renumbers the cell 0, 1, 2.
+    for (const [id, order] of [['ABC-3', 0], ['ABC-1', 1], ['ABC-2', 2]]) assert.equal((await put(base, `/api/outcomes/${id}/place`, { order })).status, 200);
+    assert.deepEqual(await orders(), { 'ABC-1': ['web', 1, 1], 'ABC-2': ['web', 1, 2], 'ABC-3': ['web', 1, 0], 'XYZ-1': ['rest', 1, 0] });
+    const moved = await (await put(base, '/api/outcomes/ABC-2/place', { wave: 2, order: 0 })).json();
+    assert.deepEqual([moved.lane, moved.wave, moved.order], ['web', 2, 0]);
   } finally { srv.close(); }
 });

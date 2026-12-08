@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
-import { plan, explain, board, usage, outcomeKey } from './router.mjs';
+import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
 import { layoutOf, saveLanes } from './lanes.mjs';
 import { cancelRun } from './runner.mjs';
 import { createHooks, trackerHealth } from './intake.mjs';
@@ -89,13 +89,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, ...(l.catchAll ? { catchAll: true } : {}) })),
       pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0 })) };
   };
-  // An outcome ticket (a goal: its own outcome, or a parent with no parent) carries its lane, wave and order.
+  // Every ticket carries explain, its waiting reason. An outcome ticket (a goal: its own outcome, or a parent with
+  // no parent) also carries its lane, wave and order: its position from 0 inside its (lane, wave) cell.
   const placed = (tickets, B = board(db, L)) => {
     const parents = new Set(db.raw.prepare('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent));
+    const why = explainer(db, L);
     return tickets.map(t => {
-      if (outcomeKey(t) !== t.id && !(parents.has(t.id) && !t.parent)) return t;
+      const out = { ...t, explain: why(t) };
+      if (outcomeKey(t) !== t.id && !(parents.has(t.id) && !t.parent)) return out;
       const p = B.place.get(outcomeKey(t));
-      return p ? { ...t, lane: p.lane, wave: p.wave, order: p.order } : t;
+      return p ? { ...out, lane: p.lane, wave: p.wave, order: p.pos } : out;
     });
   };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
@@ -114,7 +117,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      json(res, 200, { ticket: params.id, why: explain(db, params.id, L) });
+      const why = explain(db, params.id, L);
+      json(res, 200, { ticket: params.id, why, explain: why });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -146,10 +150,10 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (b.order !== undefined && !Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
       if (!db.placeOutcome(params.id, { wave: b.wave, order: b.order })) throw httpError(404, 'no outcome');
       db.addEvent({ key: `place:${params.id}:${db.now()}`, source: 'ui', type: 'place', ticket: db.ticket(params.id) ? params.id : null, payload: { wave: b.wave, order: b.order } }); // wakes the controller
+      const t = db.ticket(params.id);
       const p = board(db, L).place.get(params.id);
       const o = db.outcome(params.id);
-      const t = db.ticket(params.id);
-      json(res, 200, { ...(t ?? { id: params.id }), lane: p?.lane ?? null, wave: o.wave, order: o.order });
+      json(res, 200, { ...(t ? placed([t])[0] : { id: params.id }), lane: p?.lane ?? null, wave: o.wave, order: p?.pos ?? 0 });
     } },
     { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, plan(db, L).map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },

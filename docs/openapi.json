@@ -82,7 +82,7 @@
               "string",
               "null"
             ],
-            "description": "On an outcome ticket: the lane its outcome lives in. On another ticket: the lane or pool of its last run."
+            "description": "On an outcome ticket: the lane its outcome lives in (the catch-all lane when no lane names its home). On another ticket: the lane or pool of its last run."
           },
           "job": {
             "type": [
@@ -113,7 +113,12 @@
           },
           "order": {
             "type": "integer",
-            "description": "On an outcome ticket only: its order inside its wave."
+            "minimum": 0,
+            "description": "On an outcome ticket only: its position from 0 inside its (lane, wave) cell."
+          },
+          "explain": {
+            "type": "string",
+            "description": "In lists: one plain line on why the ticket is not starting, or that it starts next."
           }
         }
       },
@@ -559,6 +564,10 @@
                     },
                     "why": {
                       "type": "string"
+                    },
+                    "explain": {
+                      "type": "string",
+                      "description": "The same line as why."
                     }
                   }
                 }
@@ -922,7 +931,8 @@
                     "minimum": 1
                   },
                   "order": {
-                    "type": "integer"
+                    "type": "integer",
+                    "description": "The position from 0 inside the (lane, wave) cell. Renumber the whole cell after a move."
                   }
                 }
               }
