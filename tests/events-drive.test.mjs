@@ -233,3 +233,19 @@ test('an event that fails once is tried again after a back-off, and recorded and
   assert.deepEqual({ ...r }, { handled: 1, attempts: 5 });
   assert.equal(db.entries('A', 'finding').length, 1);
 });
+
+test('a change whose notification arrives late is still pushed, not skipped by the mark of an earlier read', async () => {
+  const db = open(':memory:', { now: clock() });
+  let notify = null;
+  const on = db.on.bind(db);
+  db.on = (ev, h) => on(ev, ev === 'change' ? (notify = h, k => { if (k !== 'entry') h(k); }) : h); // hold back the entry notification
+  const srv = createApi(db).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const seen = await readStream(`http://127.0.0.1:${srv.address().port}`, () => {
+    db.upsertTicket(T('A-1'));
+    db.addEntry({ ticket: 'A-1', kind: 'question', body: { text: 'which?' }, key: 'q1' });
+    setTimeout(() => notify('entry'), 100); // the wake line for the entry arrives a moment later
+  }, s => s.some(e => e.event === 'entry'));
+  assert.ok(seen.some(e => e.event === 'entry' && e.data.key === 'q1'), 'the later notification still sends the entry');
+  srv.close();
+});

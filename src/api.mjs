@@ -89,19 +89,28 @@ function createWatcher(db, { view = r => r, maxBuffered = 1 << 20, maxClients = 
   const top = () => Object.fromEntries(Object.entries(sources).map(([k, s]) => [k, s.top.get().m ?? 0]));
   const dirty = new Set();
   function read() {
-    const kinds = [...dirty]; dirty.clear();
-    const from = mark;
-    mark = top();
-    for (const text of replay(kinds, from, mark)) for (const c of clients) {
+    const kinds = [...dirty];
+    const from = mark, now = top();
+    // Only the kinds replayed move their marks, and only once the replay worked: a kind whose notification has not
+    // arrived yet keeps its old mark, and a read that throws leaves its kinds dirty to be tried again.
+    const texts = replay(kinds, from, now);
+    for (const text of texts) for (const c of clients) {
       // A client whose buffer passes the bound is too slow: close it; it reconnects with its last change number and gets what it missed.
       if (c.writableLength > maxBuffered) c.destroy(); else c.write(text);
     }
+    mark = { ...mark, ...Object.fromEntries(kinds.map(k => [k, now[k]])) };
+    for (const k of kinds) dirty.delete(k);
   }
   // Changes in one turn of the event loop are read once.
-  let catchup = null;
+  let catchup = null, scheduled = false;
+  const schedule = () => {
+    if (scheduled) return;
+    scheduled = true;
+    setImmediate(() => { scheduled = false; try { read(); } catch { /* a busy database; the kinds stay dirty and the next change or catchup reads again */ } });
+  };
   const onChange = kind => {
-    if (!dirty.size) setImmediate(() => { try { read(); } catch { dirty.clear(); /* a busy database; the next change reads again */ } });
     for (const k of kind && sources[kind] ? [kind] : Object.keys(sources)) dirty.add(k);
+    schedule();
   };
   return {
     // `from` is a change number (Last-Event-ID or ?since=): replay every change after it before going live; null starts at the newest.
