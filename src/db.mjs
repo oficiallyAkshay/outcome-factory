@@ -341,7 +341,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       });
     },
     runInputs: run => st('SELECT step, role, hash, at FROM run_inputs WHERE run=? ORDER BY rowid').all(run),
-    // A run's record: the run, the inputs each step used last, and each input that changed when the run resumed.
+    // A run's record: the run, its steps, the inputs each step used last, and each input that changed when the run resumed.
     runRecord(id) {
       const r = api.run(id);
       if (!r) return null;
@@ -351,7 +351,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         if (prev) changed.push({ step: i.step, role: i.role, from: prev.hash, to: i.hash, at: i.at });
         last.set(k, i);
       }
-      return { ...r, inputs: [...last.values()], changed };
+      return { ...r, inputs: [...last.values()], changed, steps: api.runSteps(id) };
     },
     addEvent(ev) {
       assertValid('event', ev);
@@ -411,6 +411,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);
       return r && { ...r, output: r.output ? JSON.parse(r.output) : null };
     },
+    // Every step of a run, oldest first, with its parsed output: what a reader that joined late needs to see the run's steps.
+    runSteps: run => st('SELECT * FROM steps WHERE run=? ORDER BY at, rowid').all(run).map(r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
     setStep(run, id, state, output) {
       st(`INSERT INTO steps (run,id,state,attempts,output,at) VALUES (?,?,?,?,?,?)
         ON CONFLICT(run,id) DO UPDATE SET state=excluded.state, attempts=steps.attempts+(excluded.state='running'),
