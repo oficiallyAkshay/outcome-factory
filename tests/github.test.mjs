@@ -4,6 +4,7 @@ import { github, rateGuard, RateLimited } from '../adapters/github.mjs';
 import { builtins } from '../src/steps.mjs';
 import { runJob } from '../src/runner.mjs';
 import { open } from '../src/db.mjs';
+import { GH } from './fixtures/gh-errors.mjs';
 
 // A fake `run`: answers each call from a list of [matcher, reply] pairs and records every call.
 function fake(replies) {
@@ -67,11 +68,28 @@ test('the GitHub adapter merges with squash now, or arms auto-merge', async () =
 
 test('the GitHub adapter merges now when the repository does not allow auto-merge and checks pass', async () => {
   const { g, calls } = gh([
-    ['--auto', new Error('gh exited 1: GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)')],
+    ['--auto', GH.autoOff()],
     ['pr view', { statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
   ]);
   assert.equal(await g.armMerge(4), 'merged');
   assert.ok(calls.includes('gh pr merge 4 --squash --repo o/r'));
+});
+
+test('armMerge answers each recorded gh refusal the way the merged wait expects', async () => {
+  for (const [name, err, want] of [
+    ['a conflict', GH.notMergeable(), 'merge-when-green'],
+    ['a base that moved', GH.baseModified(), 'merge-when-green'],
+    ['a refused method, then the next one', GH.squashRefused(), 'armed'],
+  ]) {
+    const { g } = gh([['--squash', err]]);
+    assert.equal(await g.armMerge(3), want, name);
+  }
+});
+
+test('armMerge stops with the full gh text when the error is one it does not know', async () => {
+  const text = 'gh exited 1: GraphQL: Something GitHub worded newly (mergePullRequest)';
+  const { g } = gh([['pr merge', new Error(text)]]);
+  await assert.rejects(g.armMerge(3), e => e.message === text);
 });
 
 test('the GitHub adapter detects a merge conflict', async () => {

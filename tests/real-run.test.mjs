@@ -9,6 +9,7 @@ import { open } from '../src/db.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
+import { GH } from './fixtures/gh-errors.mjs';
 
 test('a ticket keeps its body through the database, also across a stage change', () => {
   const db = open(':memory:');
@@ -84,7 +85,7 @@ test('arming a merge in a repository that forbids squash arms again with a metho
     const line = [cmd, ...args].join(' ');
     calls.push(line);
     if (line.includes('rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.includes('--squash')) throw new Error('gh exited 1: GraphQL: Merge method squash merging is not allowed on this repository (enablePullRequestAutoMerge)');
+    if (line.includes('--squash')) throw GH.methodRefused();
     if (line.includes('repo view')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
     return '';
   };
@@ -100,7 +101,7 @@ test('a pull request whose checks already passed also merges with a method the r
     const line = [cmd, ...args].join(' ');
     calls.push(line);
     if (line.includes('rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.includes('--squash')) throw new Error('gh exited 1: GraphQL: Squash merges are not allowed on this repository. (mergePullRequest)');
+    if (line.includes('--squash')) throw GH.squashRefused();
     if (line.includes('repo view')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
     return '';
   };
@@ -305,7 +306,7 @@ test('a repo without auto-merge: arming with pending checks waits, and the merge
   let checks = 'PENDING', merged = false;
   const run = async (cmd, args) => {
     if (args.includes('merge')) {
-      if (args.includes('--auto')) throw new Error('gh exited 1: GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)');
+      if (args.includes('--auto')) throw GH.autoOff();
       merged = true; return '';
     }
     if (args.includes('statusCheckRollup') && !args.includes('state,mergeable,mergeStateStatus,statusCheckRollup,url'))
@@ -330,8 +331,8 @@ test('a repo without auto-merge and without squash: the direct merge uses a meth
   let used = null;
   const run = async (cmd, args) => {
     if (args.includes('merge')) {
-      if (args.includes('--auto')) throw new Error('gh exited 1: GraphQL: Auto merge is not allowed for this repository');
-      if (args.includes('--squash')) throw new Error('gh exited 1: GraphQL: Squash merges are not allowed on this repository. (mergePullRequest)');
+      if (args.includes('--auto')) throw GH.autoOffBare();
+      if (args.includes('--squash')) throw GH.squashRefused();
       used = args.find(a => /^--(rebase|merge)$/.test(a)); return '';
     }
     if (args.includes('squashMergeAllowed,rebaseMergeAllowed,mergeCommitAllowed')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
@@ -347,7 +348,7 @@ test('a ruleset refuses squash though the repo flags allow it: arming tries the 
   let used = null;
   const run = async (cmd, args) => {
     if (args.includes('merge')) {
-      if (args.includes('--squash')) throw new Error('gh exited 1: GraphQL: Squash merges are not allowed on this repository. (mergePullRequest)');
+      if (args.includes('--squash')) throw GH.squashRefused();
       used = args.filter(a => a.startsWith('--') && a !== '--repo').join(' '); return '';
     }
     return '[]';
@@ -359,7 +360,7 @@ test('a ruleset refuses squash though the repo flags allow it: arming tries the 
 test('a conflicting pull request does not fail the arm step; the merged wait sends it back to rebase', async () => {
   const { github, MERGE_LATER } = await import('../adapters/github.mjs');
   const run = async (cmd, args) => {
-    if (args.includes('merge')) throw new Error('gh exited 1: X Pull request o/r#33 is not mergeable: the merge commit cannot be cleanly created.');
+    if (args.includes('merge')) throw GH.notMergeable();
     return '[]';
   };
   assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(33), MERGE_LATER);
@@ -401,7 +402,7 @@ test('the report step posts a readable line: the result and the pull request, no
 test('a direct merge that loses a race with another merge waits and tries again, not fails', async () => {
   const { github, MERGE_LATER } = await import('../adapters/github.mjs');
   const run = async (cmd, args) => {
-    if (args.includes('merge')) throw new Error(args.includes('--auto') ? 'gh exited 1: GraphQL: Auto merge is not allowed for this repository' : 'gh exited 1: GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)');
+    if (args.includes('merge')) throw (args.includes('--auto') ? GH.autoOffBare() : GH.baseModified());
     if (args.includes('statusCheckRollup')) return JSON.stringify({ statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
     return '[]';
   };
