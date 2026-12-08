@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { plan, openQuestion } from './router.mjs';
+import { plan, ideal, openQuestion } from './router.mjs';
 import { executeRun, CLAIM_TTL } from './runner.mjs';
 import { takeNote } from './questions.mjs';
 import { modeOf } from './lanes.mjs';
@@ -100,13 +100,37 @@ export function createController(db, cfg) {
     if (held !== adoptedAwake) { adoptedAwake = held; held ? awake?.acquire() : awake?.release(); }
   }
 
+  // After any change (a ticket, an order, a lane, the slots) only the builds a fresh plan picks keep running:
+  // every other build stops at once and goes back to ready. A build the tracker stopped stays stopped.
+  // A waiting run is left alone: it holds no slot and its pull request may still merge.
+  function withdraw() {
+    const keep = new Set(ideal(db, lanes.map(l => (modeOf(l) === 'live' ? l : { ...l, min: 0, max: 0 })), slots).map(p => p.ticket.id));
+    const checking = new Set(db.raw.prepare(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run));
+    for (const r of db.runs(`state IN ('running','interrupted')`)) {
+      const t = db.ticket(r.ticket);
+      if (!t || checking.has(r.id) || t.stage === 'done' || keep.has(t.id)) continue;
+      if (db.raw.prepare(`UPDATE runs SET state='cancelling' WHERE id=? AND state IN ('running','interrupted')`).run(r.id).changes !== 1) continue;
+      const byTracker = t.stage === 'stopped';
+      if (!byTracker) db.addEntry({ ticket: t.id, kind: 'withdrawn', body: { run: r.id }, key: `withdrawn:${r.id}` });
+      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : 'other work ranks ahead of it now'}`);
+    }
+    // A withdrawn build is ready again as soon as its run has ended.
+    for (const e of db.raw.prepare(`SELECT ticket, body FROM entries WHERE kind='withdrawn'`).all()) {
+      const { run } = JSON.parse(e.body);
+      const last = db.raw.prepare(`SELECT id, state FROM runs WHERE ticket=? ORDER BY started DESC, rowid DESC LIMIT 1`).get(e.ticket);
+      if (db.ticket(e.ticket)?.stage === 'stopped' && last?.id === run && last.state === 'cancelled') db.setStage(e.ticket, 'ready');
+    }
+  }
+
   async function tick() {
     for (const ev of db.pendingEvents()) { await handle(ev); db.markHandled(ev.key); }
     holdAdopted();
+    withdraw();
     // Cancels: stop the job if it runs here; end the run if no job holds it any more.
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
-      if (h?.child) signal(h.child, 'SIGKILL', true);
+      // A job stops itself within a second, agents included; one that has not after 15 s is killed.
+      if (h?.child) { h.cancelAt ??= Date.now(); if (Date.now() - h.cancelAt > 15_000) signal(h.child, 'SIGKILL', true); }
       else if (!h && (r.claim_until ?? 0) < db.now()) settleCancel(r);
     }
     if (stopping || db.now() < pausedUntil) return 0;
