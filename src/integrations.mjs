@@ -22,21 +22,21 @@ export const httpError = (status, message) => Object.assign(new Error(message), 
 
 export function integrations({ run = exec, os = process.platform } = {}) {
   const here = TOOLS.filter(t => !t.os || t.os.includes(os));
-  const has = t => run(t.cmd, t.args ?? ['--version'], { timeout: 15_000 }).then(() => true, () => false);
-  const shape = async t => {
-    const installed = await has(t);
+  const has = (t, { signal } = {}) => run(t.cmd, t.args ?? ['--version'], { timeout: 15_000, signal }).then(() => true, () => false);
+  const shape = async (t, o) => {
+    const installed = await has(t, o);
     return { id: t.id, name: t.name, role: t.role, description: t.description, repo: t.repo, installed, on: installed, installable: !!t.install,
       command: t.install ? t.install.map(([c, a]) => [c, ...a].join(' ')).join(' && ') : null };
   };
   return {
-    list: () => Promise.all(here.map(shape)),
+    list: o => Promise.all(here.map(t => shape(t, o))),
     has,
-    async install(id) {
+    async install(id, { signal } = {}) {
       const t = here.find(x => x.id === id);
       if (!t) throw httpError(404, 'no such tool');
       if (!t.install) throw httpError(409, `${t.name} cannot be installed yet`);
-      for (const [c, a] of t.install) await run(c, a, { timeout: 5 * 60_000 });
-      return shape(t);
+      for (const [c, a] of t.install) await run(c, a, { timeout: 5 * 60_000, signal });
+      return shape(t, { signal });
     },
   };
 }
@@ -50,16 +50,16 @@ const ROLES = {
   resources: { name: 'Resources', question: 'Which program spends credit you already paid for?' },
 };
 
-export async function roles(tools, configFile) {
+export async function roles(tools, configFile, o) {
   const raw = JSON.parse(readFileSync(configFile, 'utf8'));
   const listed = raw.tools && join(dirname(configFile), raw.tools);
   const own = (listed && existsSync(listed) ? JSON.parse(readFileSync(listed, 'utf8')) : [])
     .filter(t => t.role && (!t.os || t.os === process.platform));
   const all = [
-    ...(await tools.list()).map(t => ({ id: t.id, name: t.name, role: t.role, recommended: true, installed: t.installed, install: t.command })),
+    ...(await tools.list(o)).map(t => ({ id: t.id, name: t.name, role: t.role, recommended: true, installed: t.installed, install: t.command })),
     ...await Promise.all(own.map(async t => {
       const [cmd, ...args] = t.check ?? [t.name, '--version'];
-      return { id: t.name, name: t.name, role: t.role, recommended: t.recommended === true, installed: await tools.has({ cmd, args }), install: t.install ?? null };
+      return { id: t.name, name: t.name, role: t.role, recommended: t.recommended === true, installed: await tools.has({ cmd, args }, o), install: t.install ?? null };
     })),
   ];
   const { companions } = settings(configFile);
@@ -67,8 +67,8 @@ export async function roles(tools, configFile) {
 }
 
 // Record the tool chosen for a role (null clears it). The tool must be one the role offers.
-export async function choose(tools, configFile, role, tool) {
-  const view = (await roles(tools, configFile)).find(r => r.role === role);
+export async function choose(tools, configFile, role, tool, o) {
+  const view = (await roles(tools, configFile, o)).find(r => r.role === role);
   if (!view) throw httpError(404, 'no such role');
   if (tool !== null && !view.tools.some(t => t.id === tool)) throw httpError(400, `${tool} is not a tool for ${role}`);
   return { ...view, chosen: saveSettings(configFile, { companions: { [role]: tool } }).companions[role] };

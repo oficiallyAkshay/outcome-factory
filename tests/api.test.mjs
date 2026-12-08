@@ -378,3 +378,42 @@ test('the ticket and run lists take since and return only the rows changed after
     assert.equal((await fetch(`${base}/api/runs?since=x`)).status, 400);
   } finally { srv.close(); }
 });
+
+// ---- A slow adapter does not hold a request (finding api-health-A7) ----
+test('a slow planner answers 504 at its deadline and its adapter is told to stop', async () => {
+  let seen;
+  const agent = { complete: (p, o) => new Promise((_, no) => { seen = o?.signal; o?.signal?.addEventListener('abort', () => no(new Error('aborted'))); }) };
+  const srv = createApi(open(), { agent, jobs: ['build'], limits: { model: 80 } }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const r = await fetch(`${base}/api/planner/stream`, { method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', parts: [{ type: 'text', text: 'x' }] }] }) });
+  assert.equal(r.status, 504);
+  assert.equal(seen.aborted, true);
+  await new Promise(r => srv.close(r));
+});
+
+test('a rapid burst on a process route is capped: calls past the in-flight limit answer 429', async () => {
+  let started = 0;
+  const tools = { list: o => { started++; return new Promise(r => o.signal.addEventListener('abort', () => r([]))); } };
+  const srv = createApi(open(), { tools, limits: { process: 300, busy: 2 } }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const rs = await Promise.all([1, 2, 3, 4, 5].map(() => fetch(`${base}/api/integrations`)));
+  assert.deepEqual(rs.map(r => r.status).sort(), [200, 200, 429, 429, 429].sort().map((x, i) => x).sort());
+  assert.equal(started, 2, 'only the allowed calls start work');
+  await new Promise(r => srv.close(r));
+});
+
+test('a client that leaves aborts the work behind an integrations call', async () => {
+  let signal;
+  const tools = { list: o => { signal = o.signal; return new Promise(() => {}); } };
+  const srv = createApi(open(), { tools }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const ac = new AbortController();
+  const p = fetch(`http://127.0.0.1:${srv.address().port}/api/integrations`, { signal: ac.signal }).catch(() => {});
+  await new Promise(r => setTimeout(r, 100));
+  ac.abort(); await p;
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(signal.aborted, true);
+  srv.closeAllConnections?.(); await new Promise(r => srv.close(r));
+});

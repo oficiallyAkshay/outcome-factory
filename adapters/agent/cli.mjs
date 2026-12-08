@@ -42,7 +42,7 @@ export function cliAgent(cfg = {}) {
   }
 
   // Call the CLI; return its final text and, for stream-json, the parsed stream.
-  async function call(prompt, { dir, step = {}, vars, account } = {}) {
+  async function call(prompt, { dir, step = {}, vars, account, signal } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = (set('timeout') ?? 30 * 60) * 1000;
     const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode') });
@@ -50,7 +50,7 @@ export function cliAgent(cfg = {}) {
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
     // An account may run the CLI through its own launcher (cswap run <n> --), which starts `claude` itself.
     const [cmd, ...head] = account?.wrap && spec.cmd === 'claude' ? account.wrap : [spec.cmd];
-    try { raw = await run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, env: vars, input: prompt }); }
+    try { raw = await run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, env: vars, input: prompt, signal }); }
     catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) raw = e.out; else throw e; }
     if (spec.output !== 'stream-json') return { text: String(raw) };
     const s = parseStream(raw);
@@ -103,8 +103,8 @@ export function cliAgent(cfg = {}) {
       return env(async (vars, account) => (await call(prompt, { vars, account, step: { timeout: 300 } })).text.trim());
     },
     // One model call: a prompt in, the reply text out. The planner uses it.
-    async complete(prompt) {
-      return (await env((vars, account) => call(prompt, { vars, account, step: { maxTurns: 1, timeout: 180 } }))).text.trim();
+    async complete(prompt, { signal } = {}) {
+      return (await env((vars, account) => call(prompt, { vars, account, signal, step: { maxTurns: 1, timeout: 180 } }))).text.trim();
     },
     // Read a note for what it asks. It never matches the note to the offered choices.
     async interpret(note, question) {
