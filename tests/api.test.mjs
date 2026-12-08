@@ -378,3 +378,23 @@ test('the ticket and run lists take since and return only the rows changed after
     assert.equal((await fetch(`${base}/api/runs?since=x`)).status, 400);
   } finally { srv.close(); }
 });
+
+test('GET /api/outcomes lists the heads with state, lines, rounds and children; GET /api/outcomes/:id reads one and 404s on a child', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app', body: '## Done when\n- [ ] it works' });
+  db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1' });
+  db.upsertTicket({ id: 'ABC-3', source: 't', job: 'review', repo: 'web-app' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const list = await (await fetch(`${base}/api/outcomes`)).json();
+    assert.deepEqual(list.map(o => o.id).sort(), ['ABC-1', 'ABC-3']);
+    const one = list.find(o => o.id === 'ABC-1');
+    assert.equal(one.lane, 'web');
+    assert.equal(typeof one.order, 'number');
+    assert.equal(one.rounds, 0);
+    assert.deepEqual(one.children, { total: 1, done: 0, ids: ['ABC-2'] });
+    assert.deepEqual((await (await fetch(`${base}/api/outcomes/ABC-1`)).json()).children.ids, ['ABC-2']);
+    assert.equal((await fetch(`${base}/api/outcomes/ABC-2`)).status, 404);
+    assert.equal((await fetch(`${base}/api/outcomes/NOPE-1`)).status, 404);
+  } finally { srv.close(); }
+});

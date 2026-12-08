@@ -13,6 +13,7 @@ import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { answer } from './questions.mjs';
+import { reviewRounds } from './outcomes.mjs';
 import { integrations, httpError, roles, choose } from './integrations.mjs';
 import { VERSION } from './update.mjs';
 import { settings, saveSettings } from './config.mjs';
@@ -124,15 +125,25 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   };
   // Every ticket carries explain, its waiting reason. An outcome ticket (a goal: its own outcome, or a parent with
   // no parent) also carries its lane and order: its position from 0 inside its lane.
-  const placed = (tickets, B = board(db, L)) => {
+  const headTest = () => {
     const parents = new Set(db.raw.prepare('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent));
+    return t => outcomeKey(t) === t.id || (parents.has(t.id) && !t.parent);
+  };
+  const placed = (tickets, B = board(db, L)) => {
+    const isHead = headTest();
     const why = explainer(db, L);
     return tickets.map(t => {
       const out = { ...t, explain: why(t), lines: db.lines(t.id) };
-      if (outcomeKey(t) !== t.id && !(parents.has(t.id) && !t.parent)) return out;
+      if (!isHead(t)) return out;
       const p = B.place.get(outcomeKey(t));
       return p ? { ...out, lane: p.lane, order: p.pos } : out;
     });
+  };
+  // An outcome as the app reads it: its head ticket with lane, order, done-when lines, review rounds, releases and children.
+  const outcomeView = (t, B) => {
+    const kids = db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE outcome=? AND id<>?').all(t.id, t.id);
+    return { ...placed([t], B)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
+      children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
   };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
 
@@ -221,6 +232,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       }
       lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       json(res, 200, laneView());
+    } },
+    // Every outcome (a head ticket) with its state, in lane order. Read one with GET /api/outcomes/:id.
+    { method: 'GET', path: '/api/outcomes', handler: ({ res }) => {
+      const B = board(db, L), isHead = headTest();
+      const heads = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id').all().map(r => db.ticket(r.id)).filter(isHead);
+      json(res, 200, heads.map(t => outcomeView(t, B)));
+    } },
+    { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
+      const t = db.ticket(params.id);
+      if (!t || !headTest()(t)) throw httpError(404, 'no outcome');
+      json(res, 200, outcomeView(t, board(db, L)));
     } },
     // Place an outcome in its lane: its order there. Body: { order }. Waves are gone: a body with wave is refused.
     { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {
