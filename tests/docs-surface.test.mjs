@@ -79,3 +79,10 @@ test('the docs list every error code the engine emits, and the README size match
   assert.ok(Math.abs(facts.lines - lines) <= 100, `site/facts.json says ${facts.lines} lines, the code has ${lines}: run node site/facts.mjs`);
   assert.ok(Math.abs(Number(m[1].replace(',', '')) - lines) <= 200, `README says ${m[1]} lines, the code has ${lines}`);
 });
+
+test('the API doc names every route the token leaves open, and points to no missing Events section', () => {
+  const api = read('docs/api.md');
+  const line = api.split('\n').find(l => l.includes('Only `GET /api/version`'));
+  assert.ok(line.includes('`GET /api/blobs/:hash`'), 'the Token section omits the open blob route');
+  assert.ok(!api.includes('(see Events)') || /^#+ Events/m.test(api), 'api.md points to an Events section that does not exist');
+});

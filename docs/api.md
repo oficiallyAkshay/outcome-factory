@@ -75,7 +75,7 @@ Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "det
 ## Token
 
 `serve` always runs with a token: `OF_TOKEN` when set, else one made at boot and written to the claim file (`engine.json`, readable by its owner only).
-When a token is set, every `/api/` request, GET included, needs `Authorization: Bearer <token>`, else `401`. Only `GET /api/version` is open. The compare takes the same time for any wrong value.
+When a token is set, every `/api/` request, GET included, needs `Authorization: Bearer <token>`, else `401`. Only `GET /api/version` and `GET /api/blobs/:hash` are open (a blob's SHA-256 is its capability). The compare takes the same time for any wrong value.
 A request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]` gets `403`. A page may call the API from the engine's own origin or an origin in `cors`, not from any local port.
 The engine adds the token to `index.html` as `<meta name="of-token">`. `EventSource` cannot send a header, so `GET /api/stream` also takes `?token=<token>`. Webhooks under `/hooks/` keep their signature and skip both checks.
 
@@ -261,7 +261,7 @@ config reload, the stream sends `config` (its `id:` is a new number from the sam
 `/api/config`, `/api/lanes` and `/api/stats` on `config`. It is not replayed after a gap; a client that reconnects reloads them.
 Each committed change is pushed as it happens: the engine publishes every write to tickets, runs, steps and
 entries, and a write from another process (a job, the command line) reaches it through the wake file
-(see Events). A write that rolled back is never sent. The server sends a `: beat` comment every 15 seconds. In a browser, `new EventSource('/api/stream')` reconnects by itself.
+(a file the writing process touches after each commit; the server watches it and reads the rows changed since its last change number). A write that rolled back is never sent. The server sends a `: beat` comment every 15 seconds. In a browser, `new EventSource('/api/stream')` reconnects by itself.
 
 A client whose send buffer passes 1 MiB is closed (it reconnects with `Last-Event-ID` and gets what it missed). The server serves at most 100
 stream clients at once; the next gets 503. A `: beat` comment and a read of the stored marks every 10 seconds keep a dropped
