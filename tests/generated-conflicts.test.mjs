@@ -46,6 +46,8 @@ test('a run whose pull request conflicts only in generated files goes on waiting
   const { open } = await import('../src/db.mjs');
   const { runJob } = await import('../src/runner.mjs');
   const { work, git } = conflicted(['CHANGELOG.md']);
+  // The runner settles with the machine's git: give it an identity, as a real host has (a CI runner has none).
+  for (const [k, v] of Object.entries({ GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' })) process.env[k] ??= v;
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'tracker', job: 'build', intent: 'open' });
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
