@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
 import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
 import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
+import { compareLane } from './compare.mjs';
 import { cancelRun } from './runner.mjs';
 import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
@@ -105,7 +106,7 @@ function createWatcher(db) {
   };
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations() } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations(), cutover = {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
@@ -203,13 +204,18 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       L = saveLanes(configFile, await body(req));
       json(res, 200, laneView());
     } },
-    // Set one lane's or pool's mode (live, plan-only, off) in the config file. Body: { mode }.
+    // Set one lane's or pool's mode (live, plan-only, off) in the config file. Body: { mode, force? }.
+    // With an incumbent's results file configured, going live needs the lane's cutover gate met (or force: true).
     { method: 'POST', path: '/api/lanes/:id', handler: async ({ params, req, res }) => {
-      const { mode } = await body(req);
+      const { mode, force } = await body(req);
       if (!MODES.includes(mode)) throw httpError(400, `mode must be one of ${MODES.join(', ')}`);
       const lane = [...L.lanes, ...L.pools].find(l => l.id === params.id);
       if (!lane) throw httpError(404, 'no lane or pool');
       if (!configFile) throw httpError(409, 'no config file');
+      if (mode === 'live' && modeOf(lane) !== 'live' && cutover.incumbent && force !== true) {
+        const gate = compareLane(db, lane.id, cutover);
+        if (!gate.ok) return json(res, 409, { error: `lane ${lane.id} has not met its cutover gate: ${gate.why.join('; ')}`, ...gate });
+      }
       lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       json(res, 200, laneView());
     } },
