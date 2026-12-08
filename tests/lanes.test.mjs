@@ -97,6 +97,22 @@ test('the CLI lists lanes with their mode and sets one', () => {
   assert.equal(JSON.parse(readFileSync(join(dir, 'outcome-factory.json'), 'utf8')).pools.find(l => l.id === 'reviews').mode, 'plan-only');
 });
 
+test('status lists no next ticket for a lane that is off or plan-only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-'));
+  cpSync(join(root, 'template'), dir, { recursive: true });
+  const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8' });
+  mkdirSync(join(dir, 'state'), { recursive: true });
+  const db = open(join(dir, 'state/work.db'));
+  db.upsertTicket(T('X-1', 'r'));
+  db.raw.close();
+  const next = () => JSON.parse(cli('status', '--json')).next;
+  assert.deepEqual(next(), ['X-1@main']);
+  for (const mode of ['off', 'plan-only']) {
+    cli('lane', 'main', mode);
+    assert.deepEqual(next(), [], `a ${mode} lane starts nothing, so status lists nothing`);
+  }
+});
+
 test('a catch-all plan-only lane does not take tickets of another lane', async () => {
   const db = open(':memory:', { now: clock() });
   db.upsertTicket(T('l1', 'li'));
