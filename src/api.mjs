@@ -4,7 +4,8 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
-import { plan, explain } from './router.mjs';
+import { plan, explain, board, usage, outcomeKey } from './router.mjs';
+import { layoutOf, saveLanes } from './lanes.mjs';
 import { cancelRun } from './runner.mjs';
 import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome } from './planner.mjs';
@@ -76,11 +77,27 @@ function createWatcher(db, every) {
   };
 }
 
-export function createApi(db, { lanes = [], slots = 1, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000, hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations() } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000, hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations() } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
   const watcher = createWatcher(db, streamEvery);
+  // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
+  let L = layoutOf(lanes, slots, pools);
+  const laneView = () => {
+    const used = usage(db, L);
+    return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, ...(l.catchAll ? { catchAll: true } : {}) })),
+      pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0 })) };
+  };
+  // An outcome ticket (a goal: its own outcome, or a parent with no parent) carries its lane, wave and order.
+  const placed = (tickets, B = board(db, L)) => {
+    const parents = new Set(db.raw.prepare('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent));
+    return tickets.map(t => {
+      if (outcomeKey(t) !== t.id && !(parents.has(t.id) && !t.parent)) return t;
+      const p = B.place.get(outcomeKey(t));
+      return p ? { ...t, lane: p.lane, wave: p.wave, order: p.order } : t;
+    });
+  };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
 
   // The route table. Add a route here and in docs/openapi.json.
@@ -88,7 +105,7 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 500);
       const ids = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id LIMIT ? OFFSET ?').all(limit, offset).map(r => r.id);
-      json(res, 200, ids.map(db.ticket), { 'x-total-count': count('tickets') });
+      json(res, 200, placed(ids.map(db.ticket)), { 'x-total-count': count('tickets') });
     } },
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
@@ -97,7 +114,7 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      json(res, 200, { ticket: params.id, why: explain(db, params.id, lanes, slots) });
+      json(res, 200, { ticket: params.id, why: explain(db, params.id, L) });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -115,11 +132,26 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
       const r = cancelRun(db, params.id);
       json(res, r.ok ? 200 : r.error === 'no run' ? 404 : 409, r);
     } },
-    { method: 'GET', path: '/api/lanes', handler: ({ res }) => {
-      const running = db.runs(`state='running'`);
-      json(res, 200, lanes.map(l => ({ ...l, running: running.filter(r => r.lane === l.id).length })));
+    { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
+    // Save the lanes and pools: the body is GET /api/lanes without used. A value in two lanes or mixed key kinds is a 400.
+    { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
+      L = saveLanes(configFile, await body(req));
+      json(res, 200, laneView());
     } },
-    { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, plan(db, lanes, slots).map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
+    // Place an outcome in its lane: its wave (1 or more) and its order inside the wave. Body: { wave, order }.
+    { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {
+      const b = await body(req);
+      if (b.wave === undefined && b.order === undefined) throw httpError(400, 'wave or order is required');
+      if (b.wave !== undefined && (!Number.isInteger(b.wave) || b.wave < 1)) throw httpError(400, 'wave must be a whole number, 1 or more');
+      if (b.order !== undefined && !Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
+      if (!db.placeOutcome(params.id, { wave: b.wave, order: b.order })) throw httpError(404, 'no outcome');
+      db.addEvent({ key: `place:${params.id}:${db.now()}`, source: 'ui', type: 'place', ticket: db.ticket(params.id) ? params.id : null, payload: { wave: b.wave, order: b.order } }); // wakes the controller
+      const p = board(db, L).place.get(params.id);
+      const o = db.outcome(params.id);
+      const t = db.ticket(params.id);
+      json(res, 200, { ...(t ?? { id: params.id }), lane: p?.lane ?? null, wave: o.wave, order: o.order });
+    } },
+    { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, plan(db, L).map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
     { method: 'GET', path: '/api/stream', handler: ({ res }) => {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
@@ -152,12 +184,13 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
   function stats() {
     const stages = Object.fromEntries(db.raw.prepare('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n]));
     const running = db.runs(`state='running'`);
+    const used = usage(db, L);
     const done = db.raw.prepare(`SELECT ended - started ms FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT 10`).all().map(r => r.ms);
     const group = ms => ({ ms, avg_ms: ms.length ? Math.round(ms.reduce((a, b) => a + b, 0) / ms.length) : null });
     return {
       stages,
-      lanes: lanes.map(l => ({ id: l.id, used: running.filter(r => r.lane === l.id).length, max: l.max ?? null })),
-      slots: { used: running.length, total: slots },
+      lanes: [...L.lanes, ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, max: l.slots })),
+      slots: { used: running.length, total: L.total },
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       ...(trackerHealth(db) && { tracker: trackerHealth(db) }),
     };
@@ -182,7 +215,7 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
         }
         if (req.method === 'OPTIONS') {
           if (origin) {
-            res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+            res.setHeader('access-control-allow-methods', 'GET, POST, PUT, OPTIONS');
             res.setHeader('access-control-allow-headers', 'authorization, content-type');
             res.setHeader('access-control-max-age', '600');
           }
@@ -209,6 +242,8 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
       json(res, e.status ?? (e.code === 'ENOENT' ? 404 : e.errors ? 400 : 500), { error: String(e.message ?? e) });
     }
   });
+  // A config reload hands over new lanes and pools.
+  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); };
   server.routes = routes.map(({ method, path }) => ({ method, path }));
   const close = server.close.bind(server);
   server.close = cb => { watcher.close(); return close(cb); };

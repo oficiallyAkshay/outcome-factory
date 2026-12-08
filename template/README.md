@@ -27,30 +27,54 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `paused` | `false` | When true, the engine reads and serves but starts no job. |
-| `slots` | `2` | How many jobs run at the same time, over all lanes. |
 | `port` | `7420` | The port of the API and the web view, on 127.0.0.1 only. |
 | `db` | `state/work.db` | The SQLite file, relative to this folder. Keep `state/` out of git. |
 | `web` | `null` | A folder of web files to serve, or `null` for none. |
 | `runbooks` | `runbooks` | The folder of runbooks. |
 | `workflows` | `workflows` | The folder of workflows. |
-| `lanes` | | The lanes. A ticket goes to one lane; each lane gets a share of the slots. See below. |
+| `lanes` | | The lanes. Each outcome lives in one lane and its tickets run there. See below. |
+| `pools` | `[]` | Pools of slots for some jobs (triage, review) over every lane. See below. |
 | `adapters` | | How the engine reaches the outside. See below. |
 | `dotfiles` | `{}` | `{ "<file here>": "<place in the home folder>" }`. `~/` means the home folder. A file already at the place is kept as `<place>.bak`. |
 | `tools` | none | The file that lists the tools, usually `tools.json`. |
 
 ### A lane
 
+A lane is a row: a filter and a fixed number of slots. How many jobs run at the same time is the sum of
+the slots of every lane and pool.
+
 | Field | Meaning |
 | --- | --- |
 | `id` | The lane name. |
-| `outcomes` | Only tickets of these outcomes come here. Empty or left out: any outcome. |
-| `jobs` | Only tickets of these job kinds come here. Empty or left out: any job. A job kind is a runbook id. |
-| `min` | Slots this lane keeps when it has work. |
-| `max` | The most slots this lane takes. |
-| `rank` | Higher rank gets free slots first. |
+| `key` | What the lane filters on: `repo` (an outcome's repository) or `team` (its tracker team). One kind per install. |
+| `values` | The repositories or teams of this lane. A value is in one lane only. |
+| `catchAll` | `true` for the one lane that takes every outcome no other lane names. It has no `key` or `values`. |
+| `slots` | How many of this lane's tickets run at the same time. |
+| `mode` | `live` (the default), `plan-only` or `off`. See `outcome-factory lane`. |
 
-A lane that names a job or an outcome wins over a catch-all lane. The template has one lane per job kind
-(`builds`, `reviews`, `audits`, `ships`) and a catch-all `main` lane.
+An outcome lives in one lane, chosen by its home: the outcome's own `repo` (or `team`), else the most common one
+among its tickets. All its build tickets run in that lane. Inside a lane, outcomes go in waves: each outcome has
+a `wave` (1 by default), and wave 2 starts only when every wave 1 outcome of that lane is done (reached, or all its
+tickets done or stopped). Inside a wave, free slots go to outcomes by their `order` (creation order, until the
+web page moves one). A ticket that waits on a blocker or on your answer holds no slot. Blockers may cross lanes.
+
+### A pool
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The pool name. |
+| `jobs` | The job kinds this pool runs, for every lane. A job is in one pool only. |
+| `slots` | How many of these jobs run at the same time. |
+
+The template has one catch-all lane `main` and a `reviews` pool for the review and triage jobs.
+
+### Moving from lanes by jobs
+
+A config written before lanes were rows (lanes with `min`, `max`, `rank`, `jobs`, `outcomes`, `outcomeMax` or
+`aging`) still loads. A lane whose jobs are all `review` or `triage` becomes a pool with its `max` as slots.
+Every other lane folds into one catch-all lane, which keeps the first such lane's id and gets the old `slots`
+total less the pool slots (at least 1). Ranks, minimums, outcome caps and aging are dropped. Saving lanes from
+the web page writes the new form.
 
 An outcome is a parent ticket. On the local board (`"tracker": { "kind": "local" }`, the default) a typed goal
 (`outcome-factory goal "..."`) is one. With Linear, `parentJob: "review"` gives a parent the same job. A parent runs the `review` runbook:

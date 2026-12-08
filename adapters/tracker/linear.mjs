@@ -124,7 +124,7 @@ export function linear({
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
       const stage = stageFor(i.state);
       const repo = i.labels?.nodes?.map(l => l.name).find(n => n.startsWith(repoPrefix))?.slice(repoPrefix.length) ?? teamRepos[teamOfId(i.identifier)];
-      return { id: i.identifier, title: i.title, ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
+      return { id: i.identifier, title: i.title, team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
         outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i), ...(stage ? { stage } : {}) };
     },
     async pull() {

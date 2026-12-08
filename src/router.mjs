@@ -1,4 +1,10 @@
-// The readiness check and the lane slot split. Plain code, no agent.
+// The readiness check and the slot split over lanes and pools. Plain code, no agent.
+// A lane is a row: a filter (repositories or teams) and a fixed slot count; one catch-all lane takes the rest.
+// An outcome lives in the lane of its home (its repository or team); every ticket of it runs there, except a job
+// that a pool runs (triage, review), which runs in that pool. Inside a lane, outcomes go in waves: wave k starts
+// only when every outcome of a lower wave in that lane is done. Inside a wave, free slots go by outcome order.
+// A ticket waiting on a blocker or an answer is not ready, so it holds no slot.
+import { layoutOf } from './lanes.mjs';
 
 // A ticket is ready when its stage allows work, every blocker is done, and no question waits for an answer.
 // ctx (optional, from plan): byId, every ticket by id; asked, the ids with any question. Saves a query per ticket.
@@ -19,37 +25,6 @@ export function openQuestion(db, ticketId) {
   const last = qs.at(-1);
   const answered = db.entries(ticketId, 'answer').some(a => a.round === last.round);
   return answered ? null : last;
-}
-
-// The lane of a ticket: a lane that names its job or outcome wins over a catch-all lane; then lane rank.
-const specific = l => (l.jobs?.length ? 2 : 0) + (l.outcomes?.length ? 1 : 0);
-export function laneFor(lanes, t) {
-  return [...lanes].sort((a, b) => specific(b) - specific(a) || b.rank - a.rank).find(l =>
-    (!l.outcomes?.length || l.outcomes.includes(t.outcome)) && (!l.jobs?.length || l.jobs.includes(t.job)))?.id ?? null;
-}
-
-// A blocker borrows the rank of the work it holds up, through any chain of blockers.
-// holds counts the open work it holds up: at equal rank, the blocker that frees more work goes first.
-export function borrowedRanks(db, tickets, lanes, all = db.tickets()) {
-  const laneRank = Object.fromEntries(lanes.map(l => [l.id, l.rank]));
-  const byId = Object.fromEntries(all.map(t => [t.id, t]));
-  const heldBy = {};
-  for (const t of all) for (const b of t.blockers ?? []) (heldBy[b] ??= []).push(t.id);
-  const memo = {};
-  const lift = (id, seen = new Set()) => {
-    if (id in memo) return memo[id];
-    if (seen.has(id)) return { rank: -Infinity, laneRank: -Infinity, holds: 0 };
-    seen.add(id);
-    const t = byId[id];
-    let best = { rank: t?.rank ?? 0, laneRank: laneRank[laneFor(lanes, t ?? {})] ?? -Infinity, holds: 0 };
-    for (const h of heldBy[id] ?? []) {
-      if (byId[h]?.stage === 'done') continue;
-      const up = lift(h, seen);
-      best = { rank: Math.max(best.rank, up.rank), laneRank: Math.max(best.laneRank, up.laneRank), holds: best.holds + 1 + up.holds };
-    }
-    return (memo[id] = best);
-  };
-  return Object.fromEntries(tickets.map(t => [t.id, lift(t.id)]));
 }
 
 // Blocker cycles among open tickets: each cycle is the list of its ticket ids. A cycle is reported, never followed.
@@ -103,129 +78,121 @@ function cyclePath(db, id, members) {
   return [id, id];
 }
 
-// When a ticket last became ready: the latest of its own stage change, an answer, and a blocker finishing.
-// A ticket with no history counts from its last write.
-export function readySince(db, t) {
-  let at = null;
-  const later = x => { if (x != null && (at === null || x > at)) at = x; };
-  for (const e of db.entries(t.id)) if (e.kind === 'stage' || e.kind === 'answer') later(e.at);
-  for (const b of t.blockers ?? []) for (const e of db.entries(b, 'stage')) if (e.body.stage === 'done') later(e.at);
-  return at ?? t.updated;
-}
 
-// Starvation aging: in a lane with aging { after, boost }, a ticket gains boost rank for each full `after` ms it stays ready.
-export function agedBoost(db, lane, t) {
-  const a = lane?.aging;
-  if (!a?.after || !a.boost) return 0;
-  return Math.max(0, Math.floor((db.now() - readySince(db, t)) / a.after)) * a.boost;
-}
+// The outcome a ticket belongs to: its outcome, else its parent, else itself (a goal is its own outcome).
+export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
+const settled = t => ['done', 'stopped'].includes(t.stage);
 
-// A lane's cap for one outcome: outcomeMax is a number (every outcome) or a map of outcome to number.
-export function outcomeCap(lane, outcome) {
-  const m = lane?.outcomeMax;
-  if (typeof m === 'number') return m;
-  if (m && typeof m === 'object' && typeof m[outcome] === 'number') return m[outcome];
-  return Infinity;
-}
+// The layout from the config's lanes, slots and pools; a layout object passes through.
+const asLayout = (lanes, slots, pools) => (lanes && !Array.isArray(lanes) && lanes.lanes ? lanes : layoutOf(lanes ?? [], slots, pools ?? []));
 
-// Pick the next tickets to start.
-// Rule: a lane below its minimum gets a slot first; then the highest-ranked lane below its maximum.
-// A lane's rank rises to the highest lane rank its ready tickets borrow.
-// Inside a lane, a ticket waits while its outcome is at the lane's outcome cap.
-export function plan(db, lanes, totalSlots) {
-  return planState(db, lanes, totalSlots).picks;
-}
-
-// The builds that should run now if nothing ran: every working build competes again with every ready ticket.
-// A build that is not picked should stop. At a tie the build that already runs wins, so equal work never swaps.
-// A build whose ticket the tracker closed still finishes its last steps and keeps its slot.
-export function ideal(db, lanes, totalSlots) {
-  return planState(db, lanes, totalSlots, { fresh: true }).picks;
-}
-
-function planState(db, lanes, totalSlots, { fresh = false } = {}) {
-  // A run whose job only re-checks a wait (its wait step stays 'waiting' while it looks) does no work: it holds no slot.
-  // Otherwise every tick that re-checks more waiting runs than there are slots leaves no slot for new work.
-  const checking = new Set(db.raw.prepare(`SELECT DISTINCT s.run FROM steps s JOIN runs r ON r.id = s.run WHERE r.state = 'running' AND s.state = 'waiting'`).all().map(x => x.run));
-  const working = db.runs(`state='running'`).filter(r => !checking.has(r.id));
-  const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done') : working;
-  const inc = new Set(fresh ? [...working, ...db.runs(`state='interrupted'`)].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
-  const used = {}, usedO = {};
-  const okey = (lane, outcome) => `${lane}\u0000${outcome}`;
-  for (const r of running) {
-    used[r.lane] = (used[r.lane] ?? 0) + 1;
-    const k = okey(r.lane, db.ticket(r.ticket)?.outcome);
-    usedO[k] = (usedO[k] ?? 0) + 1;
+// Each outcome's place: its lane, wave, order and whether it is done.
+// all: every ticket. Returns { place: Map(key -> { id, lane, wave, order, home, done, tickets }), route(t) }.
+export function board(db, L, all = db.tickets()) {
+  const byKey = new Map();
+  for (const t of all) { const k = outcomeKey(t); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(t); }
+  const rows = new Map(db.outcomes().map(o => [o.id, o]));
+  const laneOfValue = new Map();
+  for (const l of L.lanes) if (!l.catchAll) for (const v of l.values ?? []) laneOfValue.set(v, l.id);
+  const catchAll = L.lanes.find(l => l.catchAll)?.id ?? null;
+  const poolOfJob = new Map();
+  for (const p of L.pools) for (const j of p.jobs) poolOfJob.set(j, p.id);
+  const place = new Map();
+  for (const [k, ts] of byKey) {
+    const head = ts.find(t => t.id === k);
+    // The home: the outcome ticket's repo (or team), else the most common one among its tickets.
+    let home = head?.[L.key] ?? null;
+    if (!home) {
+      const n = {};
+      for (const t of ts) if (t[L.key]) n[t[L.key]] = (n[t[L.key]] ?? 0) + 1;
+      home = Object.entries(n).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
+    }
+    const rest = ts.filter(t => t.id !== k);
+    // Done: the outcome is reached (its own ticket settled), or every ticket of it is done or stopped.
+    const done = head ? settled(head) || (rest.length > 0 && rest.every(settled)) : ts.every(settled);
+    const row = rows.get(k) ?? { wave: 1, order: Infinity, created: 0 };
+    place.set(k, { id: k, lane: (home && laneOfValue.get(home)) ?? catchAll, wave: row.wave, order: row.order, created: row.created, home, done, tickets: ts });
   }
-  const usedBefore = { ...used }, usedOBefore = { ...usedO };
-  let free = totalSlots - running.length;
+  const route = t => poolOfJob.get(t.job) ?? place.get(outcomeKey(t))?.lane ?? null;
+  // The open outcomes of lower waves in the same lane: they hold a later wave back.
+  const gate = key => {
+    const p = place.get(key);
+    if (!p?.lane) return [];
+    return [...place.values()].filter(q => q.lane === p.lane && q.wave < p.wave && !q.done)
+      .sort((a, b) => a.wave - b.wave || a.order - b.order || a.id.localeCompare(b.id)).map(q => q.id);
+  };
+  return { place, route, gate };
+}
+
+// The order inside a lane or pool: outcome order, then the ticket's own rank, then its id.
+const byTurn = B => (a, b) => {
+  const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b));
+  return pa.wave - pb.wave || pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || a.id.localeCompare(b.id);
+};
+
+// Runs now in each lane and pool, counted by where each running ticket routes today.
+export function usage(db, L, B = board(db, L)) {
+  const used = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, 0]));
+  for (const r of db.runs(`state='running'`)) {
+    const t = db.ticket(r.ticket);
+    const at = (t && B.route(t)) ?? r.lane;
+    if (at in used) used[at]++;
+  }
+  return used;
+}
+
+// Pick the next tickets to start: each ready ticket whose wave is open, in turn, while its lane or pool has a free slot.
+// lanes: the config's lanes (or a layout); slots: the old machine total, read only to migrate lanes by jobs.
+export function plan(db, lanes, slots, pools) {
+  return planState(db, asLayout(lanes, slots, pools)).picks;
+}
+
+function planState(db, L) {
   const all = db.tickets();
   const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM entries WHERE kind='question'`).all().map(r => r.ticket)) };
   ctx.kids = new Map();
   for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
-  // A ticket whose run is still open (a wait re-check, a resume) is never started twice.
-  const open = new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM runs WHERE state IN ('running','waiting','interrupted','cancelling')`).all().map(x => x.ticket));
-  const ready = all.filter(t => inc.has(t.id) ? isReady(db, { ...t, stage: 'ready' }, ctx) : !open.has(t.id) && isReady(db, t, ctx));
-  const lifted = borrowedRanks(db, ready, lanes, all);
-  const byLane = Object.fromEntries(lanes.map(l => [l.id, l]));
-  const queue = {};
-  for (const t of ready) {
-    const lane = laneFor(lanes, t);
-    if (!lane) continue;
-    lifted[t.id] = { ...lifted[t.id], rank: lifted[t.id].rank + agedBoost(db, byLane[lane], t) };
-    (queue[lane] ??= []).push(t);
-  }
-  for (const q of Object.values(queue)) q.sort((a, b) => lifted[b.id].rank - lifted[a.id].rank || lifted[b.id].holds - lifted[a.id].holds || inc.has(b.id) - inc.has(a.id) || a.id.localeCompare(b.id));
-  const eff = l => Math.max(l.rank, ...(queue[l.id] ?? []).map(t => lifted[t.id].laneRank));
-  // The first ticket in a lane's queue whose outcome is under the lane's cap.
-  const nextAt = l => (queue[l.id] ?? []).findIndex(t => (usedO[okey(l.id, t.outcome)] ?? 0) < outcomeCap(l, t.outcome));
+  const B = board(db, L, all);
+  const cap = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.slots]));
+  const used = usage(db, L, B);
+  const gated = new Map();
+  const open = key => { if (!gated.has(key)) gated.set(key, B.gate(key)); return gated.get(key).length === 0; };
+  const ready = all.filter(t => isReady(db, t, ctx) && B.route(t) && open(outcomeKey(t))).sort(byTurn(B));
   const picks = [];
-  while (free > 0) {
-    const open = lanes.filter(l => (used[l.id] ?? 0) < l.max && nextAt(l) >= 0);
-    if (!open.length) break;
-    const under = open.filter(l => (used[l.id] ?? 0) < l.min);
-    const pool = under.length ? under : open;
-    // Equal lanes: the lane whose next ticket ranks higher, then frees more work, goes first.
-    const head = l => lifted[queue[l.id][nextAt(l)].id];
-    const lane = pool.sort((a, b) => eff(b) - eff(a) || head(b).rank - head(a).rank || head(b).holds - head(a).holds || a.id.localeCompare(b.id))[0];
-    const [ticket] = queue[lane.id].splice(nextAt(lane), 1);
-    picks.push({ ticket, lane: lane.id });
-    used[lane.id] = (used[lane.id] ?? 0) + 1;
-    const k = okey(lane.id, ticket.outcome);
-    usedO[k] = (usedO[k] ?? 0) + 1;
-    free--;
+  for (const t of ready) {
+    const at = B.route(t);
+    if (used[at] < cap[at]) { picks.push({ ticket: t, lane: at }); used[at]++; }
   }
-  return { picks, running, used, usedO, usedBefore, usedOBefore, okey };
+  return { picks, ready, B, cap };
 }
 
+const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
 // One plain line on why a ticket is not starting (or that it starts next).
-export function explain(db, ticketId, lanes = [], totalSlots = 1) {
+export function explain(db, ticketId, lanes = [], slots = 1, pools = []) {
   const t = db.ticket(ticketId);
   if (!t) return `no ticket ${ticketId}`;
   if (t.stage === 'done') return 'done';
   if (t.stage === 'running') return 'running now';
-  const q = openQuestion(db, t.id);
-  if (q) return `question round ${q.round} is open`;
+  if (openQuestion(db, t.id)) return 'Waits for your answer';
   if (!['new', 'ready'].includes(t.stage)) return `stage is ${t.stage}`;
   if (!t.job) return 'no job is set';
-  const openKids = db.tickets('parent=?', t.id).filter(k => !['done', 'stopped'].includes(k.stage));
-  if (openKids.length) return `waits for ${openKids.length} open child ticket${openKids.length > 1 ? 's' : ''}`;
+  const openKids = db.tickets('parent=?', t.id).filter(k => !settled(k));
+  if (openKids.length) return `waits for ${plural(openKids.length, 'open child ticket')}`;
   const cycle = blockerCycles(db).find(c => c.includes(t.id));
   if (cycle) return `blocker cycle: ${cyclePath(db, t.id, cycle).join(' → ')}`;
   const openB = (t.blockers ?? []).filter(b => db.ticket(b)?.stage !== 'done');
-  if (openB.length) return `blocker${openB.length > 1 ? 's' : ''} ${openB.join(', ')} ${openB.length > 1 ? 'are' : 'is'} open`;
-  const laneId = laneFor(lanes, t);
-  if (!laneId) return 'no lane accepts it';
-  const lane = lanes.find(l => l.id === laneId);
-  const s = planState(db, lanes, totalSlots);
-  if (s.picks.some(p => p.ticket.id === t.id)) return `starts next in lane ${laneId}`;
-  const count = (now, before) => (now === before ? `${now} of` : `${before} running, ${now - before} starting, max`);
-  const u = s.used[laneId] ?? 0, ub = s.usedBefore[laneId] ?? 0;
-  if (u >= lane.max) return `lane ${laneId} is full (${count(u, ub)} ${lane.max}${u === ub ? ' running' : ''})`;
-  const k = s.okey(laneId, t.outcome), cap = outcomeCap(lane, t.outcome);
-  const uo = s.usedO[k] ?? 0, uob = s.usedOBefore[k] ?? 0;
-  if (uo >= cap) return `outcome ${t.outcome} is at its cap in lane ${laneId} (${count(uo, uob)} ${cap}${uo === uob ? ' running' : ''})`;
-  const taken = s.running.length + s.picks.length;
-  if (taken >= totalSlots) return `waits for a free slot (${taken} of ${totalSlots} slots in use or planned)`;
-  return `waits behind higher-ranked work in lane ${laneId}`;
+  if (openB.length) return `Blocked by ${openB.join(', ')}`;
+  const L = asLayout(lanes, slots, pools);
+  const s = planState(db, L);
+  const at = s.B.route(t);
+  if (!at) return 'no lane accepts it';
+  const p = s.B.place.get(outcomeKey(t));
+  const held = s.B.gate(p.id);
+  if (held.length) return `Wave ${p.wave} in ${p.lane}: waits on ${held.join(', ')}`;
+  if (s.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}`;
+  const line = s.ready.filter(x => s.B.route(x) === at);
+  const n = line.findIndex(x => x.id === t.id) + 1;
+  return `${nth(n || line.length + 1)} in ${at}, ${plural(s.cap[at], 'slot')}`;
 }

@@ -9,14 +9,14 @@ import { fileURLToPath } from 'node:url';
 import { plan, ideal, openQuestion } from './router.mjs';
 import { executeRun, CLAIM_TTL } from './runner.mjs';
 import { takeNote } from './questions.mjs';
-import { modeOf } from './lanes.mjs';
+import { modeOf, layoutOf } from './lanes.mjs';
 
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
 export function createController(db, cfg) {
-  let { lanes = [], slots = 1, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake } = cfg;
-  // Hot reload: swap lanes, slots and runbooks between ticks; a running job keeps what it started with.
-  const configure = next => ({ lanes = lanes, slots = slots, runbooks = runbooks } = next);
+  let { lanes = [], slots = 1, pools = [], runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake } = cfg;
+  // Hot reload: swap lanes, pools, slots and runbooks between ticks; a running job keeps what it started with.
+  const configure = next => ({ lanes = lanes, slots = slots, pools = pools, runbooks = runbooks } = next);
   // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
   const proc = cfg.process ?? null;
   const live = new Map(); // run id -> { done: Promise, child? }
@@ -182,10 +182,12 @@ export function createController(db, cfg) {
     if (load?.busy) log(`busy, no new slots: ${load.reason}`);
     // Each mode plans on its own: lanes in another mode keep their tickets but get no slot.
     // A plan-only lane records each pick once and starts nothing, so it takes no slot from a live lane.
-    const inMode = m => lanes.map(l => (modeOf(l) === m ? l : { ...l, min: 0, max: 0 }));
-    for (const { ticket, lane } of plan(db, inMode('plan-only'), slots))
+    const L = layoutOf(lanes, slots, pools);
+    const only = (xs, m) => xs.map(l => (modeOf(l) === m ? l : { ...l, slots: 0 }));
+    const inMode = m => ({ ...L, lanes: only(L.lanes, m), pools: only(L.pools, m) });
+    for (const { ticket, lane } of plan(db, inMode('plan-only')))
       db.addEntry({ ticket: ticket.id, kind: 'plan', body: { lane, job: ticket.job, rank: ticket.rank }, key: `plan:${lane}:${ticket.id}` });
-    for (const { ticket, lane } of load?.busy ? [] : plan(db, inMode('live'), slots)) {
+    for (const { ticket, lane } of load?.busy ? [] : plan(db, inMode('live'))) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner })) continue;
       db.setStage(ticket.id, 'running', { lane });

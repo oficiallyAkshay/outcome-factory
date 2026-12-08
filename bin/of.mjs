@@ -37,7 +37,7 @@ async function boot() {
   const { adapters, code, waits } = await buildEngine(cfg, { db });
   // Each job runs in its own process, built from the same config.
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: resolve(o.config) };
-  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
+  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
     guard: () => platform.busy(cfg.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   return { cfg, db, adapters, ctl };
 }
@@ -105,7 +105,7 @@ const commands = {
     if (other) return console.log(`Outcome Factory already runs on port ${other.port} (pid ${other.pid})`);
     const b = await boot();
     const port = Number(o.port ?? process.env.OF_PORT ?? b.cfg.port);
-    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks) });
+    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks) });
     api.listen(port, '127.0.0.1', () => {
       const bound = api.address().port;
       claim({ port: bound, version: VERSION });
@@ -146,7 +146,7 @@ const commands = {
     setTimeout(check, 60_000).unref();
     const checker = setInterval(check, hours * 3600_000);
     // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
-    watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); }, m => console.log(new Date().toISOString(), m));
+    watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
   },
   async update() {
     const r = await update({ install: !o.check });
@@ -161,7 +161,7 @@ const commands = {
     const t = db.tickets();
     const by = {};
     for (const x of t) by[x.stage] = (by[x.stage] ?? 0) + 1;
-    const next = plan(db, cfg.lanes, cfg.slots).map(p => `${p.ticket.id}@${p.lane}`);
+    const next = plan(db, cfg.lanes, cfg.slots, cfg.pools).map(p => `${p.ticket.id}@${p.lane}`);
     const tracker = trackerHealth(db);
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
     const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';
@@ -202,9 +202,11 @@ const commands = {
     console.log(o.json ? JSON.stringify(p, null, 2) : formatPlan(p));
   },
   lanes() {
-    const { lanes } = loadConfig(o.config);
-    console.log(o.json ? JSON.stringify(lanes.map(l => ({ id: l.id, mode: modeOf(l) })))
-      : lanes.map(l => `${l.id.padEnd(16)} ${modeOf(l).padEnd(9)} min ${l.min} max ${l.max} rank ${l.rank}`).join('\n'));
+    const { lanes, pools, laneKey } = loadConfig(o.config);
+    const rows = [...lanes.map(l => ({ id: l.id, kind: 'lane', mode: modeOf(l), slots: l.slots, of: l.catchAll ? 'everything else' : `${laneKey} ${l.values.join(', ')}` })),
+      ...pools.map(p => ({ id: p.id, kind: 'pool', mode: modeOf(p), slots: p.slots, of: `jobs ${p.jobs.join(', ')}` }))];
+    console.log(o.json ? JSON.stringify(rows.map(({ id, kind, mode }) => ({ id, kind, mode })))
+      : rows.map(r => `${r.id.padEnd(16)} ${r.kind} ${r.mode.padEnd(9)} ${r.slots} slots  ${r.of}`).join('\n'));
   },
   lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|plan-only|off>');

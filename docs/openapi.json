@@ -81,7 +81,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "On an outcome ticket: the lane its outcome lives in. On another ticket: the lane or pool of its last run."
           },
           "job": {
             "type": [
@@ -91,6 +92,28 @@
           },
           "updated": {
             "type": "integer"
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "team": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tracker team key, when the tracker gives one."
+          },
+          "wave": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "On an outcome ticket only: its wave in its lane."
+          },
+          "order": {
+            "type": "integer",
+            "description": "On an outcome ticket only: its order inside its wave."
           }
         }
       },
@@ -232,6 +255,156 @@
               "integer",
               "null"
             ]
+          }
+        }
+      },
+      "Lanes": {
+        "type": "object",
+        "required": [
+          "key",
+          "lanes",
+          "pools"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "repo",
+              "team"
+            ]
+          },
+          "lanes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "values",
+                "slots",
+                "used"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "values": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "slots": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "used": {
+                  "type": "integer"
+                },
+                "catchAll": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "pools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "jobs",
+                "slots",
+                "used"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "jobs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "slots": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "used": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "LanesInput": {
+        "type": "object",
+        "required": [
+          "key",
+          "lanes"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "repo",
+              "team"
+            ]
+          },
+          "lanes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "slots"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "values": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "slots": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "catchAll": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "pools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "jobs",
+                "slots"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "jobs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "slots": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
           }
         }
       }
@@ -653,25 +826,146 @@
     },
     "/api/lanes": {
       "get": {
-        "summary": "Lanes from the config with running counts.",
+        "summary": "The lanes and pools, with the slots each has and how many run now.",
         "responses": {
           "200": {
-            "description": "Lanes.",
+            "description": "Lanes and pools.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "id": {
-                        "type": "string"
-                      },
-                      "running": {
-                        "type": "integer"
-                      }
-                    }
+                  "$ref": "#/components/schemas/Lanes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LanesInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The saved lanes and pools.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lanes"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A value in two lanes, mixed key kinds, two catch-all lanes, or a bad field; the error says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/outcomes/{id}/place": {
+      "put": {
+        "summary": "Place an outcome in its lane: its wave and its order inside the wave.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The outcome id."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "wave": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "order": {
+                    "type": "integer"
                   }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The outcome with its lane, wave and order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A wave below 1, an order that is not a whole number, or neither given.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such outcome.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -1016,15 +1310,55 @@
     "/api/integrations": {
       "get": {
         "summary": "The companion tools this machine can use, and whether each is installed.",
-        "responses": { "200": { "description": "A list of tools.", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } } } }
+        "responses": {
+          "200": {
+            "description": "A list of tools.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/integrations/{id}/install": {
       "post": {
         "summary": "Install one tool with its fixed command.",
-        "security": [ { "bearer": [] } ],
-        "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } } ],
-        "responses": { "200": { "description": "The tool after the install." }, "403": { "description": "Another origin." }, "404": { "description": "No such tool." }, "409": { "description": "It cannot be installed yet." } }
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tool after the install."
+          },
+          "403": {
+            "description": "Another origin."
+          },
+          "404": {
+            "description": "No such tool."
+          },
+          "409": {
+            "description": "It cannot be installed yet."
+          }
+        }
       }
     },
     "/api/events": {

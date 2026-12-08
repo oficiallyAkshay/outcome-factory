@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
@@ -91,7 +93,7 @@ test('stats give stage counts, slots per lane, and claim-to-done times', async (
   db.upsertTicket({ id: 'C', source: 't' });
   for (let i = 0; i < 10; i++) { t = i * 1000; db.startRun({ id: `d${i}`, ticket: 'A', job: 'build', lane: 'main' }); t += (i + 1) * 10; db.endRun(`d${i}`, 'done'); }
   db.startRun({ id: 'live', ticket: 'C', job: 'build', lane: 'main' });
-  const { srv, base } = await serve(db, { lanes: [{ id: 'main', max: 2 }, { id: 'audits', max: 1 }], slots: 3 });
+  const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], pools: [{ id: 'audits', jobs: ['audit'], slots: 1 }] });
   const s = await (await fetch(`${base}/api/stats`)).json();
   assert.deepEqual(s.stages, { done: 2, new: 1 });
   assert.deepEqual(s.lanes, [{ id: 'main', used: 1, max: 2 }, { id: 'audits', used: 0, max: 1 }]);
@@ -146,4 +148,68 @@ test('docs/openapi.json describes exactly the routes the API serves', () => {
     Object.keys(ops).filter(m => ['get', 'post', 'put', 'patch', 'delete'].includes(m)).map(m => `${m.toUpperCase()} ${p}`)).sort();
   const served = createApi(open()).routes.map(r => `${r.method} ${r.path.replace(/:(\w+)/g, '{$1}')}`).sort();
   assert.deepEqual(documented, served);
+});
+
+const LANES = { lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }], pools: [{ id: 'checks', jobs: ['review'], slots: 1 }] };
+const put = (base, path, body) => fetch(`${base}${path}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+test('GET /api/lanes gives the key, each lane and pool, its slots and how many run now', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app' });
+  db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1' });
+  db.startRun({ id: 'r1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setStage('ABC-2', 'running');
+  const { srv, base } = await serve(db, LANES);
+  try {
+    assert.deepEqual(await (await fetch(`${base}/api/lanes`)).json(), { key: 'repo',
+      lanes: [{ id: 'web', values: ['web-app'], slots: 2, used: 1 }, { id: 'rest', values: [], slots: 1, used: 0, catchAll: true }],
+      pools: [{ id: 'checks', jobs: ['review'], slots: 1, used: 0 }] });
+  } finally { srv.close(); }
+});
+
+test('PUT /api/lanes saves the config file, keeps a lane mode, and refuses a duplicate value or mixed key kinds', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }] }));
+  const { srv, base } = await serve(open(), { ...LANES, configFile: file });
+  try {
+    const body = { key: 'team', lanes: [{ id: 'web', values: ['ABC'], slots: 3 }, { id: 'rest', values: [], slots: 1, catchAll: true }], pools: [{ id: 'checks', jobs: ['review', 'triage'], slots: 2 }] };
+    const r = await put(base, '/api/lanes', body);
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).key, 'team');
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    assert.deepEqual(saved.lanes, [{ id: 'web', key: 'team', values: ['ABC'], slots: 3, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }]);
+    assert.deepEqual(saved.pools, [{ id: 'checks', jobs: ['review', 'triage'], slots: 2 }]);
+    assert.equal(saved.slots, undefined);
+    assert.deepEqual((await (await fetch(`${base}/api/lanes`)).json()).lanes.map(l => l.id), ['web', 'rest']);
+    const dup = await put(base, '/api/lanes', { key: 'team', lanes: [{ id: 'a', values: ['ABC'], slots: 1 }, { id: 'b', values: ['ABC'], slots: 1 }] });
+    assert.equal(dup.status, 400);
+    assert.match((await dup.json()).error, /value ABC is in lanes a and b/);
+    const mixed = await put(base, '/api/lanes', { key: 'team', lanes: [{ id: 'a', key: 'repo', values: ['web-app'], slots: 1 }] });
+    assert.equal(mixed.status, 400);
+    assert.match((await mixed.json()).error, /mix key kinds/);
+    assert.equal((await put(base, '/api/lanes', { key: 'both', lanes: [] })).status, 400);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes[0].values, ['ABC']); // a refused body writes nothing
+  } finally { srv.close(); }
+});
+
+test('PUT /api/outcomes/:id/place sets wave and order; tickets carry lane, wave, order and team', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app', team: 'ABC' });
+  db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1', team: 'ABC' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const r = await put(base, '/api/outcomes/ABC-1/place', { wave: 2, order: 5 });
+    assert.equal(r.status, 200);
+    const o = await r.json();
+    assert.deepEqual([o.id, o.lane, o.wave, o.order], ['ABC-1', 'web', 2, 5]);
+    const ts = await (await fetch(`${base}/api/tickets`)).json();
+    const goal = ts.find(t => t.id === 'ABC-1'), kid = ts.find(t => t.id === 'ABC-2');
+    assert.deepEqual([goal.lane, goal.wave, goal.order, goal.team], ['web', 2, 5, 'ABC']);
+    assert.equal(kid.wave, undefined);
+    assert.equal(kid.team, 'ABC');
+    assert.equal((await put(base, '/api/outcomes/ABC-1/place', { wave: 0 })).status, 400);
+    assert.equal((await put(base, '/api/outcomes/ABC-1/place', { order: 1.5 })).status, 400);
+    assert.equal((await put(base, '/api/outcomes/ABC-1/place', {})).status, 400);
+    assert.equal((await put(base, '/api/outcomes/XYZ-9/place', { wave: 1 })).status, 404);
+  } finally { srv.close(); }
 });
