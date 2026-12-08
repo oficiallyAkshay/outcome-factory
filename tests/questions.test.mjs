@@ -193,3 +193,29 @@ test('a note that fails to read does not stop the tick: later events apply, work
   assert.deepEqual(db.entries('A', 'note').map(e => e.body.read), [null]);
   assert.ok(db.runs().length > 0, 'ready work started');
 });
+
+test('a blocked build agent asks its question, the run waits, and the answer reaches the agent when it resumes', async () => {
+  // Live 2026-12-08: a look review ticket ended "blocked" and the engine stopped it, so the owner never saw a question.
+  const db = open();
+  const seen = [];
+  let calls = 0;
+  const run = async () => (++calls === 1 ? 'RESULT: {"status":"blocked","result":"Is the look a yes?","choices":["Yes","Fix it"],"suggestion":"Fix it"}' : 'RESULT: {"status":"done","result":"ok"}');
+  const base = cliAgent({ preset: 'codex', run });
+  const agent = { run: async ctx => { seen.push(ctx.instructions ?? []); return base.run(ctx); } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md', retries: 1 }] };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
+  db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
+  await c.tick(); await c.settle();
+  assert.equal(calls, 1, 'a blocked step is not retried');
+  assert.equal(db.ticket('L-1').stage, 'waiting');
+  const q = db.entries('L-1', 'question').at(-1);
+  assert.equal(q.body.text, 'Is the look a yes?');
+  assert.deepEqual(q.body.choices, ['Yes', 'Fix it']);
+  await c.tick(); await c.settle();
+  assert.equal(calls, 1, 'the run waits while the question is open');
+  await takeNote(db, 'L-1', { id: 'n1', text: 'Fix it' });
+  await c.tick(); await c.settle();
+  assert.equal(calls, 2);
+  assert.match(seen[1].join('\n'), /The owner answered: Fix it/);
+  assert.equal(db.ticket('L-1').stage, 'done');
+});

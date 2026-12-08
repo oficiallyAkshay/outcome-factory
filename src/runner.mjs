@@ -1,7 +1,7 @@
 // The job runner. A job is a typed runbook of code, agent, wait and workflow steps.
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
 import { assertValid } from './schema.mjs';
-import { takeInstructions } from './questions.mjs';
+import { takeInstructions, ask } from './questions.mjs';
 import { openQuestion } from './router.mjs';
 
 export const CLAIM_TTL = 60_000; // a run's claim lasts this long unless its heartbeat renews it
@@ -55,6 +55,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // Real work starts (after a wait or a redo): the ticket shows running.
     // A ticket the tracker already closed stays done while the run finishes.
     if (step.kind !== 'workflow' && db.ticket(ticket.id) && !['running', 'done'].includes(db.ticket(ticket.id).stage)) db.setStage(ticket.id, 'running');
+    // A step that asked the owner resumes with the answer as an instruction for its agent.
+    if (prior?.state === 'waiting' && prior.output?.asked) {
+      const a = db.entries(ticket.id, 'answer').find(x => x.round === prior.output.asked);
+      if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${run}:${sid}:${prior.output.asked}`, body: { text: `You asked: ${prior.output.question ?? ''}\nThe owner answered: ${a.body?.text ?? ''}` } });
+    }
     let tries = 0;
     for (;;) {
       db.setStep(run, sid, 'running');
@@ -84,6 +89,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (e?.rateLimited || e?.retryAt) {
           db.setStep(run, sid, 'waiting', { retryAt: e.retryAt ?? null, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, retryAt: e.retryAt ?? null };
+        }
+        // A blocked agent is not a failure: it asks its question and the run waits for the answer.
+        if (e?.blocked && e.question?.text) {
+          const round = ask(db, ticket.id, e.question);
+          db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
+          return { state: 'waiting', step: sid, asked: round };
         }
         if (tries++ < (step.retries ?? 0)) continue;
         // A code step the repository refuses (a push its hooks reject) goes back to the agent with the reason (onFail).

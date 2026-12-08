@@ -2,7 +2,7 @@
 //   RESULT: {"status":"done"|"blocked"|"failed","result":"<short result>", ...other fields}
 // A plain-text line (RESULT: <short result>) is read as status done. The last RESULT line counts.
 export const CONTRACT = 'End with one line: RESULT: {"status":"done"|"blocked"|"failed","result":"<short result>"} ' +
-  '(add fields the index file asks for). Use "blocked" when you need something you cannot get.';
+  '(add fields the index file asks for). Use "blocked" when you need something you cannot get or a call only the owner can make: "result" is then your question to the owner, with "choices" and a "suggestion" when you have them.';
 const STATUSES = ['done', 'blocked', 'failed'];
 
 export function parseResult(text) {
