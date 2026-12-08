@@ -11,10 +11,18 @@ import { parseStream } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from './proc.mjs';
 import { worktrees as makeWorktrees } from './worktree.mjs';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 
 export { PRESETS };
+
+// The real paths of the files that are inside root; any other path (outside, missing) is dropped.
+function inside(root, paths) {
+  const top = realpathSync(root);
+  return (Array.isArray(paths) ? paths : []).flatMap(p => {
+    try { const f = realpathSync(resolve(top, String(p))); return f.startsWith(top + sep) ? [f] : []; } catch { return []; }
+  });
+}
 
 export function cliAgent(cfg = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd() } = cfg;
@@ -74,8 +82,9 @@ export function cliAgent(cfg = {}) {
           if (isError) throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof });
         }
         const r = parseResult(text);
-        // A blocked agent asks: the runner turns its result into a question for the owner (choices and suggestion when given).
-        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], suggestion: r.suggestion ?? null } } : {}) });
+        // A blocked agent asks: the runner turns its result into a question for the owner (choices and suggestion when
+        // given; files: its attachments, kept only when they are in its worktree, for the runner to store as blobs).
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], suggestion: r.suggestion ?? null, files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
         // The run's worktree branch holds the commits, whatever branch the agent names: the push step reads it from here.
         if (dir) r.branch = await wt.branchAt(runId, ticket?.id);
         return proof ? { ...r, proof: { usage: proof.usage, costUsd: proof.costUsd, turns: proof.turns, sessionId: proof.sessionId } } : r;

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
-import { ask } from '../src/questions.mjs';
+import { ask, raise } from '../src/questions.mjs';
 import { linear, MARKER } from '../adapters/tracker/linear.mjs';
 
 // A fake Linear: real-shaped GraphQL responses and rate-limit headers, no network.
@@ -114,7 +114,7 @@ test('the engine never reads its own comments back as notes', async () => {
   assert.ok(f.calls.at(-1).variables.b.startsWith(MARKER));
 });
 
-test('stage changes and questions go back to Linear as marked comments, and mapped stages move the state', async () => {
+test('stage changes go back to Linear: mapped stages move the state, and a question is left to its raise', async () => {
   const f = fakeLinear({ states: [{ id: 's-prog', name: 'In Progress', type: 'started' }, { id: 's-done', name: 'Done', type: 'completed' }] });
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
@@ -124,11 +124,9 @@ test('stage changes and questions go back to Linear as marked comments, and mapp
   db.startRun({ id: 'X-1#1', ticket: 'X-1', job: 'build' }); db.refreshStage('X-1');
   ask(db, 'T-1', { text: 'Which database?', choices: ['a', 'b'] });
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, states: { out: { running: 'In Progress', done: 'Done' } }, pushFrom: 'start' });
-  assert.equal(await t.push(db), 2); // a question asked while the run works adds no stage: the run, not the ask, makes it
+  assert.equal(await t.push(db), 1); // a question asked while the run works adds no stage: the run, not the ask, makes it
   const muts = f.calls.filter(c => /mutation/.test(c.query));
-  const comments = muts.filter(c => /commentCreate/.test(c.query)).map(c => c.variables.b);
-  assert.ok(comments.every(b => b.startsWith(MARKER)));
-  assert.ok(comments.some(b => /Which database\?/.test(b) && /a, b/.test(b)));
+  assert.ok(!muts.some(c => /commentCreate/.test(c.query)), 'raise posts a question; the push never does');
   assert.ok(muts.every(c => c.variables.i === 'T-1'));
   const moves = muts.filter(c => /issueUpdate/.test(c.query));
   assert.deepEqual(moves.map(c => c.variables.s), ['s-prog']);
@@ -272,4 +270,16 @@ test('a retried push writes each comment once: it carries a stable id, and one a
   assert.match(ids[0], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal(seen.size, 1);
   assert.equal(db.entries('T-1', 'finding').length, 0, 'the repeat is no failure');
+});
+
+test('a question raised on a Linear ticket is posted once: the push never posts it again', async () => {
+  const f = fakeLinear({});
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
+  await raise(db, 'T-1', { text: 'Which database?', choices: ['a', 'b'] }, { tracker: t });
+  await t.push(db);
+  const asked = f.calls.filter(c => /commentCreate/.test(c.query) && /Which database\?/.test(c.variables.b));
+  assert.equal(asked.length, 1);
+  assert.match(asked[0].variables.b, /Choices: a \/ b/);
 });
