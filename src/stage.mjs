@@ -28,7 +28,8 @@ export function stageOf(ticket, { open = null, last = null, asked = false } = {}
   if (asked) return 'waiting';
   if (last?.state === 'done' && !last.keepOpen) return 'done';
   const stop = last?.state === 'failed' || (last?.state === 'cancelled' && !last.withdrawn);
-  if (stop && !((ticket.opened ?? 0) > (last.ended ?? 0))) return 'stopped';
+  // A reopen comes after the stop it lifts, even within the same millisecond.
+  if (stop && !(ticket.opened != null && ticket.opened >= (last.ended ?? 0))) return 'stopped';
   if (intent !== 'open' || !ticket.job || ticket.kind === 'gate') return 'new';
   return 'ready';
 }
