@@ -505,10 +505,13 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     // Every step of a run, oldest first, with its parsed output: what a reader that joined late needs to see the run's steps.
     runSteps: run => st('SELECT * FROM steps WHERE run=? ORDER BY at, rowid').all(run).map(r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
-    setStep(run, id, state, output) {
-      st(`INSERT INTO steps (run,id,state,attempts,output,at) VALUES (?,?,?,?,?,?)
+    // A job passes the epoch it holds: the write is refused (and throws) once the run was taken over, in the same
+    // statement, so a job that lost its run cannot overwrite the new holder's step.
+    setStep(run, id, state, output, epoch) {
+      const r = st(`INSERT INTO steps (run,id,state,attempts,output,at) SELECT ?,?,?,?,?,? WHERE ?7 IS NULL OR (SELECT epoch FROM runs WHERE id=?1)=?7
         ON CONFLICT(run,id) DO UPDATE SET state=excluded.state, attempts=steps.attempts+(excluded.state='running'),
-        output=excluded.output, at=excluded.at`).run(run, id, state, state === 'running' ? 1 : 0, output === undefined ? null : JSON.stringify(output), now());
+        output=excluded.output, at=excluded.at`).run(run, id, state, state === 'running' ? 1 : 0, output === undefined ? null : JSON.stringify(output), now(), epoch ?? null);
+      if (!r.changes) throw Object.assign(new Error(`run ${run} was taken over: step ${id} not written`), { kind: 'fatal', lost: true });
       changed('step');
     },
     // Keep a lesson: a new text is proposed; a text seen before only gains the source. Returns its id.
