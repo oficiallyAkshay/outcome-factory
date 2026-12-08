@@ -37,6 +37,12 @@ export function createController(db, cfg) {
   const owner = cfg.owner ?? `controller:${process.pid}:${randomUUID().slice(0, 8)}`;
   let seq = 0;
   let stopping = false;
+  // A laptop sleep or a clock step moves the wall clock (which claims use) but not the monotonic one, and every job's
+  // heartbeat timer restarts after wake. Healthy claims then look lapsed for one beat. When the wall gap since the last
+  // tick exceeds the monotonic gap by more than `clockJump`, no claim is reclaimed or killed until a ttl has passed.
+  const mono = cfg.mono ?? (() => performance.now());
+  const clockJump = policy.clockJump ?? 5000;
+  let lastWall = null, lastMono = null, graceUntil = 0;
   // A capacity event: every account is exhausted, so no new job starts until then. The time is kept in the database
   // (meta), so a restart does not forget it. An event with no time pauses for one recheck, never for ever.
   const pausedUntil = () => Number(db.meta('capacity_until') ?? 0);
@@ -280,10 +286,18 @@ export function createController(db, cfg) {
     // A question whose tracker post failed is posted again, paused or not: the owner still has to see it.
     await bounded(repost(db, adapters)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     if (stopping || db.now() < pausedUntil()) return 0;
+    const wall = db.now(), m = mono();
+    if (lastWall != null && (wall - lastWall) - (m - lastMono) > clockJump) {
+      graceUntil = wall + ttl;
+      log(`clock jump or sleep of ${Math.round(((wall - lastWall) - (m - lastMono)) / 1000)} s seen: claims are not judged for ${Math.round(ttl / 1000)} s`);
+    }
+    lastWall = wall; lastMono = m;
+    const grace = wall < graceUntil;
     let started = 0;
     // A run whose job died, or that a shutdown stopped between steps, resumes under the same id.
     // The claim is compare-and-set, so of two controllers only one takes a run.
     for (const r of db.runs(`state='interrupted' OR (state='running' AND claim_until < ?)`, db.now())) {
+      if (grace && r.state === 'running') continue;
       if (live.has(r.id)) {
         // A job whose heartbeat stopped (a wedged loop, a stopped process) never exits and holds its slot: once its
         // claim has been lapsed for a whole ttl, its process group is killed and the exit handler resumes the run.
