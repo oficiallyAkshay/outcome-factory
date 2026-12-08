@@ -73,7 +73,8 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
     run: src('runs', r => r),
     step: src('steps', r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
     entry: src('entries', r => ({ ...r, body: JSON.parse(r.body) })),
-    outcome: src('outcomes', ({ ord, ...r }) => ({ ...r, order: ord })),
+    // The stored sort key is sent as sort_key: `order` elsewhere is the position from 0 inside the lane.
+    outcome: src('outcomes', ({ ord, ...r }) => ({ ...r, sort_key: ord })),
     line: src('lines', r => r),
   };
   const BOARD = new Set(['ticket', 'run', 'outcome', 'line']);
