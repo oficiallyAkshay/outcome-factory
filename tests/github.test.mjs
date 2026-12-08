@@ -301,3 +301,65 @@ test('recent-merges-on-named-files: the adapter lists pull requests merged in th
   assert.ok(calls.some(c => c.includes('pr list --state merged --search merged:>=2026-01-06 --json number,title,files')));
   assert.deepEqual(await (gh([]).g).recentMerges([]), []);
 });
+
+test('the open pull requests on the engine branch prefix are listed, and a stray one is closed with a comment', async () => {
+  const { g, calls } = gh([['pr list', [{ number: 7, headRefName: 'of/T-1' }, { number: 8, headRefName: 'feature/x' }]]]);
+  assert.deepEqual(await g.openPrs('of/'), [{ number: 7, head: 'of/T-1' }]);
+  await g.closePr(7, 'no live run');
+  assert.ok(calls.some(c => c.startsWith('gh pr close 7 --comment no live run --repo o/r')));
+});
+
+test('the GitHub adapter reads the CI minutes and spend of a pull request head', async () => {
+  const { g, calls } = gh([
+    ['pr view 7', { headRefOid: 'abc123' }],
+    ['actions/runs?head_sha=abc123', { workflow_runs: [{ id: 1, status: 'completed' }, { id: 2, status: 'completed' }, { id: 3, status: 'in_progress' }] }],
+    ['actions/runs/1/timing', { run_duration_ms: 120_000, billable: { UBUNTU: { total_ms: 120_000 } } }],
+    ['actions/runs/2/timing', { run_duration_ms: 60_000, billable: { MACOS: { total_ms: 60_000 } } }],
+  ], { minuteCost: { UBUNTU: 0.01, MACOS: 0.1 } });
+  assert.deepEqual(await g.ciUsage(7), { head: 'abc123', minutes: 3, cost: 0.12 });
+  assert.ok(calls.includes('gh api repos/o/r/actions/runs?head_sha=abc123&per_page=100'), calls.join('\n'));
+  assert.ok(!calls.some(c => c.includes('runs/3/timing')), 'a run still going is not counted');
+});
+
+test('CI minutes and spend go into the run record once the checks finish', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const usage = async () => ({ head: 'abc', minutes: 4, cost: 0.032 });
+  const wait = c => builtins({ github: fakeHub({ checks: async () => c, ciUsage: usage }) }).waits['github.checks.green'](ctx({ db, run: 'T-1#1' }));
+  assert.equal(await wait({ state: 'pending', failing: [], pending: ['ci'] }), false);
+  assert.equal(db.run('T-1#1').ci_minutes, null, 'nothing is read while checks run');
+  assert.equal(await wait({ state: 'pass', failing: [], pending: [] }), true);
+  await wait({ state: 'pass', failing: [], pending: [] });
+  assert.equal(db.run('T-1#1').ci_minutes, 4, 'the same head is counted once');
+  assert.equal(db.run('T-1#1').ci_cost, 0.032);
+});
+
+test('a failed check whose annotations name a billing refusal is a billing error, not failed checks', async () => {
+  const red = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/11/job/22' };
+  const note = message => [{ annotation_level: 'failure', message }];
+  const billed = gh([['pr view', { statusCheckRollup: [red] }], ['check-runs/22/annotations', note('The job was not started because recent account payments have failed or your spending limit needs to be increased.')]]);
+  const e = await billed.g.checks(3).catch(x => x);
+  assert.equal(e.kind, 'billing');
+  assert.ok(billed.calls.some(c => c.includes('api repos/o/r/check-runs/22/annotations')));
+  // A failure with any other annotation stays failed checks.
+  const plain = gh([['pr view', { statusCheckRollup: [red] }], ['check-runs/22/annotations', note('Process completed with exit code 1.')]]);
+  assert.deepEqual(await plain.g.checks(3), { state: 'fail', failing: ['gate'], pending: [] });
+});
+
+test('the github.pr.merged wait reads a billing refusal in the failed checks', async () => {
+  const red = { name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' };
+  const hub = fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [red] }),
+    checks: async () => { throw Object.assign(new Error('GitHub refused to run gate: spending limit'), { kind: 'billing' }); } });
+  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.kind === 'billing');
+});
+
+test('the GitHub adapter re-runs the failed jobs of a pull request, and failed checks name the head', async () => {
+  const red = (name, run) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/o/r/actions/runs/${run}/job/9${run}` });
+  const green = { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/o/r/actions/runs/7/job/97' };
+  const { g, calls } = gh([['pr view', { statusCheckRollup: [red('gate', 5), red('shard', 5), red('e2e', 6), green] }]]);
+  await g.rerunFailed(3);
+  assert.deepEqual(calls.filter(c => c.includes('run rerun')), ['gh run rerun 5 --failed --repo o/r', 'gh run rerun 6 --failed --repo o/r']);
+  const hub = fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'abc', statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' }] }) });
+  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.checksFailed && e.head === 'abc' && e.pr === 9);
+});

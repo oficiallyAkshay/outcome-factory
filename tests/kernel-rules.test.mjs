@@ -65,7 +65,7 @@ test('a question and the stage it sets are one write', () => {
   db.upsertTicket(T('K-4'));
   // A ready ticket with no run: the question alone makes it waiting.
   db.raw.exec(`CREATE TRIGGER no_stage_entry BEFORE INSERT ON entries WHEN NEW.kind='stage' BEGIN SELECT RAISE(ABORT, 'refused'); END;`);
-  assert.throws(() => ask(db, 'K-4', { text: 'Which?' }), /refused/);
+  assert.throws(() => ask(db, 'K-4', { suggestion: 'yes', evidence: 'a test', text: 'Which?' }), /refused/);
   assert.equal(db.entries('K-4', 'question').length, 0, 'no question without its stage');
 });
 
@@ -76,7 +76,7 @@ test('a database with two open runs of one ticket migrates: the newer stays open
     const db = open(file); db.upsertTicket(T('K-5')); db.close();
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
     const raw = new DatabaseSync(file);
-    raw.exec(`DROP TRIGGER runs_end_once; DROP TRIGGER events_append_only; DROP TRIGGER events_never_deleted; DROP INDEX runs_one_open; DROP TRIGGER tickets_change_insert; DROP TRIGGER tickets_change_update; DROP TRIGGER runs_change_insert; DROP TRIGGER runs_change_update; DROP INDEX tickets_change; DROP INDEX runs_change; ALTER TABLE tickets DROP COLUMN change; ALTER TABLE runs DROP COLUMN change; ALTER TABLE tickets DROP COLUMN seen; ALTER TABLE tickets DROP COLUMN priority; DROP TABLE run_inputs; ALTER TABLE runs DROP COLUMN model; ALTER TABLE runs DROP COLUMN account; ALTER TABLE runs DROP COLUMN cost; ALTER TABLE runs DROP COLUMN tokens; ALTER TABLE runs DROP COLUMN repo_commit; 
+    raw.exec(`DROP TRIGGER runs_end_once; DROP TRIGGER events_append_only; DROP TRIGGER events_never_deleted; DROP INDEX runs_one_open; DROP TRIGGER tickets_change_insert; DROP TRIGGER tickets_change_update; DROP TRIGGER runs_change_insert; DROP TRIGGER runs_change_update; DROP INDEX tickets_change; DROP INDEX runs_change; ALTER TABLE tickets DROP COLUMN change; ALTER TABLE runs DROP COLUMN change; ALTER TABLE tickets DROP COLUMN seen; ALTER TABLE tickets DROP COLUMN priority; ALTER TABLE runs DROP COLUMN ci_minutes; ALTER TABLE runs DROP COLUMN ci_cost; DROP TABLE run_inputs; ALTER TABLE runs DROP COLUMN model; ALTER TABLE runs DROP COLUMN account; ALTER TABLE runs DROP COLUMN cost; ALTER TABLE runs DROP COLUMN tokens; ALTER TABLE runs DROP COLUMN repo_commit; 
       UPDATE meta SET value='10' WHERE key='version';
       INSERT INTO runs (id,ticket,job,state,started) VALUES ('K-5#old','K-5','build','waiting',1), ('K-5#new','K-5','build','running',2);`);
     raw.close();
