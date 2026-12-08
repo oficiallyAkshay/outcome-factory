@@ -1,8 +1,11 @@
 #!/usr/bin/env node
-// outcome-factory: init | install | doctor | serve | update | version | tick | status | event | service | schema check | runbook check | workflow plan <id> | lanes | lane
+// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | service | schema check | runbook check | workflow plan <id> | lanes | lane
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
-import { join, dirname, resolve } from 'node:path';
+import { join, dirname, resolve, basename } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { execFileSync } from 'node:child_process';
+import { addGoal } from '../adapters/tracker/local.mjs';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { loadConfig } from '../src/config.mjs';
@@ -23,7 +26,7 @@ const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 async function boot() {
@@ -48,12 +51,44 @@ async function pullAndTick({ cfg, db, adapters, ctl }) {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init <dir> | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | update [--check] | version'); },
-  init([dir = '.']) {
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | update [--check] | version'); },
+  async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
+    // Settle everything before writing, so a bad --repo leaves no half-made folder.
+    const repos = Object.fromEntries((o.repo ?? []).map(p => {
+      const path = resolve(p);
+      let url = '';
+      try { url = execFileSync('git', ['-C', path, 'remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch {}
+      const github = url.match(/github\.com[:/]([^/]+\/[^/]+?)(\.git)?$/)?.[1];
+      if (!github) throw new Error(`${path} has no GitHub origin; clone the repository from GitHub first`);
+      return [basename(path).replace(/[^A-Za-z0-9_.-]/g, '-'), { path, github }];
+    }));
+    // The local board unless Linear is asked for: only with LINEAR_API_KEY set, and a team (--team, or asked here).
+    let team = o.team ?? '';
+    if (process.env.LINEAR_API_KEY && !team && process.stdin.isTTY) {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      team = (await rl.question('LINEAR_API_KEY is set. Linear team key to use as the board (empty: the local board): ')).trim();
+      rl.close();
+    }
     cpSync(join(root, 'template'), target, { recursive: true });
-    console.log(`config written to ${target}`);
+    const file = join(target, 'outcome-factory.json');
+    const cfg = JSON.parse(readFileSync(file, 'utf8'));
+    cfg.adapters.tracker = process.env.LINEAR_API_KEY && team ? { kind: 'linear', team, parentJob: 'review' } : { kind: 'local' };
+    if (Object.keys(repos).length) { cfg.adapters.repos = repos; cfg.adapters.github = { repo: Object.values(repos)[0].github }; }
+    writeFileSync(file, `${JSON.stringify(cfg, null, 2)}\n`);
+    console.log(`config written to ${target} (board: ${cfg.adapters.tracker.kind})`);
+    if (!Object.keys(repos).length) console.log('next: run init again with --repo <path to a GitHub clone>, or set adapters.repos by hand');
+    console.log(`start it: cd ${target} && outcome-factory serve; then type a goal: outcome-factory goal "<what and when it is done>"`);
+  },
+  goal([text]) {
+    const cfg = loadConfig(o.config);
+    const db = open(cfg.db);
+    try {
+      const t = addGoal(db, { text, repo: o.repo?.[0] ?? null }, { repos: cfg.adapters.repos });
+      db.addEvent({ key: `goal:${t.id}`, source: 'cli', type: 'goal', ticket: t.id, payload: {} });
+      console.log(`goal ${t.id} added: ${t.title}${t.repo ? ` (repo ${t.repo})` : ''}. outcome-factory serve runs it.`);
+    } catch (e) { console.error(e.message); process.exitCode = 1; } finally { db.close(); }
   },
   async install([src]) {
     if (!src) return console.log('usage: outcome-factory install <git url or folder> [--dir <where to clone>] [--no-service]');
@@ -74,7 +109,7 @@ const commands = {
   async tick() { const b = await boot(); console.log(`started ${await pullAndTick(b)}`); await b.ctl.settle(); },
   async serve() {
     const b = await boot();
-    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web, cors: b.cfg.cors });
+    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos });
     api.listen(b.cfg.port, '127.0.0.1', () => console.log(`api on http://127.0.0.1:${b.cfg.port}`));
     const one = serial(e => console.error(e.message)); // one tick at a time
     const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); });

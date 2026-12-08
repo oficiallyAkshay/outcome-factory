@@ -25,6 +25,38 @@
   <a href="https://github.com"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-1e1b4b?logo=github&logoColor=white"></a>
 </p>
 
+## Get started on a Mac
+
+No terminal and no other accounts. You need a Claude account and a GitHub account.
+
+1. [Download Outcome Factory for Mac](../../releases/latest/download/OutcomeFactory.dmg) and drag it to Applications.
+2. Open it. The setup guide signs you in to Claude and to GitHub in your browser, and asks which project to work on.
+3. Type a goal and say when it is done, for example: "Add a dark mode. Done when every page reads well in dark mode."
+
+Outcome Factory splits the goal into pieces, builds each one, and merges it into your project. It asks you only when a choice is yours. When every piece is in, it checks the goal and closes it. Your goals stay on your Mac; no Linear or other tracker is needed.
+
+<details>
+<summary>From a terminal (for developers)</summary>
+
+Needs Node 22.5 or newer, Claude Code signed in, and the GitHub CLI signed in (`gh auth login`).
+
+```bash
+npm install -g outcome-factory
+outcome-factory init my-factory --repo ~/code/my-app
+cd my-factory
+outcome-factory serve
+```
+
+`--repo` is a local clone of a GitHub repository. In a second terminal, in the same folder, type a goal:
+
+```bash
+outcome-factory goal "Add a dark mode. Done when: every page reads well in dark mode."
+```
+
+`of` is a short name for `outcome-factory`. The goal becomes ticket `G-1`, and its review writes the build tickets `G-1-1`, `G-1-2` and so on. `outcome-factory status` shows the board. A front end lists it with `GET /api/tickets` and types a goal with `POST /api/goals`. To use Linear as the board, set `LINEAR_API_KEY` and run `init` with `--team <team key>`.
+
+</details>
+
 ## Features
 
 Outcome Factory takes the goals you rank and works each one to done, on your own machine.
@@ -41,20 +73,20 @@ Use it when:
 
 - You have more goals than hours, and each one takes many steps over days.
 - You want work to keep going while you sleep, and to wait for you only where your call matters.
-- You already keep your goals in a work tracker and your code on GitHub.
+- Your code is on GitHub. Your goals can stay in the engine's own board, or in Linear.
 
 Look elsewhere when:
 
 - You want to drive several coding agents by hand from one terminal: [smtg-ai/claude-squad](https://github.com/smtg-ai/claude-squad) does that.
 - You want a board to plan and review each agent's diff yourself: [BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban) does that.
 
-It needs Node 22.5 or newer on a Mac or a Linux machine. Install it from npm as the outcome-factory package, then follow [CONTRIBUTING](.github/CONTRIBUTING.md) to write your first config.
+On a Mac, the app is all you need. From a terminal, it needs Node 22.5 or newer on a Mac or a Linux machine: install it from npm as the outcome-factory package, then follow [CONTRIBUTING](.github/CONTRIBUTING.md) to write your first config.
 
 ## How it compares
 
 | | Outcome Factory | [smtg-ai/claude-squad](https://github.com/smtg-ai/claude-squad) | [BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban) |
 | --- | --- | --- | --- |
-| Work tracker | Linear | None | Own board |
+| Work tracker | Own board or Linear | None | Own board |
 | Unattended runs | ✅ | Experimental | ❌ |
 | Resume after a crash | ✅ | ❌ | ❌ |
 | Questions to you | Chat | ❌ | ❌ |
@@ -69,5 +101,7 @@ It uses the logins you already have: your coding agent's own login, the GitHub C
 - ❌ updates itself
 - ❌ sends telemetry. It talks only to your tracker, GitHub, your chat and your coding agent
 - ❌ runs in a cloud. Its memory is one local file on your machine
+
+The coding agent runs unattended in its own git worktree, with leave to edit files and run commands there (tests, commits, pushes) without asking. Set `adapters.agent.permissionMode` to a stricter mode if you want a prompt, but an unattended run then stops at the first command.
 
 By default its API listens on your own machine only, and a change through it needs the token you set; reads need none.

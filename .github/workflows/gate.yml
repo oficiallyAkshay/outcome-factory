@@ -2,9 +2,11 @@ name: gate
 on:
   push: { branches: [main] }
   pull_request:
+permissions: { contents: read }
+# A newer push cancels an older pull request run; a run on main always finishes.
 concurrency:
   group: gate-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     strategy:
@@ -13,6 +15,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         node: [22, 24]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,6 +23,7 @@ jobs:
       - run: npm test
   pack:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,6 +35,7 @@ jobs:
     if: always()
     needs: [test, pack]
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     steps:
       - run: |
           [ "${{ needs.test.result }}" = success ] && [ "${{ needs.pack.result }}" = success ] || { echo "gate failed: test=${{ needs.test.result }} pack=${{ needs.pack.result }}"; exit 1; }

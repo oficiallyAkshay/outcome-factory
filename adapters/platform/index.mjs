@@ -150,8 +150,8 @@ export function createPlatform({
     } catch { return sys.freemem(); }
   }
 
-  // Busy when the 1-minute load per CPU passes maxLoad or free memory falls under minFree (a share of the total).
-  async function busy({ maxLoad = 0.9, minFree = 0.05 } = {}) {
+  // Busy when the 1-minute load per CPU passes maxLoad (default 1.75: a Mac in normal use stays under it) or free memory falls under minFree (a share of the total).
+  async function busy({ maxLoad = 1.75, minFree = 0.05 } = {}) {
     const load = sys.loadavg()[0] / Math.max(1, sys.cpus().length);
     const freeRatio = (await freeBytes()) / sys.totalmem();
     const reason = load > maxLoad ? `cpu load ${load.toFixed(2)} per core > ${maxLoad}`

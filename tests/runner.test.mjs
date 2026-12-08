@@ -163,6 +163,25 @@ test('a shutdown past its grace kills the job and keeps the run for resume', asy
   assert.deepEqual(log(), ['one', 'hang', 'hang', 'three']);
 });
 
+test('a planned restart is not a crash: a step stopped by many shutdowns still resumes and finishes', async t => {
+  const { dir, db, controller } = install(t);
+  db.upsertTicket(T('r', 'hang'));
+  let c = controller();
+  await c.tick();
+  const [runId] = c.live();
+  for (let i = 0; i < 6; i++) {
+    await until(() => existsSync(join(dir, 'pid')));
+    rmSync(join(dir, 'pid'), { force: true });
+    await c.shutdown({ grace: 200 });
+    assert.equal(db.run(runId).state, 'interrupted');
+    c = controller();
+    await c.tick();
+  }
+  writeFileSync(join(dir, 'release'), '');
+  await c.settle();
+  assert.equal(db.run(runId).state, 'done');
+});
+
 test('a step cut off again and again fails instead of looping', async () => {
   const db = open(':memory:');
   const runbook = { id: 'b', steps: [{ id: 'a', kind: 'code', run: 'a' }] };

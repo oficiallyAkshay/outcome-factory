@@ -7,6 +7,7 @@ import { join, extname, normalize } from 'node:path';
 import { plan, explain } from './router.mjs';
 import { cancelRun } from './runner.mjs';
 import { createHooks } from './intake.mjs';
+import { addGoal } from '../adapters/tracker/local.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
@@ -74,7 +75,7 @@ function createWatcher(db, every) {
   };
 }
 
-export function createApi(db, { lanes = [], slots = 1, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000, hooks: hookOpts } = {}) {
+export function createApi(db, { lanes = [], slots = 1, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000, hooks: hookOpts, repos = null } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
@@ -123,6 +124,13 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
       res.write('retry: 2000\n\n');
       watcher.add(res);
+    } },
+    // A typed goal: a parent ticket that runs the outcome review. Body: { text, repo? }.
+    { method: 'POST', path: '/api/goals', handler: async ({ req, res }) => {
+      const b = await body(req);
+      const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
+      db.addEvent({ key: `goal:${t.id}`, source: 'ui', type: 'goal', ticket: t.id, payload: {} }); // wakes the controller
+      json(res, 201, t);
     } },
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => json(res, 200, { added: db.addEvent(await body(req)) }) },
   ];
