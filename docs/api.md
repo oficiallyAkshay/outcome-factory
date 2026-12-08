@@ -225,6 +225,9 @@ data: {"id":"T-1","order":2,"created":...}
 event: line
 data: {"outcome":"T-1","line":1,"state":"met",...}
 
+event: config
+data: {"change":43}
+
 event: board
 data: {"change":42}
 ```
@@ -236,9 +239,12 @@ that number, then goes live. Without either, it starts at the newest change. A n
 `reset` event (the database changed; reload everything). A value that is not a whole number is a 400. The counter is stored in
 the database, so it survives a restart. A row changed twice while the client was away is sent once, as it is now.
 
-The explain, lane and order that the ticket list adds depend on other tickets, so a ticket, outcome or line message is
+The explain, lane and order that the ticket list adds depend on other tickets, so a ticket, run, outcome or line message is
 followed by a `board` signal: reload the ticket list on it. A line that a re-read removed sends no message; the `board`
 signal covers it.
+Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
+config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
+`/api/config`, `/api/lanes` and `/api/stats` on `config`. It is not replayed after a gap; a client that reconnects reloads them.
 Each committed change is pushed as it happens: the engine publishes every write to tickets, runs, steps and
 entries, and a write from another process (a job, the command line) reaches it through the wake file
 (see Events). A write that rolled back is never sent. The server does not poll the database,
