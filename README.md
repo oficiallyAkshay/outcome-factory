@@ -1,49 +1,69 @@
-# Outcome Factory
+<h1 align="center">🏭 Outcome Factory</h1>
 
-Your taste, at full scale. More ideas than hours: write a goal, and Outcome Factory breaks it into what done means, works on its own until each line is met, and asks you only what only you can decide.
+<p align="center">
+  <b>Turns your goals into finished work, and asks you only what only you can decide.</b>
+</p>
 
-- **Your order holds.** Goals run in the order you rank them. Only what a goal is blocked on jumps the line, for that goal.
-- **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts.
-- **It asks, you decide.** A question comes with options and a recommendation. Only the branch that needs your answer waits.
-- **Bring your own tools.** Your tracker, your code host, your coding agents, your chat, on your machine.
-- **Small enough to read.** About 2,900 lines in 30 files, no dependencies.
+<p align="center"><img alt="A finished run in Outcome Factory: one goal broken into six pieces of work, each with what done means checked off, and a count of how often it came back to you" src="assets/readme/hero.png" width="900"></p>
 
-## How it works
+<p align="center">
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/license-MIT-2f6f4e?logo=opensourceinitiative&logoColor=white"></a>
+  <a href="https://www.npmjs.com/package/outcome-factory"><img alt="npm version" src="https://img.shields.io/npm/v/outcome-factory?logo=npm&logoColor=white"></a>
+  <a href="https://www.npmjs.com/package/outcome-factory"><img alt="npm downloads per week" src="https://img.shields.io/npm/dw/outcome-factory?logo=npm&logoColor=white"></a>
+</p>
 
-An engine for outcomes. You put goals in as tickets; it runs agentic workflows on them until each goal is met.
+<p align="center">Works with<br>
+  <a href="https://github.com/anthropics/claude-code"><img alt="Claude Code" src="https://img.shields.io/badge/Claude%20Code-1e1b4b?logo=claude&logoColor=white"></a>
+  <a href="https://github.com/openai/codex"><img alt="Codex" src="https://img.shields.io/badge/Codex-1e1b4b?logo=data:image/svg%2bxml;base64,PHN2ZyBmaWxsPSJ3aGl0ZSIgcm9sZT0iaW1nIiB2aWV3Qm94PSIwIDAgMjQgMjQiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHRpdGxlPk9wZW5BSTwvdGl0bGU+PHBhdGggZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4="></a>
+  <a href="https://github.com/google-gemini/gemini-cli"><img alt="Gemini CLI" src="https://img.shields.io/badge/Gemini%20CLI-1e1b4b?logo=googlegemini&logoColor=white"></a>
+  <a href="https://linear.app"><img alt="Linear" src="https://img.shields.io/badge/Linear-1e1b4b?logo=linear&logoColor=white"></a>
+  <a href="https://slack.com"><img alt="Slack" src="https://img.shields.io/badge/Slack-1e1b4b?logo=data:image/svg%2bxml;base64,PHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU+U2xhY2s8L3RpdGxlPjxwYXRoIGZpbGw9IndoaXRlIiBkPSJNNS4wNDIgMTUuMTY1YTIuNTI4IDIuNTI4IDAgMCAxLTIuNTIgMi41MjNBMi41MjggMi41MjggMCAwIDEgMCAxNS4xNjVhMi41MjcgMi41MjcgMCAwIDEgMi41MjItMi41MmgyLjUydjIuNTJ6TTYuMzEzIDE1LjE2NWEyLjUyNyAyLjUyNyAwIDAgMSAyLjUyMS0yLjUyIDIuNTI3IDIuNTI3IDAgMCAxIDIuNTIxIDIuNTJ2Ni4zMTNBMi41MjggMi41MjggMCAwIDEgOC44MzQgMjRhMi41MjggMi41MjggMCAwIDEtMi41MjEtMi41MjJ2LTYuMzEzek04LjgzNCA1LjA0MmEyLjUyOCAyLjUyOCAwIDAgMS0yLjUyMS0yLjUyQTIuNTI4IDIuNTI4IDAgMCAxIDguODM0IDBhMi41MjggMi41MjggMCAwIDEgMi41MjEgMi41MjJ2Mi41Mkg4LjgzNHpNOC44MzQgNi4zMTNhMi41MjggMi41MjggMCAwIDEgMi41MjEgMi41MjEgMi41MjggMi41MjggMCAwIDEtMi41MjEgMi41MjFIMi41MjJBMi41MjggMi41MjggMCAwIDEgMCA4LjgzNGEyLjUyOCAyLjUyOCAwIDAgMSAyLjUyMi0yLjUyMWg2LjMxMnpNMTguOTU2IDguODM0YTIuNTI4IDIuNTI4IDAgMCAxIDIuNTIyLTIuNTIxQTIuNTI4IDIuNTI4IDAgMCAxIDI0IDguODM0YTIuNTI4IDIuNTI4IDAgMCAxLTIuNTIyIDIuNTIxaC0yLjUyMlY4LjgzNHpNMTcuNjg4IDguODM0YTIuNTI4IDIuNTI4IDAgMCAxLTIuNTIzIDIuNTIxIDIuNTI3IDIuNTI3IDAgMCAxLTIuNTItMi41MjFWMi41MjJBMi41MjcgMi41MjcgMCAwIDEgMTUuMTY1IDBhMi41MjggMi41MjggMCAwIDEgMi41MjMgMi41MjJ2Ni4zMTJ6TTE1LjE2NSAxOC45NTZhMi41MjggMi41MjggMCAwIDEgMi41MjMgMi41MjJBMi41MjggMi41MjggMCAwIDEgMTUuMTY1IDI0YTIuNTI3IDIuNTI3IDAgMCAxLTIuNTItMi41MjJ2LTIuNTIyaDIuNTJ6TTE1LjE2NSAxNy42ODhhMi41MjcgMi41MjcgMCAwIDEtMi41Mi0yLjUyMyAyLjUyNiAyLjUyNiAwIDAgMSAyLjUyLTIuNTJoNi4zMTNBMi41MjcgMi41MjcgMCAwIDEgMjQgMTUuMTY1YTIuNTI4IDIuNTI4IDAgMCAxLTIuNTIyIDIuNTIzaC02LjMxM3oiLz48L3N2Zz4="></a>
+  <a href="https://github.com"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-1e1b4b?logo=github&logoColor=white"></a>
+</p>
 
-- **Work tracker** (Linear now) holds what a ticket is: title, text, parent, blockers, order.
-- **Work database** (SQLite, WAL) holds what the engine does with each ticket, in 5 tables: tickets, entries, runs, steps, events. Questions, answers, findings, proof and stage changes are typed entries.
-- **Readiness check** is plain code: a ticket is ready when its blockers are done and no question waits.
-- **Lanes** share slots. A lane below its minimum gets a slot first, then the highest-ranked lane below its maximum. A blocker borrows the rank of the higher lane it holds up. A lane may cap each outcome (`outcomeMax`: a number, or a map of outcome to number) and age waiting work (`aging: { after, boost }`: a ticket gains `boost` rank for each `after` ms it stays ready). A blocker cycle is reported, never followed.
-- **Jobs** are typed runbooks of `code`, `agent`, `wait` and `workflow` steps. A finished step never runs again. The merge is part of the build job.
-- **Workflows** are the formulas. They compose runbooks, call other workflows, take parameters with defaults (`{{name}}` in text), and file tickets in the tracker with blockers between them (`files`). Cycles are refused. The engine ships no runbooks; your config repository fills the runbook slots, and `"code": "./steps.mjs"` in the config adds your own code steps and wait checks.
-- **Questions** run over many rounds, with no timers. A note is read for what it asks.
-- **Adapters**: tracker (Linear), GitHub (`gh`), coding agent (any CLI; Claude Code by default), chat (webhook), platform (macOS launchd, Linux systemd).
+## Features
 
-## Start
+Outcome Factory takes the goals you rank and works each one to done, on your own machine.
 
-```bash
-npx outcome-factory init my-config      # writes a config, runbooks, a workflow and index files
-cd my-config && edit outcome-factory.json
-outcome-factory tick                    # pull the tracker once and start ready work
-outcome-factory serve                   # API on 127.0.0.1:7420 and the controller loop
-outcome-factory service                 # start at login (launchd or systemd)
-outcome-factory schema check runbooks/*.json  # check files against schemas/; prints path: message, exits 1 on errors
-outcome-factory runbook check           # every named step, wait, runbook and file blocker exists; no cycles
-outcome-factory workflow plan ship --param version=2   # dry run: the tree and the tickets it would file
-```
+- 🧭 **Your order holds.** Goals run in the order you rank them. Only what a goal is blocked on jumps the line, for that goal.
+- 🔁 **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts.
+- 🙋 **It asks, you decide.** A question comes with options and a recommendation. Only the branch that needs your answer waits.
+- 🧰 **Bring your own tools.** Your tracker, your code host, your coding agents, your chat, on your machine.
+- 📖 **Small enough to read.** About 2,900 lines in 30 files, no dependencies.
 
-Node 22.5 or newer. No dependencies.
+## Fit
 
-## API
+Use it when:
 
-`GET /api/tickets`, `GET /api/tickets/:id`, `GET /api/runs`, `GET /api/lanes`, `GET /api/next`, `POST /api/events` (Bearer `OF_TOKEN`).
+- You have more goals than hours, and each one takes many steps over days.
+- You want work to keep going while you sleep, and to wait for you only where your call matters.
+- You already keep your goals in a work tracker and your code on GitHub.
 
-## Website
+Look elsewhere when:
 
-`site/` is the public website: static files, no build step. Serve the folder with any static server to preview it. `node site/facts.mjs` recounts the engine's lines into `site/facts.json`, which the page reads, so the size it shows stays real.
+- You want to drive several coding agents by hand from one terminal: [smtg-ai/claude-squad](https://github.com/smtg-ai/claude-squad) does that.
+- You want a board to plan and review each agent's diff yourself: [BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban) does that.
 
-## License
+It needs Node 22.5 or newer on a Mac or a Linux machine. Install it from npm as the outcome-factory package, then follow [CONTRIBUTING](.github/CONTRIBUTING.md) to write your first config.
 
-MIT
+## How it compares
+
+| | Outcome Factory | [smtg-ai/claude-squad](https://github.com/smtg-ai/claude-squad) | [BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban) |
+| --- | --- | --- | --- |
+| Work tracker | Linear | None | Own board |
+| Unattended runs | ✅ | Experimental | ❌ |
+| Resume after a crash | ✅ | ❌ | ❌ |
+| Questions to you | Chat | ❌ | ❌ |
+| Coding agents | Any CLI | Any CLI | Ten presets |
+| Installation | npm | Homebrew | npm |
+
+## Security and limits
+
+It uses the logins you already have: your coding agent's own login, the GitHub CLI's login, a Linear API key and a chat webhook, each read from your config at run time.
+
+- ❌ sends your files anywhere. Your code goes only to the coding agent you chose
+- ❌ updates itself
+- ❌ sends telemetry. It talks only to your tracker, GitHub, your chat and your coding agent
+- ❌ runs in a cloud. Its memory is one local file on your machine
+
+By default its API listens on your own machine only, and a change through it needs the token you set; reads need none.
