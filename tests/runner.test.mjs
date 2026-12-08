@@ -474,3 +474,13 @@ test('every write a job makes through its handle is refused once its run was tak
   assert.equal(db.alarms('z').length, 0);
   assert.notEqual(db.ticket('z').title, 'late');
 });
+
+test('a wait check that never answers ends at the step timeout and the step waits to try again', async () => {
+  const db = open(':memory:');
+  const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'hang' }] };
+  const res = await runJob(db, { run: 'r', runbook, ticket: T('a', 'b'), waits: { hang: () => new Promise(() => {}) }, policy: { stepTimeout: 50 } });
+  assert.equal(res.state, 'waiting');
+  assert.equal(res.kind, 'transient');
+  assert.match(db.step('r', 'b/w').output.error, /did not finish within/);
+  db.close();
+});
