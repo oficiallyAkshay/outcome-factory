@@ -81,7 +81,10 @@ export const MERGE_LATER = 'merge-when-green';
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
 // requiredCheck: the one check that decides a merge; empty = every check counts.
-export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin' } = {}) {
+  // The repository's base branch and remote (adapters.agent.base and remote): the one value every push, diff and pull
+  // request here uses, the same one the run's worktree started from. Not set: the remote's default branch, origin.
+  const baseName = cfgBase ? String(cfgBase).replace(/^refs\/heads\//, '').replace(new RegExp(`^${cfgRemote}/`), '') : undefined;
   // No gh or git call waits the exec default of 30 minutes: reads stop after 2 minutes, a push after 5. A call that
   // timed out is a short fault (see errorKind), so the step waits and tries again.
   const run = (cmd, args, opts) => runWith(cmd, args, { timeout: cmd === 'git' && args[0] === 'push' ? 300_000 : 120_000, ...opts });
@@ -111,7 +114,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // replaced only if it is still the value read; no remote branch must still be none. Same tip: nothing to push.
     // Pushes the named local branch, never HEAD: the checkout this runs in may sit on main while the run's work
     // lives on its own branch (a worktree shares the branch refs).
-    async push({ branch, cwd: dir = cwd, remote = 'origin' }) {
+    async push({ branch, cwd: dir = cwd, remote = cfgRemote }) {
       const git = (...a) => run('git', a, dir ? { cwd: dir } : undefined);
       const ref = `refs/heads/${branch}`;
       const ours = String(await git('rev-parse', '--verify', ref)).trim();
@@ -132,10 +135,10 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     },
     // The branch's changed lines against the base (the remote's default branch unless named), for the outbound
     // screen, and whether the base already names a text (a host the repository used before).
-    async diff({ branch, base = 'HEAD', cwd: dir = cwd, remote = 'origin' }) {
+    async diff({ branch, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       return String(await run('git', ['diff', '--no-color', '--no-ext-diff', '-U0', `${remote}/${base}...refs/heads/${branch}`], dir ? { cwd: dir } : undefined));
     },
-    async named(text, { base = 'HEAD', cwd: dir = cwd, remote = 'origin' } = {}) {
+    async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
       return run('git', ['grep', '-q', '-F', '-e', text, `${remote}/${base}`], dir ? { cwd: dir } : undefined).then(() => true, () => false);
     },
     async findPr(branch) {
@@ -153,7 +156,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (open) return open.url;
       // A branch with no commits past the base: the work is already on main. Not a failure; there is nothing to merge.
       let out;
-      try { out = await gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...(base ? ['--base', base] : [])); }
+      try { out = await gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...((base ?? baseName) ? ['--base', base ?? baseName] : [])); }
       catch (e) {
         if (!/No commits between/i.test(String(e.message ?? e))) throw e;
         // Only a branch that reached this repository and holds nothing new is "no change". A branch missing here
