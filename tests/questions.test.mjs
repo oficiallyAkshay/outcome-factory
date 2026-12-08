@@ -333,7 +333,7 @@ test('a reply posted to the tracker carries a stable key, so a retried write pos
 test('a chat note read while a typed answer lands leaves one answer for the round', async () => {
   const db = fresh();
   db.upsertTicket(T('a'));
-  ask(db, 'a', { text: 'which?' });
+  ask(db, 'a', { text: 'which?', suggestion: 'x', evidence: 'the note names x' });
   const r = await takeNote(db, 'a', { id: 'n1', text: 'use x' }, {
     interpret: async n => { answer(db, 'a', { round: 1, text: 'typed' }); return { kind: 'answer', text: n.text }; },
   });

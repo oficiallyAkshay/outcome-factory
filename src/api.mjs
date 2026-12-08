@@ -92,7 +92,10 @@ function createWatcher(db, { view = r => r, maxBuffered = 1 << 20, maxClients = 
     const kinds = [...dirty]; dirty.clear();
     const from = mark;
     mark = top();
-    for (const text of replay(kinds, from, mark)) for (const c of clients) c.write(text);
+    for (const text of replay(kinds, from, mark)) for (const c of clients) {
+      // A client whose buffer passes the bound is too slow: close it; it reconnects with its last change number and gets what it missed.
+      if (c.writableLength > maxBuffered) c.destroy(); else c.write(text);
+    }
   }
   // Changes in one turn of the event loop are read once.
   let catchup = null;
@@ -446,9 +449,10 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   }
 
   const server = createServer(async (req, res) => {
+    let p = '';
     try {
       const url = parseUrl(req.url);
-      const p = url.pathname;
+      p = url.pathname;
       if (p.startsWith('/hooks/') && req.method === 'POST') return await hooks(req, res, p.slice(7));
       if (!LOOPBACK_HOST.test(req.headers.host ?? '')) return fail(res, httpError(403, 'host not allowed'));
       if (p.startsWith('/api/')) {

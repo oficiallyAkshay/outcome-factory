@@ -101,7 +101,7 @@ test('the dashboard counts slots like the planner: a run that only re-checks its
   try {
     const s = await (await fetch(`${base}/api/stats`)).json();
     assert.deepEqual(s.slots, { used: 1, total: 2 });
-    assert.deepEqual(s.lanes, [{ id: 'main', used: 1, max: 2 }]);
+    assert.deepEqual(s.lanes, [{ id: 'main', used: 1, slots: 2 }]);
     assert.equal((await (await fetch(`${base}/api/lanes`)).json()).lanes[0].used, 1);
   } finally { srv.close(); }
 });
@@ -178,7 +178,7 @@ async function readStream(base, headers, done, { act, opts } = {}) {
   return text;
 }
 
-test('the stream resumes: the event id is the change number and a stale Last-Event-ID gets one reset', async () => {
+test('the stream resumes: the event id is the change number; a stale Last-Event-ID replays what it missed and only a number from another database gets a reset', async () => {
   const db = open();
   db.upsertTicket({ id: 'A', source: 't' });
   const { srv, base } = await serve(db);
@@ -186,14 +186,21 @@ test('the stream resumes: the event id is the change number and a stale Last-Eve
   // a client that is exactly current gets no reset; its next event carries the new change number as its id
   const live = await readStream(base, { 'last-event-id': String(cur) }, t => t.includes('event: ticket'), { act: () => db.upsertTicket({ id: 'B', source: 't' }) });
   assert.ok(!live.includes('event: reset'));
-  const next = Number(db.raw.prepare("SELECT value FROM meta WHERE key='change'").get().value);
+  const next = db.ticket('B').change; // the row's own change number is the message id
   assert.ok(next > cur);
   assert.match(live, new RegExp(`id: ${next}\\nevent: ticket`));
-  // a stale, missing or garbled id gets one reset first, with the current change number
-  for (const h of [{ 'last-event-id': String(cur) }, {}, { 'last-event-id': 'x' }]) {
-    const t = await readStream(base, h, t => t.includes('event: reset'));
-    assert.match(t, new RegExp(`id: ${next}\\nevent: reset\\ndata: \\{"change":${next}\\}`));
-  }
+  // a stale id gets the change it missed (the rows keep their own change numbers), with no reset
+  const stale = await readStream(base, { 'last-event-id': String(cur) }, t => t.includes('event: ticket'));
+  assert.match(stale, new RegExp(`id: ${next}\\nevent: ticket`));
+  assert.ok(!stale.includes('event: reset'));
+  // a number newer than the database (another database) gets one reset with the current change number
+  const future = await readStream(base, { 'last-event-id': String(next + 1000) }, t => t.includes('event: reset'));
+  const top = Number(db.raw.prepare("SELECT value FROM meta WHERE key='change'").get().value);
+  assert.match(future, new RegExp(`event: reset\\ndata: \\{"change":${top}\\}`));
+  // a garbled id is a plain 400 in the one error shape
+  const bad = await fetch(`${base}/api/stream`, { headers: { 'last-event-id': 'x' } });
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).code, 'bad_request');
   await new Promise(r => srv.close(r));
 });
 
@@ -642,7 +649,7 @@ test('a restart, a place and a typed goal wake the controller without adding a r
   assert.equal((await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text: 'Add a dark mode' }) })).status, 201);
   await put(base, '/api/outcomes/W-1/place', { order: 1 });
   assert.ok(woke.length >= 3, 'each write wakes the controller');
-  assert.equal(events(), before, 'no wake-only event is written');
+  assert.equal(events(), before + 2, "a restart and a goal each add the event that wakes the controller; a place adds none");
   srv.close();
 });
 // ---- A slow adapter does not hold a request (finding api-health-A7) ----

@@ -234,6 +234,10 @@
           "body": {},
           "at": {
             "type": "integer"
+          },
+          "change": {
+            "type": "integer",
+            "description": "The change number of the last write of this row, from the one counter that numbers tickets, runs, steps, entries, outcomes and Done-when lines; 0 for a row from before the counter."
           }
         }
       },
@@ -307,6 +311,10 @@
           "change": {
             "type": "integer",
             "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
+          },
+          "epoch": {
+            "type": "integer",
+            "description": "The claim epoch: each takeover of the run adds one. A job renews its claim only at the epoch it started under."
           },
           "model": {
             "type": [
@@ -382,6 +390,10 @@
           "output": {},
           "at": {
             "type": "integer"
+          },
+          "change": {
+            "type": "integer",
+            "description": "The change number of the last write of this row (0 for a row from before the counter)."
           }
         }
       },
@@ -615,7 +627,8 @@
                     "state": { "type": "string" },
                     "attempts": { "type": "integer" },
                     "output": {},
-                    "at": { "type": "integer" }
+                    "at": { "type": "integer" },
+            "change": { "type": "integer", "description": "The change number of the last write of this row (0 for a row from before the counter)." }
                   }
                 }
               },
