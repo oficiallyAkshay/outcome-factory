@@ -4,8 +4,6 @@
 // tickets.stage column is a cache that db.refreshStage writes from it; each tick heals every row that differs.
 // The tracker never says 'running' or 'waiting': only a run does.
 
-export const INTENTS = ['open', 'held', 'closed', 'cancelled'];
-
 // Runs that are still open: a job holds them, or they wait. A cancelling run still works until its job stops.
 export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
 

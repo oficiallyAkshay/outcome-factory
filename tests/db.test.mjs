@@ -82,7 +82,7 @@ test('a claim is a compare-and-set: a live claim of another owner wins', () => {
   assert.equal(db.run('r').owner, 'p2');
   assert.equal(db.claim('r', { owner: 'p1', ttl: 100 }), false);
   assert.equal(db.claim('r', { owner: 'p2', ttl: 100 }), true, 'the owner renews its own claim');
-  db.endRun('r', 'done');
+  db.moveRun('r', ['running'], 'done');
   assert.equal(db.claim('r', { owner: 'p1' }), false, 'an ended run is not claimed');
 });
 

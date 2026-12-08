@@ -107,17 +107,6 @@ export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_W
   };
 }
 
-// The poll fallback for any source: pullSince(cursor, db) gives { events, cursor }; the cursor is kept in the database.
-// (The Linear adapter's pull already reads only what changed since its own cursor.)
-export async function poll(db, name, pullSince) {
-  const since = cursor(db, `poll:${name}`);
-  const { events, cursor: next } = await pullSince(since, db);
-  let added = 0;
-  for (const ev of events) if (db.addEvent(ev)) added++;
-  if (next && next !== since) cursor(db, `poll:${name}`, next);
-  return added;
-}
-
 // Run fn one at a time; calls that come while a run waits to start share it, a call during a run queues one more.
 export function serial(onError = () => {}) {
   let chain = Promise.resolve();
