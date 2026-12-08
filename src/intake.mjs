@@ -46,13 +46,15 @@ export function fromLinear(body, { db, tracker = linear({}) } = {}) {
   return null;
 }
 
-// A ticket id such as ENG-12 in a branch name or a title.
-const ticketIn = (...texts) => {
-  for (const t of texts) { const m = t?.match(/\b([A-Za-z][A-Za-z0-9]*-\d+)\b/); if (m) return m[1].toUpperCase(); }
+// The ticket of a branch: a branch the engine named (<prefix><ticket>) is its ticket; any other branch or a title
+// is read for an id such as ENG-12.
+const ticketIn = prefix => (branch, ...texts) => {
+  if (branch?.startsWith(prefix) && branch.length > prefix.length) return branch.slice(prefix.length);
+  for (const t of [branch, ...texts]) { const m = t?.match(/\b([A-Za-z][A-Za-z0-9]*-\d+)\b/); if (m) return m[1].toUpperCase(); }
   return null;
 };
 
-export function fromGithub(event, body, { ticketFor = ticketIn } = {}) {
+export function fromGithub(event, body, { prefix = 'of/', ticketFor = ticketIn(prefix) } = {}) {
   const repo = body?.repository?.full_name;
   if (event === 'pull_request' && body.action === 'closed' && body.pull_request?.merged) {
     const pr = body.pull_request;
@@ -78,7 +80,7 @@ const readRaw = req => new Promise((ok, no) => {
 
 // The /hooks/<source> handler. Secrets come from the environment; a hook with no secret takes nothing.
 export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_WEBHOOK_SECRET, github: githubSecret = process.env.OF_GITHUB_WEBHOOK_SECRET,
-  now = () => Date.now(), maxSkew = 60_000, tracker, ticketFor } = {}) {
+  now = () => Date.now(), maxSkew = 60_000, tracker, prefix, ticketFor } = {}) {
   const reply = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
   const sources = {
     linear: { secret: linearSecret, sig: h => h['linear-signature'],
@@ -87,7 +89,7 @@ export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_W
         if (typeof body.webhookTimestamp !== 'number' || Math.abs(now() - body.webhookTimestamp) > maxSkew) return { refuse: 'stale' };
         return fromLinear(body, { db, ...(tracker ? { tracker } : {}) });
       } },
-    github: { secret: githubSecret, sig: h => h['x-hub-signature-256'], toEvent: (body, h) => fromGithub(h['x-github-event'], body, ticketFor ? { ticketFor } : {}) },
+    github: { secret: githubSecret, sig: h => h['x-hub-signature-256'], toEvent: (body, h) => fromGithub(h['x-github-event'], body, { ...(prefix && { prefix }), ...(ticketFor && { ticketFor }) }) },
   };
   return async (req, res, name) => {
     const s = sources[name];

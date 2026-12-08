@@ -4,7 +4,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { mkdirSync, existsSync } from 'node:fs';
+import { mkdirSync, existsSync, writeFileSync, watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, intentOfStage } from './stage.mjs';
@@ -152,17 +152,39 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   };
 
   let depth = 0;
-  const bus = new EventEmitter(); // 'event' fires on each new event, so the controller wakes at once
+  // 'event' fires on each new event, so the controller wakes at once; 'change' fires on each committed write to
+  // tickets, runs, steps or entries (its kind), so the app stream pushes it. A write inside a transaction is published
+  // when the transaction commits, and never when it rolls back.
+  // Across processes: a process that does not listen (a job, the command line) touches the wake file beside the
+  // database on each committed write; the listening process (the engine) watches it, wakes the controller and reads
+  // the stream again. The engine never touches it, so its own writes do not wake it twice.
+  const bus = new EventEmitter();
+  const wakeFile = path === ':memory:' ? null : `${path}.wake`;
+  let watcher = null;
+  const touch = () => { if (wakeFile && !watcher) try { writeFileSync(wakeFile, String(now())); } catch {} };
+  const listen = () => {
+    if (!wakeFile || watcher) return;
+    writeFileSync(wakeFile, '');
+    watcher = watch(wakeFile, () => { bus.emit('event'); bus.emit('change'); });
+    watcher.unref();
+  };
+  let held = [];
+  const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch()));
   const api = {
     raw: db,
-    on: (name, fn) => bus.on(name, fn),
+    on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
+    wake: () => bus.emit('event'), // wake the controller with no new event (work done beside the tick)
     now,
     // One transaction; a tx inside a tx joins the outer one.
     tx(fn) {
       if (depth) return fn();
       db.exec('BEGIN IMMEDIATE'); depth++;
-      try { const out = fn(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } finally { depth--; }
+      let out;
+      try { out = fn(); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); held = []; throw e; } finally { depth--; }
+      const kinds = new Set(held); held = [];
+      for (const k of kinds) changed(k);
+      return out;
     },
     // A ticket's intent comes from `intent`, or from a stage name that differs from the cached one (a caller that
     // states a ticket by stage: done is closed, stopped is cancelled, any other is open). The stage itself is never
@@ -189,6 +211,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       // A new outcome takes the next order, so outcomes start in the order they were made.
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());
+      changed('ticket');
       return api.ticket(t.id);
       });
     },
@@ -213,6 +236,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (stage !== t.stage) api.tx(() => {
         st('UPDATE tickets SET stage=?, updated=? WHERE id=?').run(stage, now(), id);
         api.addEntry({ ticket: id, kind: 'stage', body: { stage }, key: `stage:${id}:${stage}:${now()}` });
+        changed('ticket');
       });
       return stage;
     },
@@ -268,6 +292,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const key = e.key ?? `${e.ticket}:${e.kind}:${e.round ?? 0}:${JSON.stringify(e.body)}`;
       const r = st('INSERT OR IGNORE INTO entries (key,ticket,kind,round,body,at) VALUES (?,?,?,?,?,?)')
         .run(key, e.ticket, e.kind, e.round ?? null, JSON.stringify(e.body), now());
+      if (r.changes === 1) changed('entry');
       return r.changes === 1;
     },
     entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
@@ -308,7 +333,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       assertValid('event', ev);
       const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at) VALUES (?,?,?,?,?,?)')
         .run(ev.key, ev.source, ev.type, ev.ticket ?? null, JSON.stringify(ev.payload ?? {}), now());
-      if (r.changes === 1) bus.emit('event', ev);
+      if (r.changes === 1) { bus.emit('event', ev); touch(); }
       return r.changes === 1;
     },
     pendingEvents: () => st('SELECT * FROM events WHERE handled=0 ORDER BY at, rowid').all()
@@ -317,6 +342,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     startRun({ id, ticket, job, lane, ttl = 15 * 60_000, owner }) {
       const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner) VALUES (?,?,?,?,'running',?,?,?)`)
         .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null);
+      if (r.changes === 1) changed('run');
       return r.changes === 1;
     },
     // Take or renew the claim on a running run. Compare-and-set on claim_until and owner: of two processes
@@ -337,8 +363,10 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)'] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
-      return st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
+      const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
         .run(to, ...args, id, ...from).changes === 1;
+      if (moved) changed('run');
+      return moved;
     },
     // What an agent call of a run used: the latest model and account, its cost and tokens added up, and the repository
     // commit the run started from (the first one kept).
@@ -346,7 +374,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       st(`UPDATE runs SET model=coalesce(?,model), account=coalesce(?,account), cost=coalesce(cost,0)+?, tokens=coalesce(tokens,0)+?,
         repo_commit=coalesce(repo_commit,?) WHERE id=?`).run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, id);
     },
-    endRun: (id, state) => st('UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=?').run(state, now(), id),
+    endRun: (id, state) => { st('UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=?').run(state, now(), id); changed('run'); },
     step: (run, id) => {
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);
       return r && { ...r, output: r.output ? JSON.parse(r.output) : null };
@@ -355,6 +383,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       st(`INSERT INTO steps (run,id,state,attempts,output,at) VALUES (?,?,?,?,?,?)
         ON CONFLICT(run,id) DO UPDATE SET state=excluded.state, attempts=steps.attempts+(excluded.state='running'),
         output=excluded.output, at=excluded.at`).run(run, id, state, state === 'running' ? 1 : 0, output === undefined ? null : JSON.stringify(output), now());
+      changed('step');
     },
     // Keep a lesson: a new text is proposed; a text seen before only gains the source. Returns its id.
     keepLesson({ text, scope = 'all', status = 'proposed', source = null }) {
@@ -382,7 +411,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       st('VACUUM INTO ?').run(to);
       return to;
     },
-    close: () => { cache.clear(); db.close(); },
+    close: () => { watcher?.close(); cache.clear(); db.close(); },
   };
   // A ticket stored before the line records (or whose text no write has read since) gets its lines read now.
   for (const t of st(`SELECT id, body FROM tickets t WHERE (body LIKE '%done when%' OR body LIKE '%kept true when%')

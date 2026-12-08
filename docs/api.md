@@ -170,10 +170,15 @@ data: {"id":"r1","ticket":"T-1","state":"running",...}
 
 event: step
 data: {"run":"r1","id":"build","state":"done",...}
+
+event: entry
+data: {"key":"...","ticket":"T-1","kind":"stage","body":{"stage":"running"},...}
 ```
 
 Only changes after the connection opens are sent; load the lists first, then apply the stream.
-The server reads the database about once a second (the tick may write from another process),
+Each committed change is pushed as it happens: the engine publishes every write to tickets, runs, steps and
+entries, and a write from another process (a job, the command line) reaches it through the wake file
+(see Events). A write that rolled back is never sent. The server does not poll the database,
 and sends a `: beat` comment every 15 seconds. In a browser, `new EventSource('/api/stream')` reconnects by itself.
 
 ## CORS
