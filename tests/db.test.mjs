@@ -117,17 +117,14 @@ test('two processes never both win the claim on one run', async () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('pruning drops only handled events older than N days', () => {
-  let t = 100 * DAY;
-  const db = open(':memory:', { now: () => t });
-  db.addEvent({ key: 'old-handled', source: 's', type: 'x' }); db.markHandled('old-handled');
-  db.addEvent({ key: 'old-open', source: 's', type: 'x' });
-  t = 120 * DAY;
-  db.addEvent({ key: 'new-handled', source: 's', type: 'x' }); db.markHandled('new-handled');
-  t = 125 * DAY;
-  assert.equal(db.pruneEvents(14), 1);
-  const keys = db.raw.prepare('SELECT key FROM events ORDER BY key').all().map(r => r.key);
-  assert.deepEqual(keys, ['new-handled', 'old-open']);
+test('events are append only: no delete, no change but the handled flag', () => {
+  const db = open(':memory:');
+  db.addEvent({ key: 'e1', source: 's', type: 'x', payload: { a: 1 } });
+  db.markHandled('e1');
+  assert.equal(db.raw.prepare("SELECT handled FROM events WHERE key='e1'").get().handled, 1);
+  assert.throws(() => db.raw.prepare("DELETE FROM events WHERE key='e1'").run(), /append only/);
+  assert.throws(() => db.raw.prepare("UPDATE events SET payload='{}' WHERE key='e1'").run(), /append only/);
+  assert.throws(() => db.raw.prepare("UPDATE events SET at=1 WHERE key='e1'").run(), /append only/);
 });
 
 test('backup writes a consistent copy that opens on its own', () => {

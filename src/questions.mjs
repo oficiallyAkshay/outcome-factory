@@ -8,8 +8,10 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, cap = f
   const open = openQuestion(db, ticket);
   if (open) return open.round;
   const round = db.entries(ticket, 'question').length + 1;
-  db.addEntry({ ticket, kind: 'question', round, body: { text, choices, suggestion, ...(cap ? { cap: true } : {}) }, key: `q:${ticket}:${round}` });
-  db.refreshStage(ticket);
+  db.tx(() => {
+    db.addEntry({ ticket, kind: 'question', round, body: { text, choices, suggestion, ...(cap ? { cap: true } : {}) }, key: `q:${ticket}:${round}` });
+    db.refreshStage(ticket);
+  });
   return round;
 }
 

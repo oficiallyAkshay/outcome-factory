@@ -4,6 +4,7 @@ import { writeFileSync, mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { open } from '../src/db.mjs';
 import { cliAgent, PRESETS } from '../adapters/agent/cli.mjs';
 import { parseStream } from '../adapters/agent/stream.mjs';
@@ -45,9 +46,9 @@ test('the default agent runs claude with stream-json, max turns and permission m
   const agent = cliAgent({ run, maxTurns: 40, permissionMode: 'acceptEdits', timeout: 600 });
   const out = await agent.run({ db, run: 'run-1', step: { id: 'build', maxTurns: 12, timeout: 90 }, index: 'index/build.md', ticket, outputs: {} });
   assert.equal(seen.cmd, 'claude');
-  assert.deepEqual(seen.args.slice(2), ['--output-format', 'stream-json', '--verbose', '--max-turns', '12', '--permission-mode', 'acceptEdits']);
-  assert.match(seen.args[1], /index\/build\.md/);
-  assert.match(seen.args[1], /RESULT: \{"status"/);
+  assert.deepEqual(seen.args, ['-p', '--output-format', 'stream-json', '--verbose', '--max-turns', '12', '--permission-mode', 'acceptEdits']);
+  assert.match(seen.opts.input, /index\/build\.md/);
+  assert.match(seen.opts.input, /RESULT: \{"status"/);
   assert.equal(seen.opts.timeout, 90_000);
   assert.equal(out.status, 'done');
   assert.equal(out.branch, 'of/T-1');
@@ -210,4 +211,14 @@ test('a run branch is named for its ticket, and a resumed run keeps the branch i
   g('-C', repo, 'worktree', 'add', '-q', '-b', 'of/run-5-1', old);
   assert.equal(await wt.open('T-2#5-1'), old);
   assert.equal(await wt.branchAt('T-2#5-1'), 'of/run-5-1');
+});
+
+test('a prompt of 4 MB reaches the agent intact by stdin and the argument list stays small', async () => {
+  const prompt = 'x'.repeat(4 * 1024 * 1024 - 2) + 'é';
+  let seen;
+  const run = (cmd, args, opts) => { seen = args; return runTree(cmd, args, opts); };
+  const echo = "let b=[];process.stdin.on('data',d=>b.push(d)).on('end',()=>process.stdout.write(require('crypto').createHash('sha256').update(Buffer.concat(b)).digest('hex')))";
+  const agent = cliAgent({ preset: 'codex', cmd: process.execPath, args: ['-e', echo], run });
+  assert.equal(await agent.complete(prompt), createHash('sha256').update(prompt).digest('hex'));
+  assert.ok(seen.join(' ').length < 1000);
 });

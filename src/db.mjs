@@ -8,7 +8,6 @@ import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, intentOfStage } from './stage.mjs';
 
-const DAY = 86_400_000;
 
 // Append only: never edit a shipped migration; add the next number.
 const MIGRATIONS = [
@@ -58,8 +57,23 @@ const MIGRATIONS = [
   UPDATE tickets SET intent='closed' WHERE stage='done';
   UPDATE tickets SET intent='cancelled' WHERE stage='stopped'
     AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.ticket=tickets.id AND runs.state IN ('failed','cancelled'));`,
-];
-export const SCHEMA_VERSION = MIGRATIONS.length;
+  // 11: the kernel refuses bad writes. One open run per ticket (older duplicate open runs end as cancelled first);
+  // a run that ended (done, failed, cancelled, superseded) never moves again; events are append only (only the
+  // handled flag changes).
+  `UPDATE runs SET state='cancelled', claim_until=NULL, ended=coalesce(ended, CAST(strftime('%s','now') AS INTEGER)*1000)
+    WHERE state IN ('running','waiting','interrupted','cancelling') AND EXISTS (SELECT 1 FROM runs r2 WHERE r2.ticket=runs.ticket AND r2.state IN ('running','waiting','interrupted','cancelling')
+      AND (r2.started > runs.started OR (r2.started = runs.started AND r2.rowid > runs.rowid)));
+  CREATE UNIQUE INDEX IF NOT EXISTS runs_one_open ON runs(ticket) WHERE state IN ('running','waiting','interrupted','cancelling');
+  CREATE TRIGGER IF NOT EXISTS runs_end_once BEFORE UPDATE OF state ON runs
+    WHEN OLD.state IN ('done','failed','cancelled','superseded') AND NEW.state IS NOT OLD.state
+    BEGIN SELECT RAISE(ABORT, 'a run ends once'); END;
+  CREATE TRIGGER IF NOT EXISTS events_append_only BEFORE UPDATE ON events
+    WHEN NEW.key IS NOT OLD.key OR NEW.source IS NOT OLD.source OR NEW.type IS NOT OLD.type OR NEW.ticket IS NOT OLD.ticket
+      OR NEW.payload IS NOT OLD.payload OR NEW.at IS NOT OLD.at
+    BEGIN SELECT RAISE(ABORT, 'events are append only'); END;
+  CREATE TRIGGER IF NOT EXISTS events_never_deleted BEFORE DELETE ON events
+    BEGIN SELECT RAISE(ABORT, 'events are append only'); END;`,
+];export const SCHEMA_VERSION = MIGRATIONS.length;
 
 function migrate(db) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -95,21 +109,25 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     return r;
   };
 
+  let depth = 0;
   const bus = new EventEmitter(); // 'event' fires on each new event, so the controller wakes at once
   const api = {
     raw: db,
     on: (name, fn) => bus.on(name, fn),
     off: (name, fn) => bus.off(name, fn),
     now,
+    // One transaction; a tx inside a tx joins the outer one.
     tx(fn) {
-      db.exec('BEGIN IMMEDIATE');
-      try { const out = fn(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; }
+      if (depth) return fn();
+      db.exec('BEGIN IMMEDIATE'); depth++;
+      try { const out = fn(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } finally { depth--; }
     },
     // A ticket's intent comes from `intent`, or from a stage name that differs from the cached one (a caller that
     // states a ticket by stage: done is closed, stopped is cancelled, any other is open). The stage itself is never
     // taken from the caller: refreshStage derives it.
     upsertTicket(t) {
       assertValid('ticket', t);
+      return api.tx(() => {
       const cur = api.ticket(t.id) ?? {};
       const m = { rank: 0, blockers: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
       const intent = t.intent ?? (t.stage !== undefined && t.stage !== cur.stage ? intentOfStage(t.stage) : cur.intent ?? 'open');
@@ -127,6 +145,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());
       return api.ticket(t.id);
+      });
     },
     ticket: id => row(st('SELECT * FROM tickets WHERE id=?').get(id)),
     // Outcomes in their order: { id, order, created }.
@@ -146,10 +165,10 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const t = api.ticket(id);
       if (!t) return null;
       const stage = stageOf(t, facts);
-      if (stage !== t.stage) {
+      if (stage !== t.stage) api.tx(() => {
         st('UPDATE tickets SET stage=?, updated=? WHERE id=?').run(stage, now(), id);
         api.addEntry({ ticket: id, kind: 'stage', body: { stage }, key: `stage:${id}:${stage}:${now()}` });
-      }
+      });
       return stage;
     },
     // Heal every ticket whose cached stage differs from its derived stage; returns the ids it changed.
@@ -234,8 +253,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         output=excluded.output, at=excluded.at`).run(run, id, state, state === 'running' ? 1 : 0, output === undefined ? null : JSON.stringify(output), now());
     },
     version: () => Number(st(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0),
-    // Drop handled events older than N days; open events are kept whatever their age.
-    pruneEvents: (days = 30) => Number(st('DELETE FROM events WHERE handled=1 AND at < ?').run(now() - days * DAY).changes),
     // A consistent copy of the live database, safe while other processes write. Refuses to overwrite.
     backup(to) {
       if (existsSync(to)) throw new Error(`backup target exists: ${to}`);

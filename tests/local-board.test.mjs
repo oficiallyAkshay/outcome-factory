@@ -162,29 +162,3 @@ test('end to end: goal typed, review makes 2 children, children build, review cl
   assert.equal(db.entries('G-1-1', 'finding').at(-1).body.text.split('\n')[0], 'Done: built G-1-1');
 });
 
-test('the serve loop prunes handled events older than the retention window', async () => {
-  const { DatabaseSync } = await import('node:sqlite');
-  const { spawn } = await import('node:child_process');
-  const dir = tmp('of-prune-');
-  const file = join(dir, 'state/work.db');
-  writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ db: 'state/work.db', port: 17000 + Math.floor(Math.random() * 2000), adapters: { tracker: { kind: 'local' } } }));
-  const seed = open(file);
-  seed.addEvent({ key: 'old', source: 'test', type: 'note', ticket: 'T-1', payload: {} });
-  seed.addEvent({ key: 'new', source: 'test', type: 'note', ticket: 'T-1', payload: {} });
-  seed.markHandled('old'); seed.markHandled('new');
-  seed.close();
-  const raw = new DatabaseSync(file);
-  raw.prepare("UPDATE events SET at=1 WHERE key='old'").run();
-  raw.close();
-  const child = spawn(process.execPath, ['--no-warnings', bin, 'serve', '--config', join(dir, 'outcome-factory.json'), '--every', '3600'], { stdio: 'ignore' });
-  try {
-    let keys = [];
-    for (let i = 0; i < 100 && keys.length !== 1; i++) {
-      await new Promise(r => setTimeout(r, 100));
-      const r = new DatabaseSync(file, { readOnly: true });
-      keys = r.prepare('SELECT key FROM events').all().map(x => x.key);
-      r.close();
-    }
-    assert.deepEqual(keys, ['new']);
-  } finally { child.kill('SIGKILL'); }
-});
