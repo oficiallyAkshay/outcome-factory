@@ -33,8 +33,11 @@ export function createController(db, cfg) {
       const busy = p.stage && !['done', 'stopped'].includes(p.stage) && db.runs(`ticket=? AND state IN ('running','waiting','interrupted','cancelling')`, p.id).length;
       // A ticket the engine finished stays done when the tracker reopens it: another system's reopen must not build it twice.
       const finished = ['new', 'ready'].includes(p.stage) && db.ticket(p.id)?.stage === 'done' && db.runs(`ticket=? AND state='done'`, p.id).length;
+      // A ticket the engine stopped stays stopped while the tracker still shows it in progress: only a move to a
+      // ready state starts it again. Otherwise "In Progress" reads back as running and it never restarts.
+      const stopped = p.stage === 'running' && db.ticket(p.id)?.stage === 'stopped' && !db.runs(`ticket=? AND state IN ('running','waiting','interrupted','cancelling')`, p.id).length;
       const { stage, ...rest } = p;
-      db.upsertTicket({ ...(busy || finished ? rest : p), source: ev.source });
+      db.upsertTicket({ ...(busy || finished || stopped ? rest : p), source: ev.source });
     }
     if (ev.type === 'ticket.done' && ev.ticket) db.setStage(ev.ticket, 'done');
     if (ev.type === 'capacity') pausedUntil = p.state === 'exhausted' ? (p.until ?? Infinity) : 0;

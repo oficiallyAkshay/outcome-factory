@@ -12,6 +12,12 @@ export function builtins(adapters) {
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id } })).trim(),
     'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, suggestion: step.suggestion }, adapters),
+    // The repository's own check before a push (its command in the step), run in the run's worktree.
+    // A failure goes back to the agent through the step's onFail, with the failure lines first.
+    'repo.check': async ({ run, ticket, step }) => {
+      const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
+      return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id } })).trim().slice(-2000);
+    },
     'tracker.comment': async ({ ticket, outputs }) => adapters.tracker?.comment?.(ticket.id, report(outputs)),
     'github.push': async ({ ticket, outputs, step }) => hub(ticket).push({ branch: branchOf(ticket, outputs, step), cwd: step.cwd }),
     'github.pr.open': async ({ ticket, outputs, step }) => hub(ticket).openPr({ branch: branchOf(ticket, outputs, step), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base }),

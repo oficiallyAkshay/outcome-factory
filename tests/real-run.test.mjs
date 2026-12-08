@@ -530,3 +530,49 @@ test('a waiting run whose ticket the tracker closed resumes, finishes its steps 
   assert.deepEqual(db.entries('D-1', 'stage').map(e => e.body.stage).slice(-1), ['done']);
   assert.ok(!db.entries('D-1', 'stage').slice(2).some(e => e.body.stage === 'running'));
 });
+
+test('each step has its own redo limit: refused pushes do not use up the fix tries for failed checks', async () => {
+  const { runJob } = await import('../src/runner.mjs');
+  const db = open();
+  db.upsertTicket({ id: 'T-9', source: 's', job: 'build' });
+  const runbook = { id: 'build', steps: [
+    { id: 'make', kind: 'agent', index: 'i.md' },
+    { id: 'push', kind: 'code', run: 'push', onFail: 'make', maxRedo: 2 },
+    { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make', maxRedo: 2 }] };
+  let pushes = 0, checks = 0;
+  const adapters = { agent: { run: async () => ({ status: 'done' }) } };
+  const code = { push: async () => { if (++pushes <= 2) throw new Error('git exited 1: hook refused'); return 'b'; } };
+  const waits = { merged: () => { if (++checks <= 2) throw Object.assign(new Error('checks failed on pull request 1: gate'), { checksFailed: true }); return true; } };
+  const args = { run: 'r9', runbook, ticket: db.ticket('T-9'), code, waits, adapters };
+  let res;
+  for (let i = 0; i < 8; i++) { res = await runJob(db, args); if (res.state !== 'waiting') break; }
+  assert.equal(res.state, 'done');
+});
+
+test('the repo.check step runs its command in the run\'s worktree and a failure goes back to the agent', async () => {
+  const { builtins } = await import('../src/steps.mjs');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'of-check-'));
+  writeFileSync(join(dir, 'marker'), 'x');
+  const { code } = builtins({ agent: { dir: ({ run }) => (run === 'r1' ? dir : null) } });
+  const ctx = cmd => ({ run: 'r1', ticket: { id: 'T-1' }, outputs: {}, step: { command: cmd } });
+  assert.match(await code['repo.check'](ctx('ls')), /marker/);
+  await assert.rejects(code['repo.check'](ctx('echo "not ok 1 - lint"; exit 1')), /not ok 1 - lint/);
+});
+
+test('a ticket the engine stopped stays stopped when the tracker still says it is in progress', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const c = createController(db, { lanes: [], slots: 1, runbooks: {} });
+  db.upsertTicket({ id: 'S-1', source: 'linear', job: 'build', stage: 'running' });
+  db.startRun({ id: 'S-1#1', ticket: 'S-1', job: 'build' });
+  db.endRun('S-1#1', 'failed');
+  db.setStage('S-1', 'stopped');
+  db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'S-1', payload: { ...db.ticket('S-1'), stage: 'running' } });
+  await c.tick();
+  assert.equal(db.ticket('S-1').stage, 'stopped');
+  // Moving it to a ready state in the tracker restarts it.
+  db.addEvent({ key: 'e2', source: 'linear', type: 'ticket.upsert', ticket: 'S-1', payload: { ...db.ticket('S-1'), stage: 'ready' } });
+  await c.tick();
+  assert.equal(db.ticket('S-1').stage, 'ready');
+});
