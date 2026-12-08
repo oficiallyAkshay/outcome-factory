@@ -143,9 +143,7 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
     } },
     // The companion tools this machine can use, and a button that installs one (a fixed command per tool).
     { method: 'GET', path: '/api/integrations', handler: async ({ res }) => json(res, 200, await tools.list()) },
-    { method: 'POST', path: '/api/integrations/:id/install', handler: async ({ params, req, res }) => {
-      // It runs a program on this machine: a page from another origin is refused, not only unanswered.
-      if (req.headers.origin && !allowOrigin(req.headers.origin)) throw httpError(403, 'origin');
+    { method: 'POST', path: '/api/integrations/:id/install', handler: async ({ params, res }) => {
       json(res, 200, await tools.install(params.id));
     } },
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => json(res, 200, { added: db.addEvent(await body(req)) }) },
@@ -194,6 +192,8 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
         if (!matches.length) return json(res, 404, { error: 'no route' });
         const hit = matches.find(x => x.r.method === req.method);
         if (!hit) return json(res, 405, { error: 'method' }, { allow: matches.map(x => x.r.method).join(', ') });
+        // A write from a page on another origin is refused, not only unanswered: CORS hides the reply, the request would still run.
+        if (req.method !== 'GET' && req.headers.origin && !origin) return json(res, 403, { error: 'origin' });
         if (req.method !== 'GET' && token && req.headers.authorization !== `Bearer ${token}`) return json(res, 401, { error: 'token' });
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         return await hit.r.handler({ req, res, url, params });
