@@ -105,7 +105,8 @@ A child ticket can itself be an outcome: a goal of goals is the same review, one
 | `tracker.outcomes` | Linear only: the outcome ids this install works. When set, only those outcomes and their child tickets are read. |
 | `tracker.apiKey` | Linear only. Leave it out. The key comes from the platform secret store, else from `LINEAR_API_KEY` in the environment. |
 | `github.repo` | `owner/name` of the repository the pull requests go to. |
-| `repos` | `{ "<name>": { "path": "<local clone>", "github": "owner/name" } }`. `init --repo <path>` writes it. A goal's `--repo` names one. |
+| `github.requiredCheck` | The one check that decides a merge, such as `gate`. Other checks on the pull request are not read, and no merge is made or armed while its newest run on the base branch failed. Empty: every check counts. |
+| `repos` | `{ "<name>": { "path": "<local clone>", "github": "owner/name", "requiredCheck": "<check>" } }`. `init --repo <path>` writes it. A goal's `--repo` names one. |
 | `agent.preset` | The agent CLI. Now: `claude-code`. |
 | `agent.cmd` | Any other agent CLI: the command to run. |
 | `agent.branchPrefix` | The prefix of each ticket's branch. Default `of/`: ticket `ABC-12` builds on `of/ABC-12`. |

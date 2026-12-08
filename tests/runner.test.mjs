@@ -272,3 +272,16 @@ test('a cancel also ends the agent a step started in its own process group', asy
   await until(() => !alive(), 5000);
   assert.equal(db.run(runId).state, 'cancelled');
 });
+
+test('run-package-reads-merges-on-named-paths: an agent step gets the merges on the paths its ticket text names', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Fix src/parse.mjs', body: 'See lib/util/ and https://example.invalid/a/b.', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  let asked, got;
+  const github = { recentMerges: async paths => { asked = paths; return [{ number: 11, title: 'Change the parser' }]; } };
+  const agent = { run: async a => { got = a.merges; return { status: 'done' }; } };
+  const runbook = { id: 'build', steps: [{ id: 'code', kind: 'agent', index: 'build.md' }] };
+  await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent, github } });
+  assert.deepEqual(asked, ['src/parse.mjs', 'lib/util/']);
+  assert.deepEqual(got, [{ number: 11, title: 'Change the parser' }]);
+});

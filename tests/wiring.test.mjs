@@ -45,8 +45,8 @@ test('the agent adapter reads a note for what it asks', async () => {
 
 test('the GitHub adapter arms the merge with squash', async () => {
   const calls = [];
-  await github({ repo: 'o/r', run: async (c, a) => { calls.push([c, ...a]); return ''; } }).armMerge(4);
-  assert.deepEqual(calls.at(-1), ['gh', 'pr', 'merge', '4', '--auto', '--squash', '--subject', 'Pull request #4', '--body', '', '--repo', 'o/r']);
+  await github({ repo: 'o/r', run: async (c, a) => { calls.push([c, ...a]); return a.join(' ').includes('headRefOid') ? '{"headRefName":"b","headRefOid":"abc"}' : c === 'git' ? 'abc' : ''; } }).armMerge(4);
+  assert.deepEqual(calls.at(-1), ['gh', 'pr', 'merge', '4', '--auto', '--squash', '--match-head-commit', 'abc', '--subject', 'Pull request #4', '--body', '', '--repo', 'o/r']);
 });
 
 test('the platform adapter writes a launchd file on macOS and a unit on Linux', () => {
