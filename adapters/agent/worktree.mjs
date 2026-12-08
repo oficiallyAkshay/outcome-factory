@@ -2,10 +2,10 @@
 // the remote's default branch, or reuses it when the run resumes; close removes the worktree and keeps the branch,
 // which holds the work while its pull request is open (an unfinished run's dirty edits are committed as WIP first). A retry or a redo is a new run on the same branch, so it
 // updates the same pull request instead of opening a second one.
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { exec } from '../exec.mjs';
-import { isShortFault } from '../../src/error-kind.mjs';
+import { isShortFault, GIT_LOCK_TEXT } from '../../src/error-kind.mjs';
 
 // A ticket id as a git branch name: only letters, digits, '.', '_' and '-', no '..', no leading or trailing '.'.
 export function branchFor(ticket, prefix = 'of/') {
@@ -17,7 +17,29 @@ export function branchFor(ticket, prefix = 'of/') {
 const NETWORK = /timed? ?out|connection reset/i;
 const kinded = (e, what) => Object.assign(new Error(`${what}: ${String(e?.message ?? e)}`), { kind: NETWORK.test(String(e?.message ?? e)) || isShortFault(e) ? 'transient' : 'fatal' });
 
-export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run = exec }) {
+// The lock files a git error names ("Unable to create '/x/index.lock'", "could not lock config file /x/config").
+const lockPaths = text => [...String(text).matchAll(/Unable to create '([^']+\.lock)'/g)].map(m => m[1])
+  .concat([...String(text).matchAll(/could not lock config file (\S+?):/g)].map(m => `${m[1]}.lock`));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// lockStaleMs: a lock file older than this belongs to a git process that was killed (a live git holds its lock for
+// seconds), so it is removed; a younger one is contention, which clears by itself.
+export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run: runRaw = exec, lockStaleMs = 60_000 }) {
+  // A git call that hits a lock tries again a few times with a short jitter (runs of one repo start in the same tick
+  // and contend for the same ref and config locks), and first removes a stale lock a killed git left behind.
+  const run = async (cmd, args, o) => {
+    for (let i = 0; ; i++) {
+      try { return await runRaw(cmd, args, o); }
+      catch (e) {
+        if (cmd !== 'git' || i >= 3 || !GIT_LOCK_TEXT.test(String(e?.message ?? e))) throw e;
+        let cleared = false;
+        for (const f of lockPaths(e?.message ?? e)) {
+          try { if (Date.now() - statSync(f).mtimeMs >= lockStaleMs) { rmSync(f, { force: true }); cleared = true; } } catch { /* gone already */ }
+        }
+        if (!cleared) await sleep(50 + Math.random() * 150);
+      }
+    }
+  };
   const root = resolve(dir ?? join(repo, '.worktrees'));
   const name = id => String(id).replace(/[^\w.-]+/g, '-');
   // A run id is <ticket>#<time>-<n>: the ticket is the part before '#'.
@@ -59,6 +81,17 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     }
   }
 
+  // A `git worktree add` that was killed leaves an admin directory locked as 'initializing', which prune keeps and
+  // which makes the next add of the same path fail. Unlock the one for this path, then prune.
+  async function unlockInit(path) {
+    const blocks = String(await git('worktree', 'list', '--porcelain').catch(() => '')).split('\n\n').map(x => x.split('\n'));
+    // git prints real paths, and the folder may be gone: resolve its parent.
+    const real = join(realpathSync(resolve(path, '..')), basename(path));
+    for (const lines of blocks.slice(1)) {
+      if (lines.includes(`worktree ${real}`) && lines.some(l => /^locked\b.*initializing/.test(l))) await git('worktree', 'unlock', path).catch(() => {});
+    }
+  }
+
   // Remove any other worktree that still holds the branch (a run that ended without its close): git checks a branch
   // out in one worktree only.
   async function release(b, keep) {
@@ -68,7 +101,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       const path = lines.find(l => l.startsWith('worktree '))?.slice(9);
       if (path && path !== keep && lines.includes(`branch refs/heads/${b}`)) {
         await commitWip(path); // the old run's edits are kept as a WIP commit, as close() does
-        await git('worktree', 'remove', '--force', path);
+        await git('worktree', 'remove', '--force', '--force', path);
       }
     }
   }
@@ -96,9 +129,10 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         // A worktree made under an older naming sits on its own branch and predates the marker: it stays.
         const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
         if (at && at !== b) return path;
-        await git('worktree', 'remove', '--force', path).catch(() => rmSync(path, { recursive: true, force: true }));
+        await git('worktree', 'remove', '--force', '--force', path).catch(() => rmSync(path, { recursive: true, force: true }));
       }
       mkdirSync(root, { recursive: true });
+      await unlockInit(path);
       await git('config', '--unset-all', `branch.${b}.of-ready`).catch(() => {});
       await git('worktree', 'prune');
       // No checkout hooks: a repository's install-on-checkout can hang or be paused, and the agent installs what it needs.
@@ -131,7 +165,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         if (!done && b) {
           await commitWip(path);
         }
-        await git('worktree', 'remove', '--force', path);
+        await git('worktree', 'remove', '--force', '--force', path);
         await git('worktree', 'prune');
       }
       b ??= branch(id, ticket);

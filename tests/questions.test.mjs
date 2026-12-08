@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { ask, raise, answer, takeNote, replyJob, takeInstructions, questionThread, repost } from '../src/questions.mjs';
+import { ask, raise, answer, takeNote, replyJob, takeInstructions, giveInstructions, questionThread, repost } from '../src/questions.mjs';
 import { runJob } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -421,4 +421,18 @@ test('an instruction an agent step never finished with is given again to the nex
   const again = [];
   await runJob(db, { run: 'r3', runbook, ticket: db.ticket('a'), adapters: { agent: { run: async args => { again.push(args.instructions); return { result: 'ok' }; } } } });
   assert.deepEqual(again, [[]], 'once a step finished with it, it is given for good');
+});
+
+test('an answer reaches the next agent step as an instruction, once', () => {
+  const db = fresh();
+  db.upsertTicket(T('ad'));
+  ask(db, 'ad', { suggestion: 'A', evidence: 'e', text: 'Keep A or B?', choices: ['A', 'B'] });
+  assert.equal(answer(db, 'ad', { round: 1, choice: 'B', text: 'go' }), true);
+  const taken = [];
+  const got = takeInstructions(db, 'ad', 'r1', 's', taken);
+  assert.equal(got.length, 1);
+  assert.match(got[0], /Keep A or B\?/);
+  assert.match(got[0], /B: go/);
+  giveInstructions(db, 'ad', 'r1', 's', taken);
+  assert.deepEqual(takeInstructions(db, 'ad', 'r2', 's', []), []);
 });

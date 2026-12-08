@@ -39,6 +39,22 @@ let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPosit
   dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, lane: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, force: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
+// The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
+// still booting or has a blocked loop. Returns the reason to stand down, or null with the lock held by this process.
+async function standDown({ except = [] } = {}) {
+  const other = await running({ except });
+  if (other) return `Outcome Factory already runs on port ${other.port} (pid ${other.pid})`;
+  if (!lock({ except })) return 'Outcome Factory already starts or runs on this Mac (engine.lock is held by a live process)';
+  return null;
+}
+
+// The read side of the commands that only look (status) or add one event: the config and the database, never a controller (its constructor writes).
+function openOnly() {
+  const cfg = loadConfig(o.config);
+  mkdirSync(dirname(cfg.db), { recursive: true });
+  return { cfg, db: open(cfg.db) };
+}
+
 async function boot() {
   const cfg0 = loadConfig(o.config);
   mkdirSync(dirname(cfg0.db), { recursive: true });
@@ -123,9 +139,10 @@ const commands = {
     process.exitCode = d.ok ? 0 : 1;
   },
   async tick() {
-    // One controller per Mac: a tick beside a running engine would read the same pending events twice, so it stands down.
-    const other = await running();
-    if (other) { console.error(`Outcome Factory already runs on port ${other.port} (pid ${other.pid}); it ticks by itself. Post an event to it instead of running a second controller.`); process.exitCode = 1; return; }
+    // One controller per Mac: a tick beside a running or booting engine would read the same pending events twice, so it stands down.
+    const why = await standDown();
+    if (why) { console.error(`${why}; it ticks by itself. Post an event to it instead of running a second controller.`); process.exitCode = 1; return; }
+    process.once('exit', () => release());
     const b = await boot();
     console.log(`started ${await pullAndTick(b)}`); await b.ctl.settle();
   },
@@ -133,10 +150,8 @@ const commands = {
     try { pullSeconds(o.every); } catch (e) { console.error(e.message); process.exitCode = 1; return; } // a bad --every stops here, before any engine work
     // One engine per Mac: when one already answers, this start is a no-op. A planned restart names the engine it replaces.
     const except = [Number(process.env.OF_REPLACES_PID)].filter(Boolean);
-    const other = await running({ except });
-    if (other) return console.log(`Outcome Factory already runs on port ${other.port} (pid ${other.pid})`);
-    // The probe can miss an engine that is still booting or has a blocked loop; the lock cannot.
-    if (!lock({ except })) return console.log('Outcome Factory already starts or runs on this Mac (engine.lock is held by a live process)');
+    const why = await standDown({ except });
+    if (why) return console.log(why);
     process.once('exit', () => release());
     const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); release(); process.exit(1); };
     if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
@@ -207,6 +222,7 @@ const commands = {
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
     }, { paused: () => b.cfg.paused });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
+    sched.interval(() => { try { b.db.snapshot(); } catch (e) { console.error(`snapshot failed: ${e.message}`); } }, 3_600_000).unref(); // an hourly copy of the work database
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
     // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
     sched.own(watchConfig(o.config, cfg => { cfg = bootView(b.pinned, guardReload(b.db, b.cfg, cfg, b.pinned.cutover)); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
@@ -221,7 +237,7 @@ const commands = {
   version() { console.log(VERSION); },
   async status() {
     const engine = await running();
-    const { cfg, db } = await boot();
+    const { cfg, db } = openOnly();
     const t = db.tickets();
     const by = {};
     for (const x of t) by[x.stage] = (by[x.stage] ?? 0) + 1;
@@ -231,7 +247,7 @@ const commands = {
     const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';
     console.log(o.json ? JSON.stringify({ engine, stages: by, next, ...(tracker && { tracker }) }) : [line, `tickets ${t.length} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, ...failing].join('\n'));
   },
-  async event([text]) { const { db } = await boot(); console.log(db.addEvent(JSON.parse(text)) ? 'added' : 'already there'); },
+  async event([text]) { const { db } = openOnly(); console.log(db.addEvent(JSON.parse(text)) ? 'added' : 'already there'); },
   schema([sub, ...files]) {
     if (sub !== 'check' || !files.length) return console.log('outcome-factory schema check <file...> [--schema config|runbook|workflow|lane|ticket|entry|event]');
     let bad = 0;

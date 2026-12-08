@@ -4,7 +4,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
-import { takeInstructions, giveInstructions, raise, classOf } from './questions.mjs';
+import { takeInstructions, giveInstructions, raise, classOf, answerInstruction } from './questions.mjs';
 import { httpError } from './integrations.mjs';
 import { settleGenerated } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
@@ -54,6 +54,7 @@ export function bundleOf(runbooks, job) {
 // it fails with a transient error, so the step waits and tries again. No limit (0 or none) leaves the call as it is.
 async function withDeadline(call, limit, what, onLate) {
   if (!(limit > 0)) return call();
+  limit = Math.min(limit, 2 ** 31 - 1); // a larger timer delay fires after 1 ms
   let stuck;
   try {
     return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => { onLate?.(); no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind: 'transient' })); }, limit); })]);
@@ -133,7 +134,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // A step that asked the owner resumes with the answer as an instruction for its agent.
     if (prior?.state === 'waiting' && prior.output?.asked) {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === prior.output.asked);
-      if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${run}:${sid}:${prior.output.asked}`, body: { text: `You asked: ${prior.output.question ?? ''}\nThe owner answered: ${[a.body?.choice, a.body?.text].filter(Boolean).join(': ')}` } });
+      if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text) } });
     }
     let tries = 0;
     for (;;) {

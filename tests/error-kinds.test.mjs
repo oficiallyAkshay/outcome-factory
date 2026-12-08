@@ -32,3 +32,11 @@ test('a local resource fault in a step is rethrown, not failed: the run stays op
     assert.notEqual(db.step('r', 'x/a')?.state, 'failed');
   } finally { db.close(); }
 });
+
+test('git lock contention is a short fault, so the step waits and retries', async () => {
+  const { isShortFault, classify } = await import('../src/error-kind.mjs');
+  for (const m of ["cannot lock ref 'refs/remotes/origin/main': Unable to create '/r/.git/refs/remotes/origin/main.lock': File exists.", 'error: could not lock config file /r/.git/config: File exists', "fatal: Unable to create '/r/.git/index.lock': File exists."]) {
+    assert.ok(isShortFault(new Error(m)), m);
+    assert.equal(classify(new Error(m)), 'transient');
+  }
+});

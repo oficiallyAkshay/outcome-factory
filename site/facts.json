@@ -1,6 +1,6 @@
 {
  "date": "2026-12-08",
- "lines": 7214,
+ "lines": 7395,
  "files": 50,
  "dependencies": 0,
  "node": "22.13",
@@ -8,23 +8,23 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 721
+   "lines": 770
   },
   {
    "file": "src/api.mjs",
-   "lines": 660
+   "lines": 677
   },
   {
    "file": "src/controller.mjs",
-   "lines": 512
+   "lines": 541
   },
   {
    "file": "src/runner.mjs",
-   "lines": 356
+   "lines": 357
   },
   {
    "file": "bin/of.mjs",
-   "lines": 336
+   "lines": 353
   },
   {
    "file": "adapters/tracker/linear.mjs",
@@ -40,7 +40,11 @@
   },
   {
    "file": "src/lanes.mjs",
-   "lines": 225
+   "lines": 233
+  },
+  {
+   "file": "adapters/agent/worktree.mjs",
+   "lines": 216
   },
   {
    "file": "src/workflows.mjs",
@@ -48,7 +52,7 @@
   },
   {
    "file": "src/steps.mjs",
-   "lines": 200
+   "lines": 204
   },
   {
    "file": "adapters/platform/index.mjs",
@@ -61,10 +65,6 @@
   {
    "file": "src/questions.mjs",
    "lines": 181
-  },
-  {
-   "file": "adapters/agent/worktree.mjs",
-   "lines": 173
   },
   {
    "file": "src/planner.mjs",
@@ -84,7 +84,7 @@
   },
   {
    "file": "src/config.mjs",
-   "lines": 120
+   "lines": 127
   },
   {
    "file": "src/update.mjs",
@@ -140,23 +140,23 @@
   },
   {
    "file": "src/error-kind.mjs",
-   "lines": 46
+   "lines": 49
   },
   {
    "file": "adapters/exec.mjs",
    "lines": 44
   },
   {
-   "file": "adapters/group-track.mjs",
-   "lines": 41
-  },
-  {
    "file": "src/policy.mjs",
-   "lines": 41
+   "lines": 42
   },
   {
    "file": "adapters/agent/proc.mjs",
-   "lines": 39
+   "lines": 41
+  },
+  {
+   "file": "adapters/group-track.mjs",
+   "lines": 41
   },
   {
    "file": "adapters/contracts.mjs",

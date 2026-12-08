@@ -4,8 +4,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync } from 'node:fs';
+import { dirname, basename, join } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, openQuestionRows, intentOfStage, OPEN_RUN } from './stage.mjs';
 import { doneWhen } from './outcomes.mjs';
@@ -225,11 +225,43 @@ const MIGRATIONS = [
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
-function migrate(db) {
+// Snapshots: the work database holds the only copy of the decision records, so a copy (VACUUM INTO) is kept beside it
+// in <db>.snapshots/, the newest KEEP of them. One is taken before a migration climb and on a timer (see bin/of.mjs).
+const KEEP = 5;
+const snapDir = path => `${path}.snapshots`;
+export function snapshots(path) {
+  try { return readdirSync(snapDir(path)).filter(f => /^\d+-v\d+\.db$/.test(f)).sort().reverse().map(f => join(snapDir(path), f)); } catch { return []; }
+}
+function snapshot(db, path, version, at = Date.now()) {
+  const dir = snapDir(path);
+  mkdirSync(dir, { recursive: true });
+  const name = `${String(at).padStart(15, '0')}-v${version}.db`;
+  const tmp = join(dir, `${name}.part`);
+  rmSync(tmp, { force: true });
+  db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`);
+  renameSync(tmp, join(dir, name));
+  for (const old of snapshots(path).slice(KEEP)) rmSync(old, { force: true });
+  return join(dir, name);
+}
+// A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
+function refuse(path, why) {
+  const newest = snapshots(path)[0];
+  throw new Error(`the work database ${path} ${why}; ${newest ? `restore the newest snapshot: stop the engine, then copy ${newest} to ${path} and delete ${path}-wal and ${path}-shm` : 'no snapshot exists'}`);
+}
+function checkWhole(db, path, existed) {
+  if (existed) {
+    let r;
+    try { r = db.prepare('PRAGMA quick_check').all().map(x => Object.values(x)[0]); } catch (e) { refuse(path, `cannot be read (${e.message})`); }
+    if (r.length !== 1 || r[0] !== 'ok') refuse(path, `failed its integrity check (${r.slice(0, 3).join('; ')})`);
+  } else if (snapshots(path).length) refuse(path, 'is missing but snapshots of it exist');
+}
+
+function migrate(db, path) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const at = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0);
   if (at() > SCHEMA_VERSION) throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION})`);
   if (at() === SCHEMA_VERSION) return;
+  if (path && at() > 0) snapshot(db, path, at()); // before the climb, so a bad step can be undone by a restore
   // One write lock for the whole climb, so two processes opening at once never apply a step twice.
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -244,11 +276,15 @@ const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the co
 
 export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-  const db = new DatabaseSync(path);
+  const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
+  let db;
+  try { db = new DatabaseSync(path); } catch (e) { if (path !== ':memory:') refuse(path, `cannot be opened (${e.message})`); throw e; }
   let lessonRules = { privateWords: [], min: 12, max: 300 };
   db.exec('PRAGMA busy_timeout=5000'); // first: switching to WAL takes a lock, and two processes opening at once must wait for it
-  if (path !== ':memory:') db.exec('PRAGMA journal_mode=WAL');
-  migrate(db);
+  try {
+    if (path !== ':memory:') { checkWhole(db, path, existed); db.exec('PRAGMA journal_mode=WAL'); }
+    migrate(db, path !== ':memory:' ? path : null);
+  } catch (e) { try { db.close(); } catch {} throw e; }
   // Prepared statements are reused: plan() asks thousands of small questions per pass.
   const cache = new Map();
   const st = sql => {
@@ -301,6 +337,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch(kind)));
   const api = {
     raw: db,
+    snapshot: () => (path === ':memory:' ? null : snapshot(db, path, SCHEMA_VERSION)),
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'), // wake the controller with no new event (work done beside the tick)
@@ -322,8 +359,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       assertValid('ticket', t);
       return api.tx(() => {
       const cur = api.ticket(t.id) ?? {};
-      // The app's and the command line's own tickets may be edited by them; a ticket another source owns keeps its source.
-      const own = s => s === 'ui' || s === 'cli';
+      // The app's, the command line's and the local board's own tickets may be edited by them; a ticket another source owns keeps its source.
+      const own = s => s === 'ui' || s === 'cli' || s === 'local';
       if (cur.source && own(t.source) && !own(cur.source)) throw new Error(`ticket ${t.id} is owned by ${cur.source}`);
       // An update the tracker made before the one stored is old news: the ticket keeps the newer data.
       if (t.seen && cur.seen && t.seen < cur.seen) return api.ticket(t.id);
@@ -589,7 +626,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
-      if (moved && !['running', 'interrupted', 'cancelling', 'waiting'].includes(to)) st('DELETE FROM meta WHERE key=?').run(`startfails:${id}`);
+      if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) st('DELETE FROM meta WHERE key=?').run(`startfails:${id}`);
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;
       });
