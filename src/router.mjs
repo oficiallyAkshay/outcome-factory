@@ -136,11 +136,20 @@ export function plan(db, lanes, totalSlots) {
   return planState(db, lanes, totalSlots).picks;
 }
 
-function planState(db, lanes, totalSlots) {
+// The builds that should run now if nothing ran: every working build competes again with every ready ticket.
+// A build that is not picked should stop. At a tie the build that already runs wins, so equal work never swaps.
+// A build whose ticket the tracker closed still finishes its last steps and keeps its slot.
+export function ideal(db, lanes, totalSlots) {
+  return planState(db, lanes, totalSlots, { fresh: true }).picks;
+}
+
+function planState(db, lanes, totalSlots, { fresh = false } = {}) {
   // A run whose job only re-checks a wait (its wait step stays 'waiting' while it looks) does no work: it holds no slot.
   // Otherwise every tick that re-checks more waiting runs than there are slots leaves no slot for new work.
   const checking = new Set(db.raw.prepare(`SELECT DISTINCT s.run FROM steps s JOIN runs r ON r.id = s.run WHERE r.state = 'running' AND s.state = 'waiting'`).all().map(x => x.run));
-  const running = db.runs(`state='running'`).filter(r => !checking.has(r.id));
+  const working = db.runs(`state='running'`).filter(r => !checking.has(r.id));
+  const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done') : working;
+  const inc = new Set(fresh ? [...working, ...db.runs(`state='interrupted'`)].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
   const used = {}, usedO = {};
   const okey = (lane, outcome) => `${lane}\u0000${outcome}`;
   for (const r of running) {
@@ -156,7 +165,7 @@ function planState(db, lanes, totalSlots) {
   for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   // A ticket whose run is still open (a wait re-check, a resume) is never started twice.
   const open = new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM runs WHERE state IN ('running','waiting','interrupted','cancelling')`).all().map(x => x.ticket));
-  const ready = all.filter(t => !open.has(t.id) && isReady(db, t, ctx));
+  const ready = all.filter(t => inc.has(t.id) ? isReady(db, { ...t, stage: 'ready' }, ctx) : !open.has(t.id) && isReady(db, t, ctx));
   const lifted = borrowedRanks(db, ready, lanes, all);
   const byLane = Object.fromEntries(lanes.map(l => [l.id, l]));
   const queue = {};
@@ -166,7 +175,7 @@ function planState(db, lanes, totalSlots) {
     lifted[t.id] = { ...lifted[t.id], rank: lifted[t.id].rank + agedBoost(db, byLane[lane], t) };
     (queue[lane] ??= []).push(t);
   }
-  for (const q of Object.values(queue)) q.sort((a, b) => lifted[b.id].rank - lifted[a.id].rank || lifted[b.id].holds - lifted[a.id].holds || a.id.localeCompare(b.id));
+  for (const q of Object.values(queue)) q.sort((a, b) => lifted[b.id].rank - lifted[a.id].rank || lifted[b.id].holds - lifted[a.id].holds || inc.has(b.id) - inc.has(a.id) || a.id.localeCompare(b.id));
   const eff = l => Math.max(l.rank, ...(queue[l.id] ?? []).map(t => lifted[t.id].laneRank));
   // The first ticket in a lane's queue whose outcome is under the lane's cap.
   const nextAt = l => (queue[l.id] ?? []).findIndex(t => (usedO[okey(l.id, t.outcome)] ?? 0) < outcomeCap(l, t.outcome));

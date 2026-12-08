@@ -254,3 +254,21 @@ test('a code step reads its settings from its with block', async () => {
   await runJob(db, { run: 'r1', runbook, ticket: { id: 'T-1' }, code: { rel: ({ step }) => { seen = step.tag; return 'ok'; } } });
   assert.equal(seen, 'v2');
 });
+
+test('a cancel also ends the agent a step started in its own process group', async t => {
+  // Live 2026-12-08: five cancelled builds kept their agent CLIs running for 30 minutes after the cancel.
+  const { dir, db, controller } = install(t);
+  db.upsertTicket(T('ag', 'agent'));
+  const c = controller();
+  await c.tick();
+  const [runId] = c.live();
+  await until(() => existsSync(join(dir, 'agent-pid')));
+  const pid = Number(readFileSync(join(dir, 'agent-pid'), 'utf8'));
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  assert.ok(alive());
+  db.raw.prepare(`UPDATE runs SET state='cancelling' WHERE id=?`).run(runId);
+  await c.tick();
+  await c.settle();
+  await until(() => !alive(), 5000);
+  assert.equal(db.run(runId).state, 'cancelled');
+});

@@ -22,9 +22,14 @@ for (const s of [process.stdout, process.stderr]) s.on('error', () => {});
 
 const db = open(o.db);
 // A cancel asked for while no engine holds this job: stop the whole process group (the agent, the shell) at once.
-// The controller that started a job does this itself; a job handed over to a newer engine does it here.
+// Every job does this itself, so it can stop its agents first; the controller kills a job that does not stop.
 const watch = setInterval(() => {
-  try { if (db.run(o.run)?.state === 'cancelling') process.kill(-process.pid, 'SIGKILL'); } catch {}
+  try {
+    if (db.run(o.run)?.state !== 'cancelling') return;
+    // The agents first: each runs in a process group of its own, which a kill of this group does not reach.
+    for (const pid of globalThis[Symbol.for('outcome-factory.agent-groups')] ?? []) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
+    process.kill(-process.pid, 'SIGKILL');
+  } catch {}
 }, 1000);
 watch.unref();
 try {
