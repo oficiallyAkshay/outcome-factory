@@ -131,7 +131,7 @@ const commands = {
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
-      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover });
+      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover, limits: b.cfg.apiLimits });
     api.listen(port, '127.0.0.1', () => {
       const bound = api.address().port;
       claim({ port: bound, version: VERSION, token });

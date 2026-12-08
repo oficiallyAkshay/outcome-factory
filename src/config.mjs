@@ -41,7 +41,7 @@ export function loadConfig(file) {
   }
   // Lanes by jobs (min, max, rank) are migrated to rows and pools here; a value in two lanes or mixed key kinds refuse the file.
   const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? DEFAULTS.slots, cfg.pools ?? []);
-  return { text, base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: portOf(cfg), web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, minFreeGb: cfg.minFreeGb, adapters: cfg.adapters ?? {}, companions: cfg.companions ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, cors: cfg.cors ?? [], classes: cfg.classes, webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows, policy: resolvePolicy(cfg.limits) };
+  return { text, base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: portOf(cfg), web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, minFreeGb: cfg.minFreeGb, adapters: cfg.adapters ?? {}, companions: cfg.companions ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, cors: cfg.cors ?? [], classes: cfg.classes, webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows, policy: resolvePolicy(cfg.limits), apiLimits: apiLimits(cfg.api) };
 }
 
 // The settings the app's page reads and writes: paused and the companions (the helper program chosen for each
@@ -87,4 +87,14 @@ export function writeConfig(file, raw) {
   const tmp = `${resolve(file)}.tmp`;
   writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n');
   renameSync(tmp, resolve(file));
+}
+
+// The API's own request limits, in the milliseconds createApi takes; a key left out keeps createApi's default.
+function apiLimits(a = {}) {
+  const l = {};
+  if (a.modelSeconds != null) l.model = a.modelSeconds * 1000;
+  if (a.processSeconds != null) l.process = a.processSeconds * 1000;
+  if (a.installMinutes != null) l.install = a.installMinutes * 60_000;
+  if (a.busy != null) l.busy = a.busy;
+  return l;
 }
