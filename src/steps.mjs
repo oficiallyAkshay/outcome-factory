@@ -82,7 +82,7 @@ export function builtins(adapters) {
       return state === 'pass' || (state === 'none' && !!step.allowNone);
     })),
     // A merge is armed once the checks pass, so a finished check wakes the merge wait too.
-    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], patient(async ({ ticket, outputs }) => {
+    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], patient(async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const n = prNumber(outputs);
       const { state, mergeable, mergeStateStatus, statusCheckRollup, headRefName, headRefOid } = await hub(ticket).pr(n);
@@ -92,6 +92,11 @@ export function builtins(adapters) {
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
       // The adapter's check read names a billing refusal in the failed checks' annotations (a billing error).
       const checks = summarizeChecks(statusCheckRollup);
+      // A cancelled check (a lost runner, a newer push) runs again once per run before it counts as failed.
+      const again = (statusCheckRollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl
+        && db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: c.detailsUrl }, key: `rerun:${run}:${c.detailsUrl}` }));
+      for (const c of again) await hub(ticket).rerun(c.detailsUrl);
+      if (again.length) return false;
       if (checks.failing.length && !checks.pending.length) {
         await hub(ticket).checks(n);
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head: headRefOid });

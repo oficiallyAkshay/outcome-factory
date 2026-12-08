@@ -6,6 +6,7 @@ import { kindOf } from '../src/runner.mjs';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
+import { builtins } from '../src/steps.mjs';
 
 test('a-silent-run-stops-as-a-typed-fault', async () => {
   // Alive but silent past the limit: its whole tree is killed and the error is of kind 'silent'.
@@ -45,4 +46,20 @@ test('pause-ends-running-sessions-and-disarms-armed-merges', async () => {
   // A second paused tick disarms nothing twice.
   await c.tick();
   assert.deepEqual(disarmed, [7]);
+});
+
+test('a-cancelled-required-check-runs-again-once', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  const url = 'https://example.invalid/o/r/actions/runs/42/job/9';
+  const rollup = [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: url }];
+  const reruns = [];
+  const hub = { pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: rollup }), rerun: async u => reruns.push(u), checks: async () => ({ state: 'fail', failing: ['test'], pending: [] }) };
+  const { waits } = builtins({ github: hub });
+  const ctx = { db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { open: 'https://example.invalid/o/r/pull/7' }, step: {} };
+  // The first cancel runs the check again and the wait goes on; a second cancel fails as checks failed.
+  assert.equal(await waits['github.pr.merged'](ctx), false);
+  assert.deepEqual(reruns, [url]);
+  await assert.rejects(waits['github.pr.merged'](ctx), e => kindOf(e) === 'checks-failed');
+  assert.deepEqual(reruns, [url]);
 });
