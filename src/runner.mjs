@@ -42,8 +42,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // A code step's settings sit in its `with` block; the step's own fields win.
     const ctx = { db, run, ticket, outputs, step: { ...step.with, ...step } };
     if (step.kind === 'wait') {
+      const check = waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); });
       let met;
-      try { met = await (waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); }))(ctx); }
+      try { met = await check(ctx); }
       catch (e) {
         // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
         // checks again after a backoff that grows with each fault in a row.
@@ -59,7 +60,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         return failStep(db, run, sid, e);
       }
-      if (!met) { db.setStep(run, sid, 'waiting'); return { state: 'waiting', step: sid }; }
+      // The waiting step names the events that wake it (its check's `wake`); the controller checks it again only then.
+      if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
     }
     // A step left 'running' was cut off by a crash or a kill. It runs again, but not forever.

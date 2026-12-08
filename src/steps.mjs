@@ -40,15 +40,16 @@ export function builtins(adapters) {
       return !q || db.entries(ticket.id, 'answer').some(a => a.round === q.round);
     },
     // Met when every check passes; waits while any run; fails the job on a failed check or a conflict.
-    'github.checks.green': patient(async ({ ticket, outputs, step }) => {
+    'github.checks.green': wakesOn(['check.finished'], patient(async ({ ticket, outputs, step }) => {
       if (noPr(outputs)) return true;
       const n = prNumber(outputs);
       if (await hub(ticket).conflicts(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       const { state, failing } = await hub(ticket).checks(n);
       if (state === 'fail') throw Object.assign(new Error(`checks failed: ${failing.join(', ')}`), { kind: 'checks-failed' });
       return state === 'pass' || (state === 'none' && !!step.allowNone);
-    }),
-    'github.pr.merged': patient(async ({ ticket, outputs }) => {
+    })),
+    // A merge is armed once the checks pass, so a finished check wakes the merge wait too.
+    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], patient(async ({ ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const n = prNumber(outputs);
       const { state, mergeable, mergeStateStatus, statusCheckRollup } = await hub(ticket).pr(n);
@@ -64,7 +65,7 @@ export function builtins(adapters) {
       // Armed by hand (the repo has no auto-merge): merge once the checks pass; armMerge waits again while they run.
       if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n);
       return false;
-    }),
+    })),
   };
   return { code, waits };
 }
@@ -107,6 +108,9 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
   }
   return { verdict: 'more', made: ids, keepOpen: true };
 }
+
+// The event types (webhook events on the ticket) that make a wait check worth running again.
+const wakesOn = (wake, check) => Object.assign(check, { wake });
 
 // A rate-limited wait check is simply not met yet. Any other short fault goes to the runner with its kind
 // (transient), and the runner makes the step wait and try again with a backoff.

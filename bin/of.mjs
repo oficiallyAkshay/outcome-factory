@@ -105,7 +105,8 @@ const commands = {
     if (other) return console.log(`Outcome Factory already runs on port ${other.port} (pid ${other.pid})`);
     const b = await boot();
     const port = Number(o.port ?? process.env.OF_PORT ?? b.cfg.port);
-    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks) });
+    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
+      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix } });
     api.listen(port, '127.0.0.1', () => {
       const bound = api.address().port;
       claim({ port: bound, version: VERSION });

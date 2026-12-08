@@ -13,10 +13,12 @@ import { modeOf, layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead } from './outcomes.mjs';
 import { intentOfStage } from './stage.mjs';
 
+// A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
+export const RECHECK = 10 * 60_000;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
 export function createController(db, cfg) {
-  let { lanes = [], slots = 1, pools = [], runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake } = cfg;
+  let { lanes = [], slots = 1, pools = [], runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake, recheck = RECHECK } = cfg;
   // Hot reload: swap lanes, pools, slots and runbooks between ticks; a running job keeps what it started with.
   const configure = next => ({ lanes = lanes, slots = slots, pools = pools, runbooks = runbooks } = next);
   // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
@@ -194,14 +196,18 @@ export function createController(db, cfg) {
       db.refreshStage(r.ticket);
       launch(r.id); started++;
     }
-    // A waiting run resumes when its wait check now passes; its finished steps are skipped.
+    // A waiting run resumes only when what it waits for came: its retry time, an answer on its ticket, or an
+    // event its wait names (a merged pull request, a finished check) on its ticket since it last checked. A wait no
+    // event woke is checked again after `recheck`. Its finished steps are skipped.
     for (const r of db.runs(`state='waiting'`)) {
-      const t = db.ticket(r.ticket);
-      if (openQuestion(db, t.id)) continue;
-      // A step held by a rate limit waits until its reset time.
-      const held = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND state='waiting'`).get(r.id);
-      const retryAt = held?.output ? JSON.parse(held.output)?.retryAt : null;
-      if (retryAt && db.now() < retryAt) continue;
+      if (openQuestion(db, r.ticket)) continue;
+      const held = db.raw.prepare(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(r.id);
+      const out = held?.output ? JSON.parse(held.output) ?? {} : {};
+      const since = (sql, ...a) => !!db.raw.prepare(sql).get(r.ticket, held.at, ...a);
+      const due = !held || (out.retryAt ? db.now() >= out.retryAt : db.now() - held.at >= recheck
+        || since(`SELECT 1 FROM entries WHERE ticket=? AND at>=? AND kind='answer'`)
+        || (out.wake && since(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`, JSON.stringify(out.wake))));
+      if (!due) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner })) continue;
       // The ticket keeps its stage while a wait is checked; the runner marks it running when real work starts again.
       launch(r.id); started++;
