@@ -416,7 +416,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     // Each with its history: its status changes, oldest first ([{ at, status }]).
     lessons: ({ scope, status } = {}) => st(`SELECT *, (SELECT json_group_array(json_object('at', at, 'status', status)) FROM
-        (SELECT at, status FROM lesson_status WHERE lesson=lessons.id ORDER BY at, rowid)) history
+        (SELECT at, status FROM lesson_status WHERE lesson=lessons.id ORDER BY rowid)) history
       FROM lessons WHERE (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR status=?2) ORDER BY at DESC, id`)
       .all(scope ?? null, status ?? null).map(l => ({ ...l, runs: JSON.parse(l.runs), history: JSON.parse(l.history) })),
     // Keep or retire a lesson, or change its text; null when there is none.
