@@ -2,6 +2,7 @@
 
 ## Next
 
+- The kernel refuses bad writes (schema migration 11 keeps old rows): one open run per ticket (a second process cannot start a second run; older duplicate open runs end as cancelled), a run that ended never moves again, and events are append only. Handled events are no longer pruned. A stage change and its entry, a ticket update, and a question with its stage are each one transaction.
 - Derived stage: the tracker owns a ticket's intent (`open`, `held`, `closed`, `cancelled`; schema migration 9 keeps old rows), the engine its runs, and one function derives the stage from both. The tracker's "In Progress" never makes a ticket running: running means an open run. Each tick heals any stored stage that differs, so a ticket left at running with no run is ready again.
 - A ticket in a tracker state the config does not map (Linear backlog and triage by default) is held and never built.
 - A resume of an interrupted run never moves a done ticket back to running.
