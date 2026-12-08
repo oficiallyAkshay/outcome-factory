@@ -142,3 +142,12 @@ test('an empty or half-written cursor file never stops a process: it starts from
   await t.pull();
   assert.ok(JSON.parse(readFileSync(cursorFile, 'utf8')).since);
 });
+
+test('an install scoped to its outcomes reads only those outcomes and their tickets, not the whole team', async () => {
+  const f = fakeLinear({ issues: [issue('T-1'), issue('T-2', { parent: { identifier: 'T-1' } }), issue('T-3'), issue('T-4', { parent: { identifier: 'T-3' } })] });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, outcomes: ['T-1'] });
+  assert.deepEqual((await t.pull()).map(e => e.ticket), ['T-1', 'T-2']);
+  // With no scope, the whole team is read, as before.
+  const all = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
+  assert.equal((await all.pull()).length, 4);
+});
