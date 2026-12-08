@@ -113,7 +113,7 @@ const commands = {
     });
     process.once('exit', () => release());
     const one = serial(e => console.error(e.message)); // one tick at a time
-    const loop = one(async () => { platform.rotateLog(); b.db.pruneEvents(); await pullAndTick(b); });
+    const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); });
     b.db.on('event', one(() => (b.cfg.paused ? 0 : b.ctl.tick()))); // a new event wakes the controller at once
     loop();
     const timer = setInterval(loop, Number(o.every) * 1000);
