@@ -107,7 +107,7 @@ test('a catch-all plan-only lane does not take tickets of another lane', async (
 test('a running build whose lane goes off stops at once and is ready again when the lane is live', async () => {
   // Live 2026-12-08: an outcome moved to an off lane kept six builds running and held every slot from the outcome moved ahead of it.
   const db = open(':memory:', { now: clock() });
-  db.upsertTicket(T('w1', { outcome: 'x' }));
+  db.upsertTicket(T('w1', 'x'));
   let release;
   const slow = { ok: () => new Promise(ok => { release = () => ok({ ok: true }); }) };
   const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code: slow });
@@ -131,7 +131,7 @@ test('a withdrawn build stays ready when the tracker still says it is in progres
   // Live 2026-12-08: after a reorder withdrew a build, the tracker's "In Progress" read back as running;
   // 81 tickets sat at running with no build, and a blocker held five tickets behind it.
   const db = open(':memory:', { now: clock() });
-  db.upsertTicket(T('w3', { outcome: 'x' }));
+  db.upsertTicket(T('w3', 'x'));
   let release;
   const slow = { ok: () => new Promise(ok => { release = () => ok({ ok: true }); }) };
   const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code: slow });
@@ -159,7 +159,7 @@ test('a withdrawn build stays ready when the tracker still says it is in progres
 
 test('a running build whose ticket the tracker stops ends at once and stays stopped', async () => {
   const db = open(':memory:', { now: clock() });
-  db.upsertTicket(T('w2', { outcome: 'x' }));
+  db.upsertTicket(T('w2', 'x'));
   let release;
   const slow = { ok: () => new Promise(ok => { release = () => ok({ ok: true }); }) };
   const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code: slow });
@@ -177,17 +177,21 @@ test('a running build whose ticket the tracker stops ends at once and stays stop
 test('work that moves ahead takes the slot at once: the build behind it stops and is ready again; equal work never swaps', async () => {
   // Owner, 2026-12-08: any ticket or ordering change at once leaves running only what should run.
   const db = open(':memory:', { now: clock() });
-  db.upsertTicket(T('low', { outcome: 'b' }));
+  // Ported to lanes as rows: work moves ahead when its outcome is placed ahead in the same lane (it was a higher-ranked lane).
+  db.upsertTicket(T('low', 'x', { outcome: 'b' }));
   const rel = {};
   const slow = { ok: (ctx) => new Promise(ok => { rel[ctx?.ticket?.id ?? Object.keys(rel).length] = () => ok({ ok: true }); }) };
-  const lanes = [lane('a', 'live', { rank: 9 }), lane('b', 'live', { rank: 1 })];
+  const lanes = [lane('x', 'live', { slots: 1 })];
   const ctl = createController(db, { lanes, slots: 1, runbooks, code: slow });
   assert.equal(await ctl.tick(), 1);
   assert.equal(db.runs()[0].ticket, 'low');
-  db.upsertTicket(T('peer', { outcome: 'b' }));
+  db.upsertTicket(T('peer', 'x', { outcome: 'b' }));
   await ctl.tick();
   assert.equal(db.runs()[0].state, 'running', 'equal work arriving never stops a running build');
-  db.upsertTicket(T('high', { outcome: 'a' }));
+  db.upsertTicket(T('high', 'x', { outcome: 'a' }));
+  await ctl.tick();
+  assert.equal(db.runs()[0].state, 'running', 'new work behind the running build waits');
+  db.placeOutcome('a', { order: 0 });
   await ctl.tick();
   assert.equal(db.run(db.runs().find(r => r.ticket === 'low').id).state, 'cancelling', 'the build behind the new work stops on the same tick');
   for (const f of Object.values(rel)) f();
@@ -196,4 +200,38 @@ test('work that moves ahead takes the slot at once: the build behind it stops an
   assert.equal(db.ticket('high').stage, 'done');
   await ctl.tick(); // the next tick puts the stopped build back in line
   assert.ok(['ready', 'running', 'done'].includes(db.ticket('low').stage), `the stopped build is not left stopped: ${db.ticket('low').stage}`);
+});
+
+// The lanes block of a live install, written before lanes were rows: lanes by outcomes, all off, sharing 6 slots.
+// Its tracker ids are kept one to one with each team key swapped for a neutral one.
+const LIVE = {"slots": 6, "lanes": [{"id": "column-1", "outcomes": ["TA-2036", "TA-2004", "TB-1046"], "jobs": ["build"], "min": 0, "max": 6, "rank": 99, "mode": "off"}, {"id": "column-3", "outcomes": ["TB-1710"], "jobs": ["build"], "min": 0, "max": 6, "rank": 97, "mode": "off"}, {"id": "column-4", "outcomes": ["TB-1577", "TB-1782", "TB-1754", "TB-1749", "TC-2932", "TB-1745", "TB-1742", "TB-1738", "TB-1735", "TB-1731", "TB-1728", "TB-1725", "TB-1722", "TA-1920", "TC-2911", "TB-1378", "TC-2833", "TB-356", "TB-1648", "TB-1625", "TC-2878", "TC-2857", "TC-2074", "TC-2073", "TC-2098"], "jobs": ["build"], "min": 0, "max": 6, "rank": 96, "mode": "off"}, {"id": "column-5", "outcomes": ["TB-678", "TB-522", "TB-519", "TB-518", "TB-405", "TB-126", "TB-56"], "jobs": ["build"], "min": 0, "max": 6, "rank": 95, "mode": "off"}, {"id": "column-6", "outcomes": ["TB-1698", "TB-464", "TB-57"], "jobs": ["build"], "min": 0, "max": 6, "rank": 94, "mode": "off"}, {"id": "column-7", "outcomes": ["TB-876", "TC-2279", "TB-406", "TC-2067", "TC-2063"], "jobs": ["build"], "min": 0, "max": 6, "rank": 93, "mode": "off"}, {"id": "column-8", "outcomes": ["TC-2068"], "jobs": ["build"], "min": 0, "max": 6, "rank": 92, "mode": "off"}, {"id": "column-9", "outcomes": ["TB-1396", "TB-1388"], "jobs": ["build"], "min": 0, "max": 6, "rank": 91, "mode": "off"}, {"id": "column-10", "outcomes": ["TD-200", "TD-199", "TD-198", "TD-147"], "jobs": ["build"], "min": 0, "max": 6, "rank": 90, "mode": "off"}, {"id": "column-11", "outcomes": ["TA-290"], "jobs": ["build"], "min": 0, "max": 6, "rank": 89, "mode": "off"}, {"id": "unplaced", "outcomes": ["TF-440", "TD-362", "TE-39", "TB-768", "TA-725", "TC-2485"], "jobs": ["build"], "min": 0, "max": 6, "rank": 1, "mode": "off"}]};
+
+test('a live install with lanes by outcomes still loads and keeps each lane, its outcomes and its mode', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-'));
+  const f = join(dir, 'outcome-factory.json');
+  writeFileSync(f, JSON.stringify(LIVE, null, 2));
+  const cfg = loadConfig(f);
+  assert.equal(cfg.slots, 6, 'the lanes share the machine total of 6');
+  assert.deepEqual(cfg.lanes.map(l => [l.id, l.mode, l.outcomes]), LIVE.lanes.map(l => [l.id, 'off', l.outcomes]));
+  assert.ok(cfg.lanes.every(l => !l.catchAll), 'no lane takes outcomes it does not list');
+  const db = open(':memory:', { now: clock() });
+  const O = (id, outcome) => db.upsertTicket({ id, source: 'test', job: 'build', outcome });
+  for (let i = 0; i < 7; i++) O(`c4-${i}`, 'TB-1577');
+  O('c1-0', 'TA-2036'); O('c5-0', 'TB-678'); O('x-0', 'XYZ-1');
+  const ctl = () => createController(db, { ...loadConfig(f), runbooks, code });
+  assert.equal(await ctl().tick(), 0, 'every lane is off: nothing starts');
+  assert.equal(planDecisions(db).length, 0);
+  // Going live is one lane at a time; a plan-only lane records its picks in its own lane.
+  setLaneMode(f, 'column-5', 'plan-only');
+  setLaneMode(f, 'column-4', 'live');
+  setLaneMode(f, 'column-1', 'live');
+  const picks = [];
+  const c = ctl();
+  assert.equal(await c.tick(), 6, 'the live lanes share the 6 slots');
+  for (const r of db.runs()) picks.push([r.ticket, r.lane]);
+  assert.deepEqual(picks[0], ['c1-0', 'column-1'], 'the higher-ranked lane goes first');
+  assert.ok(picks.slice(1).every(([t, l]) => t.startsWith('c4-') && l === 'column-4'), JSON.stringify(picks));
+  assert.deepEqual(planDecisions(db).map(d => [d.ticket, d.lane]), [['c5-0', 'column-5']]);
+  assert.equal(db.ticket('x-0').stage, 'new', 'an outcome no lane lists gets no lane');
+  await c.settle();
 });

@@ -92,8 +92,11 @@ export function board(db, L, all = db.tickets()) {
   const byKey = new Map();
   for (const t of all) { const k = outcomeKey(t); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(t); }
   const rows = new Map(db.outcomes().map(o => [o.id, o]));
-  const laneOfValue = new Map();
+  const laneOfValue = new Map(), laneOfOutcome = new Map();
   for (const l of L.lanes) if (!l.catchAll) for (const v of l.values ?? []) laneOfValue.set(v, l.id);
+  // A lane that lists outcomes (a lane by outcomes, kept from before lanes were rows) holds those outcomes wherever they live.
+  for (const l of L.lanes) if (!l.catchAll) for (const o of l.outcomes ?? []) laneOfOutcome.set(o, l.id);
+  const laneById = new Map(L.lanes.map(l => [l.id, l]));
   const catchAll = L.lanes.find(l => l.catchAll)?.id ?? null;
   const poolOfJob = new Map();
   for (const p of L.pools) for (const j of p.jobs) poolOfJob.set(j, p.id);
@@ -111,13 +114,19 @@ export function board(db, L, all = db.tickets()) {
     // Done: the outcome is reached (its own ticket settled), or every ticket of it is done or stopped.
     const done = head ? settled(head) || (rest.length > 0 && rest.every(settled)) : ts.every(settled);
     const row = rows.get(k) ?? { wave: 1, order: Infinity, created: 0 };
-    place.set(k, { id: k, lane: (home && laneOfValue.get(home)) ?? catchAll, wave: row.wave, order: row.order, created: row.created, home, done, tickets: ts });
+    place.set(k, { id: k, lane: laneOfOutcome.get(k) ?? (home && laneOfValue.get(home)) ?? catchAll, wave: row.wave, order: row.order, created: row.created, home, done, tickets: ts });
   }
   // An outcome's position in its (lane, wave) cell, from 0: the order the page shows and sets.
   const cells = new Map();
   for (const p of place.values()) { const c = `${p.lane}\u0000${p.wave}`; if (!cells.has(c)) cells.set(c, []); cells.get(c).push(p); }
   for (const c of cells.values()) c.sort((a, b) => a.order - b.order || a.created - b.created || a.id.localeCompare(b.id)).forEach((p, i) => { p.pos = i; });
-  const route = t => poolOfJob.get(t.job) ?? place.get(outcomeKey(t))?.lane ?? null;
+  // A lane that lists jobs takes only those jobs; any other job of its outcomes has no lane.
+  const route = t => {
+    if (poolOfJob.has(t.job)) return poolOfJob.get(t.job);
+    const lane = place.get(outcomeKey(t))?.lane ?? null;
+    const jobs = laneById.get(lane)?.jobs;
+    return lane && (!jobs?.length || jobs.includes(t.job)) ? lane : null;
+  };
   // The open outcomes of lower waves in the same lane: they hold a later wave back.
   const gate = key => {
     const p = place.get(key);
@@ -129,15 +138,16 @@ export function board(db, L, all = db.tickets()) {
 }
 
 // The order inside a lane or pool: outcome order, then the ticket's own rank, then its id.
-const byTurn = B => (a, b) => {
+// keep: the tickets whose build already runs; at a tie they go first, so equal work never swaps.
+const byTurn = (B, keep = new Set()) => (a, b) => {
   const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b));
-  return pa.wave - pb.wave || pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || a.id.localeCompare(b.id);
+  return pa.wave - pb.wave || pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || keep.has(b.id) - keep.has(a.id) || a.id.localeCompare(b.id);
 };
 
 // Runs now in each lane and pool, counted by where each running ticket routes today.
-export function usage(db, L, B = board(db, L)) {
+export function usage(db, L, B = board(db, L), runs = db.runs(`state='running'`)) {
   const used = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, 0]));
-  for (const r of db.runs(`state='running'`)) {
+  for (const r of runs) {
     const t = db.ticket(r.ticket);
     const at = (t && B.route(t)) ?? r.lane;
     if (at in used) used[at]++;
@@ -151,21 +161,45 @@ export function plan(db, lanes, slots, pools) {
   return planState(db, asLayout(lanes, slots, pools)).picks;
 }
 
-function planState(db, L) {
+// The builds that should run now if nothing ran: every working build competes again with every ready ticket.
+// A build that is not picked should stop. At a tie the build that already runs wins, so equal work never swaps.
+// A build whose ticket the tracker closed still finishes its last steps and keeps its slot.
+export function ideal(db, lanes, slots, pools) {
+  return planState(db, asLayout(lanes, slots, pools), { fresh: true }).picks;
+}
+
+function planState(db, L, { fresh = false } = {}) {
+  // A run whose job only re-checks a wait (its wait step stays 'waiting' while it looks) does no work: it holds no slot.
+  // Otherwise every tick that re-checks more waiting runs than there are slots leaves no slot for new work.
+  const checking = new Set(db.raw.prepare(`SELECT DISTINCT s.run FROM steps s JOIN runs r ON r.id = s.run WHERE r.state = 'running' AND s.state = 'waiting'`).all().map(x => x.run));
+  const working = db.runs(`state='running'`).filter(r => !checking.has(r.id));
+  const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done') : working;
+  const inc = new Set(fresh ? [...working, ...db.runs(`state='interrupted'`)].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
+  // A ticket whose run is still open (a wait re-check, a resume) is never started twice.
+  const busy = new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM runs WHERE state IN ('running','waiting','interrupted','cancelling')`).all().map(x => x.ticket));
   const all = db.tickets();
   const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM entries WHERE kind='question'`).all().map(r => r.ticket)) };
   ctx.kids = new Map();
   for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   const B = board(db, L, all);
   const cap = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.slots]));
-  const used = usage(db, L, B);
+  const used = usage(db, L, B, running);
   const gated = new Map();
   const open = key => { if (!gated.has(key)) gated.set(key, B.gate(key)); return gated.get(key).length === 0; };
-  const ready = all.filter(t => isReady(db, t, ctx) && B.route(t) && open(outcomeKey(t))).sort(byTurn(B));
-  const picks = [];
-  for (const t of ready) {
+  const can = t => (inc.has(t.id) ? isReady(db, { ...t, stage: 'ready' }, ctx) : !busy.has(t.id) && isReady(db, t, ctx));
+  // Lanes by outcomes keep their rank (a higher lane goes first) and their minimum (a lane below it goes first).
+  const rank = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.rank ?? 0]));
+  const min = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.min ?? 0]));
+  const turn = byTurn(B, inc);
+  const ready = all.filter(t => can(t) && B.route(t) && open(outcomeKey(t))).sort((a, b) => rank[B.route(b)] - rank[B.route(a)] || turn(a, b));
+  // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
+  const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
+  let room = shared ? L.total - Object.values(used).reduce((n, x) => n + x, 0) : Infinity;
+  const picks = [], taken = new Set();
+  for (const below of [at => used[at] < Math.min(min[at], cap[at]), at => used[at] < cap[at]]) for (const t of ready) {
     const at = B.route(t);
-    if (used[at] < cap[at]) { picks.push({ ticket: t, lane: at }); used[at]++; }
+    if (room <= 0 || taken.has(t.id) || !below(at)) continue;
+    picks.push({ ticket: t, lane: at }); used[at]++; room--; taken.add(t.id);
   }
   return { picks, ready, B, cap };
 }

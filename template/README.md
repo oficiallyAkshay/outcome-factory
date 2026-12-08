@@ -72,9 +72,11 @@ The template has one catch-all lane `main` and a `reviews` pool for the review a
 
 A config written before lanes were rows (lanes with `min`, `max`, `rank`, `jobs`, `outcomes`, `outcomeMax` or
 `aging`) still loads. A lane whose jobs are all `review` or `triage` becomes a pool with its `max` as slots.
-Every other lane folds into one catch-all lane, which keeps the first such lane's id and gets the old `slots`
-total less the pool slots (at least 1). Ranks, minimums, outcome caps and aging are dropped. Saving lanes from
-the web page writes the new form.
+A lane that lists `outcomes` stays a lane by outcomes: it keeps its id, outcomes, jobs and mode, its `rank`
+(a higher lane goes first) and `min`, and its `max` (at most the old `slots`) as slots; these lanes share the old
+`slots` total. Every other lane folds into one catch-all lane, which keeps the first such lane's id and gets the
+old `slots` total less the pool slots (at least 1). Outcome caps and aging are dropped. Saving lanes from the web
+page writes the new form.
 
 An outcome is a parent ticket. On the local board (`"tracker": { "kind": "local" }`, the default) a typed goal
 (`outcome-factory goal "..."`) is one. With Linear, `parentJob: "review"` gives a parent the same job. A parent runs the `review` runbook:

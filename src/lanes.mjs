@@ -21,24 +21,29 @@ export const POOL_JOBS = ['review', 'triage'];
 export const isLegacy = l => !('slots' in l) && !l.catchAll;
 
 // Map lanes by jobs and outcomes (min, max, rank, outcome caps, aging) to rows and pools.
-// A lane whose jobs are all review or triage becomes a pool with its max as slots. Every other lane folds into
-// one catch-all lane, which keeps the first such lane's id and takes the old machine total less the pool slots
-// (at least 1). Outcome lists, ranks, caps and aging are dropped.
+// A lane whose jobs are all review or triage becomes a pool with its max as slots. A lane that lists outcomes
+// stays a lane by outcomes: it keeps its id, outcomes, jobs, mode, rank and min, and its max (at most the old
+// machine total) as slots; lanes by outcomes share the old machine total. Every other lane folds into one
+// catch-all lane, which keeps the first such lane's id and takes the old machine total less the pool slots
+// (at least 1). Outcome caps and aging are dropped.
 export function migrateLanes(lanes = [], slots = 2) {
-  const pools = [], rest = [];
-  for (const l of lanes) (l.jobs?.length && l.jobs.every(j => POOL_JOBS.includes(j)) ? pools : rest).push(l);
+  const pools = [], byOutcome = [], rest = [];
+  for (const l of lanes) (l.jobs?.length && l.jobs.every(j => POOL_JOBS.includes(j)) ? pools : l.outcomes?.length ? byOutcome : rest).push(l);
   const mode = l => (l.mode && l.mode !== 'live' ? { mode: l.mode } : {});
   const P = pools.map(l => ({ id: l.id, jobs: [...l.jobs], slots: l.max ?? 1, ...mode(l) }));
   const inPools = P.reduce((n, p) => n + p.slots, 0);
+  const O = byOutcome.map(l => ({ id: l.id, outcomes: [...l.outcomes], ...(l.jobs?.length ? { jobs: [...l.jobs] } : {}), slots: Math.min(l.max ?? slots, slots),
+    ...(l.min ? { min: l.min } : {}), ...(l.rank !== undefined ? { rank: l.rank } : {}), ...mode(l) }));
   const modes = [...new Set(rest.map(modeOf))];
-  const L = rest.length ? [{ id: rest[0].id, catchAll: true, slots: Math.max(1, slots - inPools), ...(modes.length === 1 ? mode(rest[0]) : {}) }] : [];
-  return { lanes: L, pools: P };
+  const rank = O.length && rest.some(l => l.rank !== undefined) ? { rank: Math.max(...rest.map(l => l.rank ?? 0)) } : {};
+  const L = rest.length ? [{ id: rest[0].id, catchAll: true, slots: Math.max(1, slots - inPools), ...rank, ...(modes.length === 1 ? mode(rest[0]) : {}) }] : [];
+  return { lanes: [...O, ...L], pools: P };
 }
 
 // The problems with a set of lanes and pools; an empty list means it is good.
 export function checkLanes(lanes = [], pools = []) {
   const out = [];
-  const kinds = [...new Set(lanes.filter(l => !l.catchAll).map(l => l.key))];
+  const kinds = [...new Set(lanes.filter(l => !l.catchAll && (l.values || !l.outcomes)).map(l => l.key))];
   for (const k of kinds) if (!KEYS.includes(k)) out.push(`lane key ${k} is not one of ${KEYS.join(', ')}`);
   if (kinds.length > 1) out.push(`lanes mix key kinds: ${kinds.join(' and ')}; use one kind per install`);
   const catchAll = lanes.filter(l => l.catchAll);
@@ -48,6 +53,11 @@ export function checkLanes(lanes = [], pools = []) {
     if (where[v] && where[v] !== l.id) out.push(`value ${v} is in lanes ${where[v]} and ${l.id}`);
     else if (where[v] === l.id) out.push(`value ${v} is listed twice in lane ${l.id}`);
     where[v] = l.id;
+  }
+  const home = {};
+  for (const l of lanes) for (const o of l.catchAll ? [] : l.outcomes ?? []) {
+    if (home[o] && home[o] !== l.id) out.push(`outcome ${o} is in lanes ${home[o]} and ${l.id}`);
+    home[o] = l.id;
   }
   const ids = {};
   for (const x of [...lanes, ...pools]) { if (ids[x.id]) out.push(`id ${x.id} is used twice`); ids[x.id] = true; }
@@ -66,7 +76,9 @@ export function layoutOf(lanes = [], slots = 2, pools = []) {
   const problems = checkLanes(m.lanes, m.pools);
   if (problems.length) throw Object.assign(new Error(`lanes: ${problems.join('; ')}`), { status: 400 });
   const key = m.lanes.find(l => !l.catchAll)?.key ?? 'repo';
-  const total = [...m.lanes, ...m.pools].reduce((n, x) => n + x.slots, 0);
+  const sum = [...m.lanes, ...m.pools].reduce((n, x) => n + x.slots, 0);
+  // Lanes by outcomes share the machine total (slots); every other layout's total is the sum of its slots.
+  const total = m.lanes.some(l => !l.catchAll && l.outcomes?.length) && slots > 0 ? Math.min(slots, sum) : sum;
   return { key, lanes: m.lanes, pools: m.pools, total };
 }
 

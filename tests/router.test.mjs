@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { plan, isReady, explain, blockerCycles, board, outcomeKey } from '../src/router.mjs';
+import { plan, ideal, isReady, explain, blockerCycles, board, outcomeKey } from '../src/router.mjs';
 import { layoutOf, migrateLanes, checkLanes } from '../src/lanes.mjs';
 import { ask } from '../src/questions.mjs';
 import { createApi } from '../src/api.mjs';
@@ -259,4 +259,30 @@ test('a run that only re-checks its wait holds no slot, and a run that works doe
   // Once the wait has passed and a later step works, the run holds its slot again.
   db.setStep('w#1', 'build/merged', 'done', true);
   assert.deepEqual(plan(db, ALL, 1), []);
+});
+
+test('a ticket with an open run is never started twice', () => {
+  for (const state of ['running', 'waiting', 'interrupted', 'cancelling']) {
+    const db = fresh();
+    db.upsertTicket(T('r', { stage: 'ready' })); db.upsertTicket(T('x'));
+    db.startRun({ id: 'r#1', ticket: 'r', job: 'build', ttl: 1000 });
+    db.moveRun('r#1', ['running'], state);
+    if (state === 'running') db.setStep('r#1', 'build/merged', 'waiting'); // a wait re-check: no slot, and still not started again
+    assert.deepEqual(plan(db, ALL, 2).map(p => p.ticket.id), ['x'], state);
+  }
+});
+
+test('a fresh plan: work placed ahead takes the slot, equal work never swaps, a build the tracker closed keeps its slot', () => {
+  const db = fresh();
+  const lay = layoutOf([{ id: 'all', catchAll: true, slots: 1 }], 0, []);
+  db.upsertTicket(T('low', { outcome: 'b' }));
+  db.startRun({ id: 'low#1', ticket: 'low', job: 'build', ttl: 1000 }); db.setStage('low', 'running');
+  db.upsertTicket(T('peer', { outcome: 'b' }));
+  assert.deepEqual(ideal(db, lay).map(p => p.ticket.id), ['low'], 'at a tie the running build stays');
+  db.upsertTicket(T('high', { outcome: 'a' }));
+  assert.deepEqual(ideal(db, lay).map(p => p.ticket.id), ['low'], 'work behind it waits');
+  db.placeOutcome('a', { order: 0 });
+  assert.deepEqual(ideal(db, lay).map(p => p.ticket.id), ['high'], 'work placed ahead takes the slot');
+  db.setStage('low', 'done');
+  assert.deepEqual(ideal(db, lay), [], 'a build whose ticket the tracker closed keeps its slot');
 });

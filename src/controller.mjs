@@ -103,11 +103,19 @@ export function createController(db, cfg) {
     if (held !== adoptedAwake) { adoptedAwake = held; held ? awake?.acquire() : awake?.release(); }
   }
 
+  // Each mode plans on its own: lanes and pools in another mode keep their tickets but get no slot.
+  // A plan-only lane records each pick once and starts nothing, so it takes no slot from a live lane.
+  function inMode(m) {
+    const L = layoutOf(lanes, slots, pools);
+    const only = xs => xs.map(l => (modeOf(l) === m ? l : { ...l, slots: 0 }));
+    return { ...L, lanes: only(L.lanes), pools: only(L.pools) };
+  }
+
   // After any change (a ticket, an order, a lane, the slots) only the builds a fresh plan picks keep running:
   // every other build stops at once and goes back to ready. A build the tracker stopped stays stopped.
   // A waiting run is left alone: it holds no slot and its pull request may still merge.
   function withdraw() {
-    const keep = new Set(ideal(db, lanes.map(l => (modeOf(l) === 'live' ? l : { ...l, min: 0, max: 0 })), slots).map(p => p.ticket.id));
+    const keep = new Set(ideal(db, inMode('live')).map(p => p.ticket.id));
     const checking = new Set(db.raw.prepare(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run));
     for (const r of db.runs(`state IN ('running','interrupted')`)) {
       const t = db.ticket(r.ticket);
@@ -180,11 +188,6 @@ export function createController(db, cfg) {
     // A busy machine (CPU or memory, from the platform adapter's guard) starts no new slots this tick.
     const load = guard ? await guard() : null;
     if (load?.busy) log(`busy, no new slots: ${load.reason}`);
-    // Each mode plans on its own: lanes in another mode keep their tickets but get no slot.
-    // A plan-only lane records each pick once and starts nothing, so it takes no slot from a live lane.
-    const L = layoutOf(lanes, slots, pools);
-    const only = (xs, m) => xs.map(l => (modeOf(l) === m ? l : { ...l, slots: 0 }));
-    const inMode = m => ({ ...L, lanes: only(L.lanes, m), pools: only(L.pools, m) });
     for (const { ticket, lane } of plan(db, inMode('plan-only')))
       db.addEntry({ ticket: ticket.id, kind: 'plan', body: { lane, job: ticket.job, rank: ticket.rank }, key: `plan:${lane}:${ticket.id}` });
     for (const { ticket, lane } of load?.busy ? [] : plan(db, inMode('live'))) {
