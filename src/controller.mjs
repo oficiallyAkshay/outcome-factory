@@ -38,6 +38,7 @@ export function createController(db, cfg) {
   const pausedUntil = () => Number(db.raw.prepare(`SELECT value FROM meta WHERE key='capacity_until'`).get()?.value ?? 0);
   const setPause = t => db.raw.prepare(`INSERT INTO meta (key,value) VALUES ('capacity_until',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(t));
   let swept = null; // runs that ended after this time still get their worktree removed (see sweep)
+  const unswept = new Set(); // runs whose worktree removal failed: each sweep tries them again until one works
   // Every run move writes its ticket's stage, so only a stage an older engine stored can differ: heal it once here.
   db.healStages();
 
@@ -134,10 +135,13 @@ export function createController(db, cfg) {
     if (!adapters.agent?.finish) return;
     const since = swept ?? db.now() - 24 * 3600_000;
     swept = db.now();
-    for (const r of db.runs(`state IN ('failed','cancelled','paused','superseded') AND ended >= ?`, since)) {
+    // A done run is here too: its job may have died between the end of the run and the removal.
+    const runs = new Map(db.runs(`state IN ('done','failed','cancelled','paused','superseded') AND ended >= ?`, since).map(r => [r.id, r]));
+    for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
+    for (const r of runs.values()) {
       if (live.has(r.id)) continue;
-      try { await adapters.agent.finish({ run: r.id, done: false, ticket: db.ticket(r.ticket) ?? { id: r.ticket } }); }
-      catch (e) { log(`${r.id} worktree not removed: ${e.message ?? e}`); }
+      try { await adapters.agent.finish({ run: r.id, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } }); unswept.delete(r.id); }
+      catch (e) { unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`); }
     }
   }
 
