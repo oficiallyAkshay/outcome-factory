@@ -94,8 +94,18 @@ export async function takeNote(db, ticket, note, { interpret = async n => ({ kin
     if (read.kind === 'question' && reply) await replyJob(db, ticket, note, reply);
     return { kind: read.kind, round: q?.round ?? null, followUp: read.kind === 'question' };
   }
-  db.tx(() => { db.addEntry({ ticket, kind: 'answer', round: q.round, body: { text: read.text, note: note.text }, key }); db.refreshStage(ticket); });
-  return { kind: read.kind, round: q.round };
+  // The round may have been answered while the agent read the note (a typed answer): recheck in the same
+  // transaction as the write, and key the answer as a typed one is, so a round never holds two answers.
+  const taken = db.tx(() => {
+    if (db.entries(ticket, 'answer').some(a => a.round === q.round)) {
+      db.addEntry({ ticket, kind: 'note', body: { text: note.text, read }, key });
+      return false;
+    }
+    db.addEntry({ ticket, kind: 'answer', round: q.round, body: { text: read.text, note: note.text }, key: `a:${ticket}:${q.round}` });
+    db.refreshStage(ticket);
+    return true;
+  });
+  return taken ? { kind: read.kind, round: q.round } : { kind: 'note', round: q.round };
 }
 
 // The reply job: built in, no runbook. One agent step answers the note, and the reply goes where the note came

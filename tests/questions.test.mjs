@@ -354,3 +354,18 @@ test('only the failed channel is sent again', async () => {
   assert.equal(f.comments.length, 1);
   assert.equal(f.posts.length, 1);
 });
+
+test('a chat note read while a typed answer lands leaves one answer for the round', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  ask(db, 'a', { text: 'which?' });
+  const r = await takeNote(db, 'a', { id: 'n1', text: 'use x' }, {
+    interpret: async n => { answer(db, 'a', { round: 1, text: 'typed' }); return { kind: 'answer', text: n.text }; },
+  });
+  const answers = db.entries('a', 'answer');
+  assert.equal(answers.length, 1);
+  assert.equal(answers[0].body.text, 'typed');
+  assert.equal(answers[0].key, 'a:a:1');
+  assert.equal(r.kind, 'note');
+  assert.equal(db.entries('a', 'note').length, 1);
+});
