@@ -37,7 +37,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/metrics?ticket=<id>` | The measured values of a ticket's done-when lines: `[{ line, text, value, at }]`, the newest value of each line that has one, in line order; `[]` when none is measured. 400 with no ticket. |
 | GET | `/api/integrations` | The companion tools this machine can use, the role each fills, and whether each is installed. |
 | POST | `/api/integrations/:id/install` | Install one tool with its fixed command. Refused from another origin. |
-| POST | `/api/events` | Add an event. The same key twice adds it once. A `ticket.upsert` with source `ui` or `cli`, no `parent` and no `job` (or a job no runbook names) is an outcome: it gets the `review` job, like a typed goal. A ticket may carry `kind`: `work` (the default) or `gate`. |
+| POST | `/api/events` | Add an event. The source is always set to `ui`; the type must be `ticket.upsert`, `note`, `restart`, `place` or `goal` (else 400), so this door cannot send `ticket.done` or `capacity`. The same key twice adds it once. A `ticket.upsert` with source `ui` or `cli`, no `parent` and no `job` (or a job no runbook names) is an outcome: it gets the `review` job, like a typed goal. A ticket may carry `kind`: `work` (the default) or `gate`. |
 
 ## Stage
 

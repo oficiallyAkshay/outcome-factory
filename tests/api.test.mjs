@@ -438,3 +438,15 @@ test('the stream takes the token in the query, since EventSource sends no header
   assert.equal(r.status, 200);
   ac.abort(); srv.close();
 });
+test('the events door stamps source ui and refuses types only an adapter may send', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'X', source: 't', job: 'build' });
+  const { srv, base } = await serve(db, { token: undefined });
+  const post = ev => fetch(`${base}/api/events`, { method: 'POST', body: JSON.stringify(ev) });
+  assert.equal((await post({ key: 'f1', source: 'linear', type: 'ticket.done', ticket: 'X' })).status, 400);
+  assert.equal((await post({ key: 'f2', source: 'linear', type: 'capacity', payload: { state: 'exhausted' } })).status, 400);
+  assert.equal(db.pendingEvents().length, 0);
+  assert.equal((await post({ key: 'f3', source: 'linear', type: 'note', ticket: 'X', payload: { text: 'hi' } })).status, 200);
+  assert.equal(db.pendingEvents()[0].source, 'ui');
+  srv.close();
+});

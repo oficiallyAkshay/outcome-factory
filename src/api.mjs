@@ -28,6 +28,7 @@ const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !runs.length || runs.includes('planner') ? 'you' : 'review';
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
+const UI_EVENT_TYPES = ['ticket.upsert', 'note', 'restart', 'place', 'goal'];
 export const API_VERSION = '0.5.0';
 
 
@@ -318,7 +319,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!ticket) throw httpError(400, 'ticket is required');
       json(res, 200, db.lines(ticket).filter(l => l.value != null).map(({ line, text, value, at }) => ({ line, text, value, at })));
     } },
-    { method: 'POST', path: '/api/events', handler: async ({ req, res }) => json(res, 200, { added: db.addEvent(await body(req)) }) },
+    // The app's door: its events always carry source 'ui' and only the types the UI sends. A tracker or capacity event
+    // (ticket.done, capacity) comes only from its adapter, so this door cannot forge tracker truth.
+    { method: 'POST', path: '/api/events', handler: async ({ req, res }) => {
+      const ev = await body(req);
+      if (!UI_EVENT_TYPES.includes(ev?.type)) throw httpError(400, `type must be one of: ${UI_EVENT_TYPES.join(', ')}`);
+      json(res, 200, { added: db.addEvent({ ...ev, source: 'ui' }) });
+    } },
   ];
   const compiled = routes.map(r => ({ ...r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) }));
 
