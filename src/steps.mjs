@@ -40,11 +40,12 @@ export function builtins(adapters) {
       return !q || db.entries(ticket.id, 'answer').some(a => a.round === q.round);
     },
     // Met when every check passes; waits while any run; fails the job on a failed check or a conflict.
-    'github.checks.green': wakesOn(['check.finished'], patient(async ({ ticket, outputs, step }) => {
+    'github.checks.green': wakesOn(['check.finished'], patient(async ({ db, run, ticket, outputs, step }) => {
       if (noPr(outputs)) return true;
       const n = prNumber(outputs);
       if (await hub(ticket).conflicts(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       const { state, failing } = await hub(ticket).checks(n);
+      if (['pass', 'fail'].includes(state)) await noteCi(db, run, ticket, hub(ticket), n);
       if (state === 'fail') throw Object.assign(new Error(`checks failed: ${failing.join(', ')}`), { kind: 'checks-failed' });
       return state === 'pass' || (state === 'none' && !!step.allowNone);
     })),
@@ -113,6 +114,17 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
     ids.push(made.id);
   }
   return { verdict: 'more', made: ids, keepOpen: true };
+}
+
+// Once a pull request's checks finish, the run record adds the CI minutes and spend of its head, once per head.
+// A failed read never fails the wait.
+async function noteCi(db, run, ticket, hub, n) {
+  if (!db || !run || !hub.ciUsage) return;
+  try {
+    const { head, minutes, cost } = await hub.ciUsage(n);
+    if (db.addEntry({ ticket: ticket.id, kind: 'ci', key: `ci:${run}:${head}`, body: { run, pr: n, head, minutes, cost } }))
+      db.noteRun(run, { ciMinutes: minutes, ciCost: cost });
+  } catch {}
 }
 
 // The event types (webhook events on the ticket) that make a wait check worth running again.

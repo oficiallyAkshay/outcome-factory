@@ -32,7 +32,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     github: github(a.github ?? {}),
     agent: a.repos ? routedAgent(a.repos, agentCfg) : cliAgent(agentCfg),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
-    githubFor: a.repos ? (t => { const r = a.repos[t?.repo]; if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path); }) : null,
+    githubFor: a.repos ? (t => { const r = a.repos[t?.repo]; if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, a.github?.minuteCost); }) : null,
     chat: chat(a.chat ?? {}),
     // The engine's own address: links in posts (a question's attachments) point at its API.
     base: `http://127.0.0.1:${cfg.port ?? 7420}`,
@@ -65,7 +65,7 @@ function routedAgent(repos, cfg) {
   };
 }
 const hubs = {};
-const gh = (repo, cwd) => (hubs[repo] ??= github({ repo, cwd }));
+const gh = (repo, cwd, minuteCost) => (hubs[repo] ??= github({ repo, cwd, ...(minuteCost && { minuteCost }) }));
 
 export async function allSteps(cfg, adapters) {
   const b = builtins(adapters);

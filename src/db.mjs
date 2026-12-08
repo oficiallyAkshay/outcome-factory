@@ -117,6 +117,9 @@ const MIGRATIONS = [
   // 17: a ticket's labels and priority, as the tracker gives them. Tickets from before have no labels and no priority.
   `ALTER TABLE tickets ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';
   ALTER TABLE tickets ADD COLUMN priority INTEGER;`,
+  // 18: the CI a run's pull requests used: minutes of their finished workflow runs, and the spend. Old runs keep none.
+  `ALTER TABLE runs ADD COLUMN ci_minutes REAL;
+  ALTER TABLE runs ADD COLUMN ci_cost REAL;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -373,9 +376,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     // What an agent call of a run used: the latest model and account, its cost and tokens added up, and the repository
     // commit the run started from (the first one kept).
-    noteRun(id, { model, account, cost, tokens, commit } = {}) {
+    noteRun(id, { model, account, cost, tokens, commit, ciMinutes, ciCost } = {}) {
       st(`UPDATE runs SET model=coalesce(?,model), account=coalesce(?,account), cost=coalesce(cost,0)+?, tokens=coalesce(tokens,0)+?,
-        repo_commit=coalesce(repo_commit,?) WHERE id=?`).run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, id);
+        repo_commit=coalesce(repo_commit,?), ci_minutes=CASE WHEN ? IS NULL THEN ci_minutes ELSE coalesce(ci_minutes,0)+? END,
+        ci_cost=CASE WHEN ? IS NULL THEN ci_cost ELSE coalesce(ci_cost,0)+? END WHERE id=?`)
+        .run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, ciMinutes ?? null, ciMinutes ?? null, ciCost ?? null, ciCost ?? null, id);
     },
     endRun: (id, state) => { st('UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=?').run(state, now(), id); changed('run'); },
     step: (run, id) => {

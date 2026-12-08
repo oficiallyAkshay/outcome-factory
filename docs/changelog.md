@@ -4,6 +4,7 @@
 
 - Tickets carry their tracker labels and priority (schema migration 17 keeps old rows: no labels, no priority). The agent's prompt names the labels. A ticket whose priority is the config's `urgent` (1 by default, urgent in Linear) goes first in its lane, before outcome order.
 - A lane ability catalog: `lanes[].abilities`, a list of short lines, goes into the prompt of every agent run in that lane. The lane editor keeps it.
+- CI minutes and spend in the run record (schema migration 18 keeps old runs): once a run's pull request checks finish, the engine reads the GitHub workflow runs of its head and adds their minutes (`ci_minutes`) and spend (`ci_cost`, billable minutes at `adapters.github.minuteCost` by runner OS, GitHub's list prices by default), once per head.
 <<<<<<< HEAD
 - A prompt budget: when an agent step's inputs (the index file's rules, the ticket's text, instructions and lessons, earlier step outputs) pass `promptBudget` characters (config or step; default 60000), the largest are cut first to one shared size and the small ones stay whole. The step's output records the characters cut from each (`cut`). This replaces the fixed cuts of 8000 characters of ticket text and 4000 of step outputs.
 =======
