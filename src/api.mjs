@@ -120,7 +120,7 @@ function createWatcher(db, { maxBuffered = 1 << 20, maxClients = 100 } = {}) {
   };
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], tools = integrations(), cutover = {}, stream = {} } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], tools = integrations(), cutover = {}, stream = {}, limits = {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
@@ -262,23 +262,27 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 201, t);
     } },
     // The planner behind the New outcome page: one model call per message. Body: { outcome, message, history }.
-    { method: 'POST', path: '/api/planner', handler: async ({ req, res }) => {
+    { method: 'POST', path: '/api/planner', handler: async ({ req, res, signal }) => {
       const b = await body(req);
       if (typeof b.message !== 'string' || !b.message.trim()) throw httpError(400, 'message is required');
-      const r = await planOutcome(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, message: b.message, history: b.history }, { jobs });
+      const r = await planOutcome(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, message: b.message, history: b.history }, { jobs, signal });
+      signal.throwIfAborted();
       for (const text of r.body.lessons ?? []) db.keepLesson({ text, source: 'planner' }); // proposed, for the owner to keep or retire
       json(res, r.status, r.body);
     } },
     // The intake chat of the New outcome page, as an AI SDK UI message stream (protocol v1). Body: { outcome, messages }
     // (UI messages). The planner asks one question at a time (an askQuestion tool part) until the outcome is clear,
     // then sends a proposeOutcome tool part with the title, done-when lines and plan.
-    { method: 'POST', path: '/api/planner/stream', handler: async ({ req, res }) => {
+    { method: 'POST', path: '/api/planner/stream', handler: async ({ req, res, signal }) => {
       const b = await body(req);
       const msgs = Array.isArray(b.messages) ? b.messages : [];
       if (!msgs.some(m => m?.role === 'user')) throw httpError(400, 'a user message is required');
       if (!agent?.complete) return fail(res, httpError(501, 'no agent configured'));
+      // The answer comes first, then the 200: a slow or failed model call is still a plain 504 or error part, never a cut-off stream.
+      const out = await intake(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, messages: msgs }, { jobs, signal });
+      signal.throwIfAborted(); // the deadline or the client's leaving decides the reply, not the error part the agent's abort became
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });
-      for (const c of await intake(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, messages: msgs }, { jobs })) res.write(`data: ${JSON.stringify(c)}\n\n`);
+      for (const c of out) res.write(`data: ${JSON.stringify(c)}\n\n`);
       res.end('data: [DONE]\n\n');
     } },
     // Lessons, newest first, in the app's shape: scope is all, repo or board, with the repo or board name beside it;
@@ -297,9 +301,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, lessonView(l));
     } },
     // The companion tools this machine can use, and a button that installs one (a fixed command per tool).
-    { method: 'GET', path: '/api/integrations', handler: async ({ res }) => json(res, 200, await tools.list()) },
-    { method: 'POST', path: '/api/integrations/:id/install', handler: async ({ params, res }) => {
-      json(res, 200, await tools.install(params.id));
+    { method: 'GET', path: '/api/integrations', handler: async ({ res, signal }) => json(res, 200, await tools.list({ signal })) },
+    { method: 'POST', path: '/api/integrations/:id/install', handler: async ({ params, res, signal }) => {
+      json(res, 200, await tools.install(params.id, { signal }));
     } },
     // The engine's settings from its config file: { paused, slots, companions }.
     { method: 'GET', path: '/api/config', handler: ({ res }) => {
@@ -312,13 +316,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, saveSettings(configFile, await body(req)));
     } },
     // The companion roles: each one's question, the tools that fill it and the one chosen; a POST records a choice.
-    { method: 'GET', path: '/api/roles', handler: async ({ res }) => {
+    { method: 'GET', path: '/api/roles', handler: async ({ res, signal }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      json(res, 200, await roles(tools, configFile));
+      json(res, 200, await roles(tools, configFile, { signal }));
     } },
-    { method: 'POST', path: '/api/roles/:role', handler: async ({ params, req, res }) => {
+    { method: 'POST', path: '/api/roles/:role', handler: async ({ params, req, res, signal }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      json(res, 200, await choose(tools, configFile, params.role, (await body(req)).tool ?? null));
+      json(res, 200, await choose(tools, configFile, params.role, (await body(req)).tool ?? null, { signal }));
     } },
     // The measured values of a ticket's done-when lines (only lines with a value), in line order.
     { method: 'GET', path: '/api/metrics', handler: ({ url, res }) => {
@@ -328,6 +332,27 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => json(res, 200, { added: db.addEvent(await body(req)) }) },
   ];
+  // The routes that call a model or start a process: each has a deadline (504 when it passes), an abort signal that
+  // fires when the client leaves or the deadline passes, and a share of a small in-flight limit (429 above it).
+  const MODEL = limits.model ?? 200_000, PROC = limits.process ?? 30_000;
+  const guards = new Map([['POST /api/planner', MODEL], ['POST /api/planner/stream', MODEL], ['GET /api/integrations', PROC],
+    ['POST /api/integrations/:id/install', limits.install ?? 6 * 60_000], ['GET /api/roles', PROC], ['POST /api/roles/:role', PROC]]);
+  const maxBusy = limits.busy ?? 4;
+  let busy = 0;
+  const guarded = async (ms, handler, ctx) => {
+    if (busy >= maxBusy) return json(ctx.res, 429, { error: 'busy' }, { 'retry-after': '5' });
+    busy++;
+    const ac = new AbortController();
+    const left = () => { if (!ctx.res.writableEnded) ac.abort(httpError(499, 'client left')); };
+    ctx.res.on('close', left);
+    const timer = setTimeout(() => ac.abort(httpError(504, 'timed out')), ms);
+    const stop = new Promise((_, no) => ac.signal.addEventListener('abort', () => no(ac.signal.reason), { once: true }));
+    stop.catch(() => {});
+    const work = handler({ ...ctx, signal: ac.signal });
+    work.catch(() => {}); // when the deadline wins, a late failure of the work is not reported again
+    try { return await Promise.race([work, stop]); }
+    finally { clearTimeout(timer); ctx.res.off('close', left); busy--; if (!ac.signal.aborted) ac.abort(); }
+  };
   const compiled = routes.map(r => ({ ...r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) }));
 
   function stats() {
@@ -378,7 +403,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (req.method !== 'GET' && req.headers.origin && !origin) return fail(res, httpError(403, 'origin not allowed'));
         if (req.method !== 'GET' && token && req.headers.authorization !== `Bearer ${token}`) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
-        return await hit.r.handler({ req, res, url, params });
+        const ms = guards.get(`${hit.r.method} ${hit.r.path}`);
+        return await (ms ? guarded(ms, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params }));
       }
       if (!web) return fail(res, httpError(404, 'no web'));
       if (p === '/' || !root) root = await realpath(web);

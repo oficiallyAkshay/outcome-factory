@@ -1852,6 +1852,12 @@
           },
           "501": {
             "description": "No agent configured."
+          },
+          "504": {
+            "description": "The agent did not answer before the deadline."
+          },
+          "429": {
+            "description": "Too many model or process calls are running."
           }
         }
       }
