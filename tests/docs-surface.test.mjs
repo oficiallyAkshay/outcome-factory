@@ -28,3 +28,19 @@ test('the docs name no wave line the router cannot produce', () => {
   for (const f of ['docs/api.md', 'docs/changelog.md']) assert.ok(!/Wave \d+ in/.test(read(f)), `${f} shows a wave line`);
   assert.ok(!/minimum, maximum and rank/.test(read('docs/reference/lanes.md')), 'lanes.md names the old lane fields');
 });
+
+test('the docs list every error code the engine emits, and the README size matches site/facts.json', () => {
+  const emitted = new Set(['internal', 'error']);
+  const table = read('src/integrations.mjs').match(/const CODES = \{([^}]*)\}/)[1];
+  for (const m of table.matchAll(/'([a-z_]+)'/g)) emitted.add(m[1]);
+  for (const f of readdirSync(join(root, 'src'))) for (const m of read(`src/${f}`).matchAll(/code: '([a-z_]+)'/g)) emitted.add(m[1]);
+  const spec = JSON.parse(read('docs/openapi.json')).components.schemas.Error.properties.code.description;
+  for (const c of emitted) {
+    assert.ok(read('docs/api.md').includes(`\`${c}\``), `docs/api.md does not list error code ${c}`);
+    assert.ok(spec.includes(c), `openapi.json Error.code does not list ${c}`);
+  }
+  const facts = JSON.parse(read('site/facts.json'));
+  const m = read('README.md').match(/About ([\d,]+) lines in (\d+) files/);
+  assert.equal(Number(m[2]), facts.files, 'README file count differs from site/facts.json');
+  assert.ok(Math.abs(Number(m[1].replace(',', '')) - facts.lines) <= 100, 'README line count is not within 100 of site/facts.json');
+});
