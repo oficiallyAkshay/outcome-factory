@@ -562,6 +562,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       else st('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
     },
+    // The next number of the one change counter (the triggers take the same counter for rows); returns it.
+    bumpChange() {
+      st(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
+      return Number(st(`SELECT value FROM meta WHERE key='change'`).get().value);
+    },
     // The step a waiting run holds: { output (parsed), at }, or undefined.
     waitingStep(run) {
       const h = st(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(run);
