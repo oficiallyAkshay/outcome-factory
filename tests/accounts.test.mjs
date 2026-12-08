@@ -119,3 +119,28 @@ test('a step that finds no account left goes back to ready, not stopped', async 
   await ctl.tick(); await ctl.settle();
   assert.equal(db.ticket('A').stage, 'ready');
 });
+
+test('a capacity pause survives an engine restart, and an event with no time does not pause for ever', async () => {
+  const now = clock();
+  const dir = (await import('node:fs')).mkdtempSync((await import('node:os')).tmpdir() + '/cap-');
+  const file = dir + '/w.db';
+  const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'noop' }] } };
+  const cfg = { lanes: [{ id: 'm', min: 0, max: 2, rank: 1 }], slots: 2, runbooks, code: { noop: () => 1 }, recheck: 5_000 };
+  const db1 = open(file, { now });
+  const ctl1 = createController(db1, cfg);
+  db1.addEvent({ key: 'cap1', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: now() + 60_000 } });
+  await ctl1.tick();
+  const db2 = open(file, { now });
+  const ctl2 = createController(db2, cfg);
+  db2.addEvent({ key: 't1', source: 't', type: 'ticket.upsert', payload: { id: 'A', job: 'build' } });
+  assert.equal(await ctl2.tick(), 0, 'the new engine still holds the pause');
+  now.add(61_000);
+  assert.equal(await ctl2.tick(), 1);
+  await ctl2.settle();
+  db2.addEvent({ key: 'cap2', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: null } });
+  db2.addEvent({ key: 't2', source: 't', type: 'ticket.upsert', payload: { id: 'B', job: 'build' } });
+  assert.equal(await ctl2.tick(), 0);
+  now.add(5_001);
+  assert.equal(await ctl2.tick(), 1, 'a pause with no time ends after one recheck');
+  await ctl2.settle();
+});
