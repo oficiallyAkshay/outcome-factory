@@ -164,9 +164,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // The one ticket read shape (list, detail, place reply, stream). lane is always the computed lane (null when none
   // takes it); the stamp stored from the last run start is run_lane. explain is the waiting reason. An outcome
   // ticket (a goal: its own outcome, or a parent with no parent) also carries its order: its position from 0 inside its lane.
-  const placed = (tickets, B = board(db, L)) => {
-    const isHead = headTest();
-    const why = explainer(db, L, { paused: isPaused() });
+  const placed = (tickets, B = board(db, L), ctx = {}) => {
+    const isHead = ctx.isHead ?? headTest();
+    const why = ctx.why ?? explainer(db, L, { paused: isPaused() });
     return tickets.map(t => {
       const { lane: run_lane, ...rest } = t;
       const p = B.place.get(outcomeKey(t));
@@ -176,9 +176,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     });
   };
   // An outcome as the app reads it: its head ticket with lane, order, done-when lines, review rounds, releases and children.
-  const outcomeView = (t, B) => {
+  const outcomeView = (t, B, ctx) => {
     const kids = db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE outcome=? AND id<>?').all(t.id, t.id);
-    return { ...placed([t], B)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
+    return { ...placed([t], B, ctx)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
       children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
   };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
@@ -267,10 +267,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, laneView());
     } },
     // Every outcome (a head ticket) with its state, in lane order. Read one with GET /api/outcomes/:id.
-    { method: 'GET', path: '/api/outcomes', handler: ({ res }) => {
-      const B = board(db, L), isHead = headTest();
+    // Paged like every list (?limit=&offset=, default 100; x-total-count). The head test and the explainer are built once per request.
+    { method: 'GET', path: '/api/outcomes', handler: ({ url, res }) => {
+      const { limit, offset } = page(url, 100);
+      const B = board(db, L), isHead = headTest(), why = explainer(db, L, { paused: isPaused() });
       const heads = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id').all().map(r => db.ticket(r.id)).filter(isHead);
-      json(res, 200, heads.map(t => outcomeView(t, B)));
+      json(res, 200, heads.slice(offset, offset + limit).map(t => outcomeView(t, B, { isHead, why })), { 'x-total-count': heads.length });
     } },
     { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);

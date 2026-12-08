@@ -1483,6 +1483,28 @@
       "/api/outcomes": {
         "get": {
           "summary": "Every outcome with its lane, order, lines, rounds, releases and children.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "description": "Most items to return (default 100). The total is in the x-total-count header."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Items to skip."
+          }
+        ],
           "security": [
             {
               "bearer": []
