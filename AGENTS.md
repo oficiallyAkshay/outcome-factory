@@ -1,6 +1,6 @@
 # Agents
 
-Outcome Factory is a Node 22.5 engine with no dependencies. Goals come in as tracker tickets; runbooks and workflows run them until each goal is met.
+Outcome Factory is a Node 22.13 engine with no dependencies. Goals come in as tracker tickets; runbooks and workflows run them until each goal is met.
 
 - Read [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) first: how the pieces fit, the order of work, the workflows.
 - Commands: one page each under [docs/reference](docs/reference/).

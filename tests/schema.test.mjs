@@ -122,3 +122,14 @@ test('a config names one tracker team or a list of teams', () => {
   assert.deepEqual(errs('config', base), []);
   assert.deepEqual(errs('config', { ...base, adapters: { tracker: { kind: 'linear', team: ['A', 'B'] } } }), []);
 });
+
+test('config: the documented update and cors keys load and reach the loaded config', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-cfg-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ update: { auto: false, everyHours: 12 }, cors: ['https://ui.example'] }));
+  const cfg = loadConfig(file);
+  assert.deepEqual(cfg.update, { auto: false, everyHours: 12 });
+  assert.deepEqual(cfg.cors, ['https://ui.example']);
+  writeFileSync(file, '{}');
+  assert.deepEqual(loadConfig(file).cors, []);
+});

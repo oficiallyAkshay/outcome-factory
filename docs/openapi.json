@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -722,6 +722,13 @@
                       "type": "object",
                       "additionalProperties": {
                         "type": "integer"
+                      }
+                    },
+                    "tracker": {
+                      "type": "object",
+                      "description": "Present once a tracker call has run: per call (pull, push) the last success time in ms, the last error and the failures in a row.",
+                      "additionalProperties": {
+                        "type": "object"
                       }
                     },
                     "lanes": {

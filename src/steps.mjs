@@ -1,7 +1,7 @@
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
 import { raise } from './questions.mjs';
-import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
+import { NO_CHANGE, MERGE_LATER, summarizeChecks } from '../adapters/github.mjs';
 import { childTicket } from '../adapters/tracker/local.mjs';
 
 // A build whose branch held no new commits opened no pull request: the PR steps pass through.
@@ -47,13 +47,13 @@ export function builtins(adapters) {
     'github.pr.merged': patient(async ({ ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const n = prNumber(outputs);
-      const { state, mergeable, mergeStateStatus } = await hub(ticket).pr(n);
+      const { state, mergeable, mergeStateStatus, statusCheckRollup } = await hub(ticket).pr(n);
       if (state === 'MERGED') return true;
       if (state === 'CLOSED') throw new Error(`pull request ${n} closed without merging`);
-      if (mergeable === 'CONFLICTING' || await hub(ticket).conflicts?.(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true });
+      if (mergeable === 'CONFLICTING') throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
-      const checks = await hub(ticket).checks?.(n);
-      if (checks?.failing?.length && !checks.pending?.length)
+      const checks = summarizeChecks(statusCheckRollup);
+      if (checks.failing.length && !checks.pending.length)
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true });
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date.
       if (mergeStateStatus === 'BEHIND') { await hub(ticket).updateBranch?.(n); return false; }

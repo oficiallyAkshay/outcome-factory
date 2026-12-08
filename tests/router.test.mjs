@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { plan, isReady, explain, findCycles, laneFor } from '../src/router.mjs';
+import { plan, isReady, explain, blockerCycles, laneFor } from '../src/router.mjs';
 import { ask } from '../src/questions.mjs';
 import { createApi } from '../src/api.mjs';
 
@@ -60,7 +60,7 @@ test('a blocker cycle is reported and never loops', () => {
   const db = fresh();
   db.upsertTicket(T('a', { blockers: ['b'] })); db.upsertTicket(T('b', { blockers: ['c'] })); db.upsertTicket(T('c', { blockers: ['a'] }));
   db.upsertTicket(T('d', { blockers: ['a'] }));
-  const cycles = findCycles(db);
+  const cycles = blockerCycles(db);
   assert.equal(cycles.length, 1);
   assert.deepEqual([...cycles[0]].sort(), ['a', 'b', 'c']);
   assert.deepEqual(plan(db, ALL, 5), []);
@@ -203,7 +203,7 @@ test('random graphs keep the router invariants', () => {
       else if (isReady(db, t) && freeLeft > 0) assert.match(why, /^(no lane accepts it|lane .* is full|outcome .* is at its cap)/, `${ctx}: ${id} ${why}`);
     }
     // Every ticket in a cycle is never ready and never picked.
-    for (const c of findCycles(db)) for (const id of c) {
+    for (const c of blockerCycles(db)) for (const id of c) {
       assert.ok(!pickedIds.has(id), ctx);
       assert.notEqual(db.ticket(id).stage, 'done', ctx);
       assert.equal(isReady(db, db.ticket(id)), false, ctx);

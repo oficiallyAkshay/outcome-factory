@@ -101,15 +101,7 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
     },
     // pass: all done and none failed; fail: any failed (named); pending: some still run; none: no checks yet.
     async checks(number) {
-      const rollup = (await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup ?? [];
-      const failing = [], pending = [];
-      for (const c of rollup) {
-        const name = c.name ?? c.context;
-        const s = classify(c);
-        if (s === 'fail') failing.push(name); else if (s === 'pending') pending.push(name);
-      }
-      const state = !rollup.length ? 'none' : failing.length ? 'fail' : pending.length ? 'pending' : 'pass';
-      return { state, failing, pending };
+      return summarizeChecks((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
     },
     // true: conflicts with the base; false: merges cleanly; null: GitHub has not worked it out yet.
     async conflicts(number) {
@@ -166,6 +158,17 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
       return out.trim().split('\n').at(-1);
     },
   };
+}
+
+// pass: all done and none failed; fail: any failed (named); pending: some still run; none: no checks yet.
+export function summarizeChecks(rollup = []) {
+  const failing = [], pending = [];
+  for (const c of rollup ?? []) {
+    const s = classify(c);
+    if (s === 'fail') failing.push(c.name ?? c.context); else if (s === 'pending') pending.push(c.name ?? c.context);
+  }
+  const state = !rollup?.length ? 'none' : failing.length ? 'fail' : pending.length ? 'pending' : 'pass';
+  return { state, failing, pending };
 }
 
 function classify(c) {

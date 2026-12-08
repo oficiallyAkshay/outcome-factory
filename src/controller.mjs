@@ -74,7 +74,7 @@ export function createController(db, cfg) {
       if (run?.state === 'cancelling') settleCancel(run);
       else if (run?.state === 'running') {
         // The job died mid-step: let its claim lapse so the next tick resumes the run.
-        db.raw.prepare(`UPDATE runs SET claim_until=0 WHERE id=? AND state='running'`).run(runId);
+        db.moveRun(runId, ['running'], 'running', { claimUntil: 0 });
         log(`${runId} job ended (${signal ?? code}); resumes next tick`);
       }
       ok({ code, signal });
@@ -87,7 +87,7 @@ export function createController(db, cfg) {
   }
 
   function settleCancel(run) {
-    db.raw.prepare(`UPDATE runs SET state='cancelled', ended=?, claim_until=NULL WHERE id=? AND state='cancelling'`).run(db.now(), run.id);
+    db.moveRun(run.id, ['cancelling'], 'cancelled');
     db.setStage(run.ticket, 'stopped');
     log(`${run.ticket} cancelled`);
   }
@@ -109,7 +109,7 @@ export function createController(db, cfg) {
     for (const r of db.runs(`state IN ('running','interrupted')`)) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || t.stage === 'done' || keep.has(t.id)) continue;
-      if (db.raw.prepare(`UPDATE runs SET state='cancelling' WHERE id=? AND state IN ('running','interrupted')`).run(r.id).changes !== 1) continue;
+      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling')) continue;
       const byTracker = t.stage === 'stopped';
       if (!byTracker) db.addEntry({ ticket: t.id, kind: 'withdrawn', body: { run: r.id }, key: `withdrawn:${r.id}` });
       log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : 'other work ranks ahead of it now'}`);
@@ -123,7 +123,19 @@ export function createController(db, cfg) {
   }
 
   async function tick() {
-    for (const ev of db.pendingEvents()) { await handle(ev); db.markHandled(ev.key); }
+    for (const ev of db.pendingEvents()) {
+      // One event that throws (an agent that is down, a payload the schema refuses) must not stop the tick,
+      // or it is retried first on every tick and nothing else ever runs. It is recorded and marked handled.
+      try { await handle(ev); } catch (e) {
+        log(`event ${ev.key} failed: ${e.message ?? e}`);
+        const p = ev.payload ?? {};
+        if (ev.ticket && db.ticket(ev.ticket))
+          db.addEntry(ev.type === 'note'
+            ? { ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` }
+            : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
+      }
+      db.markHandled(ev.key);
+    }
     holdAdopted();
     withdraw();
     // Cancels: stop the job if it runs here; end the run if no job holds it any more.
@@ -140,7 +152,7 @@ export function createController(db, cfg) {
     for (const r of db.runs(`state='interrupted' OR (state='running' AND claim_until < ?)`, db.now())) {
       if (live.has(r.id)) continue;
       const took = r.state === 'interrupted'
-        ? db.raw.prepare(`UPDATE runs SET state='running', claim_until=?, owner=? WHERE id=? AND state='interrupted'`).run(db.now() + ttl, owner, r.id).changes === 1
+        ? db.moveRun(r.id, ['interrupted'], 'running', { claimUntil: db.now() + ttl, owner })
         : db.claim(r.id, { owner, ttl });
       if (!took) continue;
       // A shutdown stopped this run on purpose (a restart, an update): its cut-off step is not counted as a crash.
@@ -157,7 +169,7 @@ export function createController(db, cfg) {
       const held = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND state='waiting'`).get(r.id);
       const retryAt = held?.output ? JSON.parse(held.output)?.retryAt : null;
       if (retryAt && db.now() < retryAt) continue;
-      if (db.raw.prepare(`UPDATE runs SET state='running', claim_until=?, owner=? WHERE id=? AND state='waiting'`).run(db.now() + ttl, owner, r.id).changes !== 1) continue;
+      if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner })) continue;
       // The ticket keeps its stage while a wait is checked; the runner marks it running when real work starts again.
       launch(r.id); started++;
     }
@@ -194,7 +206,7 @@ export function createController(db, cfg) {
     clearTimeout(timer);
     for (const [id, h] of live) {
       if (h.child) signal(h.child, 'SIGKILL', true);
-      db.raw.prepare(`UPDATE runs SET state='interrupted', claim_until=NULL WHERE id=? AND state='running'`).run(id);
+      db.moveRun(id, ['running'], 'interrupted');
     }
     await Promise.race([Promise.all([...live.values()].filter(h => h.child).map(h => h.done)), new Promise(ok => setTimeout(ok, 2000).unref())]);
     return { left: live.size };

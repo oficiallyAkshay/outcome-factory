@@ -6,16 +6,15 @@ import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
 import { plan, explain } from './router.mjs';
 import { cancelRun } from './runner.mjs';
-import { createHooks } from './intake.mjs';
+import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
-import { integrations } from './integrations.mjs';
+import { integrations, httpError } from './integrations.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
 const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
-const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
 function page(url, max) {
@@ -143,9 +142,7 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
     } },
     // The companion tools this machine can use, and a button that installs one (a fixed command per tool).
     { method: 'GET', path: '/api/integrations', handler: async ({ res }) => json(res, 200, await tools.list()) },
-    { method: 'POST', path: '/api/integrations/:id/install', handler: async ({ params, req, res }) => {
-      // It runs a program on this machine: a page from another origin is refused, not only unanswered.
-      if (req.headers.origin && !allowOrigin(req.headers.origin)) throw httpError(403, 'origin');
+    { method: 'POST', path: '/api/integrations/:id/install', handler: async ({ params, res }) => {
       json(res, 200, await tools.install(params.id));
     } },
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => json(res, 200, { added: db.addEvent(await body(req)) }) },
@@ -162,6 +159,7 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
       lanes: lanes.map(l => ({ id: l.id, used: running.filter(r => r.lane === l.id).length, max: l.max ?? null })),
       slots: { used: running.length, total: slots },
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
+      ...(trackerHealth(db) && { tracker: trackerHealth(db) }),
     };
   }
 
@@ -194,6 +192,8 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
         if (!matches.length) return json(res, 404, { error: 'no route' });
         const hit = matches.find(x => x.r.method === req.method);
         if (!hit) return json(res, 405, { error: 'method' }, { allow: matches.map(x => x.r.method).join(', ') });
+        // A write from a page on another origin is refused, not only unanswered: CORS hides the reply, the request would still run.
+        if (req.method !== 'GET' && req.headers.origin && !origin) return json(res, 403, { error: 'origin' });
         if (req.method !== 'GET' && token && req.headers.authorization !== `Bearer ${token}`) return json(res, 401, { error: 'token' });
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         return await hit.r.handler({ req, res, url, params });
