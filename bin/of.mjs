@@ -119,7 +119,7 @@ const commands = {
     const b = await boot();
     const port = Number(o.port ?? process.env.OF_PORT ?? b.cfg.port);
     const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
-      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover });
+      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks, refresh: () => refresh() }, cutover: b.cfg.cutover });
     api.listen(port, '127.0.0.1', () => {
       const bound = api.address().port;
       claim({ port: bound, version: VERSION });
@@ -129,6 +129,7 @@ const commands = {
     const one = serial(e => console.error(e.message)); // one tick at a time
     const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); });
     b.db.on('event', one(() => (b.cfg.paused ? 0 : b.ctl.tick()))); // a new event wakes the controller at once
+    const refresh = one(() => pullAndTick(b, { force: true })); // a Linear issue hook: pull now, the pull is the one parser
     loop();
     const timer = setInterval(loop, Number(o.every) * 1000);
     // Shut down gracefully: running steps finish (or are recorded for resume), then the process exits.

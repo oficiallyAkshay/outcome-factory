@@ -51,16 +51,11 @@ test('a signature checks only with the right secret and the exact body', () => {
   assert.equal(verify('', raw, sign('', raw)), false);
 });
 
-test('a Linear issue update becomes a ticket upsert with the poll key', () => {
+test('a Linear issue webhook builds no ticket: it asks for a pull, and only the pull writes the ticket', () => {
   const db = open(':memory:', { now: () => NOW });
-  cursor(db, 'linear-id:uuid-10', 'ENG-10');
-  const ev = fromLinear(linearIssue(), { db });
-  assert.equal(ev.key, 'linear:ENG-12:2026-12-07T11:59:59.000Z');
-  assert.equal(ev.type, 'ticket.upsert');
-  assert.equal(ev.ticket, 'ENG-12');
-  assert.deepEqual(ev.payload, { id: 'ENG-12', title: 'Fix login', seen: '2026-12-07T11:59:59.000Z', team: 'ENG', rank: 40.5, priority: 2, outcome: 'Auth', job: 'build', intent: 'open', parent: 'ENG-10' });
-  const done = fromLinear(linearIssue({ data: { ...linearIssue().data, state: { type: 'completed' } } }), { db });
-  assert.equal(done.payload.intent, 'closed');
+  assert.deepEqual(fromLinear(linearIssue(), { db }), { refresh: true });
+  assert.equal(cursor(db, 'linear-id:uuid-12'), 'ENG-12'); // the id map the comment hook reads still fills
+  assert.deepEqual(db.pendingEvents(), []);
 });
 
 test('a Linear comment becomes a note on its issue, keyed like the poll', () => {
@@ -89,9 +84,9 @@ test('a merged pull request and a finished check become events on the ticket in 
 
 test('the hooks take signed posts once, refuse bad ones, and the controller wakes', async () => {
   const db = open(':memory:', { now: () => NOW });
-  let woke = 0;
+  let woke = 0, refreshed = 0;
   db.on('event', () => woke++);
-  const srv = createApi(db, { hooks: { linear: 'ls', github: 'gs', now: () => NOW } }).listen(0);
+  const srv = createApi(db, { hooks: { linear: 'ls', github: 'gs', now: () => NOW, refresh: () => refreshed++ } }).listen(0);
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
   const raw = JSON.stringify(linearIssue());
@@ -99,10 +94,13 @@ test('the hooks take signed posts once, refuse bad ones, and the controller wake
   assert.equal((await post('/hooks/linear', raw, { 'linear-signature': sign('wrong', raw) })).status, 401);
   assert.equal((await post('/hooks/linear', raw, {})).status, 401);
   const ok = await post('/hooks/linear', raw, { 'linear-signature': sign('ls', raw) });
-  assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { added: true, key: 'linear:ENG-12:2026-12-07T11:59:59.000Z' });
-  const again = await post('/hooks/linear', raw, { 'linear-signature': sign('ls', raw) });
-  assert.deepEqual(await again.json(), { added: false, key: 'linear:ENG-12:2026-12-07T11:59:59.000Z' });
+  assert.equal(ok.status, 202);
+  assert.equal(refreshed, 1, 'an issue hook asks for a pull');
+  const note = JSON.stringify(linearComment);
+  const cok = await post('/hooks/linear', note, { 'linear-signature': sign('ls', note) });
+  assert.deepEqual(await cok.json(), { added: true, key: 'linear:comment:c9' });
+  const again = await post('/hooks/linear', note, { 'linear-signature': sign('ls', note) });
+  assert.deepEqual(await again.json(), { added: false, key: 'linear:comment:c9' });
   assert.equal(woke, 1);
   const stale = JSON.stringify(linearIssue({ webhookTimestamp: NOW - 5 * 60_000 }));
   assert.equal((await post('/hooks/linear', stale, { 'linear-signature': sign('ls', stale) })).status, 401);
@@ -143,6 +141,17 @@ test('a new event wakes the controller loop at once, and wakes in a burst run on
   await settle();
   assert.equal(ticks, 2);
   assert.deepEqual(db.tickets().map(t => t.id).sort(), ['A', 'B', 'C']);
+});
+
+test('a refresh pulls at once even when webhooks are registered and the fallback is not due', async () => {
+  const db = open(':memory:');
+  let pulls = 0;
+  const b = { cfg: {}, db, adapters: { tracker: { pull: async () => { pulls++; return []; } } }, ctl: { tick: async () => 0 }, hooked: true };
+  await pullAndTick(b);
+  await pullAndTick(b);
+  assert.equal(pulls, 1, 'the second is not due');
+  await pullAndTick(b, { force: true });
+  assert.equal(pulls, 2);
 });
 
 test('a failing tracker pull or push still runs the tick, so a posted ui event becomes a ticket', async () => {

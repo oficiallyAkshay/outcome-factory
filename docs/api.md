@@ -233,7 +233,7 @@ A hook with no secret set answers `503`; a bad signature, or a Linear `webhookTi
 
 | From | Becomes | Key |
 | --- | --- | --- |
-| Linear issue created or updated | `ticket.upsert` | `linear:<identifier>:<updatedAt>` |
+| Linear issue created or updated | nothing: it starts a pull now (`202 { refresh: true }`), and the pull is the one parser | none |
 | Linear comment created | `note` | `linear:comment:<id>` |
 | GitHub pull request merged | `pr.merged` | `github:<repo>#<number>:merged` |
 | GitHub check run completed | `check.finished` | `github:<repo>:check:<id>:<conclusion>` |

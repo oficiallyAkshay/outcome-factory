@@ -1,7 +1,7 @@
 // Event intake: signed webhooks from Linear and GitHub, and a poll with a cursor for when a hook is missed.
 // Each payload becomes one engine event with a stable key, so a webhook and a pull of the same change add it once.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { linear, MARKER } from '../adapters/tracker/linear.mjs';
+import { MARKER } from '../adapters/tracker/linear.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
@@ -21,22 +21,14 @@ export function verify(secret, raw, signature) {
   return timingSafeEqual(want, Buffer.from(got, 'hex'));
 }
 
-// The webhook's issue goes through the Linear adapter's own mapping (job labels, state map), so a
-// webhook and a pull make the same ticket. A webhook carries no blockers, so it leaves them as they are.
-export function fromLinear(body, { db, tracker = linear({}) } = {}) {
+// A Linear issue webhook builds no ticket: the Linear adapter's pull is the one parser, so it asks for a pull and
+// learns the id → identifier map the comment hook reads. A comment becomes a note, keyed like the pull's.
+export function fromLinear(body, { db } = {}) {
   const d = body?.data;
   if (!d) return null;
   if (body.type === 'Issue' && ['create', 'update'].includes(body.action)) {
     if (db && d.id && d.identifier) cursor(db, `linear-id:${d.id}`, d.identifier);
-    const parent = d.parent?.identifier ?? (db && d.parentId ? cursor(db, `linear-id:${d.parentId}`) : null);
-    // A webhook carries no children: a parent the engine knows (it has a child) stays a parent, so it keeps its review job.
-    const kids = db && d.identifier ? db.tickets('parent=?', d.identifier).length : 0;
-    const issue = { ...d, project: d.project ?? null, parent: parent ? { identifier: parent } : null,
-      inverseRelations: { nodes: [] }, labels: { nodes: d.labels ?? [] }, children: { nodes: kids ? [{ id: 'known' }] : [] } };
-    const { blockers, parent: _, ...t } = tracker.toTicket(issue);
-    if (t.outcome == null) t.outcome = d.team?.key ?? null;
-    const payload = { ...t, ...(parent ? { parent } : {}) };
-    return { key: `linear:${d.identifier}:${d.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: d.identifier, payload };
+    return { refresh: true };
   }
   if (body.type === 'Comment' && body.action === 'create') {
     if (d.body?.includes(MARKER)) return null; // the engine's own comment, never a note
@@ -80,14 +72,14 @@ const readRaw = req => new Promise((ok, no) => {
 
 // The /hooks/<source> handler. Secrets come from the environment; a hook with no secret takes nothing.
 export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_WEBHOOK_SECRET, github: githubSecret = process.env.OF_GITHUB_WEBHOOK_SECRET,
-  now = () => Date.now(), maxSkew = 60_000, tracker, prefix, ticketFor } = {}) {
+  now = () => Date.now(), maxSkew = 60_000, refresh, prefix, ticketFor } = {}) {
   const reply = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
   const sources = {
     linear: { secret: linearSecret, sig: h => h['linear-signature'],
       toEvent: (body) => {
         // Linear signs a timestamp in the body; an old one is a replay.
         if (typeof body.webhookTimestamp !== 'number' || Math.abs(now() - body.webhookTimestamp) > maxSkew) return { refuse: 'stale' };
-        return fromLinear(body, { db, ...(tracker ? { tracker } : {}) });
+        return fromLinear(body, { db });
       } },
     github: { secret: githubSecret, sig: h => h['x-hub-signature-256'], toEvent: (body, h) => fromGithub(h['x-github-event'], body, { ...(prefix && { prefix }), ...(ticketFor && { ticketFor }) }) },
   };
@@ -102,6 +94,7 @@ export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_W
     try { body = JSON.parse(raw); } catch { return reply(res, 400, { error: 'json' }); }
     const ev = s.toEvent(body, req.headers);
     if (ev?.refuse) return reply(res, 401, { error: ev.refuse });
+    if (ev?.refresh) { refresh?.(); return reply(res, 202, { refresh: true }); }
     if (!ev) return reply(res, 202, { ignored: true });
     return reply(res, 200, { added: db.addEvent(ev), key: ev.key });
   };
@@ -138,9 +131,9 @@ export function trackerHealth(db) {
 // (no LINEAR_API_KEY, Linear down) logs one line, is recorded for status and /api/stats, and never stops the tick, so events posted to
 // /api/events still become tickets and jobs.
 // With webhooks registered (hooked), the pull is a slow fallback: once per webhooks.fallbackMinutes (default 10).
-export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m) } = {}) {
+export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m), force = false } = {}) {
   if (cfg.paused) return 0; // paused: read and serve only, start no job
-  const due = !hooked || Date.now() - (trackerHealth(db)?.pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? 10) * 60_000;
+  const due = force || !hooked || Date.now() - (trackerHealth(db)?.pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? 10) * 60_000;
   if (adapters.tracker && due) {
     try { const evs = await adapters.tracker.pull(); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
