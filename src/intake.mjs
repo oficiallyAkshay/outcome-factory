@@ -128,3 +128,18 @@ export function serial(onError = () => {}) {
     };
   };
 }
+
+// One loop turn: pull from the tracker, tick the controller, push back. A failing pull or push
+// (no LINEAR_API_KEY, Linear down) logs one line and never stops the tick, so events posted to
+// /api/events still become tickets and jobs.
+export async function pullAndTick({ cfg, db, adapters, ctl }, { warn = m => console.error(m) } = {}) {
+  if (cfg.paused) return 0; // paused: read and serve only, start no job
+  if (adapters.tracker) {
+    try { for (const ev of await adapters.tracker.pull()) db.addEvent(ev); } catch (e) { warn(`tracker pull failed: ${e.message}`); }
+  }
+  const started = await ctl.tick();
+  if (adapters.tracker?.push) {
+    try { await adapters.tracker.push(db); } catch (e) { warn(`tracker push failed: ${e.message}`); } // stage changes and questions back to the tracker
+  }
+  return started;
+}
