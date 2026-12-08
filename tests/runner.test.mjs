@@ -374,3 +374,24 @@ test('a cancel lets the running step finish and record itself before the job end
   assert.ok(!log().includes('three'), 'no step starts after the cancel');
   assert.equal(db.raw.prepare(`SELECT count(*) n FROM steps WHERE run=? AND state='running'`).get(runId).n, 0, 'no step is left running');
 });
+
+test('a run resumes under the runbook it started with, not the edited live one', async () => {
+  const { executeRun } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  const old = { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }, { id: 'b', kind: 'code', run: 'b' }] };
+  const edited = { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }, { id: 'x', kind: 'code', run: 'x' }, { id: 'b', kind: 'code', run: 'b' }] };
+  const ran = [];
+  const code = { a: () => (ran.push('a'), 'ok'), b: () => (ran.push('b'), 'ok'), x: () => (ran.push('x'), 'ok') };
+  db.upsertTicket(T('f', 'build'));
+  assert.ok(db.startRun({ id: 'r1', ticket: 'f', job: 'build', runbook: old }));
+  assert.ok(db.run('r1').runbook_hash);
+  const res = await executeRun(db, 'r1', { runbooks: { build: edited }, code });
+  assert.equal(res.state, 'done');
+  assert.deepEqual(ran, ['a', 'b'], 'the run kept its own step list');
+  // A run that stored no runbook (made before this) reads the live one.
+  db.upsertTicket(T('g', 'build'));
+  assert.ok(db.startRun({ id: 'r2', ticket: 'g', job: 'build' }));
+  ran.length = 0;
+  await executeRun(db, 'r2', { runbooks: { build: edited }, code });
+  assert.deepEqual(ran, ['a', 'x', 'b']);
+});

@@ -324,7 +324,7 @@ export function createController(db, cfg) {
       // One transaction: the run starts, a paused run of this ticket ends as superseded (it never resumes now),
       // and the ticket takes its lane.
       const began = db.tx(() => {
-        if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner })) return false;
+        if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbooks[ticket.job] })) return false;
         for (const p of db.runs(`ticket=? AND state='paused'`, ticket.id)) db.moveRun(p.id, ['paused'], 'superseded');
         db.upsertTicket({ ...db.ticket(ticket.id), lane });
         return true;
