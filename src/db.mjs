@@ -3,7 +3,7 @@
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, existsSync } from 'node:fs';
+import { mkdirSync, existsSync, writeFileSync, watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, intentOfStage } from './stage.mjs';
@@ -122,12 +122,24 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   // 'event' fires on each new event, so the controller wakes at once; 'change' fires on each committed write to
   // tickets, runs, steps or entries (its kind), so the app stream pushes it. A write inside a transaction is published
   // when the transaction commits, and never when it rolls back.
+  // Across processes: a process that does not listen (a job, the command line) touches the wake file beside the
+  // database on each committed write; the listening process (the engine) watches it, wakes the controller and reads
+  // the stream again. The engine never touches it, so its own writes do not wake it twice.
   const bus = new EventEmitter();
+  const wakeFile = path === ':memory:' ? null : `${path}.wake`;
+  let watcher = null;
+  const touch = () => { if (wakeFile && !watcher) try { writeFileSync(wakeFile, String(now())); } catch {} };
+  const listen = () => {
+    if (!wakeFile || watcher) return;
+    writeFileSync(wakeFile, '');
+    watcher = watch(wakeFile, () => { bus.emit('event'); bus.emit('change'); });
+    watcher.unref();
+  };
   let held = [];
-  const changed = kind => (depth ? held.push(kind) : bus.emit('change', kind));
+  const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch()));
   const api = {
     raw: db,
-    on: (name, fn) => bus.on(name, fn),
+    on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
     now,
     // One transaction; a tx inside a tx joins the outer one.
@@ -233,7 +245,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       assertValid('event', ev);
       const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at) VALUES (?,?,?,?,?,?)')
         .run(ev.key, ev.source, ev.type, ev.ticket ?? null, JSON.stringify(ev.payload ?? {}), now());
-      if (r.changes === 1) bus.emit('event', ev);
+      if (r.changes === 1) { bus.emit('event', ev); touch(); }
       return r.changes === 1;
     },
     pendingEvents: () => st('SELECT * FROM events WHERE handled=0 ORDER BY at, rowid').all()
@@ -287,7 +299,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       st('VACUUM INTO ?').run(to);
       return to;
     },
-    close: () => { cache.clear(); db.close(); },
+    close: () => { watcher?.close(); cache.clear(); db.close(); },
   };
   return api;
 }

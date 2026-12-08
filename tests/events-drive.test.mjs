@@ -5,6 +5,9 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { fromGithub } from '../src/intake.mjs';
 import { createApi } from '../src/api.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 const clock = () => { let t = 1000; const f = () => ++t; f.jump = ms => (t += ms); return f; };
 const T = (id, o = {}) => ({ id, source: 'test', job: 'ship', outcome: id, ...o });
@@ -107,4 +110,26 @@ test('the stream pushes each committed change, entries included, and nothing tha
   await new Promise(r => setTimeout(r, 1200));
   assert.equal(reads, before, 'an idle stream reads nothing');
   srv.close();
+});
+
+test('a write from another process wakes the engine at once', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-wake-'));
+  const engine = open(join(dir, 'work.db'));
+  const cli = open(join(dir, 'work.db')); // the command line, a job or another process on the same database
+  const woke = [], changed = [];
+  engine.on('event', () => woke.push(1));
+  engine.on('change', k => changed.push(k));
+  await new Promise(r => setTimeout(r, 100)); // the file watch arms
+  cli.addEvent({ key: 'g1', source: 'cli', type: 'goal', ticket: null, payload: {} });
+  const until = Date.now() + 3000;
+  while (!woke.length && Date.now() < until) await new Promise(r => setTimeout(r, 20));
+  assert.ok(woke.length, 'the engine wakes without its timer');
+  assert.ok(changed.length, 'the stream reads again');
+  // The engine's own writes do not wake itself again.
+  woke.length = 0;
+  engine.addEvent({ key: 'g2', source: 'ui', type: 'goal', ticket: null, payload: {} });
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(woke.length, 1);
+  engine.close(); cli.close();
+  rmSync(dir, { recursive: true, force: true });
 });
