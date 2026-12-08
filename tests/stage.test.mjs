@@ -155,3 +155,9 @@ test('the reason a run ended is a field of the run, written with its move, and t
   db.moveRun('c1', ['cancelling'], 'cancelled');
   assert.equal(db.refreshStage('E-3'), 'stopped');
 });
+
+test('a tracker state mapped to a word that is no intent or stage is held, never open', async () => {
+  const { intentOf } = await import('../src/stage.mjs');
+  for (const v of ['Done', 'closd', '', undefined]) assert.equal(intentOf(v), 'held', String(v));
+  for (const [v, want] of [['open', 'open'], ['closed', 'closed'], ['done', 'closed'], ['stopped', 'cancelled'], ['ready', 'open']]) assert.equal(intentOf(v), want);
+});
