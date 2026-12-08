@@ -3,7 +3,7 @@
 import { assertValid } from './schema.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
-import { takeInstructions, raise } from './questions.mjs';
+import { takeInstructions, raise, classOf } from './questions.mjs';
 import { settleGenerated } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 
@@ -66,7 +66,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const round = await raise(db, ticket.id, { text: `GitHub would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: ['Billing fixed'], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters);
             db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
           }
-          return failStep(db, run, sid, e);
+          return failStep(db, run, sid, e, adapters.classes);
         }
         // A conflict sends the run back to an earlier step (onConflict), with an instruction to rebase.
         // Failed checks go back the same way, with the failing checks named.
@@ -90,7 +90,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
               : `The pull request's checks failed. Read each failing check's log (gh pr checks, gh run view --log-failed), fix the cause in this branch, run those tests again and commit. ${String(e.message ?? e)}` });
           if (r) return r;
         }
-        return failStep(db, run, sid, e);
+        return failStep(db, run, sid, e, adapters.classes);
       }
       // The waiting step names the events that wake it (its check's `wake`); the controller checks it again only then.
       if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null); return { state: 'waiting', step: sid }; }
@@ -169,7 +169,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             text: `The ${step.id} step failed. Fix the cause in this branch, run the repository's checks again and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
           if (r) return r;
         }
-        return failStep(db, run, sid, e);
+        return failStep(db, run, sid, e, adapters.classes);
       }
     }
   }
@@ -184,11 +184,12 @@ function holdTransient(db, { run, sid, prior, e }) {
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
 
-// A failed step and its run's result carry the error kind.
-function failStep(db, run, sid, e) {
-  const error = String(e?.message ?? e), kind = kindOf(e);
-  db.setStep(run, sid, 'failed', { error, kind });
-  return { state: 'failed', step: sid, error, kind };
+// A failed step and its run's result carry the error kind and the owner's class (from the install's list; a class
+// outside it, or none, is 'other').
+function failStep(db, run, sid, e, classes) {
+  const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes);
+  db.setStep(run, sid, 'failed', { error, kind, class: cls });
+  return { state: 'failed', step: sid, error, kind, class: cls };
 }
 
 // Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the
@@ -252,7 +253,7 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
   } else if (/^capacity:/.test(res.error ?? '')) {
     // No account has room: the run pauses and the ticket goes back to ready.
     finishRun(db, runId, 'paused', ticket.id);
-  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); finishRun(db, runId, 'failed', ticket.id); }
+  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: { kind: 'fatal', class: 'other', ...res } }); finishRun(db, runId, 'failed', ticket.id); }
   // A run that ended (done, failed, cancelled, or paused, whose result is a failure) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
   if (['done', 'failed', 'cancelled'].includes(res.state)) {
