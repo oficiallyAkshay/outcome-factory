@@ -4,16 +4,20 @@
 // The interface every tracker adapter follows is in README.md next to this file.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { intentOfStage } from '../../src/stage.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
 const PUSH_TRIES = 3;
 
-// Inbound: a Linear state (by name first, then by type) that sets an engine stage. A state not listed
-// leaves the engine's stage alone. Outbound: an engine stage that moves the issue to a Linear state name.
-// A canceled issue is stopped: the ticket schema has no cancelled stage, so 'cancelled' would refuse the upsert.
+// Inbound: a Linear state (by name first, then by type) maps to the ticket's intent: open, closed or cancelled (or
+// a stage name that stands for one: done is closed, stopped is cancelled, ready, running and waiting are open).
+// A state not listed is held: the ticket is known but never built. The engine derives the stage from the intent
+// and its runs, so "In Progress" never makes a ticket running. A state mapped to 'ready' also starts a stopped
+// ticket again. Outbound: an engine stage that moves the issue to a Linear state name.
 // Linear also has a 'duplicate' state type: a duplicate is never work.
-const DEFAULT_STATES = { in: { completed: 'done', canceled: 'stopped', duplicate: 'stopped' }, out: { running: 'In Progress', done: 'Done' } };
+const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'done', canceled: 'stopped', duplicate: 'stopped' }, out: { running: 'In Progress', done: 'Done' } };
+const intentOf = v => (['open', 'held', 'closed', 'cancelled'].includes(v) ? v : v === 'new' ? 'held' : intentOfStage(v));
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
@@ -134,7 +138,7 @@ export function linear({
       const gate = !i.children?.nodes?.length && !!i.parent && isGate(i);
       return { id: i.identifier, title: i.title, team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
         outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
-        ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), ...(stage ? { stage } : {}) };
+        ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}) };
     },
     async pull() {
       const events = [];

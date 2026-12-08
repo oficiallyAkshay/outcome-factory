@@ -2,7 +2,6 @@
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
 import { assertValid } from './schema.mjs';
 import { takeInstructions, ask } from './questions.mjs';
-import { openQuestion } from './router.mjs';
 
 export const CLAIM_TTL = 60_000; // a run's claim lasts this long unless its heartbeat renews it
 export const OUTPUT_CAP = 64 * 1024; // the largest step output kept, in characters of JSON
@@ -72,7 +71,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     }
     // Real work starts (after a wait or a redo): the ticket shows running.
     // A ticket the tracker already closed stays done while the run finishes.
-    if (step.kind !== 'workflow' && db.ticket(ticket.id) && !['running', 'done'].includes(db.ticket(ticket.id).stage)) db.setStage(ticket.id, 'running');
+    if (step.kind !== 'workflow' && db.ticket(ticket.id)) db.refreshStage(ticket.id);
     // A step that asked the owner resumes with the answer as an instruction for its agent.
     if (prior?.state === 'waiting' && prior.output?.asked) {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === prior.output.asked);
@@ -171,7 +170,7 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
   if (!run || !ticket) return { state: 'failed', error: `no run ${runId}` };
   const runbook = engine.runbooks?.[run.job];
   if (!runbook) {
-    finishRun(db, runId, 'failed'); db.setStage(ticket.id, 'stopped'); log(`no runbook ${run.job}`);
+    finishRun(db, runId, 'failed'); db.refreshStage(ticket.id); log(`no runbook ${run.job}`);
     return { state: 'failed', error: `no runbook ${run.job}` };
   }
   let cancelled = false;
@@ -192,23 +191,21 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
   }
   if (db.run(runId)?.state === 'cancelling') cancelled = true;
   if (cancelled) {
-    finishRun(db, runId, 'cancelled'); db.setStage(ticket.id, 'stopped');
+    finishRun(db, runId, 'cancelled'); db.refreshStage(ticket.id);
     res = { state: 'cancelled' };
   } else if (res.state === 'done') {
-    finishRun(db, runId, 'done');
-    // A review that wrote more work or asked keeps its outcome open: it waits for its children or the answer.
-    const keepOpen = Object.values(res.outputs ?? {}).some(o => o?.keepOpen);
-    const stage = !keepOpen ? 'done' : openQuestion(db, ticket.id) ? 'waiting' : 'ready';
-    if (stage === 'done' || db.ticket(ticket.id)?.stage !== stage) db.setStage(ticket.id, stage);
+    // A review that wrote more work or asked keeps its outcome open (a keepOpen step output): it waits for its
+    // children or the answer. The derived stage reads that.
+    finishRun(db, runId, 'done'); db.refreshStage(ticket.id);
   }
-  else if (res.state === 'waiting') { finishRun(db, runId, 'waiting'); if (db.ticket(ticket.id)?.stage !== 'waiting') db.setStage(ticket.id, 'waiting'); }
+  else if (res.state === 'waiting') { finishRun(db, runId, 'waiting'); db.refreshStage(ticket.id); }
   else if (res.state === 'interrupted') {
     // Shut down between steps: the run keeps its claim state so the next start resumes it at once.
     db.moveRun(runId, ['running'], 'interrupted');
   } else if (/^capacity:/.test(res.error ?? '')) {
     // No account has room: the run pauses and the ticket goes back to ready.
-    finishRun(db, runId, 'paused'); db.setStage(ticket.id, 'ready');
-  } else { finishRun(db, runId, 'failed'); db.setStage(ticket.id, 'stopped'); db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); }
+    finishRun(db, runId, 'paused'); db.refreshStage(ticket.id);
+  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: res }); finishRun(db, runId, 'failed'); db.refreshStage(ticket.id); }
   // A run that ended (done, failed, cancelled, or paused, whose result is a failure) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
   if (['done', 'failed', 'cancelled'].includes(res.state)) {
@@ -229,7 +226,7 @@ export function cancelRun(db, id) {
   }
   if (['waiting', 'interrupted'].includes(run.state)) {
     db.moveRun(id, ['waiting', 'interrupted'], 'cancelled');
-    db.setStage(run.ticket, 'stopped');
+    db.refreshStage(run.ticket);
     return { ok: true, state: 'cancelled' };
   }
   return { ok: false, state: run.state, error: `run is ${run.state}` };

@@ -95,7 +95,7 @@ test('a database from before ticket kinds migrates in place and keeps its rows a
   db.close();
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   const raw = new DatabaseSync(file);
-  raw.exec(`ALTER TABLE tickets DROP COLUMN kind; ALTER TABLE outcomes ADD COLUMN wave INTEGER NOT NULL DEFAULT 1; UPDATE meta SET value='7' WHERE key='version';
+  raw.exec(`ALTER TABLE tickets DROP COLUMN kind; ALTER TABLE tickets DROP COLUMN intent; ALTER TABLE tickets DROP COLUMN opened; ALTER TABLE outcomes ADD COLUMN wave INTEGER NOT NULL DEFAULT 1; UPDATE meta SET value='7' WHERE key='version';
     INSERT INTO tickets (id, source, title, parent, stage, job, updated) VALUES ('A', 's', 'kept', NULL, 'ready', 'build', 1);`);
   raw.close();
   const again = open(file);
@@ -147,7 +147,7 @@ test('the local board files a gate child when asked or when its title matches a 
 test('one create verb makes every outcome reviewable', () => {
   const db = open(':memory:');
   const o = createOutcome(db, { id: 'O-1', source: 'ui', title: 'An outcome', job: null, stage: 'new' });
-  assert.deepEqual([o.job, o.kind, o.parent, o.stage], [REVIEW_JOB, 'work', null, 'new']);
+  assert.deepEqual([o.job, o.kind, o.parent, o.stage], [REVIEW_JOB, 'work', null, 'ready']);
   assert.equal(addGoal(db, { text: 'A typed goal' }).job, REVIEW_JOB);
 });
 

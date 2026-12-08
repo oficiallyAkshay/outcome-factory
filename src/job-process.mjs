@@ -43,8 +43,8 @@ try {
   console.error(error);
   const run = db.run(o.run);
   if (run && db.moveRun(o.run, ['running', 'cancelling'], 'failed')) {
-    db.setStage(run.ticket, 'stopped');
     db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
+    db.refreshStage(run.ticket);
   }
   process.exitCode = 2;
 } finally {
