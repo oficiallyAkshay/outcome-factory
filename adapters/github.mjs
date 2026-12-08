@@ -2,7 +2,7 @@
 // read its checks, spot a merge conflict, merge or arm auto-merge, and cut a release.
 // Every gh call passes a shared rate guard first, so many jobs on one token back off together.
 import { exec } from './exec.mjs';
-import { isShortFault, SERVER_TEXT, NETWORK_TEXT } from '../src/error-kind.mjs';
+import { classify as classifyError, isRateFault, isServerFault, KINDS } from '../src/error-kind.mjs';
 
 export class RateLimited extends Error {
   constructor(retryAt) {
@@ -38,33 +38,23 @@ export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, now = 
 }
 
 const shared = rateGuard();
-const isRateError = e => /rate limit/i.test(String(e?.message ?? e));
-const isServerError = e => SERVER_TEXT.test(String(e?.message ?? e));
-const isNetworkError = e => NETWORK_TEXT.test(String(e?.message ?? e));
 
 // The kind of a GitHub or git error, which decides retry or stop: transient (network, 5xx, GraphQL, a rate limit),
 // conflict, checks-failed, billing (GitHub would not run the checks: the account's payments or spending limit),
 // refused (the remote turned a push away) or fatal. A kind set on the error wins.
-export const KINDS = ['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'fatal'];
+export { KINDS };
 // GitHub's words, in a failed check's annotations, when it would not run a job for the account's billing.
 const BILLING = /account payments have failed|spending limit/i;
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
 const checkRunId = url => /\/(?:job|runs)\/(\d+)\/?$/.exec(url ?? '')?.[1];
-export function errorKind(e) {
-  if (KINDS.includes(e?.kind)) return e.kind;
-  if (e?.rateLimited || e?.retryAt) return 'transient';
-  if (e?.conflict) return 'conflict';
-  if (e?.checksFailed) return 'checks-failed';
-  if (isShortFault(e)) return 'transient';
-  return 'fatal';
-}
+export const errorKind = classifyError;
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: errorKind(e) }) : e);
 
 // A push the remote turned away. The lease or the remote moved under us (another push came between the fetch and
 // this push): transient, as the next try fetches again. A hook, a protected branch or no access: refused.
 function pushError(e, branch) {
   const msg = String(e?.message ?? e);
-  const kind = /stale info|fetch first|non-fast-forward|cannot lock ref/i.test(msg) || isNetworkError(e) || isServerError(e) ? 'transient'
+  const kind = /stale info|fetch first|non-fast-forward|cannot lock ref/i.test(msg) || isServerFault(e) ? 'transient'
     : /rejected|declined|protected branch|permission|denied|refused|GH00\d/i.test(msg) ? 'refused' : 'fatal';
   return Object.assign(new Error(`push of ${branch} ${kind === 'refused' ? 'refused' : 'failed'}: ${msg}`), { kind, out: e?.out, err: e?.err });
 }
@@ -90,7 +80,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // gh api takes the repository in its path, never as --repo.
     try { return await run('gh', [...a, ...(repo && a[0] !== 'api' ? ['--repo', repo] : [])], cwd ? { cwd } : undefined); }
     catch (e) {
-      if (isRateError(e)) guard.exhausted();
+      if (isRateFault(e)) guard.exhausted();
       // A server fault is not slept out here: it leaves as a transient error and the runner holds the step and tries again.
       throw withKind(e);
     }
@@ -103,7 +93,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   const allowed = async () => methods ??= await json('api', api).then(r => {
     const ok = METHODS.filter(m => r?.[m === 'merge' ? 'allow_merge_commit' : `allow_${m}_merge`] !== false);
     return ok.length ? ok : METHODS;
-  }, e => { if (isRateError(e)) throw e; return METHODS; });
+  }, e => { if (isRateFault(e)) throw e; return METHODS; });
   return {
     name: 'github',
     // Idempotent and safe: read the remote branch first, then push with that value as the lease. A remote branch that
@@ -249,7 +239,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
         catch (e) {
           last = e;
           const msg = String(e.message);
-          if (isRateError(e)) throw e;
+          if (isRateFault(e)) throw e;
           if (e.mainRed) return MERGE_LATER;
           if (NOT_ALLOWED.test(msg)) continue;
           if (conflict(msg)) return MERGE_LATER;
@@ -289,7 +279,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // Creates the release for a tag, or returns the one that exists.
     async release({ tag, title = tag, notes, target }) {
       try { return (await json('release', 'view', tag, '--json', 'url')).url; }
-      catch (e) { if (isRateError(e) || e.rateLimited) throw e; }
+      catch (e) { if (isRateFault(e) || e.rateLimited) throw e; }
       const out = await gh('release', 'create', tag, '--title', title, ...(notes ? ['--notes', notes] : ['--generate-notes']), ...(target ? ['--target', target] : []));
       return out.trim().split('\n').at(-1);
     },

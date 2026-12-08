@@ -8,7 +8,7 @@ import { takeInstructions, raise, classOf } from './questions.mjs';
 import { httpError } from './integrations.mjs';
 import { settleGenerated } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
-import { isShortFault, isLocalFault } from './error-kind.mjs';
+import { classify, isLocalFault } from './error-kind.mjs';
 export { isLocalFault };
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
@@ -24,13 +24,7 @@ export const TRANSIENT_TRIES = DEFAULT_POLICY.transientTries; // a name for call
 // repository takes no new work until the owner answers), refused (a push the remote turned away), silent (a process
 // alive with no output past its limit: stopped as hung), or fatal. An adapter sets the kind on its error; an error
 // with none is fatal.
-export function kindOf(e) {
-  if (['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'silent', 'fatal'].includes(e?.kind)) return e.kind;
-  if (e?.rateLimited || e?.retryAt || e?.timedOut) return 'transient';
-  if (e?.conflict) return 'conflict';
-  if (e?.checksFailed) return 'checks-failed';
-  return isShortFault(e) ? 'transient' : 'fatal';
-}
+export const kindOf = classify;
 
 // The wait before try n+1 after n short faults in a row: 15 s, doubled each time, at most 15 minutes.
 export const backoff = (n, base = 15_000, max = 15 * 60_000) => Math.min(base * 2 ** Math.max(0, n - 1), max);
