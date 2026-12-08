@@ -114,6 +114,9 @@ const MIGRATIONS = [
   // the kernel refuses any status but proposed, kept and retired. runs: the runs (or files) it came from.
   `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, text TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'all',
     status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','kept','retired')), runs TEXT NOT NULL DEFAULT '[]', at INTEGER NOT NULL);`,
+  // 17: a ticket's labels and priority, as the tracker gives them. Tickets from before have no labels and no priority.
+  `ALTER TABLE tickets ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE tickets ADD COLUMN priority INTEGER;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -147,7 +150,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   };
   // Rows are fresh objects from SQLite, so they are filled in place; most tickets have no blockers.
   const row = r => {
-    if (r) r.blockers = r.blockers === '[]' ? [] : r.blockers ? JSON.parse(r.blockers) : undefined;
+    if (r) for (const k of ['blockers', 'labels']) r[k] = r[k] === '[]' ? [] : r[k] ? JSON.parse(r[k]) : undefined;
     return r;
   };
 
@@ -195,17 +198,17 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const cur = api.ticket(t.id) ?? {};
       // An update the tracker made before the one stored is old news: the ticket keeps the newer data.
       if (t.seen && cur.seen && t.seen < cur.seen) return api.ticket(t.id);
-      const m = { rank: 0, blockers: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
+      const m = { rank: 0, blockers: [], labels: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
       const intent = t.intent ?? (t.stage !== undefined && t.stage !== cur.stage ? intentOfStage(t.stage) : cur.intent ?? 'open');
       // A reopen (closed or cancelled, then open) is a restart: a run that stopped before it no longer stops the ticket.
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
       const first = cur.stage ?? stageOf({ ...m, intent, opened }, stageFacts(db, [m.id]).get(m.id));
-      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,stage,lane,job,kind,intent,opened,seen,updated)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
+      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,stage,lane,job,kind,intent,opened,seen,labels,priority,updated)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank,
-        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, updated=excluded.updated`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, now());
+        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, labels=excluded.labels, priority=excluded.priority, updated=excluded.updated`)
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, JSON.stringify(m.labels), m.priority ?? null, now());
       if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
       api.refreshStage(t.id);
       // A new outcome takes the next order, so outcomes start in the order they were made.

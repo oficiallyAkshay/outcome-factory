@@ -40,7 +40,7 @@ async function boot() {
   const { adapters, code, waits } = await buildEngine(cfg, { db });
   // Each job runs in its own process, built from the same config.
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: resolve(o.config) };
-  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
+  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, urgent: cfg.urgent, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
     guard: () => platform.busy(cfg.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
   return { cfg, db, adapters, ctl, hooks, hooked: !!hooks };
@@ -116,7 +116,7 @@ const commands = {
     if (other) return console.log(`Outcome Factory already runs on port ${other.port} (pid ${other.pid})`);
     const b = await boot();
     const port = Number(o.port ?? process.env.OF_PORT ?? b.cfg.port);
-    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
+    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, urgent: b.cfg.urgent, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover });
     api.listen(port, '127.0.0.1', () => {
       const bound = api.address().port;

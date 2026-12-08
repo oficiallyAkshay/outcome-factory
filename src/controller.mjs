@@ -18,9 +18,9 @@ export const RECHECK = 10 * 60_000;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
 export function createController(db, cfg) {
-  let { lanes = [], slots = 1, pools = [], runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake, recheck = RECHECK } = cfg;
+  let { lanes = [], slots = 1, pools = [], runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake, recheck = RECHECK, urgent } = cfg;
   // Hot reload: swap lanes, pools, slots and runbooks between ticks; a running job keeps what it started with.
-  const configure = next => ({ lanes = lanes, slots = slots, pools = pools, runbooks = runbooks } = next);
+  const configure = next => ({ lanes = lanes, slots = slots, pools = pools, runbooks = runbooks, urgent = urgent } = next);
   // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
   const proc = cfg.process ?? null;
   const live = new Map(); // run id -> { done: Promise, child? }
@@ -128,7 +128,7 @@ export function createController(db, cfg) {
   function inMode(m) {
     const L = layoutOf(lanes, slots, pools);
     const only = xs => xs.map(l => (modeOf(l) === m ? l : { ...l, slots: 0 }));
-    return { ...L, lanes: only(L.lanes), pools: only(L.pools) };
+    return { ...L, urgent, lanes: only(L.lanes), pools: only(L.pools) };
   }
 
   // After any change (a ticket, an order, a lane, the slots) only the builds a fresh plan picks keep running:

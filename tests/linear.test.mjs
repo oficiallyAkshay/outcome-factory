@@ -287,3 +287,17 @@ test('a question raised on a Linear ticket is posted once: the push never posts 
   assert.equal(asked.length, 1);
   assert.match(asked[0].variables.b, /Choices: a \/ b/);
 });
+
+test('tickets store labels and priority from the tracker', async () => {
+  const { open } = await import('../src/db.mjs');
+  const t = linear({ team: 'T' }).toTicket(issue('T-4', { labels: { nodes: [{ name: 'ui' }, { name: 'repo:web' }] }, priority: 1 }));
+  assert.deepEqual(t.labels, ['ui', 'repo:web']);
+  assert.equal(t.priority, 1);
+  const db = open();
+  db.upsertTicket({ ...t, source: 'linear' });
+  assert.deepEqual(db.ticket('T-4').labels, ['ui', 'repo:web']);
+  assert.equal(db.ticket('T-4').priority, 1);
+  db.upsertTicket({ id: 'T-5', source: 'linear' });
+  assert.deepEqual(db.ticket('T-5').labels, [], 'a ticket with no labels has none');
+  assert.equal(db.ticket('T-5').priority, null);
+});

@@ -106,14 +106,14 @@ function createWatcher(db) {
   };
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations(), cutover = {} } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations(), cutover = {}, urgent } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
   const watcher = createWatcher(db);
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
-  let L = layoutOf(lanes, slots, pools);
+  let L = { ...layoutOf(lanes, slots, pools), urgent };
   const laneView = () => {
     const used = usage(db, L);
     return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
@@ -201,7 +201,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     // Save the lanes and pools: the body is GET /api/lanes without used. A value in two lanes or mixed key kinds is a 400.
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
-      L = saveLanes(configFile, await body(req));
+      L = { ...saveLanes(configFile, await body(req)), urgent };
       json(res, 200, laneView());
     } },
     // Set one lane's or pool's mode (live, plan-only, off) in the config file. Body: { mode, force? }.
@@ -352,7 +352,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     }
   });
   // A config reload hands over new lanes and pools.
-  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); };
+  server.configure = next => { urgent = next.urgent; L = { ...layoutOf(next.lanes ?? [], next.slots, next.pools ?? []), urgent }; };
   server.routes = routes.map(({ method, path }) => ({ method, path }));
   const close = server.close.bind(server);
   server.close = cb => { watcher.close(); return close(cb); };

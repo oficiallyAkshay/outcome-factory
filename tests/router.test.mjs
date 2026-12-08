@@ -281,3 +281,13 @@ test('a fresh plan: work placed ahead takes the slot, equal work never swaps, a 
   db.setStage('low', 'done');
   assert.deepEqual(ideal(db, lay), [], 'a build whose ticket the tracker closed keeps its slot');
 });
+
+test('urgent tickets go first within a lane', () => {
+  const db = fresh();
+  goal(db, 'ABC-1', { repo: 'api-svc' }); kid(db, 'ABC-2', 'ABC-1');
+  goal(db, 'ABC-4', { repo: 'api-svc' }); kid(db, 'ABC-5', 'ABC-4', { priority: 1 });
+  // The api lane has 1 slot: the urgent ticket of the later outcome takes it.
+  assert.deepEqual(ids(plan(db, L())), ['ABC-5@api']);
+  // The urgent priority is config: with another number, outcome order holds.
+  assert.deepEqual(ids(plan(db, { ...L(), urgent: 2 })), ['ABC-2@api']);
+});

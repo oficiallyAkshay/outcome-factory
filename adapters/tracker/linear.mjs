@@ -90,10 +90,10 @@ export function linear({
 
   // With a cursor the pull asks only for issues updated at or after it (the overlap is harmless:
   // event keys carry updatedAt, so a repeat is ignored). Canceled issues come too, to map their stage.
-  const FIELDS = `id identifier title description sortOrder updatedAt state{name type} parent{identifier} project{name}
+  const FIELDS = `id identifier title description sortOrder updatedAt priority state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}}`;
   const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter){
-    pageInfo{hasNextPage endCursor} nodes{id identifier title description sortOrder updatedAt state{name type} parent{identifier} project{name}
+    pageInfo{hasNextPage endCursor} nodes{id identifier title description sortOrder updatedAt priority state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}} comments(last:20){nodes{id body createdAt}}}}}`;
 
   function pickJob(i) {
@@ -138,10 +138,11 @@ export function linear({
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
       const stage = stageFor(i.state);
-      const repo = i.labels?.nodes?.map(l => l.name).find(n => n.startsWith(repoPrefix))?.slice(repoPrefix.length) ?? teamRepos[teamOfId(i.identifier)];
+      const labels = i.labels?.nodes?.map(l => l.name) ?? [];
+      const repo = labels.find(n => n.startsWith(repoPrefix))?.slice(repoPrefix.length) ?? teamRepos[teamOfId(i.identifier)];
       // The kind is the tracker's to say: with a gate rule set, every child carries it, so a ticket that stops matching is work again.
       const gate = !i.children?.nodes?.length && !!i.parent && isGate(i);
-      return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
+      return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder, labels, ...(Number.isInteger(i.priority) ? { priority: i.priority } : {}),
         outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
         ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}) };
     },

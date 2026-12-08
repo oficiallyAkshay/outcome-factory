@@ -88,6 +88,9 @@ export const settled = t => ['done', 'stopped'].includes(t.stage);
 export const isGate = t => t?.kind === 'gate';
 
 // The layout from the config's lanes, slots and pools; a layout object passes through.
+// The tracker priority that goes first in its lane (config `urgent`); 1 is urgent in Linear and most trackers.
+export const URGENT = 1;
+
 const asLayout = (lanes, slots, pools) => (lanes && !Array.isArray(lanes) && lanes.lanes ? lanes : layoutOf(lanes ?? [], slots, pools ?? []));
 
 // Each outcome's place: its lane, order and whether it is done.
@@ -134,11 +137,12 @@ export function board(db, L, all = db.tickets()) {
   return { place, route };
 }
 
-// The order inside a lane or pool: outcome order, then the ticket's own rank, then its id.
+// The order inside a lane or pool: an urgent ticket (its priority is the config's urgent one) first, then outcome
+// order, then the ticket's own rank, then its id.
 // keep: the tickets whose build already runs; at a tie they go first, so equal work never swaps.
-const byTurn = (B, keep = new Set()) => (a, b) => {
+const byTurn = (B, keep = new Set(), urgent = URGENT) => (a, b) => {
   const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b));
-  return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || keep.has(b.id) - keep.has(a.id) || a.id.localeCompare(b.id);
+  return (b.priority === urgent) - (a.priority === urgent) || pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || keep.has(b.id) - keep.has(a.id) || a.id.localeCompare(b.id);
 };
 
 // Runs now in each lane and pool, counted by where each running ticket routes today.
@@ -185,7 +189,7 @@ function planState(db, L, { fresh = false } = {}) {
   // Lanes by outcomes keep their rank (a higher lane goes first) and their minimum (a lane below it goes first).
   const rank = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.rank ?? 0]));
   const min = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.min ?? 0]));
-  const turn = byTurn(B, inc);
+  const turn = byTurn(B, inc, L.urgent);
   const ready = all.filter(t => can(t) && B.route(t)).sort((a, b) => rank[B.route(b)] - rank[B.route(a)] || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);

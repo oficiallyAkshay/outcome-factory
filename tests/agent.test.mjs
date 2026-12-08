@@ -233,3 +233,10 @@ test('a prompt budget trims the largest inputs first and records what it cut', a
   assert.ok(out.cut.brief > 3500 && out.cut.outputs > 500, JSON.stringify(out.cut));
   assert.equal(out.cut.told, undefined);
 });
+
+test('the run package carries the ticket labels', async () => {
+  let prompt;
+  const run = async (cmd, args, { input }) => { prompt = input; return 'RESULT: {"status":"done","result":"ok"}'; };
+  await cliAgent({ preset: 'codex', run }).run({ ticket: { ...ticket, labels: ['ui', 'small'] } });
+  assert.match(prompt, /Labels: ui, small/);
+});
