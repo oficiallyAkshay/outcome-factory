@@ -109,7 +109,7 @@
     const svg = $('.twires', trace), tg = $('.tgoal', trace), tl = $('.tlines', trace), tw = $('.twork', trace);
     const T = [
       ['The game plays start to end', [['Build eight levels', '8 levels in the build'], ['Playtest, 200 runs', '200 runs logged'], ['Fix every crash', '0 crashes left']]],
-      ['The store page is ready', [['Icon', 'Icon you approved'], ['Screenshots', '6 screenshots'], ['Trailer', '30 s trailer']]],
+      ['The store page is ready', [['Icon', 'Icon you approved'], ['Screenshots', '6 screenshots'], ['Trailer', 'Trailer cut']]],
       ['Apple approves it', [['Sign the build', 'Signed build'], ['Privacy forms', 'Forms filed'], ['Age rating', 'Rated 9+, your call']]],
     ];
     const lines = T.map(([t]) => { const d = el('div', 'tline'); d.append(el('small', null, 'Done when'), document.createTextNode(t)); tl.append(d); return d; });
@@ -153,7 +153,7 @@
   if (days) {
     const track = $('.dtrack', days), cOnce = $('.cOnce', days), cStops = $('.cStops', days), cTwice = $('.cTwice', days);
     const N = 24;
-    const STOPS = { 5: ['💤', 'Laptop slept'], 11: ['💥', 'Agent crashed'], 16: ['🪫', 'Account ran out'], 20: ['🔄', 'Machine restarted'] };
+    const STOPS = { 5: ['💤', 'Laptop slept'], 11: ['💥', 'Run crashed'], 16: ['🪫', 'Account ran out'], 20: ['🔄', 'Machine restarted'] };
     const cells = Array.from({ length: N }, (_, i) => { const c = el('div', 'dstep'); if (i % 3 === 0) c.append(el('span', 'dday', `Day ${1 + Math.floor(i / 3)}`)); track.append(c); return c; });
     const reset = () => { cells.forEach((c) => { c.classList.remove('ok', 'cur', 'cut'); c.querySelector('.dstop')?.remove(); }); cOnce.textContent = '0'; cStops.textContent = '0'; cTwice.textContent = '0'; };
     onScreen(days, async (ok) => {
@@ -304,7 +304,7 @@
   if (size) {
     fetch('facts.json').then((r) => r.json()).then((f) => {
       const tree = $('.tree', size), num = $('.sLines', size);
-      $('.sFiles', size).textContent = `in ${f.files} files · ${f.dependencies} dependencies · counted ${f.date}`;
+      { const fs = $('.sFiles', size); fs.textContent = `in ${f.files} files · ${f.dependencies} dependencies · `; fs.append(el('span', 'sDate', `counted ${f.date}`)); }
       const tiles = f.rows.map((r) => {
         const d = el('div', `tf ${r.file.split('/')[0]}`);
         d.style.flex = `${r.lines} 1 ${Math.max(46, r.lines * 0.9)}px`;
@@ -349,6 +349,12 @@
       const target = Math.floor(n * 0.62);
       for (let i = 1; i < target && ok(); i += 6) { for (let j = i; j < i + 6 && j < target; j++) cells[order[j]].classList.add('on'); await wait(16); }
     });
+  }
+
+  // ---- Links to the repository, taken from the Pages address, so no handle sits in the source ----
+  if (location.hostname.endsWith('.github.io')) {
+    const repo = `https://github.com/${location.hostname.split('.')[0]}/${location.pathname.split('/')[1]}`;
+    for (const a of document.querySelectorAll('a[data-repo]')) a.href = a.dataset.repo ? `${repo}/${a.dataset.repo}` : repo;
   }
 
   // ---- Footer: the repository's numbers, when the deploy puts numbers.json beside the page ----
