@@ -77,3 +77,20 @@ export function cleared(db, ticket, stops) {
   const text = [`The outbound screen stopped this change: ${reason}.`, ...[...new Set(stops.flatMap(quote))]].join('\n');
   throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text, choices: [APPROVE, REFUSE], screen: key } });
 }
+
+// The history screen, run before a repository goes public: each commit on any ref whose message, added lines or
+// file names hold a private word, as { commit, where }. With no word list it refuses: an empty answer would mean clean.
+export async function screenHistory(repo, words, run) {
+  if (!words.length) throw refusal('no private word list is set (screen.wordsFile)');
+  const log = String(await run('git', ['-C', repo, 'log', '--all', '-p', '--no-color', '--no-ext-diff', '-U0', '--format=%x00%H%n%B']));
+  const hit = s => words.some(w => w.test(s));
+  const out = [];
+  for (const chunk of log.split('\0').slice(1)) {
+    const [commit, ...rest] = chunk.split('\n'), body = rest.join('\n'), at = body.search(/^diff --git /m);
+    const lines = changedLines(at < 0 ? '' : body.slice(at));
+    const where = [hit(at < 0 ? body : body.slice(0, at)) && 'message', lines.some(l => l.sign === '+' && hit(l.text)) && 'added lines',
+      lines.some(l => hit(l.path)) && 'file names'].filter(Boolean);
+    if (where.length) out.push({ commit, where });
+  }
+  return out;
+}

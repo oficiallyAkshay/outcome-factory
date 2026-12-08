@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | restart <id> | service | schema check | runbook check | workflow plan <id> | lanes | lane | lessons import <folder> | learn
+// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | restart <id> | service | schema check | runbook check | workflow plan <id> | lanes | lane | lessons import <folder> | learn | screen history <repo>
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
@@ -22,6 +22,8 @@ import { install, doctor, format } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
 import { running, claim, release, readClaim } from '../src/claim.mjs';
 import { importLessons, learn } from '../src/lessons.mjs';
+import { privateWords, screenHistory } from '../src/screen.mjs';
+import { exec } from '../adapters/exec.mjs';
 import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
@@ -44,7 +46,7 @@ async function boot() {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | screen history <repo> | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -237,6 +239,15 @@ const commands = {
     if (!adapters.agent?.complete) { console.error('no agent configured'); process.exitCode = 1; return; }
     const r = await learn(db, adapters.agent);
     console.log(`${r.runs} runs read, ${r.proposed} lessons proposed`);
+  },
+  // Before a repository goes public: name each commit whose message, added lines or file names hold a private word
+  // (never the word). Exit 1 on a hit; with no word list it refuses.
+  async screen([sub, repo]) {
+    if (sub !== 'history' || !repo) return console.log('usage: screen history <repo>');
+    const hits = await screenHistory(resolve(repo), privateWords(loadConfig(o.config).screen.wordsFile), exec);
+    for (const h of hits) console.log(`${h.commit}: a private word in the ${h.where.join(', ')}`);
+    console.log(hits.length ? `${hits.length} commits hold a private word` : 'history clean');
+    if (hits.length) process.exitCode = 1;
   },
   lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|plan-only|off>');

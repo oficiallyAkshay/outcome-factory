@@ -164,3 +164,31 @@ test('outbound-screen-github-adapter-reads-the-diff-and-known-hosts', async () =
   assert.equal(await hub.named('new.example.net', {}), false);
   rmSync(root, { recursive: true, force: true });
 });
+
+test('outbound-screen-history-names-each-commit-with-a-private-word', () => {
+  const root = dir(), repo = join(root, 'repo');
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-C', repo, ...a], { stdio: 'pipe' }).toString().trim();
+  execFileSync('git', ['init', '-q', repo]);
+  const commit = (file, text, msg) => { writeFileSync(join(repo, file), text); g('add', '.'); g('commit', '-qm', msg); return g('rev-parse', 'HEAD'); };
+  const clean = commit('a.md', 'plain\n', 'start');
+  const inLine = commit('a.md', 'plain\nthe secret project\n', 'more');
+  const inMsg = commit('b.md', 'x\n', 'for the Secret Project');
+  const inName = commit('secret-project.md', 'x\n', 'notes');
+  writeFileSync(join(root, 'outcome-factory.json'), JSON.stringify({ screen: { wordsFile: 'words.txt' } }));
+  writeFileSync(join(root, 'words.txt'), 'secret.?project\n');
+  const cli = () => { try { return { code: 0, out: execFileSync('node', [join(import.meta.dirname, '../bin/of.mjs'), 'screen', 'history', repo, '--config', join(root, 'outcome-factory.json')]).toString() }; }
+    catch (e) { return { code: e.status, out: `${e.stdout}${e.stderr}` }; } };
+  const r = cli();
+  assert.equal(r.code, 1);
+  assert.match(r.out, new RegExp(`${inLine}: a private word in the added lines`));
+  assert.match(r.out, new RegExp(`${inMsg}: a private word in the message`));
+  assert.match(r.out, new RegExp(`${inName}: a private word in the file names`));
+  assert.doesNotMatch(r.out, new RegExp(clean));
+  assert.doesNotMatch(r.out, /secret.?project/i);
+  // No word list: it refuses rather than call the history clean.
+  writeFileSync(join(root, 'outcome-factory.json'), '{}');
+  const none = cli();
+  assert.notEqual(none.code, 0);
+  assert.match(none.out, /no private word list/);
+  rmSync(root, { recursive: true, force: true });
+});
