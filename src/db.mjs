@@ -4,7 +4,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { mkdirSync, existsSync, writeFileSync, watch } from 'node:fs';
+import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, intentOfStage } from './stage.mjs';
@@ -143,6 +143,8 @@ function migrate(db) {
   } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 
+const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the controller across processes
+
 export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
@@ -172,15 +174,33 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   const bus = new EventEmitter();
   const wakeFile = path === ':memory:' ? null : `${path}.wake`;
   let watcher = null;
-  const touch = () => { if (wakeFile && !watcher) try { writeFileSync(wakeFile, String(now())); } catch {} };
+  // The wake file is a log of kinds, one per line, so the listener wakes the controller only for what it plans from
+  // (an event, a run or a ticket) and not for every step or entry a busy job writes. It reads from a stored offset,
+  // so a notification that merges two writes loses neither kind.
+  const touch = kind => { if (wakeFile && !watcher) try { appendFileSync(wakeFile, `${kind}\n`); } catch {} };
   const listen = () => {
     if (!wakeFile || watcher) return;
     writeFileSync(wakeFile, '');
-    watcher = watch(wakeFile, () => { bus.emit('event'); bus.emit('change'); });
+    let at = 0;
+    watcher = watch(wakeFile, () => {
+      let text = '';
+      try {
+        const size = statSync(wakeFile).size;
+        if (size < at) at = 0; // the file was made shorter
+        const buf = Buffer.alloc(size - at);
+        const fd = openSync(wakeFile, 'r');
+        try { readSync(fd, buf, 0, buf.length, at); } finally { closeSync(fd); }
+        at = size; text = buf.toString('utf8');
+        if (size > 65536) { writeFileSync(wakeFile, ''); at = 0; } // a lost line is covered by the controller's own loop
+      } catch { text = 'event\n'; } // unreadable: wake for everything
+      const kinds = text.split('\n').filter(Boolean);
+      if (kinds.some(k => WAKES.has(k))) bus.emit('event');
+      for (const k of new Set(kinds)) bus.emit('change', k);
+    });
     watcher.unref();
   };
   let held = [];
-  const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch()));
+  const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch(kind)));
   const api = {
     raw: db,
     on: (name, fn) => { listen(); return bus.on(name, fn); },
@@ -346,7 +366,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       assertValid('event', ev);
       const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at) VALUES (?,?,?,?,?,?)')
         .run(ev.key, ev.source, ev.type, ev.ticket ?? null, JSON.stringify(ev.payload ?? {}), now());
-      if (r.changes === 1) { bus.emit('event', ev); touch(); }
+      if (r.changes === 1) { bus.emit('event', ev); touch('event'); }
       return r.changes === 1;
     },
     pendingEvents: () => st('SELECT * FROM events WHERE handled=0 ORDER BY at, rowid').all()
