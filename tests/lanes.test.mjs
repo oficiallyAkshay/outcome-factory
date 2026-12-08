@@ -270,3 +270,18 @@ test('a limits edit logs "restart needed: limits", and a runbook file edit does 
     assert.ok(!logs.some(m => /restart needed: runbooks/.test(m)), 'a runbook file edit is live');
   } finally { w.close(); }
 });
+
+test('periodic settings are live: update, learn, strays and the pull backoff need no restart', async () => {
+  const { restartKeys } = await import('../src/lanes.mjs');
+  const keys = restartKeys({}, { update: { everyHours: 1 }, learn: { everyHours: 1 }, strays: { everyHours: 1 }, pullBackoffSeconds: 5, pullBackoffMaxMinutes: 2 });
+  assert.deepEqual(keys, []);
+});
+
+test('the stray sweep interval and the pull backoff cap load from the config', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-per-'));
+  const f = join(dir, 'c.json');
+  writeFileSync(f, JSON.stringify({ strays: { everyHours: 0.1 }, pullBackoffMaxMinutes: 2 }));
+  const cfg = loadConfig(f);
+  assert.equal(cfg.strays.everyHours, 0.1);
+  assert.equal(cfg.pullBackoffMaxMinutes, 2);
+});
