@@ -102,10 +102,10 @@ export function createController(db, cfg) {
     const launched = db.now();
     if (!proc) {
       const done = executeRun(db, runId, { runbooks, code, waits, adapters, policy }, { ttl, stopping: () => stopping, log })
-        .then(res => ({ lost: res?.state === 'lost' }), e => { log(`${runId} ${e.message ?? e}`); return {}; })
-        .then(({ lost }) => {
+        .then(res => ({ lost: res?.state === 'lost' }), e => { log(`${runId} ${e.message ?? e}`); return { fault: true }; }) // a job process exits 2 on the same throw
+        .then(({ lost, fault }) => {
           live.delete(runId); awake?.release();
-          if (!lost) settleExit(runId, launched, 0, null); // the same settle as a job process that ended
+          if (!lost) settleExit(runId, launched, fault ? 2 : 0, null); // the same settle as a job process that ended
           db.wake(); // the slot is free: wake the tick
         });
       live.set(runId, { done });
@@ -144,11 +144,13 @@ export function createController(db, cfg) {
       // The job died: let its claim lapse so the next tick resumes the run. A job that died before any step wrote
       // (a full disk, a newer schema, a crash at load) is counted: it resumes after a growing wait, then fails the run.
       const key = `startfails:${runId}`;
-      const progressed = db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
+      // Exit 2 is a local fault (a full disk, a locked database): it backs off and counts whatever the job wrote first.
+      const localFault = code === 2;
+      const progressed = !localFault && db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
       const n = progressed ? 0 : Number(db.meta(key) ?? 0) + 1;
       db.meta(key, n || null);
       if (n >= pol('startFails')) {
-        const error = `job ${runId} died ${n} times before any step wrote (${signal ?? code})`;
+        const error = `job ${runId} died ${n} times ${localFault ? 'on a local fault' : 'before any step wrote'} (${signal ?? code})`;
         if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
         log(error);
       } else {
@@ -319,7 +321,11 @@ export function createController(db, cfg) {
     let started = 0;
     // A run whose job died, or that a shutdown stopped between steps, resumes under the same id.
     // The claim is compare-and-set, so of two controllers only one takes a run.
+    // No resume while the disk is short: a job that died on a full disk would only die again.
+    const resumeRoom = roomOnDisk();
+    if (resumeRoom) log(`${resumeRoom}, no resumes`);
     for (const r of db.runs(`state='interrupted' OR (state='running' AND claim_until < ?)`, db.now())) {
+      if (resumeRoom) break;
       if (grace && r.state === 'running') continue;
       if (live.has(r.id)) {
         // A job whose heartbeat stopped (a wedged loop, a stopped process) never exits and holds its slot: once its
