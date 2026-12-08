@@ -161,7 +161,7 @@ const commands = {
     const checker = setInterval(check, hours * 3600_000);
     // The learning pass, on a slow timer of its own (off unless "learn": { "everyHours": n }), never inside the tick.
     const learnHours = Number(b.cfg.learn.everyHours ?? 0);
-    if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent)), learnHours * 3600_000).unref();
+    if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent, b.cfg.learn)), learnHours * 3600_000).unref();
     // Stray pull requests (an open one on the engine's branches with no live run): closed with a comment, or adopted
     // with "github": { "strays": "adopt" }; once an hour, never inside the tick.
     const strays = () => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix });
@@ -248,10 +248,10 @@ const commands = {
   },
   // One learning pass now: read the runs finished since the last pass and propose lessons through the agent.
   async learn() {
-    const { db, adapters } = await boot();
+    const { cfg, db, adapters } = await boot();
     if (!adapters.agent?.complete) { console.error('no agent configured'); process.exitCode = 1; return; }
-    const r = await learn(db, adapters.agent);
-    console.log(`${r.runs} runs read, ${r.proposed} lessons proposed`);
+    const r = await learn(db, adapters.agent, cfg.learn);
+    console.log(`${r.runs} runs read, ${r.proposed} lessons proposed, ${r.refused.length} refused`);
   },
   // Before a repository goes public: name each commit whose message, added lines or file names hold a private word
   // (never the word). Exit 1 on a hit; with no word list it refuses.
