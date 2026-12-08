@@ -211,7 +211,7 @@ test('a blocked build agent asks its question, the run waits, and the answer rea
   assert.equal(db.ticket('L-1').stage, 'waiting');
   const q = db.entries('L-1', 'question').at(-1);
   assert.equal(q.body.text, 'Is the look a yes?');
-  assert.deepEqual(q.body.choices, ['Yes', 'Fix it']);
+  assert.deepEqual(q.body.choices, [{ label: 'Yes' }, { label: 'Fix it' }]);
   await c.tick(); await c.settle();
   assert.equal(calls, 1, 'the run waits while the question is open');
   await takeNote(db, 'L-1', { id: 'n1', text: 'Fix it' });
@@ -238,4 +238,22 @@ test('the note reader sends the agent only the words of the question, never its 
   await agent.interpret({ text: 'yes' }, { text: 'Q?', choices: ['Yes'], images: ['data:image/jpeg;base64,SECRETPIXELS'] });
   assert.ok(!prompt.includes('SECRETPIXELS'));
   assert.match(prompt, /Q\?/);
+});
+
+test('a question is a typed record: choices by label, attachments as blob links, never inline', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const f = fakes();
+  const hash = db.putBlob(Buffer.from('picture bytes'), 'image/png');
+  await raise(db, 'a', { text: 'Which logo?', choices: ['Round', { label: 'Square', description: 'sharp corners' }],
+    attachments: [{ hash, name: 'logo.png', type: 'image/png' }] }, { ...f, base: 'http://engine.test' });
+  const q = db.entries('a', 'question')[0].body;
+  assert.deepEqual(q.choices, [{ label: 'Round' }, { label: 'Square', description: 'sharp corners' }]);
+  assert.deepEqual(q.attachments, [{ hash, name: 'logo.png', type: 'image/png' }]);
+  assert.equal(q.text, 'Which logo?');
+  for (const out of [f.comments[0].body, f.posts[0].text]) {
+    assert.match(out, /Choices: Round \/ Square \(sharp corners\)/);
+    assert.ok(out.includes(`logo.png: http://engine.test/api/blobs/${hash}`));
+    assert.doesNotMatch(out, /object Object|picture bytes/);
+  }
 });
