@@ -82,7 +82,8 @@ export const NO_CHANGE = 'no-change';
 // armMerge's answer when the repo allows no auto-merge and checks still run: the merged wait merges once they pass.
 export const MERGE_LATER = 'merge-when-green';
 
-export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+// requiredCheck: the one check that decides a merge; empty = every check counts.
+export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   const gh = async (...a) => {
     for (let i = 0; ; i++) {
       await guard.before(run);
@@ -96,6 +97,7 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
     }
   };
   const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
+  const required = (rollup = []) => (requiredCheck ? (rollup ?? []).filter(c => (c.name ?? c.context) === requiredCheck) : rollup);
   const api = `repos/${repo ?? '{owner}/{repo}'}`;
   // The merge methods the repository allows, read once; an unreadable answer leaves all three to try.
   let methods;
@@ -150,7 +152,8 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
       return out.trim().split('\n').at(-1);
     },
     async pr(number) {
-      return json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,url,headRefName');
+      const p = await json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,url,headRefName');
+      return p && { ...p, statusCheckRollup: required(p.statusCheckRollup) };
     },
     // Deletes a merged branch on GitHub; one that is already gone is no error.
     async deleteBranch(branch) {
@@ -159,7 +162,7 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
     },
     // pass: all done and none failed; fail: any failed (named); pending: some still run; none: no checks yet.
     async checks(number) {
-      return summarizeChecks((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
+      return summarizeChecks(required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup));
     },
     // true: conflicts with the base; false: merges cleanly; null: GitHub has not worked it out yet.
     async conflicts(number) {

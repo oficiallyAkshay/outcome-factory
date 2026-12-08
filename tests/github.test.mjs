@@ -266,3 +266,14 @@ test('a merge reads the methods the repository allows and uses only those', asyn
   assert.deepEqual(merges, ['gh pr merge 3 --auto --rebase --match-head-commit abc --repo o/r', 'gh pr merge 4 --rebase --match-head-commit abc --repo o/r']);
   assert.equal(calls.filter(c => c.startsWith('gh api repos/o/r')).length, 1, 'read once');
 });
+
+test('only the one required check named in config decides', async () => {
+  const run = (rollup, requiredCheck) => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck }).g;
+  const gate = c => ({ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: c });
+  const lint = { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' };
+  assert.equal((await run([gate('SUCCESS'), lint], 'gate').checks(3)).state, 'pass');
+  assert.equal((await run([gate('FAILURE'), lint], 'gate').checks(3)).state, 'fail');
+  assert.equal((await run([lint], 'gate').checks(3)).state, 'none', 'a missing required check has not run yet');
+  assert.deepEqual((await run([gate('SUCCESS'), lint], 'gate').pr(3)).statusCheckRollup, [gate('SUCCESS')]);
+  assert.equal((await run([gate('SUCCESS'), lint]).checks(3)).state, 'fail', 'no name: every check counts');
+});
