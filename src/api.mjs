@@ -265,7 +265,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const b = db.blob(params.hash);
       if (!b) throw httpError(404, 'no blob');
       // Content-addressed: the bytes behind a hash never change.
-      res.writeHead(200, { 'content-type': b.type, 'cache-control': 'public, max-age=31536000, immutable' });
+      // Only raster pictures show in the browser; any other type (svg, html, ...) downloads, and a sandbox CSP and nosniff stop script on this origin.
+      const inline = /^image\/(png|jpeg|gif|webp)$/.test(b.type);
+      res.writeHead(200, { 'content-type': b.type, 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox', ...(inline ? {} : { 'content-disposition': 'attachment' }) });
       res.end(b.data);
     } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
@@ -529,8 +531,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (!hit) return fail(res, httpError(405, 'method not allowed'), { allow: matches.map(x => x.r.method).join(', ') });
         // A write from a page on another origin is refused, not only unanswered: CORS hides the reply, the request would still run.
         if (req.method !== 'GET' && req.headers.origin && !origin) return fail(res, httpError(403, 'origin not allowed'));
-        // With a token set, every /api/ route needs it, reads included; only the version probe is open.
-        if (token && !(req.method === 'GET' && p === '/api/version') && !tokenOk(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : ''))) return fail(res, httpError(401, 'token missing or wrong'));
+        // With a token set, every /api/ route needs it, reads included; only the version probe and a blob (its SHA-256 is the capability, so a link in a comment or an <img> works) are open.
+        if (token && !(req.method === 'GET' && (p === '/api/version' || /^\/api\/blobs\/[^/]+$/.test(p))) && !tokenOk(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : ''))) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeParam(v)]));
         const ms = guards.get(`${hit.r.method} ${hit.r.path}`);
         return await (ms ? guarded(ms, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params }));

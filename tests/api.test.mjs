@@ -354,6 +354,32 @@ test('a blob is stored once by its content hash and served by /api/blobs/:hash',
   srv.close();
 });
 
+test('a blob link works with a token set and no header, and the blob cannot run as script', async () => {
+  const db = open();
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 4, 5, 6]);
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>');
+  const hp = db.putBlob(png, 'image/png'), hs = db.putBlob(svg, 'image/svg+xml');
+  const { srv, base } = await serve(db, { token: 'sekret' });
+  try {
+    assert.equal((await fetch(`${base}/api/tickets`)).status, 401, 'other routes still need the token');
+    const r = await fetch(`${base}/api/blobs/${hp}`);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(r.headers.get('content-security-policy'), 'sandbox');
+    assert.equal(r.headers.get('content-disposition'), null, 'a png shows inline');
+    const s = await fetch(`${base}/api/blobs/${hs}`);
+    assert.equal(s.headers.get('content-disposition'), 'attachment', 'an svg downloads');
+    assert.equal((await fetch(`${base}/api/blobs/${hp}`, { method: 'POST' })).status, 405);
+  } finally { srv.close(); }
+});
+
+test('every openapi operation needs the bearer token unless it says security: []', () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  assert.deepEqual(spec.security, [{ bearer: [] }]);
+  const open = Object.entries(spec.paths).flatMap(([p, ops]) => Object.entries(ops).filter(([, o]) => Array.isArray(o.security) && !o.security.length).map(([m]) => `${m.toUpperCase()} ${p}`)).sort();
+  assert.deepEqual(open, ['GET /api/blobs/{hash}', 'GET /api/version', 'POST /hooks/github', 'POST /hooks/linear']);
+});
+
 test('a typed answer is recorded through the answer route with no agent in between', async () => {
   const db = open();
   db.upsertTicket({ id: 'A-1', source: 't' });
