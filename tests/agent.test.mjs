@@ -166,3 +166,12 @@ test('the account pool env hook sets the variables and sees the proof usage', as
   assert.equal(vars.CLAUDE_CONFIG_DIR, '/acct');
   assert.equal(seenOut.proof.usage.tokens, 48917);
 });
+
+test('an agent CLI that exits non-zero with a result on stdout reports that result, with proof', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
+  const out = '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":81,"session_id":"s","total_cost_usd":4.1,"usage":{"input_tokens":1,"output_tokens":2}}';
+  const run = async () => { throw Object.assign(new Error('claude exited 1: '), { code: 1, out, err: '' }); };
+  await assert.rejects(cliAgent({ run }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), /error_max_turns/);
+  assert.equal(db.entries('T-1', 'proof')[0].body.turns, 81);
+});
