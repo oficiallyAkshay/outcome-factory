@@ -23,7 +23,8 @@ function fakeLinear({ issues = [], states = [], limits = [] } = {}) {
       const since = body.variables.filter?.updatedAt?.gte;
       const nodes = issues.filter(i => !since || i.updatedAt >= since);
       data = { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } };
-    } else if (/commentCreate/.test(body.query)) data = { commentCreate: { success: true } };
+    } else if (/issue\(id:\$id\)\{parent/.test(body.query)) data = { issue: issues.find(i => i.identifier === body.variables.id) };
+    else if (/commentCreate/.test(body.query)) data = { commentCreate: { success: true } };
     else if (/issueUpdate/.test(body.query)) data = { issueUpdate: { success: true } };
     return new Response(JSON.stringify({ data }), { status: 200, headers });
   };
@@ -167,4 +168,24 @@ test('one install reads many teams: each team keeps its own states, a team names
   await t.moveTo('B-2', 'In Progress');
   const st = f.calls.find(c => /workflowStates/.test(c.query));
   assert.equal(st.variables.team, 'B');
+});
+
+test('a scoped install reads every depth under its outcome', async () => {
+  const f = fakeLinear({ issues: [issue('T-1'), issue('T-2', { parent: { identifier: 'T-1' } }), issue('T-3', { parent: { identifier: 'T-2' } }), issue('T-9'), issue('T-8', { parent: { identifier: 'T-9' } })] });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, outcomes: ['T-1'] });
+  assert.deepEqual((await t.pull()).map(e => e.ticket), ['T-1', 'T-2', 'T-3']);
+});
+
+test('a push entry that keeps failing is skipped with a finding, and the entries after it still reach Linear', async () => {
+  const f = fakeLinear({ states: [{ id: 's1', name: 'Done', type: 'completed' }] });
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
+  db.upsertTicket({ id: 'T-2', source: 'linear', job: 'build' });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
+  db.setStage('T-1', 'running'); // the team has no "In Progress" state
+  db.setStage('T-2', 'done');
+  await assert.rejects(t.push(db)); await assert.rejects(t.push(db));
+  assert.equal(await t.push(db), 2);
+  assert.match(db.entries('T-1', 'finding').at(-1).body.error, /no workflow state named In Progress/);
+  assert.ok(f.calls.some(c => /issueUpdate/.test(c.query) && c.variables.i === 'T-2'));
 });

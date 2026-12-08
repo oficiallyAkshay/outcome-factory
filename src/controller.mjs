@@ -101,7 +101,19 @@ export function createController(db, cfg) {
   }
 
   async function tick() {
-    for (const ev of db.pendingEvents()) { await handle(ev); db.markHandled(ev.key); }
+    for (const ev of db.pendingEvents()) {
+      // One event that throws (an agent that is down, a payload the schema refuses) must not stop the tick,
+      // or it is retried first on every tick and nothing else ever runs. It is recorded and marked handled.
+      try { await handle(ev); } catch (e) {
+        log(`event ${ev.key} failed: ${e.message ?? e}`);
+        const p = ev.payload ?? {};
+        if (ev.ticket && db.ticket(ev.ticket))
+          db.addEntry(ev.type === 'note'
+            ? { ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` }
+            : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
+      }
+      db.markHandled(ev.key);
+    }
     holdAdopted();
     // Cancels: stop the job if it runs here; end the run if no job holds it any more.
     for (const r of db.runs(`state='cancelling'`)) {

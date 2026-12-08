@@ -1,16 +1,29 @@
 // Run a command and collect its output. Every adapter that calls a CLI uses this one function.
 import { spawn } from 'node:child_process';
 
-export function exec(cmd, args, { input, cwd, env, timeout = 30 * 60_000 } = {}) {
+export function exec(cmd, args, { input, cwd, env, timeout = 30 * 60_000, grace = 5000 } = {}) {
   return new Promise((resolve, reject) => {
-    const p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
-    let out = '', err = '';
-    const timer = setTimeout(() => p.kill('SIGTERM'), timeout);
+    // Its own process group, so a timeout stops what the command started: SIGTERM to the group, then SIGKILL after
+    // a grace period, and the call settles even if a child that ignores both or an orphan holds the pipes.
+    const p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    let out = '', err = '', settled = false, hard;
+    const group = sig => { try { process.kill(-p.pid, sig); } catch {} };
+    const timer = setTimeout(() => {
+      group('SIGTERM');
+      hard = setTimeout(() => {
+        group('SIGKILL');
+        p.stdout.destroy(); p.stderr.destroy();
+        if (!settled) { settled = true; reject(Object.assign(new Error(`${cmd} timed out after ${timeout} ms`), { timedOut: true, out, err })); }
+      }, grace);
+    }, timeout);
     p.stdout.on('data', d => (out += d));
     p.stderr.on('data', d => (err += d));
-    p.on('error', e => { clearTimeout(timer); reject(e); });
+    p.on('error', e => { clearTimeout(timer); clearTimeout(hard); if (!settled) { settled = true; reject(e); } });
     p.on('close', code => {
-      clearTimeout(timer);
+      clearTimeout(timer); clearTimeout(hard);
+      if (settled) return;
+      settled = true;
+      if (hard) { group('SIGKILL'); return reject(Object.assign(new Error(`${cmd} timed out after ${timeout} ms`), { timedOut: true, out, err })); }
       // The error keeps the tail of both streams: a hook often prints its reason to stdout and only "failed" to stderr.
       // A long run of passing lines can push the reason out of the tail, so the failure lines come first.
       const all = `${out}\n${err}`.replace(/\x1b\[[0-9;]*m/g, '').trim();

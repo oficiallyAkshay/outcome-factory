@@ -136,7 +136,7 @@ export async function fileTickets(plan, tracker, { parent = null } = {}) {
   if (typeof tracker?.create !== 'function') throw new Error('no tracker with a create call');
   const ids = {};
   for (const f of order) {
-    const { id } = await tracker.create({ title: f.title, text: f.text ?? '', parent, blockers: (f.blockedBy ?? []).map(b => ids[b]), job: f.runbook ?? null });
+    const { id } = await tracker.create({ title: f.title, body: f.text ?? null, parent, blockers: (f.blockedBy ?? []).map(b => ids[b]), job: f.runbook ?? null });
     ids[f.key] = id;
   }
   return ids;
