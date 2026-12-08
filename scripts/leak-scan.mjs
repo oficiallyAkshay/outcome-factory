@@ -13,6 +13,8 @@ const words = [
 ].map(w => w.trim().toLowerCase()).filter(Boolean);
 const patterns = [/[\w.+-]+@[\w-]+\.[\w.]+/, /\b(sk|ghp|gho|lin_api|xox[bp])[_-][A-Za-z0-9]{16,}/];
 const allow = [/noreply@/];
+// A pinned GitHub Action reference is a public address, not a private word.
+const pinnedAction = /^\s*-?\s*uses:\s*[\w.-]+\/[\w.-]+@[0-9a-f]{40}\b/;
 
 const files = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split('\n').filter(Boolean);
 const hits = [];
@@ -21,7 +23,7 @@ for (const f of files) {
   try { text = readFileSync(f, 'utf8'); } catch { continue; }
   text.split('\n').forEach((line, i) => {
     const low = line.toLowerCase();
-    for (const w of words) if (low.includes(w)) hits.push(`${f}:${i + 1}: private word`);
+    if (!pinnedAction.test(line)) for (const w of words) if (low.includes(w)) hits.push(`${f}:${i + 1}: private word`);
     for (const p of patterns) if (p.test(line) && !allow.some(a => a.test(line))) hits.push(`${f}:${i + 1}: ${p.source.slice(0, 20)}`);
   });
 }
