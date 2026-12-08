@@ -149,6 +149,19 @@ test('the github.pr.merged wait fails when the pull request closes unmerged', as
   assert.equal(await m(ctx()), true);
 });
 
+test('the github.pr.merged wait brings a pull request that is behind main up to date', async () => {
+  const seen = [];
+  const w = builtins({ github: fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'BEHIND' }), updateBranch: async n => seen.push(n) }) }).waits['github.pr.merged'];
+  assert.equal(await w(ctx()), false);
+  assert.deepEqual(seen, [9]);
+});
+
+test('the github.pr.merged wait sends failed checks back for a fix once every check has finished', async () => {
+  const w = c => builtins({ github: fakeHub({ checks: async () => c }) }).waits['github.pr.merged'](ctx());
+  assert.equal(await w({ state: 'fail', failing: ['gate'], pending: ['shard 2'] }), false);
+  await assert.rejects(w({ state: 'fail', failing: ['gate', 'shard 4'], pending: [] }), e => e.checksFailed && /checks failed on pull request 9: gate, shard 4/.test(e.message));
+});
+
 test('the github code steps push, merge and release with the right arguments', async () => {
   const seen = [];
   const hub = { push: async a => seen.push(['push', a]), merge: async (n, o) => seen.push(['merge', n, o]), release: async a => { seen.push(['release', a]); return 'u'; } };
