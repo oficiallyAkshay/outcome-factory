@@ -5,9 +5,8 @@ import { linear, MARKER } from '../adapters/tracker/linear.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
-// A small key-value table for cursors and the Linear id → identifier map.
+// The intake key-value table (created by db migration 6): cursors and the Linear id → identifier map.
 export function cursor(db, name, value) {
-  db.raw.exec('CREATE TABLE IF NOT EXISTS intake (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
   if (value === undefined) return db.raw.prepare('SELECT value FROM intake WHERE name=?').get(name)?.value ?? null;
   db.raw.prepare('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
   return value;
@@ -129,17 +128,30 @@ export function serial(onError = () => {}) {
   };
 }
 
+// What the last tracker calls did, kept in the intake table: { ok: last success (ms), error: last error or null, failures: in a row }.
+const calls = ['pull', 'push'];
+function record(db, call, err) {
+  const prev = trackerHealth(db)?.[call] ?? {};
+  const next = err ? { ...prev, error: err.message, failures: (prev.failures ?? 0) + 1, at: Date.now() } : { ok: Date.now(), error: null, failures: 0 };
+  cursor(db, `tracker:${call}`, JSON.stringify(next));
+}
+export function trackerHealth(db) {
+  const out = {};
+  for (const c of calls) { const v = cursor(db, `tracker:${c}`); if (v) out[c] = JSON.parse(v); }
+  return Object.keys(out).length ? out : null;
+}
+
 // One loop turn: pull from the tracker, tick the controller, push back. A failing pull or push
-// (no LINEAR_API_KEY, Linear down) logs one line and never stops the tick, so events posted to
+// (no LINEAR_API_KEY, Linear down) logs one line, is recorded for status and /api/stats, and never stops the tick, so events posted to
 // /api/events still become tickets and jobs.
 export async function pullAndTick({ cfg, db, adapters, ctl }, { warn = m => console.error(m) } = {}) {
   if (cfg.paused) return 0; // paused: read and serve only, start no job
   if (adapters.tracker) {
-    try { for (const ev of await adapters.tracker.pull()) db.addEvent(ev); } catch (e) { warn(`tracker pull failed: ${e.message}`); }
+    try { for (const ev of await adapters.tracker.pull()) db.addEvent(ev); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
   const started = await ctl.tick();
   if (adapters.tracker?.push) {
-    try { await adapters.tracker.push(db); } catch (e) { warn(`tracker push failed: ${e.message}`); } // stage changes and questions back to the tracker
+    try { await adapters.tracker.push(db); record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); record(db, 'push', e); } // stage changes and questions back to the tracker
   }
   return started;
 }

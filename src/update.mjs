@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const NPM_TIMEOUT = 5 * 60_000; // a hung npm must not freeze the serving process (spawnSync blocks the loop)
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 export const VERSION = pkg.version;
@@ -39,7 +40,7 @@ export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
 
 // Whether this engine runs from npm's global folder, so npm can replace it. A git checkout updates with git.
 export function globalInstall({ root = ROOT, exec = spawnSync } = {}) {
-  const r = exec('npm', ['root', '-g'], { encoding: 'utf8' });
+  const r = exec('npm', ['root', '-g'], { encoding: 'utf8', timeout: NPM_TIMEOUT });
   if (r.status !== 0) return false;
   try { return realpathSync(root).startsWith(realpathSync(r.stdout.trim()) + sep); } catch { return false; }
 }
@@ -53,7 +54,7 @@ export async function installManaged(home, { version, tarball, fetchImpl = fetch
     if (!res.ok) throw new Error(`download ${res.status}`);
     writeFileSync(file, Buffer.from(await res.arrayBuffer()));
     rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp, { recursive: true });
-    const r = exec('tar', ['-xzf', file, '-C', tmp, '--strip-components', '1'], { encoding: 'utf8' });
+    const r = exec('tar', ['-xzf', file, '-C', tmp, '--strip-components', '1'], { encoding: 'utf8', timeout: NPM_TIMEOUT });
     rmSync(file, { force: true });
     if (r.status !== 0) throw new Error(`unpack: ${String(r.stderr ?? '').trim()}`);
     if (JSON.parse(readFileSync(join(tmp, 'package.json'), 'utf8')).version !== version) throw new Error('the package is not the version it claims');
@@ -74,7 +75,7 @@ export async function update({ current = VERSION, install = true, managed = proc
     catch (e) { return { state: 'failed', version: rel.version, error: `install: ${e.message ?? e}` }; }
   }
   if (!install || !isGlobal()) return { state: 'available', version: rel.version };
-  const r = exec('npm', ['install', '--global', '--no-fund', '--no-audit', rel.tarball], { encoding: 'utf8' });
-  if (r.status !== 0) return { state: 'failed', version: rel.version, error: String(r.stderr ?? '').trim().split('\n').slice(-3).join(' ') };
+  const r = exec('npm', ['install', '--global', '--no-fund', '--no-audit', rel.tarball], { encoding: 'utf8', timeout: NPM_TIMEOUT });
+  if (r.status !== 0) return { state: 'failed', version: rel.version, error: r.error?.message ?? String(r.stderr ?? '').trim().split('\n').slice(-3).join(' ') };
   return { state: 'installed', version: rel.version };
 }

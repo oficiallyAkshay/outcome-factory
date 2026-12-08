@@ -61,8 +61,8 @@ export async function install(src, { dir, home = homedir(), run = exec, os, serv
   const at = await fetchConfig(src, { dir, home, run });
   const configPath = join(at, 'outcome-factory.json');
   const cfg = loadConfig(configPath); // throws on a config that does not load
-  const links = linkDotfiles(at, cfg.raw.dotfiles, home);
-  const toolsFile = cfg.raw.tools && join(at, cfg.raw.tools);
+  const links = linkDotfiles(at, cfg.dotfiles, home);
+  const toolsFile = cfg.tools && join(at, cfg.tools);
   const tools = toolsFile && existsSync(toolsFile) ? await checkTools(JSON.parse(readFileSync(toolsFile, 'utf8')), run) : [];
   const svc = service ? platform.writeService({ bin, config: configPath, home, ...(os ? { os } : {}) }) : null;
   return { dir: at, config: configPath, links, tools, service: svc, ok: [...links, ...tools].every(x => x.ok) };
@@ -82,9 +82,9 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   const lines = [];
   const line = (name, ok, detail, fix) => lines.push({ name, ok, detail, ...(ok ? {} : { fix }) });
   const [maj, min] = node.split('.').map(Number);
-  line('node', maj > 22 || (maj === 22 && min >= 5), `v${node}`, 'install Node 22.5 or newer');
+  line('node', maj > 22 || (maj === 22 && min >= 13), `v${node}`, 'install Node 22.13 or newer');
   try { await import('node:sqlite'); line('node:sqlite', true, 'loads'); }
-  catch (e) { line('node:sqlite', false, e.message, 'use Node 22.5 or newer (node:sqlite ships with it)'); }
+  catch (e) { line('node:sqlite', false, e.message, 'use Node 22.13 or newer (node:sqlite ships with it)'); }
   try { await run('gh', ['auth', 'status']); line('gh auth', true, 'signed in'); }
   catch { line('gh auth', false, 'gh is missing or not signed in', 'install the GitHub CLI, then run: gh auth login'); }
 

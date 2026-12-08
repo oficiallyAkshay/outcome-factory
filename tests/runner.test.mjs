@@ -41,7 +41,11 @@ test('a tick does not wait for a running job', async () => {
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }] } };
   const c = createController(db, { lanes: LANES, slots: 1, runbooks, code: { a: () => gate } });
   db.upsertTicket(T('x', 'build'));
-  const ticked = await Promise.race([c.tick().then(() => 'returned'), sleep(500).then(() => 'blocked')]);
+  // The job holds on its gate, so a tick that waited for it would never return: a generous bound only ends that hang.
+  let giveUp;
+  const stuck = new Promise(ok => (giveUp = setTimeout(() => ok('blocked'), 30_000)));
+  const ticked = await Promise.race([c.tick().then(() => 'returned'), stuck]);
+  clearTimeout(giveUp);
   assert.equal(ticked, 'returned');
   assert.equal(db.ticket('x').stage, 'running');
   release('ok');
@@ -74,14 +78,19 @@ test('a job killed mid-run resumes at its first unfinished step after a restart'
 
 test('the heartbeat renews the claim while a step runs', async () => {
   const db = open(':memory:');
+  let release;
+  const gate = new Promise(ok => (release = ok));
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }] } };
-  const c = createController(db, { lanes: LANES, slots: 1, runbooks, ttl: 150, code: { a: () => sleep(600) } });
+  const c = createController(db, { lanes: LANES, slots: 1, runbooks, ttl: 3000, code: { a: () => gate } });
   db.upsertTicket(T('h', 'build'));
   await c.tick();
   const [runId] = c.live();
-  await sleep(450);
-  assert.ok(db.run(runId).claim_until > Date.now(), 'claim still held');
+  // The step is held open, so the only thing that can move the claim forward is the heartbeat. Wait for it to,
+  // however long that takes, instead of judging it against a clock.
+  const first = db.run(runId).claim_until;
+  await until(() => db.run(runId).claim_until > first);
   assert.equal(await c.tick(), 0, 'a live run is not started again');
+  release('ok');
   await c.settle();
   assert.equal(db.run(runId).state, 'done');
 });
@@ -236,6 +245,14 @@ test('a handed-over job that dies resumes in the new engine, and a cancel stops 
   await second.settle();
   assert.equal(db.run(runId).state, 'done');
   assert.deepEqual(log(), ['one', 'hang', 'hang', 'three']);
+});
+
+test('a code step reads its settings from its with block', async () => {
+  const db = open(':memory:');
+  let seen;
+  const runbook = { id: 'b', steps: [{ id: 'r', kind: 'code', run: 'rel', with: { tag: 'v2' } }] };
+  await runJob(db, { run: 'r1', runbook, ticket: { id: 'T-1' }, code: { rel: ({ step }) => { seen = step.tag; return 'ok'; } } });
+  assert.equal(seen, 'v2');
 });
 
 test('a cancel also ends the agent a step started in its own process group', async t => {

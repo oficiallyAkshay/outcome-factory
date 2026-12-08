@@ -7,6 +7,7 @@ import { dirname } from 'node:path';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
+const PUSH_TRIES = 3;
 
 // Inbound: a Linear state (by name first, then by type) that sets an engine stage. A state not listed
 // leaves the engine's stage alone. Outbound: an engine stage that moves the issue to a Linear state name.
@@ -89,7 +90,24 @@ export function linear({
   }
   const stageFor = s => map.in[s?.name] ?? map.in[s?.type];
 
-  const stateIds = {}, teamIds = {};
+  // A ticket is in scope when it or any ancestor is a listed outcome: a child can itself be an outcome (a goal of goals).
+  const scope = new Map();
+  async function inScope(id, parentId) {
+    if (outcomes.includes(id)) return true;
+    return parentId ? ancestorIn(parentId) : false;
+  }
+  async function ancestorIn(id) {
+    if (!scope.has(id)) {
+      if (outcomes.includes(id)) scope.set(id, true);
+      else {
+        const up = (await gql(`query($id:String!){issue(id:$id){parent{identifier}}}`, { id })).issue?.parent?.identifier;
+        scope.set(id, up ? await ancestorIn(up) : false);
+      }
+    }
+    return scope.get(id);
+  }
+
+  const stateIds = {}, teamIds = {}, failures = new Map();
   async function stateId(name, key = teams[0]) {
     if (!stateIds[key]) {
       const { workflowStates } = await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type}}}`, { team: key });
@@ -120,7 +138,7 @@ export function linear({
           // On the first full pull, a canceled issue is not news: skip it unless the engine already knows it.
           if (!since && ['canceled', 'duplicate'].includes(i.state?.type)) continue;
           // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work.
-          if (outcomes && !outcomes.includes(i.identifier) && !outcomes.includes(i.parent?.identifier)) continue;
+          if (outcomes && !(await inScope(i.identifier, i.parent?.identifier))) continue;
           events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
             if (c.body?.includes(MARKER)) continue; // the engine's own comment, never a note
@@ -136,17 +154,24 @@ export function linear({
       return events;
     },
     // Make an issue under a parent, with its blockers; returns it as a ticket. The outcome review calls it.
-    async create({ title, body, parent, blockers = [] }) {
+    async create({ title, body, parent, blockers = [], job = null }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
       const key = teamOfId(parent);
       const teamId = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;
       if (!teamId) throw new Error(`linear: no team ${key}`);
-      const input = { teamId, title, ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
+      // The runbook is a `job:` label (what a pull reads it back from); a default job needs none.
+      let labelIds;
+      if (job && job !== defaultJob) {
+        const name = `${jobPrefix}${job}`;
+        const found = (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id;
+        labelIds = [found ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id];
+      }
+      const input = { teamId, title, ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
       const { issueCreate } = await gql(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input });
       for (const b of blockers)
         await gql(`mutation($a:String!,$b:String!){issueRelationCreate(input:{issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, { a: await uuid(b), b: issueCreate.issue.id });
       const { issue } = await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: issueCreate.issue.identifier });
-      return api.toTicket(issue);
+      return { ...api.toTicket(issue), ...(job ? { job } : {}) };
     },
     async comment(issueId, body) {
       const text = body.startsWith(MARKER) ? body : `${MARKER} ${body}`;
@@ -161,14 +186,16 @@ export function linear({
     // Returns how many entries it sent. The first push starts at "now" unless pushFrom is 'start'.
     async push(db) {
       const rows = q => db.raw.prepare(q);
-      if (cursor.pushed === undefined) {
-        cursor.pushed = pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m;
-        save();
-      }
+      // The push cursor lives in the work database, beside the entries it indexes. A cursor file from before keeps its value.
+      const stored = rows(`SELECT value FROM intake WHERE name='linear:pushed'`).get()?.value;
+      const pushed = stored !== undefined ? Number(stored) : cursor.pushed ?? (pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m);
+      const keep = n => rows(`INSERT INTO intake (name,value) VALUES ('linear:pushed',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`).run(String(n));
+      if (stored === undefined) keep(pushed);
       const list = rows(`SELECT e.rowid AS seq, e.ticket, e.kind, e.body FROM entries e JOIN tickets t ON t.id=e.ticket
-        WHERE t.source='linear' AND e.kind IN ('stage','question') AND e.rowid > ? ORDER BY e.rowid`).all(cursor.pushed);
+        WHERE t.source='linear' AND e.kind IN ('stage','question') AND e.rowid > ? ORDER BY e.rowid`).all(pushed);
       for (const e of list) {
         const body = JSON.parse(e.body);
+        try {
         if (e.kind === 'stage') {
           // The state move says it; only a stop, which no state shows, gets a comment with its reason.
           if (map.out[body.stage]) await api.moveTo(e.ticket, map.out[body.stage]);
@@ -181,8 +208,14 @@ export function linear({
           const hint = body.suggestion ? `\nSuggestion: ${body.suggestion}` : '';
           await api.comment(e.ticket, `Question: ${body.text}${choices}${hint}\nReply in a comment.`);
         }
-        cursor.pushed = e.seq; // saved per entry, so a failure part way resends nothing already sent
-        save();
+        } catch (err) {
+          // An entry that keeps failing (a state the team lacks, a deleted issue) must not block every later one:
+          // after a few tries it is skipped and recorded on its ticket.
+          if ((failures.set(e.seq, (failures.get(e.seq) ?? 0) + 1).get(e.seq)) < PUSH_TRIES) throw err;
+          db.addEntry({ ticket: e.ticket, kind: 'finding', key: `push:${e.seq}`, body: { error: `linear: could not write ${e.kind} back: ${err.message ?? err}` } });
+          failures.delete(e.seq);
+        }
+        keep(e.seq); // saved per entry, so a failure part way resends nothing already sent
       }
       return list.length;
     },

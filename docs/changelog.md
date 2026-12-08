@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.0
+
+- Security: a write (POST) to the local API from a web page on another origin is now refused with 403 before it runs, even with no token set, so a web page can no longer start an agent run.
+- The companion-tools list no longer links to or installs two tools from a private address, and one private entry is removed; the leak scan is clean again.
+- Fixed: one event that fails (for example a note when the agent is unavailable) no longer stops every controller tick; the failure is logged, recorded on its ticket, and the tick carries on.
+- Fixed: a command that ignores SIGTERM, or leaves a child holding its pipes, no longer hangs a step forever; it is killed as a group after a grace period and the step fails with a timeout.
+- Fixed: a Linear stage move or comment that keeps failing is skipped after three tries and recorded as a finding, so later entries still reach Linear.
+- Fixed: a Linear install scoped by outcomes now reads tickets at every depth under a listed outcome.
+- Fixed: tickets a workflow files now keep their text as the ticket body, and tickets created on Linear get their runbook as a job label.
+- Fixed: opening the work database waits for another process's lock instead of failing with 'database is locked'.
+- Fixed: the update check can no longer freeze the serving process on a hung npm; npm and tar calls time out after 5 minutes.
+- `of status` now lists a failing tracker pull or push with its last error, how many times it failed in a row and when it last worked; `--json` and `/api/stats` carry a `tracker` entry.
+- The Pages deploy leaves the footer numbers out when the Clonometer ledger has had no commit in 7 days, so stale figures are no longer shown as current.
+- The documented "update" (auto, everyHours) and "cors" config keys now load instead of stopping the engine at start.
+- Code steps (github.release, github.pr.open, github.push, github.pr.merge, question.ask) now take their settings from the step's "with" block.
+- The Node floor is now 22.13, the first Node 22 release that loads node:sqlite without a flag; doctor, engines and the docs say so.
+- The build index no longer tells the agent to name a branch or push; it commits in its own checkout and the engine pushes, so a switched branch can no longer end in a done run with no pull request.
+- The audit index states its own checks and done-when instead of pointing at a checklist file that never shipped.
+- Docs: the template README lists the Linear `team` (one key or a list), `teamRepos`, `skipTitles` and `outcomes` options; docs/api.md lists `GET /api/integrations` and `POST /api/integrations/:id/install`; CONTRIBUTING names the local board as the default tracker.
+- Added since 0.2.0 (#53-#58): the planner route `POST /api/planner`; a run's worktree is made with no checkout hooks and its own branch is pushed; an install can read only its `outcomes`; companion-tool logins and the integrations routes (`GET /api/integrations`, `POST /api/integrations/:id/install`); one install reads many Linear teams, with `teamRepos` and `skipTitles`.
+- The work database now makes the intake table itself (migration 6), and the Linear tracker keeps its push cursor in the database, so a restored or copied database no longer pairs with a stale linear-cursor.json. A cursor file from an earlier version is still read once.
+- A run's heartbeat no longer extends its claim to 15 minutes after each step; the claim follows the run's own TTL, so a job that dies is resumed sooner.
+- Cancelling a waiting or interrupted run now moves it only from those states; a run that has already ended is left alone.
+- The serve loop now deletes handled events older than 30 days on each pass, so the state database stops growing without bound.
+- A pull-request merged check now makes one gh pr view call instead of three, cutting GitHub API use for waiting pull requests.
+- The in-memory test tracker is no longer shipped in the npm package.
+
 ## 0.2.0
 
 - Updates: `serve` installs a newer release and restarts on it at once; running jobs keep running through the restart and nothing runs twice. `update` and `version` commands. The release carries the Mac app download over.

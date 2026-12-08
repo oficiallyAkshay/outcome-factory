@@ -42,7 +42,7 @@ try {
   const error = `job ${o.run}: ${e.message ?? e}`;
   console.error(error);
   const run = db.run(o.run);
-  if (run && db.raw.prepare(`UPDATE runs SET state='failed', ended=?, claim_until=NULL WHERE id=? AND state IN ('running','cancelling')`).run(db.now(), o.run).changes) {
+  if (run && db.moveRun(o.run, ['running', 'cancelling'], 'failed')) {
     db.setStage(run.ticket, 'stopped');
     db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
   }

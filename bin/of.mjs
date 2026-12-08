@@ -13,7 +13,7 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { plan } from '../src/router.mjs';
 import { setLaneMode, watchConfig, modeOf } from '../src/lanes.mjs';
-import { serial, pullAndTick } from '../src/intake.mjs';
+import { serial, pullAndTick, trackerHealth } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -38,7 +38,7 @@ async function boot() {
   // Each job runs in its own process, built from the same config.
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: resolve(o.config) };
   const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
-    guard: () => platform.busy(cfg.raw.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
+    guard: () => platform.busy(cfg.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   return { cfg, db, adapters, ctl };
 }
 
@@ -113,7 +113,7 @@ const commands = {
     });
     process.once('exit', () => release());
     const one = serial(e => console.error(e.message)); // one tick at a time
-    const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); });
+    const loop = one(async () => { platform.rotateLog(); b.db.pruneEvents(); await pullAndTick(b); });
     b.db.on('event', one(() => (b.cfg.paused ? 0 : b.ctl.tick()))); // a new event wakes the controller at once
     loop();
     const timer = setInterval(loop, Number(o.every) * 1000);
@@ -123,7 +123,7 @@ const commands = {
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
     // are handed over, not stopped and not waited for. Off with "update": { "auto": false } in the config.
-    const auto = () => b.cfg.raw?.update?.auto !== false;
+    const auto = () => b.cfg.update.auto !== false;
     const restart = async version => {
       clearInterval(timer); clearInterval(checker);
       await new Promise(ok => api.close(ok));
@@ -142,7 +142,7 @@ const commands = {
       if (r.state === 'installed') return restart(r.version);
       if (r.state !== 'current') console.log(new Date().toISOString(), `update ${r.state}${r.version ? ` ${r.version}` : ''}${r.error ? `: ${r.error}` : ''}`);
     });
-    const hours = Number(b.cfg.raw?.update?.everyHours ?? 6);
+    const hours = Number(b.cfg.update.everyHours ?? 6);
     setTimeout(check, 60_000).unref();
     const checker = setInterval(check, hours * 3600_000);
     // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
@@ -162,8 +162,10 @@ const commands = {
     const by = {};
     for (const x of t) by[x.stage] = (by[x.stage] ?? 0) + 1;
     const next = plan(db, cfg.lanes, cfg.slots).map(p => `${p.ticket.id}@${p.lane}`);
+    const tracker = trackerHealth(db);
+    const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
     const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';
-    console.log(o.json ? JSON.stringify({ engine, stages: by, next }) : `${line}\ntickets ${t.length} ${JSON.stringify(by)}\nnext ${next.join(' ') || '-'}`);
+    console.log(o.json ? JSON.stringify({ engine, stages: by, next, ...(tracker && { tracker }) }) : [line, `tickets ${t.length} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, ...failing].join('\n'));
   },
   async event([text]) { const { db } = await boot(); console.log(db.addEvent(JSON.parse(text)) ? 'added' : 'already there'); },
   schema([sub, ...files]) {

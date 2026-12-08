@@ -89,7 +89,7 @@ see `tests/linear.test.mjs`.
 }
 ```
 
-The API key comes from `LINEAR_API_KEY`. The cursor file is `linear-cursor.json` next to the
-database. `pushFrom: "now"` makes the first push skip history; `"start"` sends all of it.
+The API key comes from `LINEAR_API_KEY`. The pull cursor file is `linear-cursor.json` next to the
+database; the push cursor is kept in the database. `pushFrom: "now"` makes the first push skip history; `"start"` sends all of it.
 Defaults for `states.in` are `completed -> done` and `canceled -> cancelled`; `states.out` is empty.
 The first full pull skips canceled issues; later pulls carry them so a cancel reaches the engine.
