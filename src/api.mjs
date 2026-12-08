@@ -51,7 +51,7 @@ function since(url, order) {
 // The stream: each committed change the bus publishes (a ticket, run, step or entry; from this process, or from
 // another one through the wake file) reads the rows of that kind changed since the last read and pushes them.
 // Nothing reads the database while nothing changes.
-function createWatcher(db) {
+function createWatcher(db, { maxBuffered = 1 << 20, maxClients = 100 } = {}) {
   const q = sql => db.raw.prepare(sql);
   const sources = {
     ticket: { at: 'updated', key: r => `${r.id}`, sql: q('SELECT * FROM tickets WHERE updated >= ? ORDER BY updated'),
@@ -64,8 +64,14 @@ function createWatcher(db) {
       top: q('SELECT max(at) m FROM entries'), shape: r => ({ ...r, body: JSON.parse(r.body) }) },
   };
   const clients = new Set();
-  let n = 0;
-  const send = (res, event, data) => res.write(`id: ${++n}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  // The event id is the database change number, so a client can say where it stopped (Last-Event-ID).
+  const top = q("SELECT value FROM meta WHERE key='change'");
+  const change = () => Number(top.get()?.value ?? 0);
+  // A client whose buffer passes the bound is too slow: close it; it reconnects and resyncs.
+  const send = (res, event, data) => {
+    if (res.writableLength > maxBuffered) return res.destroy();
+    res.write(`id: ${change()}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
   const dirty = new Set();
   function read() {
     for (const event of dirty) {
@@ -88,7 +94,12 @@ function createWatcher(db) {
     for (const k of kind && sources[kind] ? [kind] : Object.keys(sources)) dirty.add(k);
   };
   return {
-    add(res) {
+    full: () => clients.size >= maxClients,
+    // lastId: the Last-Event-ID of a reconnect. Steps and entries have no change number, so a client that is not
+    // exactly current gets one reset event and refetches its lists.
+    add(res, lastId) {
+      const now = change();
+      if (lastId === undefined || !/^\d+$/.test(lastId) || Number(lastId) !== now) res.write(`id: ${now}\nevent: reset\ndata: {"change":${now}}\n\n`);
       if (!clients.size) {
         // start at the newest row so nothing old is replayed
         for (const s of Object.values(sources)) {
@@ -109,11 +120,11 @@ function createWatcher(db) {
   };
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations(), cutover = {} } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations(), cutover = {}, stream = {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
-  const watcher = createWatcher(db);
+  const watcher = createWatcher(db, stream);
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
@@ -236,10 +247,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, plan(db, L).map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
-    { method: 'GET', path: '/api/stream', handler: ({ res }) => {
+    { method: 'GET', path: '/api/stream', handler: ({ req, res }) => {
+      if (watcher.full()) throw httpError(503, 'too many stream clients');
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
       res.write('retry: 2000\n\n');
-      watcher.add(res);
+      watcher.add(res, req.headers['last-event-id']);
     } },
     // A typed goal: a parent ticket that runs the outcome review. Body: { text, repo? }.
     { method: 'POST', path: '/api/goals', handler: async ({ req, res }) => {

@@ -202,6 +202,12 @@ entries, and a write from another process (a job, the command line) reaches it t
 (see Events). A write that rolled back is never sent. The server does not poll the database,
 and sends a `: beat` comment every 15 seconds. In a browser, `new EventSource('/api/stream')` reconnects by itself.
 
+Each message's `id` is the database change number, so a client that reconnects sends it back as `Last-Event-ID`.
+Steps and entries have no change number of their own, so a client whose `Last-Event-ID` is missing, not a number,
+or not the current change number gets one `reset` event first (`data: {"change":<n>}`); on `reset`, refetch the
+lists, then apply the stream. A client whose send buffer passes 1 MiB is closed (it reconnects and resyncs).
+The server serves at most 100 stream clients at once; the next gets 503.
+
 ## CORS
 
 A front end on `localhost`, `127.0.0.1` or `[::1]` (any port) may call the API.
