@@ -186,3 +186,24 @@ test('the question shape in the shipped review index is accepted by outcome.appl
   await code['outcome.apply'](ctx);
   assert.equal(db.entries('G', 'question').length, 1);
 });
+
+test('a tick or release that fails then succeeds on a retry clears its alarm', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'G-1', source: 'local', title: 'Goal', stage: 'ready' });
+  db.upsertTicket({ id: 'G-1-1', source: 'local', parent: 'G-1', outcome: 'G-1', title: 'Child', stage: 'ready' });
+  db.upsertTicket({ id: 'X-1', source: 'local', title: 'Held', blockers: ['G-1'], stage: 'ready' });
+  db.setIntent('G-1-1', 'closed');
+  db.raw.prepare(`INSERT INTO lines (outcome, line, text, state, run) VALUES ('G-1', 2, 'Works', 'met', 'G-1#1')`).run();
+  const { closeOutcome, tickMet } = await import('../src/outcomes.mjs');
+  let down = true;
+  const tracker = {
+    tick: async () => { if (down) throw new Error('rate limited'); },
+    unblock: async () => { if (down) throw new Error('tracker down'); } };
+  await tickMet(db, db.ticket('G-1'), { tracker });
+  await closeOutcome(db, db.ticket('G-1'), { tracker });
+  assert.deepEqual(db.alarms().map(a => a.key).sort(), ['release:G-1:X-1', 'tick:G-1:2']);
+  down = false;
+  await tickMet(db, db.ticket('G-1'), { tracker });
+  await closeOutcome(db, db.ticket('G-1'), { tracker });
+  assert.deepEqual(db.alarms(), [], 'a recovered fault is not an open alarm');
+});

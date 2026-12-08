@@ -66,6 +66,7 @@ export async function tickMet(db, outcome, { tracker } = {}) {
     try { await tracker.tick(outcome.id, l.line, l.text); }
     catch (e) { db.alarm({ key: `tick:${outcome.id}:${l.line}`, ticket: outcome.id, text: `could not tick line ${l.line}: ${e.message ?? e}` }); continue; }
     db.addEntry({ ticket: outcome.id, kind: 'ticked', key, body: { line: l.line } });
+    db.clearAlarm(`tick:${outcome.id}:${l.line}`);
   }
 }
 
@@ -85,6 +86,7 @@ export async function closeOutcome(db, outcome, { tracker } = {}) {
       try { await tracker?.unblock?.(b, t.id); }
       catch (e) { db.alarm({ key: `release:${b}:${t.id}`, ticket: outcome.id, text: `could not release ${t.id} from ${b}: ${e.message ?? e}` }); continue; }
       db.addEntry({ ticket: outcome.id, kind: 'released', key, body: { blocker: b, ticket: t.id } });
+      db.clearAlarm(`release:${b}:${t.id}`);
       released.push([b, t.id]);
     }
   }

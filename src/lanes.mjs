@@ -18,7 +18,9 @@ export const KEYS = ['repo', 'team'];
 export const POOL_JOBS = ['review', 'triage'];
 
 // A lane written before lanes were rows: it has min, max or rank and no slots.
-export const isLegacy = l => !('slots' in l) && !l.catchAll;
+// A row lane (key or values) with no slots is not legacy: it is a mistake, and checkLanes refuses it.
+const LEGACY_MARKS = ['min', 'max', 'rank', 'outcomes', 'outcomeMax', 'aging', 'jobs'];
+export const isLegacy = l => !('slots' in l) && !l.catchAll && (LEGACY_MARKS.some(k => l[k] !== undefined) || (l.key === undefined && l.values === undefined));
 
 // Map lanes by jobs and outcomes (min, max, rank, outcome caps, aging) to rows and pools.
 // A lane whose jobs are all review or triage becomes a pool with its max as slots. A lane that lists outcomes

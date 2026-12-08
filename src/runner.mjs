@@ -52,15 +52,15 @@ export function bundleOf(runbooks, job) {
 
 // A call that never settles must not hold its lane slot for ever (the heartbeat keeps its claim alive): past `limit` ms
 // it fails with a transient error, so the step waits and tries again. No limit (0 or none) leaves the call as it is.
-async function withDeadline(call, limit, what) {
+async function withDeadline(call, limit, what, onLate) {
   if (!(limit > 0)) return call();
   let stuck;
   try {
-    return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind: 'transient' })), limit); })]);
+    return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => { onLate?.(); no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind: 'transient' })); }, limit); })]);
   } finally { clearTimeout(stuck); }
 }
-// An agent adapter has its own timeouts (the CLI agent's 30 minutes); this cap is the step's time plus that, a last bound.
-const AGENT_EXTRA_MS = 35 * 60_000;
+// The runner's last bound on an agent step is the limit the adapter reports for it (agent.limitMs(step)) plus two kill
+// graces. An adapter that reports none gets the step's own time or the policy's.
 
 export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '' }) {
   assertValid('runbook', (({ children, ...rb }) => rb)(runbook)); // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field
@@ -163,8 +163,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // names (a failed read leaves them out; the run goes on); lessons the agent returns are proposed for its repository.
           const hub = adapters.githubFor?.(ticket) ?? adapters.github;
           const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${ticket.title ?? ''}\n${ticket.body ?? ''}`))).catch(() => []) ?? [];
-          const agentLimit = step.timeout ? step.timeout * 1000 : policy.stepTimeout;
-          out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket, run, outputs, instructions, lessons: db.lessonsFor(ticket).map(l => l.text), merges }), agentLimit > 0 ? agentLimit + AGENT_EXTRA_MS : 0, `agent step ${step.id}`);
+          const own = adapters.agent.limitMs?.(step);
+          const agentLimit = Number.isFinite(own) ? own : step.timeout ? step.timeout * 1000 : policy.stepTimeout;
+          // A deadline that fires aborts the agent's process group, so a retry never runs beside a live agent.
+          const stop = new AbortController();
+          out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket, run, outputs, instructions, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) : 0, `agent step ${step.id}`, () => stop.abort());
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
             db.keepLesson({ text: text.slice(0, 300), scope: ticket.repo ? `repo:${ticket.repo}` : 'all', source: run });
           giveInstructions(db, ticket.id, run, sid, taken);
@@ -192,6 +195,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // Its files (paths in its worktree) are stored as blobs; the question links them.
           const { files = [], ...q } = e.question;
           const attachments = files.map(f => ({ hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
+          // An agent may omit the recommendation or the evidence; its question is still asked, never dropped.
+          if (!q.suggestion) q.suggestion = 'The agent gave no recommendation';
+          if (!(Array.isArray(q.evidence) ? q.evidence.length : q.evidence)) q.evidence = `step ${sid}: ${q.text}`;
           const round = await raise(db, ticket.id, { ...q, attachments }, adapters);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };
@@ -338,6 +344,8 @@ export function cancelRun(db, id) {
   const run = db.run(id);
   if (!run) throw httpError(404, 'no run');
   // A repeat of a cancel (a lost response, a retry) is the same success: the run is already going or gone that way.
+  // An owner's cancel is authoritative: a run the engine is withdrawing ends as a plain cancel (stopped), not as a withdrawal the planner restarts.
+  if (run.state === 'cancelling' && run.end_reason === 'withdrawn') db.moveRun(id, ['cancelling'], 'cancelling', { reason: null });
   if (['cancelling', 'cancelled'].includes(run.state)) return { ok: true, state: run.state };
   const to = run.state === 'running' ? 'cancelling' : ['waiting', 'interrupted'].includes(run.state) ? 'cancelled' : null;
   if (to && db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to)) { db.wake(); return { ok: true, state: to }; } // the job gets its SIGTERM now

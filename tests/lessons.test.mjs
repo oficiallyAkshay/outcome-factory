@@ -1,7 +1,8 @@
 // Lessons: the kernel's lesson store, its routes, the planner and review keep, the run package, import and the learning pass.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
@@ -164,7 +165,8 @@ test('the lesson route answers in the shape the app reads and takes a changed te
     assert.deepEqual({ ...l, at: 0, history: [] }, { id, text: 'Name the repository', scope: 'repo', repo: 'web', status: 'proposed', sources: ['run-9'], level: 'review', at: 0, history: [] });
     const changed = await (await post(base, `/api/lessons/${id}`, { text: '  Name the repository in the title  ' })).json();
     assert.deepEqual([changed.text, changed.status], ['Name the repository in the title', 'proposed']);
-    await post(base, `/api/lessons/${id}`, { text: '   ', status: 'kept' });
+    assert.equal(changed.id, db.lessonId('Name the repository in the title'), 'an edit re-keys the row to the hash of its text');
+    await post(base, `/api/lessons/${changed.id}`, { text: '   ', status: 'kept' });
     assert.deepEqual([db.lessons()[0].text, db.lessons()[0].status], ['Name the repository in the title', 'kept']);
   } finally { await close(); }
 });
@@ -203,5 +205,35 @@ test('the lesson private-word rule is the screen word file, and learn.max is a v
     assert.ok(db.keepLesson({ text: 'Name the failing test in the error' }));
     writeFileSync(words, 'deploy\n'); // read at each check
     assert.equal(db.keepLesson({ text: 'Ask the team before each deploy' }), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a lesson edit is held to the one rule: private word, too long, duplicate text are refused with 400; the id follows the text', async () => {
+  const db = open();
+  db.setLessonRules({ privateWords: ['acme'] });
+  const a = db.keepLesson({ text: 'Name the repository in the title' });
+  db.keepLesson({ text: 'Run the tests before a push' });
+  const { base, close } = await serve(db);
+  try {
+    for (const text of ['Ask Acme before each deploy', 'x'.repeat(301), 'run the TESTS before a push'])
+      assert.equal((await post(base, `/api/lessons/${a}`, { text })).status, 400, text.slice(0, 20));
+    assert.equal(db.lessons().find(l => l.id === a).text, 'Name the repository in the title', 'a refused edit stores nothing');
+    assert.equal((await post(base, `/api/lessons/${a}`, { text: 'Name the repository first' })).status, 200);
+    assert.equal(db.lessons().some(l => l.id === a), false);
+    assert.equal(db.keepLesson({ text: 'Name the repository in the title' }), a, 'the old text is a new lesson again');
+    assert.equal(db.lessons().length, 3);
+  } finally { await close(); }
+});
+
+test('of lessons import holds the private-word file of the config', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-less-'));
+  try {
+    writeFileSync(join(dir, 'words.txt'), 'acme\n');
+    mkdirSync(join(dir, 'notes'));
+    writeFileSync(join(dir, 'notes', 'a.md'), '- Ask Acme before each deploy\n- Name the failing test in the error\n');
+    writeFileSync(join(dir, 'of.config.json'), JSON.stringify({ screen: { wordsFile: 'words.txt' } }));
+    const out = execFileSync(process.execPath, [join(import.meta.dirname, '..', 'bin', 'of.mjs'), 'lessons', 'import', join(dir, 'notes'), '--config', join(dir, 'of.config.json')], { encoding: 'utf8' });
+    assert.match(out, /1 new/);
+    assert.deepEqual(open(join(dir, 'state', 'work.db')).lessons().map(l => l.text), ['Name the failing test in the error']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

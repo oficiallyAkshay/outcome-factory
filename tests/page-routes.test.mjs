@@ -90,8 +90,8 @@ test('GET /api/lessons gives each lesson its level and its status history', asyn
   db.keepLesson({ text: 'Run the tests before a push', source: 'run-1' });
   db.keepLesson({ text: 'Name the repository', source: 'file:rules.md', status: 'kept' });
   db.setLesson(mine, 'kept');
-  db.setLesson(mine, 'kept', 'Ask before you spend any money'); // a text change is no status change
-  db.setLesson(mine, 'retired');
+  const edited = db.setLesson(mine, 'kept', 'Ask before you spend any money'); // a text change is no status change; the id follows the text
+  db.setLesson(edited.id, 'retired');
   const { srv, base } = await serve(db);
   try {
     const byText = Object.fromEntries((await (await fetch(`${base}/api/lessons`)).json()).map(l => [l.text, l]));

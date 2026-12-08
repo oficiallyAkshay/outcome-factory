@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { runJob } from '../src/runner.mjs';
+import { runJob, cancelRun } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 
@@ -483,4 +483,32 @@ test('a wait check that never answers ends at the step timeout and the step wait
   assert.equal(res.kind, 'transient');
   assert.match(db.step('r', 'b/w').output.error, /did not finish within/);
   db.close();
+});
+
+test('an owner cancel on a run being withdrawn makes the stop stick', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('wd', 'hang'));
+  db.startRun({ id: 'wd#1', ticket: 'wd', job: 'hang' });
+  assert.ok(db.moveRun('wd#1', ['running'], 'cancelling', { reason: 'withdrawn' }));
+  assert.equal(db.run('wd#1').end_reason, 'withdrawn');
+  assert.deepEqual(cancelRun(db, 'wd#1'), { ok: true, state: 'cancelling' });
+  assert.equal(db.run('wd#1').end_reason, null);
+  assert.ok(db.moveRun('wd#1', ['cancelling'], 'cancelled'));
+  assert.equal(db.ticket('wd').stage, 'stopped');
+});
+
+test('a blocked agent that gives no recommendation or evidence still asks its question', async () => {
+  const db = open(':memory:');
+  try {
+    db.upsertTicket({ id: 'T-1', source: 'test', title: 'Logo', body: 'x', job: 'build' });
+    db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+    const agent = { run: async () => { throw Object.assign(new Error('agent blocked: Which logo?'), { blocked: true, question: { text: 'Which logo?', choices: [], suggestion: null, evidence: null } }); } };
+    const runbook = { id: 'build', steps: [{ id: 'code', kind: 'agent', index: 'build.md' }] };
+    const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent } });
+    assert.equal(res.state, 'waiting');
+    const q = db.entries('T-1', 'question');
+    assert.equal(q.length, 1);
+    assert.equal(q[0].body.text, 'Which logo?');
+    assert.ok(q[0].body.suggestion && q[0].body.evidence);
+  } finally { db.close(); }
 });

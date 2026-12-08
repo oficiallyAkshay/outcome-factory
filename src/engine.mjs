@@ -84,6 +84,7 @@ function routedAgent(repos, cfg) {
       if (ctx.ticket?.repo && repos[ctx.ticket.repo]) return forRepo(ctx.ticket.repo).finish?.(ctx);
       for (const a of Object.values(made)) await a.finish?.(ctx);
     },
+    limitMs: step => cliAgent(cfg).limitMs(step),
     interpret: (...x) => cliAgent(cfg).interpret?.(...x),
     reply: (...x) => cliAgent(cfg).reply?.(...x),
     complete: (...x) => cliAgent(cfg).complete?.(...x),
