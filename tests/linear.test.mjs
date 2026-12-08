@@ -132,3 +132,13 @@ test('stage changes and questions go back to Linear as marked comments, and mapp
   assert.equal(await t.push(db), 0);
   assert.equal(f.calls.length, before);
 });
+
+test('an empty or half-written cursor file never stops a process: it starts from no cursor, and saves replace the file whole', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-cursor-'));
+  const cursorFile = join(dir, 'cursor.json');
+  writeFileSync(cursorFile, '');
+  const f = fakeLinear({ issues: [issue('T-1')] });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
+  await t.pull();
+  assert.ok(JSON.parse(readFileSync(cursorFile, 'utf8')).since);
+});

@@ -2,7 +2,7 @@
 // the engine holds what it does. It turns issues and comments into events, and writes back only
 // comments (each one marked, so a pull never reads them as notes) and, if configured, state moves.
 // The interface every tracker adapter follows is in README.md next to this file.
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 const API = 'https://api.linear.app/graphql';
@@ -23,8 +23,17 @@ export function linear({
 } = {}) {
   const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
   const limit = { remaining: null, reset: null };
-  let cursor = existsSync(cursorFile ?? '') ? JSON.parse(readFileSync(cursorFile, 'utf8')) : {};
-  const save = () => { if (!cursorFile) return; mkdirSync(dirname(cursorFile), { recursive: true }); writeFileSync(cursorFile, JSON.stringify(cursor)); };
+  // Several processes read the cursor (the controller and each job): a save replaces the file whole (write, then
+  // rename), and a file that cannot be read counts as no cursor rather than stopping the process.
+  const load = () => { try { return JSON.parse(readFileSync(cursorFile, 'utf8')) ?? {}; } catch { return {}; } };
+  let cursor = existsSync(cursorFile ?? '') ? load() : {};
+  const save = () => {
+    if (!cursorFile) return;
+    mkdirSync(dirname(cursorFile), { recursive: true });
+    const tmp = `${cursorFile}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(cursor));
+    renameSync(tmp, cursorFile);
+  };
 
   function readLimit(headers) {
     const rem = headers.get('x-ratelimit-requests-remaining');
