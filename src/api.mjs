@@ -300,6 +300,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       lanes: [...L.lanes, ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, max: l.slots })),
       slots: { used: running.length, total: L.total },
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
+      // Each stopped ticket with its stop: the kind, the owner's class and the error of its last finding.
+      stopped: db.raw.prepare(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(({ id }) => {
+        const { kind = null, class: cls = null, error = null } = db.entries(id, 'finding').at(-1)?.body ?? {};
+        return { id, kind, class: cls, error };
+      }),
       ...(trackerHealth(db) && { tracker: trackerHealth(db) }),
     };
   }
