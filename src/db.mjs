@@ -428,6 +428,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     pendingEvents: () => st('SELECT * FROM events WHERE handled=0 AND (retry_at IS NULL OR retry_at<=?) ORDER BY at, rowid').all(now())
       .map(r => ({ ...r, payload: JSON.parse(r.payload) })),
+    // When the earliest failed, unhandled event is due again (ms epoch), or null when none waits on a retry.
+    nextEventRetry: () => st('SELECT MIN(retry_at) AS at FROM events WHERE handled=0 AND retry_at IS NOT NULL').get().at ?? null,
     // An event that failed: count the try and set when the next is due (5 s, 30 s, 2 min, 10 min). After `max` tries it
     // is dead: it is marked handled and this returns true, so the caller records it once.
     failEvent(key, max = 5) {
