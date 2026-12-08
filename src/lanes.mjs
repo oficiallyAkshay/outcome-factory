@@ -164,16 +164,18 @@ function signature(path) {
   return parts.join('|');
 }
 
-export function watchConfig(file, onChange, log = () => {}, { interval = 1000, debounce = 200 } = {}) {
+export function watchConfig(file, onChange, log = () => {}, { interval = 1000, debounce = 200, validate } = {}) {
   const path = resolve(file);
   let timer = null;
   let last = null;
   try { last = loadConfig(path); } catch {}
   let seen = signature(path);
-  const reload = () => {
+  const reload = async () => {
     timer = null;
     try {
       const next = loadConfig(path);
+      const bad = validate ? await validate(next) : [];
+      if (bad.length) throw new Error(bad.join('; '));
       const keys = last ? restartKeys(last, next) : [];
       last = next;
       onChange(next);
