@@ -214,7 +214,9 @@ function planState(db, L, { fresh = false } = {}) {
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set([...stageFacts(db.raw)].filter(([, f]) => f.asked).map(([id]) => id)) };
-  ctx.billed = new Set([...new Set(db.keyed('alarm:billing:').map(a => a.body.repo ?? ''))].filter(r => billingHold(db, r)));
+  const billedRepos = [...new Set(db.keyed('alarm:billing:').map(a => a.body.repo ?? ''))];
+  ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
+  for (const r of billedRepos) if (!ctx.billed.has(r)) db.clearAlarm(`billing:${r}`); // answered: the alarm clears
   ctx.kids = new Map();
   for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   // An open Urgent ticket's open blockers, and theirs, rank as Urgent too: the hold that keeps it waiting lifts first.

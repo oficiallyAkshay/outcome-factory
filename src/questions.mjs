@@ -59,9 +59,8 @@ async function toTracker(db, ticket, round, { tracker, base = '' }) {
     db.addEntry({ ticket, kind: 'note', round, body: { posted: 'tracker' }, key: `qt:${ticket}:${round}` });
   } catch (e) {
     const body = { unposted: 'tracker', error: String(e.message ?? e) };
-    // The write-ahead entry holds the key already: a failure adds the error to it.
-    if (!db.addEntry({ ticket, kind: 'note', round, body, key: `qf:${ticket}:${round}` }))
-      db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), `qf:${ticket}:${round}`);
+    // The write-ahead entry (qf:) stays as written; the failure is a new entry of its own (qe:), one per failure.
+    db.addEntry({ ticket, kind: 'note', round, body, key: `qe:${ticket}:${round}:${db.now()}` });
   }
 }
 

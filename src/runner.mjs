@@ -80,6 +80,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (kindOf(e) === 'billing') {
           if (!billingHold(db, ticket.repo)) {
             const round = await raise(db, ticket.id, { text: `GitHub would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: ['Billing fixed'], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters);
+            db.alarm({ key: `billing:${ticket.repo ?? ''}`, ticket: ticket.id, text: `GitHub would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}` });
             db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
           }
           return failStep(db, run, sid, e, adapters.classes);
