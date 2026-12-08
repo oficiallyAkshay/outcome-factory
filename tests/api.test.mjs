@@ -508,3 +508,22 @@ test('a goal posted twice with the same key makes one goal', async () => {
   assert.equal(db.raw.prepare("SELECT count(*) n FROM tickets WHERE id GLOB 'G-*'").get().n, 2);
   srv.close();
 });
+
+test('the API refuses bad input at the edge: no config file, unknown ticket, bad status, bad order, paged lessons', async () => {
+  const db = open();
+  db.keepLesson({ text: 'one', source: 'planner' });
+  db.keepLesson({ text: 'two', source: 'planner' });
+  const { srv, base } = await serve(db);
+  const put = (path, b) => fetch(`${base}${path}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+  assert.equal((await put('/api/lanes', { key: 'repo', lanes: [] })).status, 409);
+  assert.equal((await fetch(`${base}/api/metrics?ticket=nope`)).status, 404);
+  assert.equal((await fetch(`${base}/api/lessons?status=bogus`)).status, 400);
+  assert.equal((await fetch(`${base}/api/lessons?status=`)).status, 400);
+  const page1 = await fetch(`${base}/api/lessons?limit=1`);
+  assert.equal(page1.status, 200);
+  assert.equal((await page1.json()).length, 1);
+  assert.equal(page1.headers.get('x-total-count'), '2');
+  assert.equal((await fetch(`${base}/api/lessons?limit=0`)).status, 400);
+  for (const order of [-1, 10000]) assert.equal((await put('/api/outcomes/x/place', { order })).status, 400);
+  srv.close();
+});
