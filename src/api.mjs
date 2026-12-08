@@ -434,7 +434,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.id !== 'string' || !p.id) throw httpError(400, 'payload.id is required');
         const bad = Object.keys(p).filter(k => !UI_TICKET_FIELDS.includes(k));
         if (bad.length) throw httpError(400, `payload may not set: ${bad.join(', ')}`);
-        try { assertValid('ticket', p); } catch (e) { throw httpError(400, e.message); }
+        try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message); }
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
       if (ev.type === 'place' && !Number.isInteger(p?.order)) throw httpError(400, 'place needs an integer order');

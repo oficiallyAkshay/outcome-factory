@@ -884,3 +884,20 @@ test('the stream sends a config event then board after a pause, a lane edit or a
     assert.match(run, /event: board\n/);
   } finally { srv.close(); }
 });
+
+test('the events door namespaces its key and refuses a ticket.upsert that sets tracker truth or a payload of the wrong shape', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 'linear', job: 'build' });
+  const { srv, base } = await serve(db, { token: undefined });
+  const post = ev => fetch(`${base}/api/events`, { method: 'POST', body: JSON.stringify(ev) });
+  assert.equal((await post({ key: 'x', type: 'ticket.upsert', payload: { id: 'ABC-1', stage: 'done' } })).status, 400);
+  assert.equal((await post({ key: 'x', type: 'ticket.upsert', payload: { id: 'ABC-1', source: 'ui' } })).status, 400);
+  assert.equal((await post({ key: 'x', type: 'ticket.upsert', payload: { title: 'no id' } })).status, 400);
+  assert.equal((await post({ key: 'x', type: 'note', payload: {} })).status, 400);
+  assert.equal((await post({ key: 'x', type: 'place', ticket: 'ABC-1', payload: { order: 'a' } })).status, 400);
+  assert.equal(db.pendingEvents().length, 0);
+  assert.equal((await post({ key: 'linear:ABC-1:5', type: 'note', ticket: 'ABC-1', payload: { text: 'hi' } })).status, 200);
+  assert.equal(db.pendingEvents()[0].key, 'ui:linear:ABC-1:5');
+  assert.equal(db.addEvent({ key: 'linear:ABC-1:5', source: 'linear', type: 'ticket.upsert', payload: { id: 'ABC-1' } }), true);
+  srv.close();
+});
