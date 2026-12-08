@@ -137,7 +137,16 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (!fn) throw new Error(`no code step: ${step.run}`);
           // A supplied command is an input of the run: a resumed run whose command changed records the change.
           if (step.command) db.recordInputs(run, step.id, { command: step.command });
-          out = await fn(ctx);
+          // A step that never settles must not hold its lane slot for ever (its heartbeat keeps the claim alive): it
+          // fails after its own `timeout` or the policy's step timeout. A step with a command has its own kill at
+          // that time, so this runs a little later.
+          const limit = step.timeout ? step.timeout * 1000 : policy.stepTimeout;
+          let stuck;
+          try {
+            out = await (limit > 0
+              ? Promise.race([fn(ctx), new Promise((_, no) => { stuck = setTimeout(() => no(new Error(`step ${step.id} did not finish within ${Math.round(limit / 1000)} s`)), limit + (step.command ? Math.min(limit, 10_000) : 0)); })])
+              : fn(ctx));
+          } finally { clearTimeout(stuck); }
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
           const instructions = takeInstructions(db, ticket.id, run, sid);

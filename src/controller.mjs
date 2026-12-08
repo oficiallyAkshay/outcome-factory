@@ -256,7 +256,13 @@ export function createController(db, cfg) {
     // A run whose job died, or that a shutdown stopped between steps, resumes under the same id.
     // The claim is compare-and-set, so of two controllers only one takes a run.
     for (const r of db.runs(`state='interrupted' OR (state='running' AND claim_until < ?)`, db.now())) {
-      if (live.has(r.id)) continue;
+      if (live.has(r.id)) {
+        // A job whose heartbeat stopped (a wedged loop, a stopped process) never exits and holds its slot: once its
+        // claim has been lapsed for a whole ttl, its process group is killed and the exit handler resumes the run.
+        const h = live.get(r.id);
+        if (h.child && r.state === 'running' && r.claim_until < db.now() - ttl) { log(`${r.id} job wedged: killed`); signal(h.child, 'SIGKILL', true); }
+        continue;
+      }
       const took = r.state === 'interrupted'
         ? db.moveRun(r.id, ['interrupted'], 'running', { claimUntil: db.now() + ttl, owner })
         : db.claim(r.id, { owner, ttl });
@@ -317,7 +323,7 @@ export function createController(db, cfg) {
     const at = [];
     const held = pausedUntil();
     if (held > now && held !== Infinity) at.push(held);
-    for (const r of db.runs(`state='running'`)) if (r.claim_until != null && !live.has(r.id)) at.push(r.claim_until);
+    for (const r of db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until);
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
       if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + 15_001 - Date.now()) : 0));
