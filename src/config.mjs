@@ -38,17 +38,22 @@ export function loadConfig(file) {
     const rb = assertValid('runbook', JSON.parse(readFileSync(join(dir, f), 'utf8')));
     // An agent step's index file lives in the config folder; the agent runs elsewhere (a worktree), so the path is made absolute.
     for (const s of rb.steps) if (s.kind === 'agent' && s.index && !isAbsolute(s.index)) s.index = resolve(base, s.index);
+    // Two files with one runbook id would overwrite each other without a word: refuse the file.
+    if (rb.id in runbooks) throw new Error(`duplicate runbook id ${rb.id} (in ${f})`);
     runbooks[rb.id] = rb;
   }
   const workflows = {};
   const wdir = join(base, cfg.workflows ?? 'workflows');
   if (existsSync(wdir)) for (const f of readdirSync(wdir).filter(f => f.endsWith('.json'))) {
     const wf = assertValid('workflow', JSON.parse(readFileSync(join(wdir, f), 'utf8')));
+    if (wf.id in workflows) throw new Error(`duplicate workflow id ${wf.id} (in ${f})`);
+    // A workflow whose id is a runbook id would be dropped silently by the runbook of the same id.
+    if (wf.id in runbooks) throw new Error(`workflow id ${wf.id} is also a runbook id (in ${f})`);
     workflows[wf.id] = wf;
     // A workflow is a runbook made of other runbooks, so the runner treats it as one.
     // A workflow that files tickets files them first, in a durable step of its own.
     const file = wf.files?.length ? [{ id: 'file', kind: 'code', run: 'workflow.file', with: { workflow: wf.id } }] : [];
-    runbooks[wf.id] ??= { id: wf.id, steps: [...file, ...wf.runbooks.map((r, i) => ({ id: `${i + 1}-${r}`, kind: 'workflow', workflow: r }))] };
+    runbooks[wf.id] = { id: wf.id, steps: [...file, ...wf.runbooks.map((r, i) => ({ id: `${i + 1}-${r}`, kind: 'workflow', workflow: r }))] };
   }
   // Lanes by jobs (min, max, rank) are migrated to rows and pools here; a value in two lanes or mixed key kinds refuse the file.
   const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? DEFAULTS.slots, cfg.pools ?? []);
