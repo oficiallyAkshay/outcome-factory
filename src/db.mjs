@@ -255,10 +255,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       return api.ticket(id)?.stage ?? null;
     },
     // Restart a stopped ticket: a ticket the tracker cancelled is open again, and a run that stopped before now no
-    // longer stops it. Returns the new stage, or null when the ticket is not stopped.
-    reopen(id) {
+    // longer stops it. A restart event wakes the controller. Returns the new stage, or null when the ticket is not stopped.
+    reopen(id, source = 'cli') {
       if (api.ticket(id)?.stage !== 'stopped') return null;
       st(`UPDATE tickets SET intent=CASE intent WHEN 'cancelled' THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(now(), id);
+      api.addEvent({ key: `restart:${id}:${now()}`, source, type: 'restart', ticket: id, payload: {} });
       return api.refreshStage(id);
     },
     // A ticket stated by a stage name (done, stopped, or open), then its stage refreshed. lane: the lane it runs in.
