@@ -76,7 +76,7 @@ export function createController(db, cfg) {
       const t = { ...rest, ...(said ? { intent: intentOfStage(stage) } : {}), source: ev.source };
       // A head from the app or the command line with no job, or a job with no runbook, is an outcome: the one
       // create verb makes it reviewable.
-      if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t);
+      if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t, { job: adapters.tracker?.parentJob });
       else db.upsertTicket(t);
       if (refused) db.addEntry({ ticket: p.id, kind: 'finding', body: { error: refused }, key: `refused:${p.id}:${refused}` });
       // A stopped ticket the tracker moves to a state mapped to 'ready' starts again; an "In Progress" echo does not.

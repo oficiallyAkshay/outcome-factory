@@ -143,7 +143,7 @@ export function linear({
   }
 
   const api = {
-    name: 'linear',
+    name: 'linear', parentJob, defaultJob,
     marker: MARKER,
     rateLimit: () => ({ ...limit }),
     toTicket(i) {

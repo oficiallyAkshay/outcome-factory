@@ -14,7 +14,8 @@ export const REVIEW_ROUNDS = DEFAULT_POLICY.reviewRounds; // the policy default,
 
 // Make (or update) an outcome head: no parent, work, and the review job. A new one is ready unless a stage is given;
 // an update keeps the stage it has.
-export function createOutcome(db, t, { job = REVIEW_JOB } = {}) {
+export function createOutcome(db, t, { job } = {}) {
+  job ||= REVIEW_JOB;
   return db.upsertTicket({ ...(db.ticket(t.id) ? {} : { stage: 'ready' }), ...t, parent: null, kind: 'work', job });
 }
 

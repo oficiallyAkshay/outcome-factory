@@ -276,3 +276,15 @@ test('a typed Stop at the round cap writes no more work', async () => {
   for (let i = 0; i < 12; i++) { await c.tick(); await c.settle(); }
   assert.equal(tracker.made.length, 1);
 });
+
+test('the configured parent job names the outcome job on every path: app head, typed goal, filed child', async () => {
+  const db = open(':memory:');
+  const tracker = { ...fakeTracker(), parentJob: 'verify', defaultJob: 'make' };
+  const c = engine(db, { tracker, agent: { run: async () => ({ status: 'done', result: 'met', verdict: 'met' }) } }, { verify: REVIEW, make: BUILD });
+  db.addEvent({ key: 'ui:pj', source: 'ui', type: 'ticket.upsert', ticket: 'O-9', payload: { id: 'O-9', title: 'Nine', stage: 'new', job: null } });
+  await c.tick(); await c.settle();
+  assert.equal(db.ticket('O-9').job, 'verify');
+  assert.equal(addGoal(db, { text: 'A typed goal' }, { job: 'verify' }).job, 'verify');
+  db.upsertTicket({ id: 'G-5', source: 'local', job: 'verify', stage: 'running' });
+  assert.equal((await local({ db, defaultJob: 'make' }).create({ title: 'Work', parent: 'G-5' })).job, 'make');
+});
