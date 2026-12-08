@@ -178,9 +178,14 @@ function branchOf(ticket, outputs, step) {
   return branchFor(ticket.id);
 }
 
+// The pull request number comes only from an output that IS a pull request URL: a string that is exactly the URL
+// (what github.pr.open returns), or an object whose url field is exactly one. Free text (an agent's result that
+// mentions another pull request) is never scanned.
+const PR_URL = /^\s*https?:\/\/[^\s]+\/pull\/(\d+)\/?\s*$/;
 export function prNumber(outputs) {
   for (const v of Object.values(outputs)) {
-    const m = v != null && (typeof v === 'string' ? v : JSON.stringify(v)).match(/\/pull\/(\d+)/);
+    const s = typeof v === 'string' ? v : (v && typeof v.url === 'string' ? v.url : null);
+    const m = s !== null && s.match(PR_URL);
     if (m) return Number(m[1]);
   }
   throw new Error('no pull request in earlier outputs');
