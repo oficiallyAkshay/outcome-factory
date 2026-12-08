@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { plan, ideal, openQuestion } from './router.mjs';
+import { deliverQuestions } from './questions.mjs';
 import { executeRun, CLAIM_TTL } from './runner.mjs';
 import { takeNote } from './questions.mjs';
 import { modeOf, layoutOf } from './lanes.mjs';
@@ -169,6 +170,10 @@ export function createController(db, cfg) {
       chores.set(ev.key, reading.catch(e => failed(ev, e)).finally(() => { db.markHandled(ev.key); chores.delete(ev.key); db.wake(); }));
     }
     holdAdopted();
+    // A question whose post failed or never ran (a crash after it was recorded) is sent again, beside the tick.
+    if (!chores.has('deliver:questions')) {
+      chores.set('deliver:questions', deliverQuestions(db, adapters, null, 30_000).catch(e => log(`question delivery failed: ${e.message ?? e}`)).finally(() => chores.delete('deliver:questions')));
+    }
     // Heal every ticket whose stored stage differs from its derived stage (a stage an older engine left, a run
     // another process ended), so the plan reads true stages.
     db.healStages();
