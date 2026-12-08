@@ -76,6 +76,7 @@ const SERVER_TRIES = [2000, 8000, 30000];
 
 // GitHub's two wordings for a merge method the repository refuses.
 const NOT_ALLOWED = /merge method \w+ merging is not allowed|\w+ merges are not allowed/i;
+const METHODS = ['squash', 'rebase', 'merge'];
 
 export const NO_CHANGE = 'no-change';
 // armMerge's answer when the repo allows no auto-merge and checks still run: the merged wait merges once they pass.
@@ -96,6 +97,12 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
   };
   const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
   const api = `repos/${repo ?? '{owner}/{repo}'}`;
+  // The merge methods the repository allows, read once; an unreadable answer leaves all three to try.
+  let methods;
+  const allowed = async () => methods ??= await json('api', api).then(r => {
+    const ok = METHODS.filter(m => r?.[m === 'merge' ? 'allow_merge_commit' : `allow_${m}_merge`] !== false);
+    return ok.length ? ok : METHODS;
+  }, e => { if (isRateError(e)) throw e; return METHODS; });
   return {
     name: 'github',
     // Idempotent and safe: read the remote branch first, then push with that value as the lease. A remote branch that
@@ -161,7 +168,8 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
     },
     // Merges only the head the engine pushed: never a fork's pull request, never a head that moved past the local
     // branch tip, and GitHub itself refuses the merge if the head moves after this read (--match-head-commit).
-    async merge(number, { auto = false, method = 'squash' } = {}) {
+    async merge(number, { auto = false, method } = {}) {
+      method ??= (await allowed())[0];
       const p = await json('pr', 'view', String(number), '--json', 'title,headRefName,headRefOid,isCrossRepository');
       const refuse = why => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), { kind: 'refused' }); };
       if (p?.isCrossRepository) refuse('it comes from a fork');
@@ -173,15 +181,14 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
       await gh('pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`, '--match-head-commit', ours, ...msg);
       return auto ? 'armed' : 'merged';
     },
-    // Arms auto-merge; where the repository does not allow it, merges now if the checks pass.
-    // Arms auto-merge, trying each merge method in turn: a ruleset can refuse a method the repository flags allow.
+    // Arms auto-merge, trying each method the repository allows in turn: a ruleset can refuse one the flags allow.
     // Without auto-merge it merges now when the checks pass, or answers MERGE_LATER while they run. A conflict also
     // answers MERGE_LATER: the merged wait sees it and sends the run back to rebase.
     async armMerge(number, method) {
       // A conflict, or a race with another merge (the base moved): the merged wait looks again and retries.
       const conflict = m => /not mergeable|cannot be cleanly created|base branch was modified/i.test(m);
       let last;
-      for (const m of method ? [method] : ['squash', 'rebase', 'merge']) {
+      for (const m of method ? [method] : await allowed()) {
         try { return await this.merge(number, { auto: true, method: m }); }
         catch (e) {
           last = e;

@@ -257,3 +257,12 @@ test('a merged pull request has its branch deleted', async () => {
   assert.equal(await w(ctx()), true);
   assert.deepEqual(gone, ['of/T-1']);
 });
+
+test('a merge reads the methods the repository allows and uses only those', async () => {
+  const { g, calls } = gh([['api repos/o/r', { allow_squash_merge: false, allow_rebase_merge: true, allow_merge_commit: false }]]);
+  assert.equal(await g.armMerge(3), 'armed');
+  await g.merge(4);
+  const merges = calls.filter(c => c.includes('pr merge'));
+  assert.deepEqual(merges, ['gh pr merge 3 --auto --rebase --match-head-commit abc --repo o/r', 'gh pr merge 4 --rebase --match-head-commit abc --repo o/r']);
+  assert.equal(calls.filter(c => c.startsWith('gh api repos/o/r')).length, 1, 'read once');
+});
