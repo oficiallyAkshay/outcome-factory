@@ -165,3 +165,9 @@ test('exec settles with a rejection when the command ignores SIGTERM and a child
   await assert.rejects(exec('sh', ['-c', 'trap "" TERM; sleep 30 & sleep 30'], { timeout: 200, grace: 200 }), e => e.timedOut === true);
   assert.ok(Date.now() - t0 < 5000);
 });
+
+test('the tracker interface refuses an optional call that is not a function', () => {
+  const ok = { pull() {}, comment() {}, create() {} };
+  assert.doesNotThrow(() => assertTracker({ ...ok, push() {}, tick() {}, unblock() {}, webhook() {} }));
+  assert.throws(() => assertTracker({ ...ok, push: 'yes' }), /non-function: push/);
+});
