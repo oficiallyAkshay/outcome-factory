@@ -137,7 +137,10 @@ export function plan(db, lanes, totalSlots) {
 }
 
 function planState(db, lanes, totalSlots) {
-  const running = db.runs(`state='running'`);
+  // A run whose job only re-checks a wait (its wait step stays 'waiting' while it looks) does no work: it holds no slot.
+  // Otherwise every tick that re-checks more waiting runs than there are slots leaves no slot for new work.
+  const checking = new Set(db.raw.prepare(`SELECT DISTINCT s.run FROM steps s JOIN runs r ON r.id = s.run WHERE r.state = 'running' AND s.state = 'waiting'`).all().map(x => x.run));
+  const running = db.runs(`state='running'`).filter(r => !checking.has(r.id));
   const used = {}, usedO = {};
   const okey = (lane, outcome) => `${lane}\u0000${outcome}`;
   for (const r of running) {
