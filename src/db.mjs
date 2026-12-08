@@ -570,7 +570,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
       // The reason the run ends (end_reason) is written by the same statement as the move.
-      if (reason) { set.push('end_reason=?'); args.push(reason); }
+      // A reason of null clears it (an owner's cancel of a withdrawn run); undefined leaves it.
+      if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
       if (moved && !['running', 'interrupted', 'cancelling', 'waiting'].includes(to)) st('DELETE FROM meta WHERE key=?').run(`startfails:${id}`);

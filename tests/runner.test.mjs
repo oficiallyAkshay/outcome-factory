@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { runJob } from '../src/runner.mjs';
+import { runJob, cancelRun } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 
@@ -483,4 +483,16 @@ test('a wait check that never answers ends at the step timeout and the step wait
   assert.equal(res.kind, 'transient');
   assert.match(db.step('r', 'b/w').output.error, /did not finish within/);
   db.close();
+});
+
+test('an owner cancel on a run being withdrawn makes the stop stick', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('wd', 'hang'));
+  db.startRun({ id: 'wd#1', ticket: 'wd', job: 'hang' });
+  assert.ok(db.moveRun('wd#1', ['running'], 'cancelling', { reason: 'withdrawn' }));
+  assert.equal(db.run('wd#1').end_reason, 'withdrawn');
+  assert.deepEqual(cancelRun(db, 'wd#1'), { ok: true, state: 'cancelling' });
+  assert.equal(db.run('wd#1').end_reason, null);
+  assert.ok(db.moveRun('wd#1', ['cancelling'], 'cancelled'));
+  assert.equal(db.ticket('wd').stage, 'stopped');
 });
