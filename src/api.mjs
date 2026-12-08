@@ -299,10 +299,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, laneView());
     } },
     // Every outcome (a head ticket) with its state, in lane order. Read one with GET /api/outcomes/:id.
-    { method: 'GET', path: '/api/outcomes', handler: ({ res }) => {
+    // Paged like every list (?limit=&offset=, default 100; x-total-count). The head test and the explainer are built once per request.
+    { method: 'GET', path: '/api/outcomes', handler: ({ url, res }) => {
+      const { limit, offset } = page(url, 100);
       const ctx = placeCtx();
       const heads = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id').all().map(r => db.ticket(r.id)).filter(ctx.isHead);
-      json(res, 200, heads.map(t => outcomeView(t, ctx)));
+      json(res, 200, heads.slice(offset, offset + limit).map(t => outcomeView(t, ctx)), { 'x-total-count': heads.length });
     } },
     { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);

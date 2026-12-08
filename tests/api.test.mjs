@@ -654,6 +654,21 @@ test('GET /api/outcomes lists the heads with state, lines, rounds and children; 
   } finally { srv.close(); }
 });
 
+test('GET /api/outcomes is paged like every list: limit, offset and x-total-count', async () => {
+  const db = open();
+  for (const n of [1, 2, 3]) db.upsertTicket({ id: `PG-${n}`, source: 't', job: 'review', repo: 'web-app' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const all = await fetch(`${base}/api/outcomes`);
+    assert.equal(all.headers.get('x-total-count'), '3');
+    const ids = (await all.json()).map(o => o.id);
+    const r = await fetch(`${base}/api/outcomes?limit=1&offset=1`);
+    assert.equal(r.headers.get('x-total-count'), '3');
+    assert.deepEqual((await r.json()).map(o => o.id), [ids[1]]);
+    assert.equal((await fetch(`${base}/api/outcomes?limit=0`)).status, 400);
+  } finally { srv.close(); }
+});
+
 test('a restart, a place and a typed goal wake the controller without adding a row to the event log', async () => {
   const db = open();
   db.upsertTicket({ id: 'W-1', source: 't', job: 'build' });
