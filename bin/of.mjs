@@ -25,7 +25,7 @@ import { importLessons, learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
-import { compareLane, formatCompare } from '../src/compare.mjs';
+import { compareLane, formatCompare, guardReload } from '../src/compare.mjs';
 import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
@@ -163,7 +163,7 @@ const commands = {
     const learnHours = Number(b.cfg.learn.everyHours ?? 0);
     if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent)), learnHours * 3600_000).unref();
     // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
-    watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
+    watchConfig(o.config, cfg => { cfg = guardReload(b.db, b.cfg, cfg); b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
   },
   async update() {
     const r = await update({ install: !o.check });

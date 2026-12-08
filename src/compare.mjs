@@ -66,6 +66,33 @@ export function compareLane(db, lane, { incumbent, minDone = MIN_DONE, since = 0
   return { lane, engine: e, incumbent: i, minDone, ok: !why.length, why };
 }
 
+// The one door a lane goes live through (the API route and the config reload both call it). Going live from another
+// mode needs the gate met; force: true is an explicit override. Every decision is recorded, with the measured numbers,
+// as a 'cutover' entry under the ticket id lane:<id>. Returns { ok, forced, gate }.
+export function decideLaneMode(db, lane, mode, { cutover = {}, force = false, by = 'api' } = {}) {
+  if (mode !== 'live' || (lane.mode ?? 'live') === 'live') return { ok: true, forced: false, gate: null };
+  const gate = compareLane(db, lane.id, cutover);
+  const forced = !gate.ok && force === true;
+  const ok = gate.ok || forced;
+  db.addEntry({ ticket: `lane:${lane.id}`, kind: 'cutover', key: `cutover:${lane.id}:${db.now()}:${by}:${ok ? 'live' : 'held'}`,
+    body: { lane: lane.id, from: lane.mode ?? 'live', to: 'live', by, decision: forced ? 'forced' : ok ? 'live' : 'held', ok: gate.ok, why: gate.why, engine: gate.engine, incumbent: gate.incumbent, minDone: gate.minDone } });
+  return { ok, forced, gate };
+}
+
+// A reloaded config: a lane or pool that the file turns live from another mode stays in its old mode unless the gate
+// is met. A lane new to the engine, or one that was live already, is left as the file says.
+export function guardReload(db, prev, next, cutover = next.cutover ?? {}) {
+  const was = new Map([...(prev.lanes ?? []), ...(prev.pools ?? [])].map(l => [l.id, l.mode ?? 'live']));
+  const hold = l => {
+    if (!was.has(l.id) || was.get(l.id) === 'live' || (l.mode ?? 'live') !== 'live') return l;
+    // The API wrote this change a moment ago and has decided it (met or forced): the reload brings the same.
+    const last = db.entries(`lane:${l.id}`, 'cutover').at(-1), b = last?.body;
+    if (b?.by === 'api' && b.decision !== 'held' && db.now() - last.at < 30_000) return l;
+    return decideLaneMode(db, { id: l.id, mode: was.get(l.id) }, 'live', { cutover, by: 'config' }).ok ? l : { ...l, mode: was.get(l.id) };
+  };
+  return { ...next, lanes: (next.lanes ?? []).map(hold), pools: (next.pools ?? []).map(hold) };
+}
+
 const hours = ms => (ms == null ? '-' : (ms / 3600_000).toFixed(1));
 
 export function formatCompare(c) {
