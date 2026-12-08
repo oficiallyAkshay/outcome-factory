@@ -18,7 +18,7 @@
      "retries":{"$ref":"#/$defs/retries"},"with":{"$ref":"#/$defs/with"},
      "index":{"$ref":"#/$defs/target"},
      "timeout":{"type":"integer","minimum":1,"maximum":86400},"maxTurns":{"type":"integer","minimum":1,"maximum":1000},
-     "permissionMode":{"type":"string","maxLength":100},"model":{"type":"string","maxLength":100}}},
+     "permissionMode":{"type":"string","maxLength":100},"model":{"type":"string","maxLength":100},"silent":{"type":"number","minimum":0},"promptBudget":{"type":"integer","minimum":1}}},
     {"type":"object","additionalProperties":false,"required":["until"],"properties":{
      "id":{"$ref":"#/$defs/name"},"kind":{"const":"wait"},"description":{"$ref":"#/$defs/note"},
      "retries":{"$ref":"#/$defs/retries"},"with":{"$ref":"#/$defs/with"},

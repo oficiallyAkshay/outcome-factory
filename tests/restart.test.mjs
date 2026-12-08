@@ -1,0 +1,35 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { restartEngine } from '../src/restart.mjs';
+
+const parts = (over = {}) => {
+  const seen = { exits: [], released: 0, spawned: 0, errs: [] };
+  return { seen, args: {
+    sched: { close() {} }, api: { close: ok => ok() }, ctl: { handoff: async () => ({ handed: [] }) }, db: { close() {} },
+    release: () => { seen.released++; }, version: '9.9.9', log() {}, err: m => seen.errs.push(m), supervised: '',
+    spawnNew: () => { seen.spawned++; }, exit: c => { seen.exits.push(c); }, ...over } };
+};
+
+test('a restart whose handoff fails releases the claim and exits, never keeps a half-closed engine', async () => {
+  const { seen, args } = parts({ ctl: { handoff: async () => { throw new Error('database is busy'); } } });
+  await restartEngine(args);
+  assert.equal(seen.released, 1);
+  assert.deepEqual(seen.exits, [1]);
+  assert.equal(seen.spawned, 0);
+  assert.match(seen.errs[0], /database is busy/);
+});
+
+test('a failed restart under a supervisor exits 75 so the supervisor starts it again', async () => {
+  const { seen, args } = parts({ supervised: '1', api: { close: () => { throw new Error('boom'); } } });
+  await restartEngine(args);
+  assert.deepEqual(seen.exits, [75]);
+  assert.equal(seen.released, 1);
+});
+
+test('a good restart hands over, releases once and starts the new engine', async () => {
+  const { seen, args } = parts();
+  await restartEngine(args);
+  assert.deepEqual(seen.exits, [0]);
+  assert.equal(seen.released, 1);
+  assert.equal(seen.spawned, 1);
+});

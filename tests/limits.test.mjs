@@ -38,3 +38,29 @@ test('a shell step stops at its own timeout, and otherwise at the policy step ti
   await assert.rejects(run({}, { ...slow, timeout: 1 }), /timed out after 1000 ms/);
   await assert.rejects(run({ policy: resolvePolicy({ stepTimeoutMinutes: 0.01 }) }, slow), /timed out after 600 ms/);
 });
+
+test('recovery limits: the event retry ladder, event tries, step backoff, start fails and cancel kill come from the policy', async () => {
+  const { open } = await import('../src/db.mjs');
+  const { backoff } = await import('../src/runner.mjs');
+  const p = resolvePolicy({ eventTries: 8, eventRetrySeconds: [1, 2], stepBackoffSeconds: 2, stepBackoffMaxMinutes: 1, startFails: 9, cancelKillSeconds: 40, jobKillSeconds: 7 });
+  assert.deepEqual([p.eventTries, p.eventRetry, p.startFails, p.cancelKill, p.jobKill], [8, [1000, 2000], 9, 40_000, 7000]);
+  assert.equal(backoff(1, p.stepBackoff, p.stepBackoffMax), 2000);
+  assert.equal(backoff(20, p.stepBackoff, p.stepBackoffMax), 60_000);
+  assert.equal(resolvePolicy().eventTries, 5);
+  assert.equal(backoff(1), 15_000);
+  const dir = mkdtempSync(join(tmpdir(), 'of-ladder-'));
+  const db = open(join(dir, 'w.db'));
+  try {
+    db.addEvent({ key: 'e', source: 't', type: 'x', payload: {} });
+    // Six failures survive when the policy allows eight tries; the wait repeats the last ladder value.
+    for (let i = 0; i < 7; i++) assert.equal(db.failEvent('e', p.eventTries, p.eventRetry), false);
+    const r = db.raw.prepare('SELECT retry_at, handled FROM events WHERE key=?').get('e');
+    assert.equal(r.handled, 0);
+    assert.ok(r.retry_at - db.now() <= 2000);
+    assert.equal(db.failEvent('e', p.eventTries, p.eventRetry), true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the limits schema accepts the recovery limits', () => {
+  assertValid('config', { limits: { eventTries: 12, eventRetrySeconds: [5, 30], stepBackoffSeconds: 5, stepBackoffMaxMinutes: 30, startFails: 3, cancelKillSeconds: 60, jobKillSeconds: 10 } });
+});
