@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -596,6 +596,48 @@
           }
         ]
       },
+      "Settings": {
+        "type": "object",
+        "required": ["paused", "slots", "companions"],
+        "properties": {
+          "paused": { "type": "boolean" },
+          "slots": { "type": "integer" },
+          "companions": {
+            "type": "object",
+            "description": "The helper program chosen for each role; null when none is set.",
+            "properties": {
+              "agent": { "type": ["string", "null"] },
+              "logins": { "type": ["string", "null"] },
+              "cleanup": { "type": ["string", "null"] },
+              "resources": { "type": ["string", "null"] }
+            }
+          }
+        }
+      },
+      "Role": {
+        "type": "object",
+        "required": ["role", "name", "question", "tools", "chosen"],
+        "properties": {
+          "role": { "type": "string", "enum": ["agent", "logins", "cleanup", "resources"] },
+          "name": { "type": "string" },
+          "question": { "type": "string" },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "name", "recommended", "installed", "install"],
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "recommended": { "type": "boolean" },
+                "installed": { "type": "boolean" },
+                "install": { "type": ["string", "null"], "description": "How to install it; null when there is no fixed way." }
+              }
+            }
+          },
+          "chosen": { "type": ["string", "null"] }
+        }
+      },
       "Lesson": {
         "type": "object",
         "required": [
@@ -604,6 +646,8 @@
           "scope",
           "status",
           "sources",
+          "level",
+          "history",
           "at"
         ],
         "properties": {
@@ -640,6 +684,23 @@
           "at": {
             "type": "integer",
             "description": "When it was first proposed (ms)."
+          },
+          "level": {
+            "type": "string",
+            "enum": ["you", "review", "runbook"],
+            "description": "Where it came from: runbook (imported from a file), you (the planner chat, or no source) or review (the runs that taught it)."
+          },
+          "history": {
+            "type": "array",
+            "description": "Its status changes, oldest first.",
+            "items": {
+              "type": "object",
+              "required": ["at", "status"],
+              "properties": {
+                "at": { "type": "integer" },
+                "status": { "type": "string", "enum": ["proposed", "kept", "retired"] }
+              }
+            }
           }
         }
       }
@@ -1950,6 +2011,174 @@
           },
           "409": {
             "description": "It cannot be installed yet."
+          }
+        }
+      }
+    },
+    "/api/config": {
+      "get": {
+        "summary": "The engine's settings from its config file: paused, slots and the companion chosen for each role (null when none).",
+        "responses": {
+          "200": {
+            "description": "The settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The engine runs without a config file."
+          }
+        }
+      },
+      "post": {
+        "summary": "Change some settings: { paused?, slots?, companions? }. The file is checked against the config schema and written whole; the engine reloads it without a restart.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "paused": { "type": "boolean" },
+                  "slots": { "type": "integer", "minimum": 1 },
+                  "companions": { "type": "object" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown key, or a value the config schema refuses. Nothing is written."
+          },
+          "409": {
+            "description": "The engine runs without a config file."
+          }
+        }
+      }
+    },
+    "/api/roles": {
+      "get": {
+        "summary": "The companion roles (agent, logins, cleanup, resources): each one's question, the tools that can fill it (the engine's own and the config's tools file entries that name the role), whether each is installed, and the one chosen.",
+        "responses": {
+          "200": {
+            "description": "The roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Role"
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The engine runs without a config file."
+          }
+        }
+      }
+    },
+    "/api/roles/{role}": {
+      "post": {
+        "summary": "Record the tool chosen for a role ({ tool }, null clears it) in the config's companions.",
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": ["agent", "logins", "cleanup", "resources"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tool": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The role with its new choice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Role"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The tool is not one this role offers."
+          },
+          "404": {
+            "description": "No such role."
+          },
+          "409": {
+            "description": "The engine runs without a config file."
+          }
+        }
+      }
+    },
+    "/api/metrics": {
+      "get": {
+        "summary": "The measured values of a ticket's done-when lines: the newest value of each line that has one, in line order; an empty list when none is measured.",
+        "parameters": [
+          {
+            "name": "ticket",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["line", "text", "value", "at"],
+                    "properties": {
+                      "line": { "type": "integer", "description": "The line number, from 1." },
+                      "text": { "type": "string" },
+                      "value": { "type": "string" },
+                      "at": { "type": "integer", "description": "When it was measured (ms)." }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No ticket given."
           }
         }
       }

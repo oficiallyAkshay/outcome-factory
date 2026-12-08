@@ -13,18 +13,21 @@ import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { answer } from './questions.mjs';
-import { integrations, httpError } from './integrations.mjs';
+import { integrations, httpError, roles, choose } from './integrations.mjs';
 import { VERSION } from './update.mjs';
+import { settings, saveSettings } from './config.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
 const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // The API version: raise it when a route is added or changes, with info.version in docs/openapi.json. A page names
 // the lowest API it needs, and the app reads this from the engine that answers.
-// A lesson as the app reads it: 'repo:web' becomes scope 'repo' and repo 'web'; runs become sources.
-const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs }; };
+// A lesson as the app reads it: 'repo:web' becomes scope 'repo' and repo 'web'; runs become sources. Its level is
+// where it came from: runbook (imported from a file), you (the owner: the planner chat, or no source) or review (runs).
+const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !runs.length || runs.includes('planner') ? 'you' : 'review';
+const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
-export const API_VERSION = '0.4.0';
+export const API_VERSION = '0.5.0';
 
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
@@ -284,6 +287,31 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/integrations', handler: async ({ res }) => json(res, 200, await tools.list()) },
     { method: 'POST', path: '/api/integrations/:id/install', handler: async ({ params, res }) => {
       json(res, 200, await tools.install(params.id));
+    } },
+    // The engine's settings from its config file: { paused, slots, companions }.
+    { method: 'GET', path: '/api/config', handler: ({ res }) => {
+      if (!configFile) throw httpError(409, 'no config file');
+      json(res, 200, settings(configFile));
+    } },
+    // Change some of them ({ paused?, slots?, companions? }); the engine reloads the file without a restart.
+    { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
+      if (!configFile) throw httpError(409, 'no config file');
+      json(res, 200, saveSettings(configFile, await body(req)));
+    } },
+    // The companion roles: each one's question, the tools that fill it and the one chosen; a POST records a choice.
+    { method: 'GET', path: '/api/roles', handler: async ({ res }) => {
+      if (!configFile) throw httpError(409, 'no config file');
+      json(res, 200, await roles(tools, configFile));
+    } },
+    { method: 'POST', path: '/api/roles/:role', handler: async ({ params, req, res }) => {
+      if (!configFile) throw httpError(409, 'no config file');
+      json(res, 200, await choose(tools, configFile, params.role, (await body(req)).tool ?? null));
+    } },
+    // The measured values of a ticket's done-when lines (only lines with a value), in line order.
+    { method: 'GET', path: '/api/metrics', handler: ({ url, res }) => {
+      const ticket = url.searchParams.get('ticket');
+      if (!ticket) throw httpError(400, 'ticket is required');
+      json(res, 200, db.lines(ticket).filter(l => l.value != null).map(({ line, text, value, at }) => ({ line, text, value, at })));
     } },
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => json(res, 200, { added: db.addEvent(await body(req)) }) },
   ];

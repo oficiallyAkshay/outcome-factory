@@ -1,4 +1,4 @@
-// The work database: 9 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons) and a small intake key-value table, SQLite in WAL mode.
+// The work database: 10 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status) and a small intake key-value table, SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
@@ -116,6 +116,15 @@ const MIGRATIONS = [
     status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','kept','retired')), runs TEXT NOT NULL DEFAULT '[]', at INTEGER NOT NULL);`,
   // 17: a ticket's priority from the tracker: 0 none, 1 urgent, 2 high, 3 normal, 4 low. Every ticket from before has none.
   `ALTER TABLE tickets ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;`,
+  // 18: each lesson's status changes, written by the kernel on every insert and status change. A lesson stored
+  // before this keeps its current status as its one change.
+  `CREATE TABLE IF NOT EXISTS lesson_status (lesson TEXT NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS lesson_status_lesson ON lesson_status(lesson);
+  INSERT INTO lesson_status (lesson, status, at) SELECT id, status, at FROM lessons;
+  CREATE TRIGGER IF NOT EXISTS lesson_status_new AFTER INSERT ON lessons BEGIN
+    INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, NEW.at); END;
+  CREATE TRIGGER IF NOT EXISTS lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
+    INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -405,8 +414,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         .run(id, text.trim(), scope, status, JSON.stringify(source ? [source] : []), now(), source, source, source);
       return id;
     },
-    lessons: ({ scope, status } = {}) => st('SELECT * FROM lessons WHERE (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR status=?2) ORDER BY at DESC, id')
-      .all(scope ?? null, status ?? null).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
+    // Each with its history: its status changes, oldest first ([{ at, status }]).
+    lessons: ({ scope, status } = {}) => st(`SELECT *, (SELECT json_group_array(json_object('at', at, 'status', status)) FROM
+        (SELECT at, status FROM lesson_status WHERE lesson=lessons.id ORDER BY at, rowid)) history
+      FROM lessons WHERE (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR status=?2) ORDER BY at DESC, id`)
+      .all(scope ?? null, status ?? null).map(l => ({ ...l, runs: JSON.parse(l.runs), history: JSON.parse(l.history) })),
     // Keep or retire a lesson, or change its text; null when there is none.
     setLesson(id, status, text = null) {
       st('UPDATE lessons SET status=coalesce(?,status), text=coalesce(?,text) WHERE id=?').run(status ?? null, text, id);
