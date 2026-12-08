@@ -324,6 +324,28 @@ test('a job whose run was taken over stops, renews nothing and writes no end sta
   assert.equal(db.run('r1').owner, 'new');
 });
 
+test('a job that lost its run aborts its step in flight and cannot write over the new holder', async () => {
+  const { executeRun } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  let release, lostCalls = 0;
+  const gate = new Promise(ok => (release = ok));
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }] } };
+  db.upsertTicket(T('g', 'build'));
+  assert.ok(db.startRun({ id: 'r2', ticket: 'g', job: 'build', owner: 'old', ttl: 60_000 }));
+  const job = executeRun(db, 'r2', { runbooks, code: { a: () => gate } }, { ttl: 3000, beat: 50, onLost: () => { lostCalls++; } });
+  await sleep(100);
+  db.raw.prepare(`UPDATE runs SET claim_until=1 WHERE id='r2'`).run();
+  assert.ok(db.claim('r2', { owner: 'new', ttl: 60_000 }));
+  db.setStep('r2', 'build/a', 'running'); // the new holder starts the step again
+  await sleep(200);
+  assert.equal(lostCalls, 1, 'the job was told to abort its step');
+  release('late output of the old job');
+  const res = await job;
+  assert.equal(res.state, 'lost');
+  assert.equal(db.step('r2', 'build/a').state, 'running', 'the old job did not mark the step done');
+  assert.equal(db.step('r2', 'build/a').output, null);
+});
+
 test('an unclassified network, timeout or 5xx error is transient: the step waits and the run does not fail', async () => {
   const { kindOf } = await import('../src/runner.mjs');
   for (const e of [new Error('linear: HTTP 502'), new TypeError('fetch failed'), Object.assign(new Error('x'), { code: 'ECONNRESET' }),

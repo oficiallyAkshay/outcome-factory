@@ -230,7 +230,8 @@ function finishRun(db, id, state) {
 
 // Run one claimed run to its next stop and write the result: done, waiting, failed, cancelled, or interrupted.
 // The heartbeat renews the claim while a step runs, and it sees a cancel asked for from another process.
-export async function executeRun(db, runId, engine, { ttl = engine.policy?.claimTtl ?? CLAIM_TTL, beat = Math.max(50, Math.floor(ttl / 3)), stopping = () => false, log = () => {} } = {}) {
+export async function executeRun(db, runId, engine, { ttl = engine.policy?.claimTtl ?? CLAIM_TTL, beat = Math.max(50, Math.floor(ttl / 3)), stopping = () => false, log = () => {}, onLost = () => {} } = {}) {
+  const raw = db;
   const run = db.run(runId);
   const ticket = run && db.ticket(run.ticket);
   if (!run || !ticket) return { state: 'failed', error: `no run ${runId}` };
@@ -241,9 +242,14 @@ export async function executeRun(db, runId, engine, { ttl = engine.policy?.claim
   }
   let cancelled = false, lost = false;
   const epoch = run.epoch ?? 0;
+  // The job's own handle: its step and entry writes are fenced by the epoch it holds, so a job that lost its run
+  // (a sleep, a freeze) cannot write over the job that took it. onLost aborts the step in flight.
+  db = { ...raw,
+    setStep: (r, id, state, output) => raw.setStep(r, id, state, output, epoch),
+    addEntry: e => { if (raw.run(runId)?.epoch !== epoch) throw Object.assign(new Error(`run ${runId} was taken over`), { kind: 'fatal', lost: true }); return raw.addEntry(e); } };
   const check = () => {
-    if (db.run(runId)?.state === 'cancelling') cancelled = true;
-    else if (!db.renewClaim(runId, epoch, ttl)) lost = true; // another controller took this run: stop, write nothing more
+    if (raw.run(runId)?.state === 'cancelling') cancelled = true;
+    else if (!raw.renewClaim(runId, epoch, ttl)) { if (!lost) { lost = true; try { onLost(); } catch {} } } // another controller took this run: stop, write nothing more
   };
   check();
   const timer = setInterval(() => { try { check(); } catch {} }, beat);
