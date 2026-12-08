@@ -408,3 +408,14 @@ test('the Linear pull cursor lives in the work database: a new database with an 
   await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile }).pull(fresh);
   assert.equal(f.calls.at(-1).variables.filter.updatedAt, undefined, 'a database with no position never trusts a file beside it');
 });
+
+test('an archived Linear issue is pulled and becomes a cancelled ticket', async () => {
+  const f = fakeLinear({ issues: [issue('T-1'), issue('T-2', { archivedAt: '2026-12-02T00:00:00.000Z' })] });
+  const dir = mkdtempSync(join(tmpdir(), 'of-linear-'));
+  const cursorFile = join(dir, 'c.json');
+  writeFileSync(cursorFile, JSON.stringify({ since: '2026-11-01T00:00:00.000Z' }));
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
+  const by = Object.fromEntries((await t.pull()).map(e => [e.ticket, e.payload.intent]));
+  assert.deepEqual(by, { 'T-1': 'open', 'T-2': 'cancelled' });
+  assert.ok(f.calls.some(c => /includeArchived:true/.test(c.query)));
+});

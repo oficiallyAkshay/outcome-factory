@@ -9,9 +9,9 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | --- | --- | --- |
 | GET | `/api/version` | `{ version, api }`: the engine version and the API version (`info.version` in openapi.json). The API version goes up when a route is added or changes. A page names the lowest API version it needs, and the app checks it against the engine that answers. |
 | GET | `/api/tickets` | Tickets, highest rank first. Paged. Each ticket carries `explain` (its waiting reason), `priority` (the tracker's: 0 none, 1 urgent, 2 high, 3 normal, 4 low) and `team` when the tracker gives one. Every ticket carries its computed `lane` (null when none takes it) and `run_lane`, the lane or pool stamped at its last run start; `GET /api/tickets/:id` and the stream send the same shape. An outcome ticket also carries its `order` (its position from 0 inside its lane). Each ticket carries `lines`: its Done-when lines (see below). |
-| GET | `/api/tickets/:id` | One ticket with its Done-when `lines`, entries and runs. |
+| GET | `/api/tickets/:id` | One ticket with its Done-when `lines`, entries and runs. `?limit=` and `?offset=` page the entries and the runs (default 1000 each); their totals are in `x-entries-count` and `x-runs-count`. |
 | GET | `/api/tickets/:id/why` | `{ ticket, why, explain }`: one plain line on why the ticket is not starting, such as `3rd in web, 2 slots`, `Blocked by ABC-9, ABC-12`, `Blocked by ABC-9` or `Waits for your answer`. |
-| POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
+| POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. A key used again for another ticket or text answers `409` `idempotency_conflict`; the same request answers `200`. The same holds for `POST /api/events` and `POST /api/goals`. |
 | POST | `/api/tickets/:id/restart` | Restart a stopped ticket: it becomes `ready`, so a new run can start (`outcome-factory restart <id>` does the same). Answers the ticket; a repeat on an already open ticket answers it again (200). 409 when it is done. |
 | GET | `/api/questions` | Questions as records, oldest first: one row per ticket and round with the typed body (`text`, `choices`, `class`, `suggestion`, `evidence`, `attachments`), `at`, `answered` and `answer` (`{ choice, text, at }`, or null). `?state=open\|answered\|all` (default `all`), `?ticket=<id>`, paged (`limit` default 100, `offset`, total in `x-total-count`). 400 on another state. |
 | POST | `/api/tickets/:id/answer` | Answer an open question: `{ round, choice, text }`. Recorded as it is, with no agent reading it. See [Questions](#questions). |
@@ -25,12 +25,12 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/outcomes` | Every outcome (a head ticket), paged (`limit` default 100, `offset`, total in `x-total-count`), as the ticket shape plus `lane`, `order`, `lines`, `rounds` (review rounds since the owner last said go on), `released` (the release entries) and `children` (`{ total, done, ids }`). |
 | GET | `/api/outcomes/:id` | One outcome in the same shape. `404` when the id is not an outcome head. |
 | PUT | `/api/outcomes/:id/place` | Place an outcome: `{ order }`, the position from 0 inside its lane; renumber the lane after a move. Answers the outcome, the same view `GET /api/outcomes/:id` gives. `400` when `order` is missing, not a whole number or outside 0 to 9999, or when the body has a `wave` (waves are removed). |
-| GET | `/api/next` | What the router would start next. |
-| GET | `/api/alarms` | The open engine alarms, newest first: `{ key, ticket, text, count, first, last, change }`. A failed tick of a Done-when line, a failed release of a blocker, and the tracker pull or push after 5 failures in a row (`tracker:pull`, `tracker:push`; the next success clears it). The stream sends each change as an `alarm` message; a cleared alarm arrives with `count` 0. |
+| GET | `/api/next` | What the router would start next. Paged (`limit` default 1000, `offset`, total in `x-total-count`). |
+| GET | `/api/alarms` | The open engine alarms, newest first: `{ key, ticket, text, count, first, last, change }`. A failed tick of a Done-when line, a failed release of a blocker, and the tracker pull or push after 5 failures in a row (`tracker:pull`, `tracker:push`; the next success clears it). A repository's billing hold (`billing:<repo>`; it clears when the owner answers). Paged (`limit` default 1000, `offset`, total in `x-total-count`). The stream sends each change as an `alarm` message; a cleared alarm arrives with `count` 0. |
 | GET | `/api/stats` | Counts by stage, slots used per lane and pool, claim-to-done times, `stopped` (each stopped ticket, newest first: `{ id, kind, class, error }`, its stop's error kind, the owner's class and error), and `tracker` (last success, last error and failures in a row for the tracker pull and push). |
 | GET | `/api/stream` | Live changes as Server-Sent Events. |
 | POST | `/api/goals` | Type a goal (`{ text, repo?, key? }`). It becomes a ticket `G-<n>` that runs the outcome review. A `key` (or an `Idempotency-Key` header) makes a retry return the same goal with 200. |
-| POST | `/api/planner` | Plan an outcome in chat (`{ outcome, message, history }`). One agent call answers with a reply, follow-up questions, new done-when lines, a plan and lessons. The lessons are kept as proposed lessons (source `planner`). 501 with no agent; 502 when the agent fails. |
+| POST | `/api/planner` | Plan an outcome in chat (`{ outcome, message, history }`). One agent call answers with a reply, follow-up questions, new done-when lines, a plan and lessons. The lessons are kept as proposed lessons (source `planner`). 501 with no agent; 502 when the agent fails; both carry `code` (`not_implemented`, `bad_gateway`). |
 | POST | `/api/planner/stream` | The intake chat of the New outcome page (`{ outcome, messages }`, AI SDK UI messages). Answers as an AI SDK UI message stream (protocol v1, header `x-vercel-ai-ui-message-stream: v1`): a text part, then an `askQuestion` tool part (`{ question, choices }`) while the outcome is unclear, or a `proposeOutcome` tool part (`{ title, lines, plan }`) once it is clear. An agent failure is an `error` chunk. 501 with no agent; 400 with no user message. |
 | GET | `/api/lessons` | Lessons, newest first: `[{ id, text, scope, repo?, board?, status, sources, level, history, at }]`. `level` is where it came from: `runbook` (imported from a file), `you` (the planner chat, or no source) or `review` (the runs that taught it); `history` is its status changes, oldest first: `[{ at, status }]`. `scope` is `all`, `repo` or `board`, with the name in `repo` or `board`; `status` is `proposed`, `kept` or `retired`; `sources` names the runs or files it came from. `?scope=` (`repo` or `repo:<name>`) and `?status=` filter; `400` on another status. `?limit=` (1 to 1000, default 1000) and `?offset=` page it; the total is in `x-total-count`. |
 | POST | `/api/lessons/:id` | Keep or retire a lesson, or change its text: `{ status?, text? }` (an empty text is ignored). A kept lesson goes into every run of its scope. 400 on another status; 404 when there is no such lesson. |
@@ -41,7 +41,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/metrics?ticket=<id>` | The measured values of a ticket's done-when lines: `[{ line, text, value, at }]`, the newest value of each line that has one, in line order; `[]` when none is measured. 400 with no ticket; 404 when there is no such ticket. |
 | GET | `/api/integrations` | The companion tools this machine can use, the role each fills, and whether each is installed. |
 | POST | `/api/integrations/:id/install` | Install one tool with its fixed command. Refused from another origin. |
-| POST | `/api/events` | Add an event. The source is always set to `ui`; the type must be `ticket.upsert` or `note` (else 400), so this door cannot send `ticket.done`, `capacity`, `restart`, `place` or `goal`; those actions have their own routes (`POST /api/tickets/:id/restart`, `PUT /api/outcomes/:id/place`, `POST /api/goals`). The key is stored as `ui:<key>` (so it cannot collide with a tracker key), and the same key twice adds it once. It answers 201 `{ added: true }` for a new event and 200 `{ added: false }` for a repeat. A missing key, a `ticket.upsert` payload with no `id` or with a field outside `id`, `title`, `body`, `repo`, `job`, `parent`, `blockers`, `rank`, `kind`, and a `note` with no text or ticket get 400. A `ticket.upsert` with source `ui` or `cli`, no `parent` and no `job` (or a job no runbook names) is an outcome: it gets the `review` job, like a typed goal. A ticket may carry `kind`: `work` (the default) or `gate`. |
+| POST | `/api/events` | Add an event. The source is always set to `ui`; the type must be `ticket.upsert` or `note` (else 400), so this door cannot send `ticket.done`, `capacity`, `restart`, `place` or `goal`; those actions have their own routes (`POST /api/tickets/:id/restart`, `PUT /api/outcomes/:id/place`, `POST /api/goals`). The key is stored as `ui:<key>` (so it cannot collide with a tracker key), and the same key twice adds it once. It answers 201 `{ added: true }` for a new event and 200 `{ added: false }` for a repeat. A missing key, a `ticket.upsert` payload with no `id` or with a field outside `id`, `title`, `body`, `repo`, `job`, `parent`, `blockers`, `rank`, `kind`, and a `note` with no text or ticket get 400; a `note` for a ticket that does not exist gets 404, like `POST /api/tickets/:id/notes`. A `ticket.upsert` with source `ui` or `cli`, no `parent` and no `job` (or a job no runbook names) is an outcome: it gets the `review` job, like a typed goal. A ticket may carry `kind`: `work` (the default) or `gate`. |
 
 Routes that call a model or start a process (`/api/planner`, `/api/planner/stream`, `/api/integrations`, `/api/integrations/:id/install`, `/api/roles`) have a deadline and an in-flight limit. They answer `504` when the deadline passes and `429` (with `retry-after`) when four of the same class (model calls, or process routes) are already running; one class cannot take the other's slots. The work stops when the client leaves or the deadline passes. `/api/planner/stream` sends its `200` only once the answer is ready.
 
@@ -70,12 +70,12 @@ a closed or cancelled ticket to an open state, or a restart lifts a stop, the ru
 makes the ticket `done` or `stopped`.
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
-Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `cutover_gate`, `busy`, `unavailable`, `internal`, `error`); `unavailable` is the `503` answer of a hook that has no secret; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a `503` or `504` carries `internal` with its own message. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
+Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `cutover_gate`, `idempotency_conflict`, `answer_conflict`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret, or a full stream); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
 
 ## Token
 
 `serve` always runs with a token: `OF_TOKEN` when set, else one made at boot and written to the claim file (`engine.json`, readable by its owner only).
-When a token is set, every `/api/` request, GET included, needs `Authorization: Bearer <token>`, else `401`. Only `GET /api/version` is open. The compare takes the same time for any wrong value.
+When a token is set, every `/api/` request, GET included, needs `Authorization: Bearer <token>`, else `401`. Only `GET /api/version` and `GET /api/blobs/:hash` are open (a blob's SHA-256 is its capability). The compare takes the same time for any wrong value.
 A request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]` gets `403`. A page may call the API from the engine's own origin or an origin in `cors`, not from any local port.
 The engine adds the token to `index.html` as `<meta name="of-token">`. `EventSource` cannot send a header, so `GET /api/stream` also takes `?token=<token>`. Webhooks under `/hooks/` keep their signature and skip both checks.
 
@@ -192,7 +192,8 @@ POST /api/tickets/T-1/answer
 ```
 
 Answers `201 { round, added: true }`; the round's answer entry has `body: { choice, text }`. A round that already
-has its answer adds nothing (`200`, `added: false`). `409` when the ticket has no question in that round, `400` for a
+has its answer adds nothing when the request repeats the stored answer (`200`, `added: false`, with the stored `answer`); a different
+choice or text answers `409` with code `answer_conflict`. `409` when the ticket has no question in that round, `400` for a
 choice the question does not offer or for neither a choice nor text. A free note still goes to `/notes`.
 
 ## Stats
@@ -249,18 +250,18 @@ Tickets, runs, steps, entries, outcomes and Done-when lines share one change cou
 number (the row carries it too), and messages come oldest change first. To catch up after a gap, reconnect with the
 `Last-Event-ID` header (an `EventSource` sends it by itself) or `?since=<change>`: the stream first replays every change after
 that number, then goes live. Without either, it starts at the newest change. A number newer than the database sends one
-`reset` event (the database changed; reload everything). A value that is not a whole number is a 400. The counter is stored in
+`reset` event (the database changed; reload everything); so does a client more than `maxReplay` (5000) changed rows behind, so a reconnect never makes the engine read the whole database. A value that is not a whole number is a 400. The counter is stored in
 the database, so it survives a restart. A row changed twice while the client was away is sent once, as it is now.
 
 The explain, lane and order that the ticket list adds depend on other tickets, so a ticket, run, outcome or line message is
-followed by a `board` signal: reload the ticket list on it. So is an `entry` message of kind `question` or `answer`, or one whose key starts with `alarm:billing:` (they set a ticket's explain and the hold of every ticket of a repository), and an `alarm` message. A line that a re-read removed sends no message; the `board`
+followed by a `board` signal: reload the ticket list on it. So is an `entry` message of kind `question` or `answer`, or one whose key starts with `alarm:billing:` (they set a ticket's explain and the hold of every ticket of a repository), an `alarm` message and a `lesson` message (a lesson row as `GET /api/lessons` shows it, without `history`; it sends no `board` signal: reload the lessons list). A line that a re-read removed sends no message; the `board`
 signal covers it.
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
 `/api/config`, `/api/lanes` and `/api/stats` on `config`. It is not replayed after a gap; a client that reconnects reloads them.
 Each committed change is pushed as it happens: the engine publishes every write to tickets, runs, steps and
 entries, and a write from another process (a job, the command line) reaches it through the wake file
-(see Events). A write that rolled back is never sent. The server sends a `: beat` comment every 15 seconds. In a browser, `new EventSource('/api/stream')` reconnects by itself.
+(a file the writing process touches after each commit; the server watches it and reads the rows changed since its last change number). A write that rolled back is never sent. The server sends a `: beat` comment every 15 seconds. In a browser, `new EventSource('/api/stream')` reconnects by itself.
 
 A client whose send buffer passes 1 MiB is closed (it reconnects with `Last-Event-ID` and gets what it missed). The server serves at most 100
 stream clients at once; the next gets 503. A `: beat` comment and a read of the stored marks every 10 seconds keep a dropped
@@ -293,7 +294,7 @@ environment (`OF_LINEAR_WEBHOOK_SECRET`, `OF_GITHUB_WEBHOOK_SECRET`) is used whe
 With webhooks registered, the tracker pull is a slow fallback: once per `webhooks.fallbackMinutes` (default 10),
 reading only what changed since the last pull. A pull request or check on a branch named `<branchPrefix><ticket>`
 is matched to that ticket.
-A failed tracker pull backs off: the next pull waits `pullBackoffSeconds` (default 30) times 2 per failure in a row, at most `pullBackoffMaxMinutes` (default 15); a good pull resets it.
+A failed tracker pull backs off: the next pull waits `pullBackoffSeconds` (default 30) times 2 per failure in a row, at most `pullBackoffMaxMinutes` (default 15); a good pull resets it. The pull cadence is `pullEverySeconds` (default 30, minimum 1).
 A hook with no secret set answers `503`; a bad signature, or a Linear `webhookTimestamp` more than 60 seconds off, answers `401`.
 
 | From | Becomes | Key |

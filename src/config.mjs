@@ -16,6 +16,17 @@ export const DEFAULTS = Object.fromEntries(['port', 'slots'].map(k => [k, SCHEMA
 // The port the engine listens on: OF_PORT (set by `serve --port` too, so job processes see it) over the file over the default.
 const portOf = cfg => Number(process.env.OF_PORT || cfg.port || DEFAULTS.port);
 
+// Every path an adapter takes is read against the config folder, as db is, so a service started with any working
+// folder (launchd sets none) and a shell run from anywhere mean the same place. The agent's home defaults to it.
+function resolveAdapterPaths(a = {}, base) {
+  const at = v => (typeof v === 'string' ? resolve(base, v) : v);
+  const out = { ...a };
+  if (a.agent) { out.agent = { ...a.agent, home: at(a.agent.home ?? '.') }; for (const k of ['repo', 'cwd', 'worktrees']) if (a.agent[k] != null) out.agent[k] = at(a.agent[k]); }
+  if (a.github?.cwd != null) out.github = { ...a.github, cwd: at(a.github.cwd) };
+  if (a.repos) out.repos = Object.fromEntries(Object.entries(a.repos).map(([k, r]) => [k, r?.path != null ? { ...r, path: at(r.path) } : r]));
+  return out;
+}
+
 export function loadConfig(file) {
   const path = resolve(file);
   const base = dirname(path);
@@ -27,21 +38,26 @@ export function loadConfig(file) {
     const rb = assertValid('runbook', JSON.parse(readFileSync(join(dir, f), 'utf8')));
     // An agent step's index file lives in the config folder; the agent runs elsewhere (a worktree), so the path is made absolute.
     for (const s of rb.steps) if (s.kind === 'agent' && s.index && !isAbsolute(s.index)) s.index = resolve(base, s.index);
+    // Two files with one runbook id would overwrite each other without a word: refuse the file.
+    if (rb.id in runbooks) throw new Error(`duplicate runbook id ${rb.id} (in ${f})`);
     runbooks[rb.id] = rb;
   }
   const workflows = {};
   const wdir = join(base, cfg.workflows ?? 'workflows');
   if (existsSync(wdir)) for (const f of readdirSync(wdir).filter(f => f.endsWith('.json'))) {
     const wf = assertValid('workflow', JSON.parse(readFileSync(join(wdir, f), 'utf8')));
+    if (wf.id in workflows) throw new Error(`duplicate workflow id ${wf.id} (in ${f})`);
+    // A workflow whose id is a runbook id would be dropped silently by the runbook of the same id.
+    if (wf.id in runbooks) throw new Error(`workflow id ${wf.id} is also a runbook id (in ${f})`);
     workflows[wf.id] = wf;
     // A workflow is a runbook made of other runbooks, so the runner treats it as one.
     // A workflow that files tickets files them first, in a durable step of its own.
     const file = wf.files?.length ? [{ id: 'file', kind: 'code', run: 'workflow.file', with: { workflow: wf.id } }] : [];
-    runbooks[wf.id] ??= { id: wf.id, steps: [...file, ...wf.runbooks.map((r, i) => ({ id: `${i + 1}-${r}`, kind: 'workflow', workflow: r }))] };
+    runbooks[wf.id] = { id: wf.id, steps: [...file, ...wf.runbooks.map((r, i) => ({ id: `${i + 1}-${r}`, kind: 'workflow', workflow: r }))] };
   }
   // Lanes by jobs (min, max, rank) are migrated to rows and pools here; a value in two lanes or mixed key kinds refuse the file.
   const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? DEFAULTS.slots, cfg.pools ?? []);
-  return { text, base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: portOf(cfg), web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, minFreeGb: cfg.minFreeGb, adapters: cfg.adapters ?? {}, companions: cfg.companions ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {}, pullBackoffSeconds: cfg.pullBackoffSeconds, pullBackoffMaxMinutes: cfg.pullBackoffMaxMinutes, cors: cfg.cors ?? [], classes: cfg.classes, webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows, policy: resolvePolicy(cfg.limits), apiLimits: apiLimits(cfg.api) };
+  return { text, base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: portOf(cfg), web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, minFreeGb: cfg.minFreeGb, adapters: resolveAdapterPaths(cfg.adapters, base), companions: cfg.companions ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {}, pullBackoffSeconds: cfg.pullBackoffSeconds, pullBackoffMaxMinutes: cfg.pullBackoffMaxMinutes, cors: cfg.cors ?? [], classes: cfg.classes, webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows, policy: resolvePolicy(cfg.limits), apiLimits: apiLimits(cfg.api) };
 }
 
 // The settings the app's page reads and writes: paused and the companions (the helper program chosen for each
@@ -72,13 +88,13 @@ export function settings(file) {
 // Change paused or companions in the config file: checked against the config schema first, then written whole
 // through a rename, so the engine's reload never reads half a file. Any other key is refused (status 400).
 export function saveSettings(file, change) {
-  const bad = m => { throw Object.assign(new Error(m), { status: 400 }); };
+  const bad = (m, details) => { throw Object.assign(new Error(m), { status: 400 }, details ? { details } : {}); };
   if (!change || typeof change !== 'object' || Array.isArray(change)) bad('body must be an object');
   const other = Object.keys(change).filter(k => !['paused', 'companions'].includes(k));
   if (other.length) bad(`unknown key: ${other.join(', ')}`);
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
   const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }) };
-  try { assertValid('config', next); } catch (e) { bad(e.message); }
+  try { assertValid('config', next); } catch (e) { bad(e.message, e.errors); }
   writeConfig(file, next);
   return settings(file);
 }

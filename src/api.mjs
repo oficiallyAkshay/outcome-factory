@@ -62,12 +62,13 @@ function since(url, order) {
 // database while nothing changes. A ticket, run, outcome or line message also sends a `board` signal: the explain, lane and
 // order of other tickets depend on it, so a client reloads the lists (their rows carry those) on it.
 // maxBuffered: a client whose buffer passes it is too slow and is closed (it reconnects with its last change number);
-// maxClients: a new stream past it is refused with a 503.
-function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClients = 100, log = () => {} } = {}) {
+// maxReplay: a reconnect more than that many changed rows behind gets a `reset` instead of a replay, so one client can
+// never make the engine read and shape the whole database; maxClients: a new stream past it is refused with a 503.
+function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClients = 100, maxReplay = 5000, log = () => {} } = {}) {
   const q = sql => db.raw.prepare(sql);
   // batch (optional) maps all the shaped rows of one read at once, so a view that builds shared state builds it once per batch.
   const src = (table, shape, batch = null) => ({ shape, batch, sql: q(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`),
-    top: q(`SELECT max(change) m FROM ${table}`) });
+    top: q(`SELECT max(change) m FROM ${table}`), count: q(`SELECT count(*) n FROM ${table} WHERE change > ?`) });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
     run: src('runs', r => r),
@@ -78,6 +79,8 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
     line: src('lines', r => r),
     // An alarm row also carries its count: 0 means the fault is gone.
     alarm: src('alarms', r => r),
+    // A lesson row is sent as the lessons list shows it, without its history (the page reloads the list on the message).
+    lesson: src('lessons', r => ({ ...r, runs: JSON.parse(r.runs) })),
   };
   // An entry moves the board only when it feeds a hold or an explain: a question, an answer or a billing alarm entry.
   const BOARD = new Set(['ticket', 'run', 'outcome', 'line', 'alarm']);
@@ -151,6 +154,7 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
       }
       const latest = Math.max(...Object.values(mark), Number(db.meta('change') ?? 0)); // a config frame's number is no row mark, but a client may hold it
       if (from !== null && from > latest) send(res, frame(latest, 'reset', { change: latest })); // a counter from another database: reload everything
+      else if (from !== null && Object.values(sources).reduce((n, s) => n + s.count.get(from).n, 0) > maxReplay) send(res, frame(latest, 'reset', { change: latest })); // too far behind to replay: reload everything
       else if (from !== null) for (const text of replay(Object.keys(sources), Object.fromEntries(Object.keys(sources).map(k => [k, from])), mark)) if (!send(res, text)) break; // a client past the bound is closed and gets no more of the replay
       clients.add(res);
       const beat = setInterval(() => send(res, ': beat\n\n'), 15_000);
@@ -168,7 +172,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw Object.assign(new Error('bad request target'), { status: 400 }); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], tools = integrations(), cutover = {}, stream = {}, limits = {} } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), cutover = {}, stream = {}, limits = {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
@@ -203,6 +207,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // ticket (a goal: its own outcome, or a parent with no parent) also carries its order: its position from 0 inside its lane.
   // The shared state of a batch: the board, the head test and the explainer, built once and passed to every row.
   const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }) });
+  // A repeated client key replays only the same request: the stored event must hold the same type, ticket and payload, else 409.
+  const canon = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : 1)) : x);
+  const sameEvent = (key, ev) => {
+    const r = db.raw.prepare('SELECT type, ticket, payload FROM events WHERE key=?').get(key);
+    if (r && (r.type !== ev.type || (r.ticket ?? null) !== (ev.ticket ?? null) || canon(JSON.parse(r.payload)) !== canon(ev.payload ?? {})))
+      throw httpError(409, 'that key was used for another request', { code: 'idempotency_conflict' });
+  };
   const placed = (tickets, { B, isHead, why } = placeCtx()) => {
     return tickets.map(t => {
       const { lane: run_lane, ...rest } = t;
@@ -214,7 +225,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   };
   // An outcome as the app reads it: its head ticket with lane, order, done-when lines, review rounds, releases and children.
   const outcomeView = (t, ctx) => {
-    const kids = db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE outcome=? AND id<>?').all(t.id, t.id);
+    const kids = db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE parent=?').all(t.id);
     return { ...placed([t], ctx)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
       children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
   };
@@ -229,10 +240,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const ids = db.raw.prepare(`SELECT id FROM tickets WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset).map(r => r.id);
       json(res, 200, placed(ids.map(db.ticket)), { 'x-total-count': count('tickets', where, ...args) });
     } },
-    { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
+    // The entries and runs are paged like every list (?limit=&offset= apply to both; default 1000 each); their totals are in
+    // x-entries-count and x-runs-count.
+    { method: 'GET', path: '/api/tickets/:id', handler: ({ url, params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      json(res, 200, { ...placed([t])[0], entries: db.entries(params.id), runs: db.runs('ticket=?', params.id) });
+      const pg = page(url, 1000);
+      json(res, 200, { ...placed([t])[0], entries: db.entries(params.id, undefined, pg), runs: db.runs('ticket=? ORDER BY started, id LIMIT ? OFFSET ?', params.id, pg.limit, pg.offset) },
+        { 'x-entries-count': count('entries', 'ticket=?', params.id), 'x-runs-count': count('runs', 'ticket=?', params.id) });
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -245,6 +260,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (typeof b.text !== 'string' || !b.text.trim()) throw httpError(400, 'text is required');
       const key = `ui:${typeof b.key === 'string' && b.key ? b.key : `note:${randomUUID()}`}`;
       const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
+      if (!added) sameEvent(key, { type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
     } },
     // Restart a stopped ticket: it becomes ready, so a new run can start. A repeat answers 200 again; 409 when it is done.
@@ -261,9 +277,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const state = url.searchParams.get('state') ?? 'all';
       if (!['open', 'answered', 'all'].includes(state)) throw httpError(400, 'state must be open, answered or all');
       const ticket = url.searchParams.get('ticket');
+      // 'open' is the kernel's definition (the current question of a ticket with no answer of its round); 'answered' has an answer of its round.
+      const openIds = db.openQuestionIds();
       const from = `FROM entries q LEFT JOIN entries a ON a.ticket=q.ticket AND a.kind='answer' AND a.round=q.round
-        WHERE q.kind='question'${state === 'open' ? ' AND a.key IS NULL' : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
-      const args = ticket ? [ticket] : [];
+        WHERE q.kind='question'${state === 'open' ? ` AND a.key IS NULL AND q.ticket IN (${openIds.map(() => '?').join(',') || "''"}) AND q.round = (SELECT max(round) FROM entries WHERE ticket=q.ticket AND kind='question')` : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
+      const args = [...(state === 'open' ? openIds : []), ...(ticket ? [ticket] : [])];
       const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
         .map(r => ({ ticket: r.ticket, round: r.round, ...JSON.parse(r.body), at: r.at, answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
       json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
@@ -276,7 +294,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (choice !== null && !q.body.choices?.some(c => (c.label ?? c) === choice)) throw httpError(400, 'choice is not one the question offers');
       if (typeof text !== 'string' || (choice === null && !text.trim())) throw httpError(400, 'a choice or text is required');
       const added = answer(db, params.id, { round, choice, text });
-      json(res, added ? 201 : 200, { round, added });
+      if (added) return json(res, 201, { round, added });
+      // The round has its answer: the same request is a replay (200, with the stored answer); another answer is 409, not dropped in silence.
+      const a = db.entries(params.id, 'answer').find(e => e.round === round);
+      if (a && (a.body.choice ?? null) !== choice) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: { choice: a.body.choice ?? null, text: a.body.text ?? '' } } });
+      if (a && (a.body.text ?? '') !== text) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: { choice: a.body.choice ?? null, text: a.body.text ?? '' } } });
+      json(res, 200, { round, added, answer: a ? { choice: a.body.choice ?? null, text: a.body.text ?? '', at: a.at } : null });
     } },
     { method: 'GET', path: '/api/blobs/:hash', handler: ({ params, res }) => {
       const b = db.blob(params.hash);
@@ -328,8 +351,10 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/outcomes', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100);
       const ctx = placeCtx();
-      const heads = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id').all().map(r => db.ticket(r.id)).filter(ctx.isHead);
-      json(res, 200, heads.slice(offset, offset + limit).map(t => outcomeView(t, ctx)), { 'x-total-count': heads.length });
+      // The head test in SQL (the same as headTest): only the page's tickets are read.
+      const where = `(COALESCE(outcome, parent, id)=id OR (parent IS NULL AND id IN (SELECT parent FROM tickets WHERE parent IS NOT NULL)))`;
+      const ids = db.raw.prepare(`SELECT id FROM tickets WHERE ${where} ORDER BY rank DESC, id LIMIT ? OFFSET ?`).all(limit, offset);
+      json(res, 200, ids.map(r => outcomeView(db.ticket(r.id), ctx)), { 'x-total-count': count('tickets', where) });
     } },
     { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
@@ -351,8 +376,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const ctx = placeCtx(), t = db.ticket(params.id);
       json(res, 200, t ? outcomeView(t, ctx) : { id: params.id, lane: null, order: 0 }); // the same view GET /api/outcomes/:id gives
     } },
-    { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, schedule(db, L, { paused: isPaused() }).live.map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
-    { method: 'GET', path: '/api/alarms', handler: ({ res }) => json(res, 200, db.alarms()) },
+    { method: 'GET', path: '/api/next', handler: ({ url, res }) => {
+      const { limit, offset } = page(url, 1000);
+      const all = schedule(db, L, { paused: isPaused() }).live.map(x => ({ ticket: x.ticket.id, lane: x.lane }));
+      json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
+    } },
+    { method: 'GET', path: '/api/alarms', handler: ({ url, res }) => {
+      const { limit, offset } = page(url, 1000);
+      const all = db.alarms();
+      json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
+    } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
     { method: 'GET', path: '/api/stream', handler: ({ req, res }) => {
       if (watcher.full()) throw httpError(503, 'too many stream clients');
@@ -370,8 +403,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const ck = typeof b.key === 'string' && b.key ? b.key : typeof hk === 'string' && hk ? hk : null;
       const evKey = ck ? `goal:key:${ck}` : null;
       const seen = evKey ? db.raw.prepare('SELECT ticket FROM events WHERE key=?').get(evKey) : null;
-      if (seen?.ticket && db.ticket(seen.ticket)) return json(res, 200, placed([db.ticket(seen.ticket)])[0]);
-      const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos, source: 'ui', key: evKey });
+      if (seen?.ticket && db.ticket(seen.ticket)) {
+        const then = db.raw.prepare('SELECT payload FROM events WHERE key=?').get(evKey);
+        const was = JSON.parse(then.payload);
+        // A goal made before the payload held its request has none to compare: that key replays as it did.
+        if (typeof was.text === 'string' && (was.text !== (typeof b.text === 'string' ? b.text.trim() : b.text) || (was.repo ?? null) !== (typeof b.repo === 'string' && b.repo ? b.repo : null))) throw httpError(409, 'that key was used for another goal', { code: 'idempotency_conflict' });
+        return json(res, 200, placed([db.ticket(seen.ticket)])[0]);
+      }
+      const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos, source: 'ui', key: evKey, job: outcomeJob });
       json(res, 201, placed([db.ticket(t.id) ?? t])[0]);
     } },
     // The planner behind the New outcome page: one model call per message. Body: { outcome, message, history }.
@@ -465,10 +504,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.id !== 'string' || !p.id) throw httpError(400, 'payload.id is required');
         const bad = Object.keys(p).filter(k => !UI_TICKET_FIELDS.includes(k));
         if (bad.length) throw httpError(400, `payload may not set: ${bad.join(', ')}`);
-        try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message); }
+        try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
+      if (ev.type === 'note' && !db.ticket(ev.ticket)) throw httpError(404, 'no ticket');
       const added = db.addEvent({ ...ev, key: `ui:${ev.key}`, source: 'ui' });
+      if (!added) sameEvent(`ui:${ev.key}`, ev);
       json(res, added ? 201 : 200, { added });
     } },
   ];
@@ -577,7 +618,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       res.end(data);
     } catch (e) {
       // A thrown error with a 4xx status (a config check, an upload limit, a bad target) is a client error; anything else is a 500 whose text stays in the log.
-      const api = e.apiError ? e : e.status >= 400 && e.status < 500 ? httpError(e.status, e.message) : e instanceof URIError || e.errors ? httpError(400, e.message) : null;
+      const api = e.apiError ? e : e.status >= 400 && e.status < 500 ? httpError(e.status, e.message, { code: /^[a-z_]+$/.test(e.code) ? e.code : undefined, details: e.details }) : e instanceof URIError || e.errors ? httpError(400, e.message, { details: e.errors }) : null;
       if (!api) log('api error', req.method, p, e);
       if (res.headersSent || res.writableEnded) return res.end();
       fail(res, api ?? httpError(500, 'internal error'));

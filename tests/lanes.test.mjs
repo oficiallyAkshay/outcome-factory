@@ -330,3 +330,47 @@ test('restartKeys can list only the boot keys', async () => {
   const a = { limits: { resumes: 1 }, companions: { agent: 'x' } }, b = { limits: { resumes: 2 }, companions: { agent: 'y' } };
   assert.deepEqual(restartKeys(a, b, ['boot']), ['limits']);
 });
+
+test('a reload names each lane key that no longer applies (outcomeMax, aging) instead of dropping it silently', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-'));
+  const f = join(dir, 'c.json');
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')] }));
+  const logs = [];
+  const w = watchConfig(f, () => {}, m => logs.push(m), { interval: 30, debounce: 20 });
+  try {
+    await new Promise(r => setTimeout(r, 100));
+    writeFileSync(f, JSON.stringify({ lanes: [{ ...lane('x', 'live'), outcomeMax: 2, aging: { after: 5, boost: 1 } }] }));
+    assert.ok(await until(() => logs.some(m => /lane x: outcomeMax/.test(m))), 'outcomeMax is named');
+    assert.ok(logs.some(m => /lane x: aging/.test(m)), 'aging is named');
+  } finally { w.close(); }
+});
+
+test('a reload keeps the boot-key fields at their boot values and takes the live ones', async () => {
+  const { bootView } = await import('../src/lanes.mjs');
+  const pinned = { adapters: { agent: { branchPrefix: 'of/' }, github: { strays: 'close' } }, webhooks: { fallbackMinutes: 10 }, cutover: { minDone: 5 }, paused: false, slots: 2 };
+  const next = { adapters: { agent: { branchPrefix: 'bot/' }, github: { strays: 'adopt' } }, webhooks: { fallbackMinutes: 1 }, cutover: { minDone: 0 }, paused: true, slots: 4 };
+  const v = bootView(pinned, next);
+  assert.equal(v.adapters.agent.branchPrefix, 'of/');
+  assert.equal(v.adapters.github.strays, 'close');
+  assert.equal(v.webhooks.fallbackMinutes, 10);
+  assert.equal(v.cutover.minDone, 5);
+  assert.equal(v.paused, true);
+  assert.equal(v.slots, 4);
+});
+
+test('a waiting run with no step left to wait on resumes only when the planner would pick its ticket', async () => {
+  // Round 5: a run that redid after failed checks resumed into agent work over the lane cap, then withdraw() cancelled it.
+  const db = open(':memory:', { now: clock() });
+  db.upsertTicket(T('a1', 'x'));
+  db.upsertTicket(T('b1', 'x', { priority: 1 }));
+  assert.ok(db.startRun({ id: 'a1#1', ticket: 'a1', job: 'build', lane: 'x', owner: 'o' }));
+  db.setStep('a1#1', 'build/s', 'redo'); // the checks failed: the agent step is reset, nothing is left to wait on
+  db.moveRun('a1#1', ['running'], 'waiting', { keepStage: true });
+  assert.ok(db.startRun({ id: 'b1#1', ticket: 'b1', job: 'build', lane: 'x', ttl: 3_600_000, owner: 'o' }));
+  const ctl = createController(db, { lanes: [lane('x', 'live', { slots: 1 })], slots: 1, runbooks, code: { ok: () => new Promise(() => {}) } });
+  await ctl.tick();
+  assert.equal(db.run('a1#1').state, 'waiting', 'the lane is full with a higher-ranked build: the redo run stays waiting');
+  db.moveRun('b1#1', ['running'], 'done');
+  await ctl.tick();
+  assert.notEqual(db.run('a1#1').state, 'waiting', 'it resumes once the lane has room');
+});

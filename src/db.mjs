@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
-import { stageOf, stageFacts, intentOfStage, OPEN_RUN } from './stage.mjs';
+import { stageOf, stageFacts, openQuestionRows, intentOfStage, OPEN_RUN } from './stage.mjs';
 import { doneWhen } from './outcomes.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 
@@ -180,6 +180,48 @@ const MIGRATIONS = [
   CREATE TRIGGER IF NOT EXISTS alarms_change_update AFTER UPDATE ON alarms WHEN NEW.change IS OLD.change BEGIN
     UPDATE meta SET value=value+1 WHERE key='change';
     UPDATE alarms SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`,
+  // 29: lessons carry the change counter too, so the stream can send a proposed or changed lesson.
+  `ALTER TABLE lessons ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX IF NOT EXISTS lessons_change ON lessons(change);
+  CREATE TRIGGER IF NOT EXISTS lessons_change_insert AFTER INSERT ON lessons BEGIN
+    UPDATE meta SET value=value+1 WHERE key='change';
+    UPDATE lessons SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;
+  CREATE TRIGGER IF NOT EXISTS lessons_change_update AFTER UPDATE ON lessons WHEN NEW.change IS OLD.change BEGIN
+    UPDATE meta SET value=value+1 WHERE key='change';
+    UPDATE lessons SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`,
+  // 30: the job process that holds a run: its pid and its start time, so a takeover can stop the old job's group.
+  `ALTER TABLE runs ADD COLUMN job_pid INTEGER;
+  ALTER TABLE runs ADD COLUMN job_started TEXT;`,
+  // 31: the kernel refuses a state, an intent or an entry kind it does not know (a typo no longer escapes every list),
+  // and a question or an answer, the typed decision record, is never changed or deleted once written.
+  `CREATE TRIGGER IF NOT EXISTS runs_state_known BEFORE INSERT ON runs
+    WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded','paused')
+    BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS runs_state_known_update BEFORE UPDATE OF state ON runs
+    WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded','paused')
+    BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS steps_state_known BEFORE INSERT ON steps
+    WHEN NEW.state NOT IN ('running','waiting','done','failed','redo','interrupted')
+    BEGIN SELECT RAISE(ABORT, 'a step state is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS steps_state_known_update BEFORE UPDATE OF state ON steps
+    WHEN NEW.state NOT IN ('running','waiting','done','failed','redo','interrupted')
+    BEGIN SELECT RAISE(ABORT, 'a step state is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS tickets_intent_known BEFORE INSERT ON tickets
+    WHEN NEW.intent NOT IN ('open','held','closed','cancelled')
+    BEGIN SELECT RAISE(ABORT, 'a ticket intent is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS tickets_intent_known_update BEFORE UPDATE OF intent ON tickets
+    WHEN NEW.intent NOT IN ('open','held','closed','cancelled')
+    BEGIN SELECT RAISE(ABORT, 'a ticket intent is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS entries_kind_known BEFORE INSERT ON entries
+    WHEN NEW.kind NOT IN ('question','answer','finding','proof','stage','note','instruction','reply','plan','made','withdrawn','released','ticked','cutover','ci')
+    BEGIN SELECT RAISE(ABORT, 'an entry kind is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS entries_decision_kept BEFORE UPDATE ON entries
+    WHEN OLD.kind IN ('question','answer') AND (NEW.key IS NOT OLD.key OR NEW.ticket IS NOT OLD.ticket OR NEW.kind IS NOT OLD.kind
+      OR NEW.round IS NOT OLD.round OR NEW.body IS NOT OLD.body OR NEW.at IS NOT OLD.at)
+    BEGIN SELECT RAISE(ABORT, 'a question and an answer are never changed'); END;
+  CREATE TRIGGER IF NOT EXISTS entries_decision_never_deleted BEFORE DELETE ON entries
+    WHEN OLD.kind IN ('question','answer')
+    BEGIN SELECT RAISE(ABORT, 'a question and an answer are never deleted'); END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -195,7 +237,7 @@ function migrate(db) {
     db.prepare(`INSERT INTO meta (key,value) VALUES ('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
       .run(String(SCHEMA_VERSION));
     db.exec('COMMIT');
-  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  } catch (e) { try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back (full disk, IO error) */ } throw e; }
 }
 
 const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the controller across processes
@@ -268,7 +310,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (depth) return fn();
       db.exec('BEGIN IMMEDIATE'); depth++;
       let out;
-      try { out = fn(); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); held = []; throw e; } finally { depth--; }
+      try { out = fn(); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back (full disk, IO error) */ } held = []; throw e; } finally { depth--; }
       const kinds = new Set(held); held = [];
       for (const k of kinds) changed(k);
       return out;
@@ -389,6 +431,17 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (r.changes === 1) changed('entry');
       return r.changes === 1;
     },
+    // Replace the body of a stored entry and publish the change; false when no entry has the key.
+    setEntryBody(key, body) {
+      const r = st('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), key);
+      if (r.changes === 1) changed('entry');
+      return r.changes === 1;
+    },
+    // Questions whose tracker post is recorded as unposted and has no landed post (qt:).
+    unpostedQuestions() {
+      return st(`SELECT ticket, round FROM entries f WHERE kind='note' AND key LIKE 'qf:%'
+        AND NOT EXISTS (SELECT 1 FROM entries WHERE key = 'qt:' || substr(f.key, 4))`).all();
+    },
     // An engine fault: one alarm per key; a repeat counts up and keeps the latest text.
     alarm({ key, ticket = null, text }) {
       st(`INSERT INTO alarms (key,ticket,text,count,first,last) VALUES (?,?,?,1,?,?) ON CONFLICT(key) DO UPDATE
@@ -405,8 +458,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // The entries whose key starts with prefix, oldest first (an alarm keyed by what it holds, not by ticket).
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
-    entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
-      .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: JSON.parse(r.body) })),
+    // page ({ limit, offset }) is optional: with it, one page of the entries, still oldest first.
+    entries: (ticket, kind, page) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid${page ? ' LIMIT ? OFFSET ?' : ''}`)
+      .all(...(kind ? [ticket, kind] : [ticket]), ...(page ? [page.limit, page.offset] : [])).map(r => ({ ...r, body: JSON.parse(r.body) })),
+    // The open question of a ticket (its entry, body parsed) or null; the ids of every ticket that has one. One definition: stage.mjs.
+    openQuestion: ticket => openQuestionRows(db, [ticket]).map(r => ({ ...r, body: JSON.parse(r.body) }))[0] ?? null,
+    openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
     // Store a file once by its content hash; returns the hash. The same bytes again change nothing.
     putBlob(data, type = 'application/octet-stream') {
       const hash = createHash('sha256').update(data).digest('hex');
@@ -450,9 +507,9 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       .map(r => ({ ...r, payload: JSON.parse(r.payload) })),
     // When the earliest failed, unhandled event is due again (ms epoch), or null when none waits on a retry.
     nextEventRetry: () => st('SELECT MIN(retry_at) AS at FROM events WHERE handled=0 AND retry_at IS NOT NULL').get().at ?? null,
-    // An event that failed: count the try and set when the next is due (by default 5 s, 30 s, 2 min, 10 min; the last step repeats). After `max` tries it
+    // An event that failed: count the try and set when the next is due (by default the policy ladder; the last step repeats). After `max` tries it
     // is dead: it is marked handled and this returns true, so the caller records it once.
-    failEvent(key, max = 5, ladder = [5_000, 30_000, 120_000, 600_000]) {
+    failEvent(key, max = DEFAULT_POLICY.eventTries, ladder = DEFAULT_POLICY.eventRetry) {
       const n = (st('SELECT attempts FROM events WHERE key=?').get(key)?.attempts ?? 0) + 1;
       if (n >= max) { st('UPDATE events SET attempts=?, retry_at=NULL, handled=1 WHERE key=?').run(n, key); return true; }
       st('UPDATE events SET attempts=?, retry_at=? WHERE key=?').run(n, now() + ladder[Math.min(n, ladder.length) - 1], key);
@@ -482,6 +539,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // The job's heartbeat: renew the claim only while the run is still running at the job's epoch. False means the
     // run was taken over (or ended) and the job must stop.
     renewClaim: (id, epoch, ttl) => st(`UPDATE runs SET claim_until=? WHERE id=? AND state='running' AND epoch=?`).run(now() + ttl, id, epoch).changes === 1,
+    // A job records itself on its run when it starts (pid and process start time).
+    setJob: (id, pid, started) => st('UPDATE runs SET job_pid=?, job_started=? WHERE id=?').run(pid, started ?? null, id).changes === 1,
     run: id => st('SELECT * FROM runs WHERE id=?').get(id),
     // The runbook a run started with (parsed), or null for a run that stored none.
     runbookOf(id) {
@@ -533,6 +592,19 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     // Every step of a run, oldest first, with its parsed output: what a reader that joined late needs to see the run's steps.
     runSteps: run => st('SELECT * FROM steps WHERE run=? ORDER BY at, rowid').all(run).map(r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
+    // The handle a job writes through: every run-scoped or ticket-scoped write it makes starts, inside the write's own
+    // transaction, by checking that the run is still at the epoch the job holds, and throws (lost) when it is not.
+    // The rule lives here, in the kernel, so no writer reaches the database around it.
+    forRun(run, epoch) {
+      const lost = () => Object.assign(new Error(`run ${run} was taken over`), { kind: 'fatal', lost: true });
+      const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
+      const h = { ...api };
+      for (const m of ['judgeLines', 'noteRun', 'recordInputs', 'addEntry', 'upsertTicket', 'setIntent', 'alarm', 'keepLesson', 'putBlob', 'tx'])
+        if (typeof api[m] === 'function') h[m] = (...a) => api.tx(() => { held(); return api[m](...a); });
+      h.setStep = (r, id, state, output) => api.setStep(r, id, state, output, epoch);
+      h.moveRun = (id, from, to, o = {}) => api.moveRun(id, from, to, { ...o, epoch });
+      return h;
+    },
     // A job passes the epoch it holds: the write is refused (and throws) once the run was taken over, in the same
     // statement, so a job that lost its run cannot overwrite the new holder's step.
     setStep(run, id, state, output, epoch) {
@@ -543,7 +615,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       changed('step');
     },
     // The one rule for a lesson text, kept in the kernel for every writer (learning pass, agent step, planner, import).
-    // setLessonRules({ privateWords, min, max }) sets it from policy. lessonId(text) is the one definition of "same lesson".
+    // setLessonRules({ privateWords, min, max }) sets it from policy; privateWords is a list (strings are whole words, regexes as they are) or a function read at each check. lessonId(text) is the one definition of "same lesson".
     setLessonRules(r = {}) { lessonRules = { privateWords: [], min: 12, max: 300, ...r }; },
     lessonId: text => createHash('sha256').update(String(text).trim().toLowerCase().replace(/\s+/g, ' ')).digest('hex').slice(0, 12),
     // Why a text is refused, or null: too short, too long, or a private word (whole word, case aside).
@@ -551,7 +623,9 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const t = String(text ?? '').trim(), { privateWords, min, max } = lessonRules;
       if (t.length < min) return 'too short';
       if (t.length > max) return 'too long';
-      if (privateWords.some(w => new RegExp(`\\b${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(t))) return 'private word';
+      let words;
+      try { words = typeof privateWords === 'function' ? privateWords() : privateWords; } catch { return 'private word list unreadable'; }
+      if ((words ?? []).some(w => w instanceof RegExp ? w.test(t) : new RegExp(`\\b${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(t))) return 'private word';
       return null;
     },
     // Keep a lesson: a new text is proposed; a text seen before only gains the source. Returns its id, or null when the
@@ -562,16 +636,18 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       st(`INSERT INTO lessons (id,text,scope,status,runs,at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
         runs=CASE WHEN ? IS NULL OR EXISTS (SELECT 1 FROM json_each(lessons.runs) WHERE value=?) THEN lessons.runs ELSE json_insert(lessons.runs,'$[#]',?) END`)
         .run(id, text.trim(), scope, status, JSON.stringify(source ? [source] : []), now(), source, source, source);
+      changed('lesson');
       return id;
     },
     // Each with its history: its status changes, oldest first ([{ at, status }]).
-    lessons: ({ scope, status } = {}) => st(`SELECT *, (SELECT json_group_array(json_object('at', at, 'status', status)) FROM
+    lessons: ({ scope, status } = {}) => st(`SELECT id, text, scope, status, runs, at, (SELECT json_group_array(json_object('at', at, 'status', status)) FROM
         (SELECT at, status FROM lesson_status WHERE lesson=lessons.id ORDER BY rowid)) history
       FROM lessons WHERE (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR status=?2) ORDER BY at DESC, id`)
       .all(scope ?? null, status ?? null).map(l => ({ ...l, runs: JSON.parse(l.runs), history: JSON.parse(l.history) })),
     // Keep or retire a lesson, or change its text; null when there is none.
     setLesson(id, status, text = null) {
-      st('UPDATE lessons SET status=coalesce(?,status), text=coalesce(?,text) WHERE id=?').run(status ?? null, text, id);
+      const r = st('UPDATE lessons SET status=coalesce(?,status), text=coalesce(?,text) WHERE id=?').run(status ?? null, text, id);
+      if (r.changes) changed('lesson');
       return api.lessons().find(l => l.id === id) ?? null;
     },
     // The kept lessons a ticket's run reads: those for all, its repository and its board (its team, else its source).

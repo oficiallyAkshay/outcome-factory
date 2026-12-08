@@ -10,6 +10,7 @@ import { exec } from '../adapters/exec.mjs';
 import { PRESETS } from '../adapters/agent/cli.mjs';
 import * as platform from '../adapters/platform/index.mjs';
 import { loadConfig, DEFAULTS } from './config.mjs';
+import { checkConfig } from './workflows.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isUrl = s => /^(\w+:\/\/|git@)/.test(s) || s.endsWith('.git');
@@ -118,7 +119,9 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
       const to = url.replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
       if (to && to !== r.github) elsewhere.push(`${n} pushes to ${to}, not ${r.github}`);
     }
-    const problems = [missing.length && `missing index files: ${missing.join(', ')}`, gone.length && `missing repo paths: ${gone.join(', ')}`, ...elsewhere].filter(Boolean);
+    let bound = [];
+    try { bound = checkConfig(cfg, await (await import('./engine.mjs')).allSteps(cfg, {})); } catch (e) { bound = [e.message]; }
+    const problems = [bound.length && `runbooks: ${bound.join('; ')}`, missing.length && `missing index files: ${missing.join(', ')}`, gone.length && `missing repo paths: ${gone.join(', ')}`, ...elsewhere].filter(Boolean);
     line('config', !problems.length, problems.length ? problems.join('; ') : `${cfg.lanes.length} lanes, ${Object.keys(cfg.runbooks).length} runbooks`,
       'add the index files and clone the repos, or fix the "index" of those agent steps and the paths in adapters.repos');
   }

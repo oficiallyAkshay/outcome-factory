@@ -40,6 +40,9 @@ export function migrateLanes(lanes = [], slots = 2) {
   return { lanes: [...O, ...L], pools: P };
 }
 
+// The keys a lane carries that no longer apply (outcome caps and aging), as `lane <id>: <key>`.
+export const droppedKeys = (lanes = []) => lanes.flatMap(l => ['outcomeMax', 'aging'].filter(k => l[k] !== undefined).map(k => `lane ${l.id}: ${k}`));
+
 // The problems with a set of lanes and pools; an empty list means it is good.
 export function checkLanes(lanes = [], pools = []) {
   const out = [];
@@ -74,7 +77,7 @@ export function checkLanes(lanes = [], pools = []) {
 export function layoutOf(lanes = [], slots = 2, pools = []) {
   const m = lanes.some(isLegacy) ? migrateLanes(lanes, slots) : { lanes, pools };
   const problems = checkLanes(m.lanes, m.pools);
-  if (problems.length) throw Object.assign(new Error(`lanes: ${problems.join('; ')}`), { status: 400 });
+  if (problems.length) throw Object.assign(new Error(`lanes: ${problems.join('; ')}`), { status: 400, details: problems });
   const key = m.lanes.find(l => !l.catchAll)?.key ?? 'repo';
   const sum = [...m.lanes, ...m.pools].reduce((n, x) => n + x.slots, 0);
   // Lanes by outcomes share the machine total (slots); every other layout's total is the sum of its slots.
@@ -97,7 +100,7 @@ export function setLaneMode(file, id, mode) {
 // Save lanes and pools to the config file (the page's lane editor). body: { key, lanes: [{ id, values, slots, catchAll? }],
 // pools: [{ id, jobs, slots }] }. A lane or pool keeps its mode, description and abilities; a new id starts plan-only. Checked before it is written; written whole.
 export function saveLanes(file, body) {
-  const bad = m => { throw Object.assign(new Error(m), { status: 400 }); };
+  const bad = (m, details) => { throw Object.assign(new Error(m), { status: 400 }, details ? { details } : {}); };
   if (!body || typeof body !== 'object') bad('body must be an object');
   const { key } = body;
   if (!KEYS.includes(key)) bad(`key must be one of ${KEYS.join(', ')}`);
@@ -124,12 +127,12 @@ export function saveLanes(file, body) {
     return { id: p.id, jobs: [...p.jobs], slots: p.slots, ...keep(p.id) };
   });
   const problems = checkLanes(lanes, pools);
-  if (problems.length) bad(problems.join('; '));
+  if (problems.length) bad(problems.join('; '), problems);
   if (path) {
     raw.lanes = lanes;
     raw.pools = pools;
     delete raw.slots; // the machine total is the sum of the slots
-    try { assertValid('config', raw); } catch (e) { bad(e.message); }
+    try { assertValid('config', raw); } catch (e) { bad(e.message, e.errors); }
     writeConfig(path, raw);
   }
   return layoutOf(lanes, 0, pools);
@@ -149,6 +152,16 @@ export function restartKeys(before, after, levels = ['job', 'boot']) {
   return Object.keys(props).filter(k => levels.includes(props[k]['x-reload']) && !same(before?.[k], after?.[k]));
 }
 
+// The loaded-config fields that come from a boot key (x-reload boot). A reload keeps these at the values the engine
+// booted with, so the controller, the stray sweep, the pull cadence and the cutover gate agree with the running jobs
+// until a restart. (The runbooks folder name is a boot key too, but the runbook files in it are live, so it is not pinned.)
+export const BOOT_FIELDS = ['adapters', 'webhooks', 'cutover', 'cors', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
+export function bootView(pinned, next) {
+  const out = { ...next };
+  for (const k of BOOT_FIELDS) if (k in pinned) out[k] = pinned[k]; else delete out[k];
+  return out;
+}
+
 // What the watcher compares: the stat of the config file and of every runbook and workflow file with the folder itself,
 // so an edit to a runbook alone is seen too. A missing path counts as empty.
 function signature(path) {
@@ -164,20 +177,23 @@ function signature(path) {
   return parts.join('|');
 }
 
-export function watchConfig(file, onChange, log = () => {}, { interval = 1000, debounce = 200 } = {}) {
+export function watchConfig(file, onChange, log = () => {}, { interval = 1000, debounce = 200, validate } = {}) {
   const path = resolve(file);
   let timer = null;
   let last = null;
   try { last = loadConfig(path); } catch {}
   let seen = signature(path);
-  const reload = () => {
+  const reload = async () => {
     timer = null;
     try {
       const next = loadConfig(path);
+      const bad = validate ? await validate(next) : [];
+      if (bad.length) throw new Error(bad.join('; '));
       const keys = last ? restartKeys(last, next) : [];
       last = next;
       onChange(next);
       log(`config reloaded from ${path}`);
+      for (const d of droppedKeys(next.lanes)) log(`config key dropped, no longer applies: ${d}`);
       for (const k of keys) log(`restart needed: ${k}`);
     }
     catch (e) { log(`config not reloaded, old config kept: ${e.message}`); }

@@ -206,3 +206,18 @@ test('a retried create with the same key makes one child, even when the made rec
   assert.equal(db.entries('G-1', 'made').length, 1);
   assert.equal(db.raw.prepare(`SELECT count(*) n FROM tickets WHERE parent='G-1'`).get().n, 1);
 });
+
+test('two processes adding a goal at once never overwrite each other', () => {
+  const file = join(tmp('of-goal-'), 'work.db');
+  const a = open(file), b = open(file);
+  b.raw.exec('PRAGMA busy_timeout=0');
+  let rivalFailed = false, fired = false, looks = 0;
+  const ticket = a.ticket.bind(a);
+  a.ticket = id => { // after the free id is chosen, before it is written: the other process adds a goal now
+    if (++looks === 2 && !fired) { fired = true; try { addGoal(b, { text: 'rival goal' }); } catch { rivalFailed = true; } }
+    return ticket(id);
+  };
+  addGoal(a, { text: 'first goal' });
+  const titles = a.raw.prepare(`SELECT title FROM tickets WHERE id GLOB 'G-*' ORDER BY id`).all().map(r => r.title);
+  assert.ok(rivalFailed ? titles.length === 1 && titles[0] === 'first goal' : titles.length === 2, `goals: ${titles}`);
+});
