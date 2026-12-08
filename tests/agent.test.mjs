@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -110,6 +110,15 @@ function gitRepo() {
   g('init', '-q', '-b', 'main'); g('commit', '-q', '--allow-empty', '-m', 'init');
   return { repo, g };
 }
+
+test("making a run's worktree runs none of the repository's checkout hooks (an install there can hang the run)", async () => {
+  const { repo } = gitRepo();
+  const mark = join(repo, 'hook-ran');
+  writeFileSync(join(repo, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\ntouch "${mark}"\n`, { mode: 0o755 });
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
+  await wt.open('run/h');
+  assert.ok(!existsSync(mark));
+});
 
 test('one git worktree per run: created, reused on resume, removed when done', async () => {
   const { repo, g } = gitRepo();
