@@ -22,5 +22,10 @@ jobs:
             echo "$v already tagged; nothing to release"; exit 0
           fi
           npm test
+          printf '{"repo":"%s"}\n' "$GITHUB_REPOSITORY" > release.json # tells the installed engine where its updates come from
           npm pack
-          gh release create "$v" ./*.tgz --target "$GITHUB_SHA" --title "$v" --generate-notes
+          # The Mac app files ride on the latest release (the download link is releases/latest/download/...): carry them over.
+          shopt -s nullglob; mkdir -p mac
+          prev="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
+          if [ -n "$prev" ]; then gh release download "$prev" --pattern 'OutcomeFactory.*' --dir mac || true; fi
+          gh release create "$v" ./*.tgz mac/* --target "$GITHUB_SHA" --title "$v" --generate-notes

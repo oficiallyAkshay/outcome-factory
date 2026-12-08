@@ -92,8 +92,17 @@ export function createController(db, cfg) {
     log(`${run.ticket} cancelled`);
   }
 
+  // Runs that a job from an earlier engine process still holds (an update handed them over): the machine stays
+  // awake for them too, and they are left alone while their claim holds.
+  let adoptedAwake = false;
+  function holdAdopted() {
+    const held = db.runs(`state='running' AND claim_until >= ?`, db.now()).some(r => !live.has(r.id));
+    if (held !== adoptedAwake) { adoptedAwake = held; held ? awake?.acquire() : awake?.release(); }
+  }
+
   async function tick() {
     for (const ev of db.pendingEvents()) { await handle(ev); db.markHandled(ev.key); }
+    holdAdopted();
     // Cancels: stop the job if it runs here; end the run if no job holds it any more.
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
@@ -167,5 +176,19 @@ export function createController(db, cfg) {
     return { left: live.size };
   }
 
-  return { tick, configure, settle, shutdown, live: () => [...live.keys()] };
+  // Hand the running jobs to the next engine process (an update restart): start no new job, and stop none.
+  // Each job runs in its own process group, keeps renewing its claim and writes its own end state, so no work is
+  // lost and none waits. The next controller leaves a run alone while its claim holds, and resumes it at its
+  // first unfinished step only if its job dies. Jobs that run in this process cannot outlive it: they shut down.
+  async function handoff({ grace } = {}) {
+    stopping = true;
+    if (!proc) return shutdown({ grace });
+    const ids = [...live.keys()];
+    for (const h of live.values()) h.child?.unref();
+    live.clear();
+    if (adoptedAwake || ids.length) awake?.release?.();
+    return { handed: ids };
+  }
+
+  return { tick, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
 }

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, openSync, closeSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,7 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'job-engine.mjs');
+const HANDOFF = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'handoff-engine.mjs');
 const LANES = [{ id: 'all', min: 0, max: 2, rank: 1 }];
 const T = (id, job) => ({ id, source: 'test', job, outcome: 'a' });
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
@@ -29,7 +31,7 @@ function install(t) {
   t.after(() => db.close());
   const controller = (o = {}) => createController(db, { lanes: LANES, slots: 2, process: { db: file, engine: ENGINE, config }, ...o });
   const log = () => (existsSync(join(dir, 'log')) ? readFileSync(join(dir, 'log'), 'utf8').trim().split('\n') : []);
-  return { dir, db, controller, log };
+  return { dir, db, controller, log, file, config };
 }
 
 test('a tick does not wait for a running job', async () => {
@@ -189,4 +191,49 @@ test('a step cut off again and again fails instead of looping', async () => {
   assert.equal(res.state, 'failed');
   assert.match(res.error, /cut off 4 times/);
   assert.equal(ran, 0);
+});
+
+// Engine A in its own process: it starts the job, hands it over and exits. Its output goes to a file, because the
+// job keeps the inherited output open after A exits (a pipe would never close).
+function engineA(dir, file, config, ticket) {
+  const out = join(dir, `a-${ticket}.out`), fd = openSync(out, 'w');
+  try { execFileSync(process.execPath, ['--no-warnings', HANDOFF, file, ENGINE, config, ticket], { stdio: ['ignore', fd, 'inherit'] }); } finally { closeSync(fd); }
+  return JSON.parse(readFileSync(out, 'utf8').trim().split('\n')[0]);
+}
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('an update restart hands a running job over: it keeps running, nothing runs twice and nothing waits', async t => {
+  const { dir, db, controller, log, file, config } = install(t);
+  // Engine A starts the job and exits mid-step, as an update restart does.
+  const handed = engineA(dir, file, config, 'u');
+  assert.equal(handed.length, 1);
+  const [runId] = handed;
+  const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'));
+  assert.ok(alive(pid), 'the job outlives the engine that started it');
+  assert.equal(db.run(runId).state, 'running');
+  // Engine B, on the new version: the job still holds its claim, so B leaves it alone.
+  const second = controller();
+  assert.equal(await second.tick(), 0);
+  assert.deepEqual(second.live(), []);
+  writeFileSync(join(dir, 'release'), '');
+  await until(() => db.run(runId).state === 'done');
+  assert.equal(db.ticket('u').stage, 'done');
+  assert.deepEqual(log(), ['one', 'hang', 'three'], 'each step ran once');
+  assert.equal(db.step(runId, 'hang/hang').attempts, 1);
+});
+
+test('a handed-over job that dies resumes in the new engine, and a cancel stops it', async t => {
+  const { dir, db, controller, log, file, config } = install(t);
+  const [runId] = engineA(dir, file, config, 'v');
+  const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'));
+  // A cancel while no engine holds the job: the job stops itself.
+  db.raw.prepare(`UPDATE runs SET state='cancelling' WHERE id=?`).run(runId);
+  await until(() => !alive(pid));
+  db.raw.prepare(`UPDATE runs SET state='running', claim_until=0 WHERE id=?`).run(runId); // as if it had died
+  writeFileSync(join(dir, 'release'), '');
+  const second = controller();
+  assert.equal(await second.tick(), 1);
+  await second.settle();
+  assert.equal(db.run(runId).state, 'done');
+  assert.deepEqual(log(), ['one', 'hang', 'hang', 'three']);
 });

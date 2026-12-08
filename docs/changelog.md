@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Updates: `serve` installs a newer release and restarts on it at once; running jobs keep running through the restart and nothing runs twice. `update` and `version` commands. The release carries the Mac app download over.
 - The local board: with no tracker set, tickets live in the engine's own database. `goal` and `POST /api/goals` type a goal; `init --repo` writes a config that needs only Claude Code and the GitHub CLI.
 - The public website in `site/`, deployed by the pages workflow.
 - Clone counts (clonometer) and the repository numbers file (footfall).
