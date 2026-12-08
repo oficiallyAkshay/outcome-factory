@@ -64,7 +64,10 @@ A child ticket can itself be an outcome: a goal of goals is the same review, one
 | Field | Meaning |
 | --- | --- |
 | `tracker.kind` | The board. `local` (the default, also when `tracker` is left out): tickets live in the work database. Or `linear`. |
-| `tracker.team` | Linear only: the team key. |
+| `tracker.team` | Linear only: the team key, or a list of keys. One install then reads every listed team. |
+| `tracker.teamRepos` | Linear only: `{ "<team key>": "<repo name>" }`, the repository a ticket with no `repo:` label lands in. |
+| `tracker.skipTitles` | Linear only: title patterns (regular expressions) never built, such as a board's own closing tickets. |
+| `tracker.outcomes` | Linear only: the outcome ids this install works. When set, only those outcomes and their child tickets are read. |
 | `tracker.apiKey` | Linear only. Leave it out. The key comes from the platform secret store, else from `LINEAR_API_KEY` in the environment. |
 | `github.repo` | `owner/name` of the repository the pull requests go to. |
 | `repos` | `{ "<name>": { "path": "<local clone>", "github": "owner/name" } }`. `init --repo <path>` writes it. A goal's `--repo` names one. |
