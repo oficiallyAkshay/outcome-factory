@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, readFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -11,6 +11,7 @@ import { parseStream } from '../adapters/agent/stream.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { runTree } from '../adapters/agent/proc.mjs';
 import { worktrees } from '../adapters/agent/worktree.mjs';
+import { exec as realExec } from '../adapters/exec.mjs';
 
 const sample = readFileSync(new URL('./fixtures/claude-stream.jsonl', import.meta.url), 'utf8');
 const ticket = { id: 'T-1', title: 'Do it' };
@@ -326,4 +327,45 @@ test('a worktree whose add was cut short (no ready marker) is removed and made a
   assert.ok(!existsSync(join(p, 'stale')));
   assert.equal(execFileSync('git', ['-C', repo, 'config', '--get', `branch.${b}.of-ready`]).toString().trim(), 'run/half');
   await wt.close('run/half');
+});
+
+test('a stale index.lock left by a killed git is removed, so close commits the WIP and removes the worktree', async () => {
+  const { repo } = gitRepo();
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
+  const p = await wt.open('T-L1#1-1');
+  writeFileSync(join(p, 'work.txt'), 'only copy\n');
+  const lock = join(execFileSync('git', ['-C', p, 'rev-parse', '--absolute-git-dir']).toString().trim(), 'index.lock');
+  writeFileSync(lock, '');
+  const old = new Date(Date.now() - 10 * 60_000);
+  utimesSync(lock, old, old); // a lapsed lock, not a live one
+  await wt.close('T-L1#1-1');
+  assert.ok(!existsSync(p));
+  assert.equal(execFileSync('git', ['-C', repo, 'show', `${wt.branch('T-L1#1-1')}:work.txt`]).toString(), 'only copy\n');
+});
+
+test('a git lock that another process holds for a moment is retried, not failed', async () => {
+  const { repo } = gitRepo();
+  let fails = 2;
+  const run = (cmd, args, o) => {
+    if (cmd === 'git' && args.includes('--unset-all') && fails-- > 0)
+      return Promise.reject(new Error('error: could not lock config file /x/.git/config: File exists'));
+    return realExec(cmd, args, o);
+  };
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')), run });
+  const p = await wt.open('T-L2#1-1');
+  assert.ok(existsSync(p));
+  assert.equal(fails, -1, 'the call failed twice and then went through');
+  await wt.close('T-L2#1-1');
+});
+
+test('open makes the worktree again when a killed git worktree add left its admin directory locked as initializing', async () => {
+  const { repo } = gitRepo();
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
+  const p = await wt.open('T-L3#1-1');
+  execFileSync('git', ['-C', repo, 'worktree', 'lock', '--reason', 'initializing', p]);
+  execFileSync('git', ['-C', repo, 'config', '--unset-all', `branch.${wt.branch('T-L3#1-1')}.of-ready`]);
+  rmSync(p, { recursive: true, force: true });
+  const p2 = await wt.open('T-L3#1-1');
+  assert.ok(existsSync(join(p2, '.git')));
+  await wt.close('T-L3#1-1');
 });

@@ -211,6 +211,19 @@ test('config: a duration above the timer ceiling is refused, so no timer fires a
   assert.equal(errs('config', { limits: { stepTimeoutMinutes: 20000 }, pullEverySeconds: 3600 }).length, 0);
 });
 
+test('agent timeout and silent above the timer ceiling are refused in config and runbook', async () => {
+  for (const k of ['timeout', 'silent']) {
+    assert.ok(errs('config', { adapters: { agent: { [k]: 31_536_000 } } }).length > 0, `adapters.agent.${k} was accepted`);
+    assert.equal(errs('config', { adapters: { agent: { [k]: 3600 } } }).length, 0);
+  }
+  const rb = silent => ({ id: 'r', steps: [{ id: 'a', kind: 'agent', index: 'x', silent }] });
+  assert.ok(errs('runbook', rb(31_536_000)).length > 0, 'step silent was accepted');
+  assert.equal(errs('runbook', rb(600)).length, 0);
+  const { runTree } = await import('../adapters/agent/proc.mjs');
+  const r = await runTree('node', ['-e', 'setTimeout(()=>console.log("ok"),300)'], { timeout: 31_536_000_000, silent: 31_536_000_000 });
+  assert.match(r, /ok/, 'a huge limit must not fire at once');
+});
+
 test('scheduler: --every above the timer ceiling is refused', async () => {
   const { pullSeconds } = await import('../src/scheduler.mjs');
   assert.throws(() => pullSeconds('3000000'), /at most/);

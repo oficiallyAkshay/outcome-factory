@@ -412,3 +412,19 @@ test('a build whose ticket the tracker closed keeps running once it has a pull r
   release();
   await ctl.settle();
 });
+
+test('saveLanes refuses a save that drops a plan-only lane or pool into a live fallback', async () => {
+  const { saveLanes } = await import('../src/lanes.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'of-leave-'));
+  const f = join(dir, 'c.json');
+  const base = { lanes: [{ id: 'web', key: 'repo', values: ['web'], slots: 1, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }],
+    pools: [{ id: 'reviews', jobs: ['review'], slots: 1, mode: 'plan-only' }] };
+  writeFileSync(f, JSON.stringify(base));
+  const cat = { id: 'rest', catchAll: true, slots: 1 };
+  assert.throws(() => saveLanes(f, { key: 'repo', lanes: [cat], pools: base.pools }), e => e.status === 409 && e.code === 'cutover_gate');
+  assert.throws(() => saveLanes(f, { key: 'repo', lanes: base.lanes, pools: [] }), e => e.status === 409 && e.code === 'cutover_gate');
+  assert.equal(JSON.parse(readFileSync(f, 'utf8')).lanes.length, 2, 'file unchanged');
+  // a lane that was live and is removed into a live catch-all still saves
+  writeFileSync(f, JSON.stringify({ ...base, lanes: [{ ...base.lanes[0], mode: undefined }, cat] }));
+  saveLanes(f, { key: 'repo', lanes: [cat], pools: base.pools });
+});

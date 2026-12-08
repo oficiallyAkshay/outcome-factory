@@ -115,7 +115,7 @@ export function cliAgent(cfg = {}) {
         const r = parseResult(text);
         // A blocked agent asks: the runner turns its result into a question for the owner (choices and suggestion when
         // given; files: its attachments, kept only when they are in its worktree, for the runner to store as blobs).
-        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
         // The run's worktree branch holds the commits, whatever branch the agent names: the push step reads it from here.
         if (dir) r.branch = await wt.branchAt(runId, ticket?.id);
         if (Object.keys(cut).length) r.cut = cut;
