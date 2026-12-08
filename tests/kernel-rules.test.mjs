@@ -38,17 +38,33 @@ test('a stage change and its stage entry are written together or not at all', ()
   db.upsertTicket(T('K-3'));
   db.raw.exec(`CREATE TRIGGER no_stage_entry BEFORE INSERT ON entries WHEN NEW.kind='stage' BEGIN SELECT RAISE(ABORT, 'refused'); END;`);
   const before = db.ticket('K-3').stage;
-  db.startRun({ id: 'K-3#1', ticket: 'K-3', job: 'build' });
-  assert.throws(() => db.refreshStage('K-3'), /refused/);
+  // A run start writes its ticket's stage in the same transaction: refused together, nothing is left.
+  assert.throws(() => db.startRun({ id: 'K-3#1', ticket: 'K-3', job: 'build' }), /refused/);
   assert.equal(db.ticket('K-3').stage, before, 'the stage did not change without its entry');
+  assert.equal(db.run('K-3#1'), undefined, 'the run did not start without its stage');
+});
+
+test('a run move and its ticket stage are one write: no reader sees a run ended while its ticket still shows running', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('K-5'));
+  db.startRun({ id: 'K-5#1', ticket: 'K-5', job: 'build' });
+  assert.equal(db.ticket('K-5').stage, 'running');
+  db.moveRun('K-5#1', ['running'], 'done');
+  assert.equal(db.ticket('K-5').stage, 'done', 'the move wrote the stage itself');
+  db.raw.exec(`CREATE TRIGGER no_stage_entry BEFORE INSERT ON entries WHEN NEW.kind='stage' BEGIN SELECT RAISE(ABORT, 'refused'); END;`);
+  db.upsertTicket(T('K-6'));
+  db.raw.exec('DROP TRIGGER no_stage_entry');
+  db.startRun({ id: 'K-6#1', ticket: 'K-6', job: 'build' });
+  db.raw.exec(`CREATE TRIGGER no_stage_entry BEFORE INSERT ON entries WHEN NEW.kind='stage' BEGIN SELECT RAISE(ABORT, 'refused'); END;`);
+  assert.throws(() => db.moveRun('K-6#1', ['running'], 'failed'), /refused/);
+  assert.equal(db.run('K-6#1').state, 'running', 'the run did not end without its stage');
 });
 
 test('a question and the stage it sets are one write', () => {
   const db = open(':memory:');
   db.upsertTicket(T('K-4'));
+  // A ready ticket with no run: the question alone makes it waiting.
   db.raw.exec(`CREATE TRIGGER no_stage_entry BEFORE INSERT ON entries WHEN NEW.kind='stage' BEGIN SELECT RAISE(ABORT, 'refused'); END;`);
-  db.startRun({ id: 'K-4#1', ticket: 'K-4', job: 'build' });
-  db.moveRun('K-4#1', ['running'], 'waiting');
   assert.throws(() => ask(db, 'K-4', { text: 'Which?' }), /refused/);
   assert.equal(db.entries('K-4', 'question').length, 0, 'no question without its stage');
 });

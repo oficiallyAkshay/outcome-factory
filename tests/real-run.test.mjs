@@ -390,7 +390,7 @@ test('Linear write-back: by default a finished ticket moves to Done, a started o
   const moves = muts.filter(c => /issueUpdate/.test(c.query)).map(c => `${c.variables.i}>${c.variables.s}`);
   assert.equal(moves[0], 'T-1>s-prog');
   assert.equal(moves.filter(m => m.startsWith('T-1>')).at(-1), 'T-1>s-done');
-  assert.deepEqual(moves.filter(m => m.startsWith('T-2>')), ['T-2>s-cancel']);
+  assert.deepEqual(moves.filter(m => m.startsWith('T-2>')), ['T-2>s-prog', 'T-2>s-cancel']); // its run started, then failed
   const comments = muts.filter(c => /commentCreate/.test(c.query)).map(c => `${c.variables.i}: ${c.variables.b}`);
   assert.equal(comments.length, 1);
   assert.match(comments[0], /^T-2: .*stopped/);

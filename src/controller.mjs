@@ -98,7 +98,6 @@ export function createController(db, cfg) {
 
   function settleCancel(run) {
     db.moveRun(run.id, ['cancelling'], 'cancelled');
-    db.refreshStage(run.ticket);
     log(`${run.ticket} cancelled`);
   }
 
@@ -179,7 +178,6 @@ export function createController(db, cfg) {
     for (const r of db.runs(`state='waiting'`)) {
       const t = db.ticket(r.ticket);
       if (!['cancelled', 'closed'].includes(t?.intent) || !db.moveRun(r.id, ['waiting'], 'cancelled')) continue;
-      db.refreshStage(r.ticket);
       log(`${r.ticket} waiting run ${r.id} cancelled: the tracker ${t.intent === 'closed' ? 'closed' : 'stopped'} the ticket`);
     }
     // Cancels: stop the job if it runs here; end the run if no job holds it any more.
@@ -216,7 +214,7 @@ export function createController(db, cfg) {
         || since(`SELECT 1 FROM entries WHERE ticket=? AND at>=? AND kind='answer'`)
         || (out.wake && since(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`, JSON.stringify(out.wake))));
       if (!due) continue;
-      if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner })) continue;
+      if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
       // The ticket keeps its stage while a wait is checked; the runner marks it running when real work starts again.
       launch(r.id); started++;
     }
@@ -227,10 +225,15 @@ export function createController(db, cfg) {
       db.addEntry({ ticket: ticket.id, kind: 'plan', body: { lane, job: ticket.job, rank: ticket.rank }, key: `plan:${lane}:${ticket.id}` });
     for (const { ticket, lane } of load?.busy ? [] : plan(db, inMode('live'))) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
-      if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner })) continue;
-      // A paused run of this ticket never resumes now: it ends as superseded by the new run.
-      for (const p of db.runs(`ticket=? AND state='paused'`, ticket.id)) db.moveRun(p.id, ['paused'], 'superseded');
-      db.upsertTicket({ ...db.ticket(ticket.id), lane });
+      // One transaction: the run starts, a paused run of this ticket ends as superseded (it never resumes now),
+      // and the ticket takes its lane.
+      const began = db.tx(() => {
+        if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner })) return false;
+        for (const p of db.runs(`ticket=? AND state='paused'`, ticket.id)) db.moveRun(p.id, ['paused'], 'superseded');
+        db.upsertTicket({ ...db.ticket(ticket.id), lane });
+        return true;
+      });
+      if (!began) continue;
       launch(runId); started++;
     }
     await sweep();

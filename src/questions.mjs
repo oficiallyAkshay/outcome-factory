@@ -7,15 +7,16 @@ import { openQuestion } from './router.mjs';
 // and returns the open round.
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
 export function ask(db, ticket, { text, choices = [], suggestion = null, attachments = [], cap = false }) {
-  const open = openQuestion(db, ticket);
-  if (open) return open.round;
-  const round = db.entries(ticket, 'question').length + 1;
   const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c));
-  db.tx(() => {
+  // The open-question check and the new question are one transaction: two asks at once make one question.
+  return db.tx(() => {
+    const open = openQuestion(db, ticket);
+    if (open) return open.round;
+    const round = db.entries(ticket, 'question').length + 1;
     db.addEntry({ ticket, kind: 'question', round, body: { text, choices: typed, suggestion, attachments, ...(cap ? { cap: true } : {}) }, key: `q:${ticket}:${round}` });
     db.refreshStage(ticket);
+    return round;
   });
-  return round;
 }
 
 // Ask and post: a new question goes to the tracker (a comment) and to chat. An open question is not posted again.
@@ -77,8 +78,7 @@ export async function takeNote(db, ticket, note, { interpret = async n => ({ kin
     if (read.kind === 'question' && reply) await replyJob(db, ticket, note, reply);
     return { kind: read.kind, round: q?.round ?? null, followUp: read.kind === 'question' };
   }
-  db.addEntry({ ticket, kind: 'answer', round: q.round, body: { text: read.text, note: note.text }, key });
-  db.refreshStage(ticket);
+  db.tx(() => { db.addEntry({ ticket, kind: 'answer', round: q.round, body: { text: read.text, note: note.text }, key }); db.refreshStage(ticket); });
   return { kind: read.kind, round: q.round };
 }
 
