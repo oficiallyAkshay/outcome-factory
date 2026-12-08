@@ -33,31 +33,6 @@ test('a ticket with an open blocker is not ready', () => {
   assert.equal(isReady(db, db.ticket('a')), true);
 });
 
-test('a lane below its minimum gets a slot first', () => {
-  const db = fresh();
-  const lanes = [{ id: 'hi', outcomes: ['a'], min: 0, max: 5, rank: 10 }, { id: 'lo', outcomes: ['b'], min: 1, max: 5, rank: 1 }];
-  for (const i of [1, 2, 3]) db.upsertTicket(T(`a${i}`));
-  db.upsertTicket(T('b1', { outcome: 'b' }));
-  const picks = plan(db, lanes, 2).map(p => p.lane);
-  assert.deepEqual(picks, ['lo', 'hi']);
-});
-
-test('the highest lane below its maximum gets the rest', () => {
-  const db = fresh();
-  const lanes = [{ id: 'hi', outcomes: ['a'], min: 0, max: 1, rank: 10 }, { id: 'lo', outcomes: ['b'], min: 0, max: 5, rank: 1 }];
-  db.upsertTicket(T('a1')); db.upsertTicket(T('a2')); db.upsertTicket(T('b1', { outcome: 'b' }));
-  assert.deepEqual(plan(db, lanes, 3).map(p => p.ticket.id), ['a1', 'b1']);
-});
-
-test('a blocker borrows the rank of the higher lane it holds up', () => {
-  const db = fresh();
-  const lanes = [{ id: 'hi', outcomes: ['a'], min: 0, max: 5, rank: 10 }, { id: 'mid', outcomes: ['m'], min: 0, max: 5, rank: 5 }, { id: 'lo', outcomes: ['b'], min: 0, max: 5, rank: 1 }];
-  db.upsertTicket(T('m1', { outcome: 'm' }));
-  db.upsertTicket(T('b1', { outcome: 'b' }));
-  db.upsertTicket(T('a1', { blockers: ['b1'] }));
-  assert.equal(plan(db, lanes, 1)[0].ticket.id, 'b1');
-});
-
 test('a finished step never runs again', async () => {
   const db = fresh();
   let calls = 0;
@@ -136,19 +111,4 @@ test('a job waiting on a question resumes after the answer', async () => {
   await c.tick(); await c.settle();
   assert.equal(went, 1);
   assert.equal(db.ticket('a').stage, 'done');
-});
-
-test('a lane that names the job wins over a catch-all lane', async () => {
-  const { laneFor } = await import('../src/router.mjs');
-  const lanes = [{ id: 'main', min: 0, max: 2, rank: 10 }, { id: 'audits', jobs: ['audit'], min: 0, max: 1, rank: 1 }];
-  assert.equal(laneFor(lanes, { job: 'audit' }), 'audits');
-  assert.equal(laneFor(lanes, { job: 'build' }), 'main');
-});
-
-test('at equal rank, the blocker that holds up more work goes first', () => {
-  const db = fresh();
-  db.upsertTicket(T('small')); db.upsertTicket(T('big'));
-  db.upsertTicket(T('h1', { blockers: ['small'] }));
-  for (const i of [1, 2, 3]) db.upsertTicket(T(`g${i}`, { blockers: ['big'] }));
-  assert.equal(plan(db, [{ id: 'all', min: 0, max: 9, rank: 1 }], 1)[0].ticket.id, 'big');
 });

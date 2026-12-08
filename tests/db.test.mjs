@@ -223,3 +223,27 @@ test('a new database has the intake table, and the cursor reads and writes it', 
   cursor(db, 'x', 'y');
   assert.equal(cursor(db, 'x'), 'y');
 });
+
+test('migration 6 gives every outcome a wave and an order, in the order its tickets came', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-mig6-'));
+  const file = join(dir, 'w.db');
+  const raw = new DatabaseSync(file);
+  raw.exec(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('version','5');
+    CREATE TABLE tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT, parent TEXT, blockers TEXT NOT NULL DEFAULT '[]',
+      rank REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT 'new', lane TEXT, job TEXT, updated INTEGER NOT NULL, body TEXT, repo TEXT);
+    CREATE TABLE entries (key TEXT PRIMARY KEY, ticket TEXT NOT NULL, kind TEXT NOT NULL, round INTEGER, body TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE runs (id TEXT PRIMARY KEY, ticket TEXT NOT NULL, job TEXT NOT NULL, lane TEXT, state TEXT NOT NULL, claim_until INTEGER, started INTEGER NOT NULL, ended INTEGER, owner TEXT);
+    CREATE TABLE steps (run TEXT NOT NULL, id TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, output TEXT, at INTEGER NOT NULL, PRIMARY KEY (run, id));
+    CREATE TABLE events (key TEXT PRIMARY KEY, source TEXT NOT NULL, type TEXT NOT NULL, ticket TEXT, payload TEXT NOT NULL DEFAULT '{}', at INTEGER NOT NULL, handled INTEGER NOT NULL DEFAULT 0);
+    INSERT INTO tickets (id, source, updated) VALUES ('XYZ-1', 't', 5);
+    INSERT INTO tickets (id, source, parent, outcome, updated) VALUES ('XYZ-2', 't', 'XYZ-1', 'XYZ-1', 6);
+    INSERT INTO tickets (id, source, updated) VALUES ('ABC-1', 't', 7);`);
+  raw.close();
+  const db = open(file);
+  try {
+    assert.deepEqual(db.outcomes().map(o => [o.id, o.wave, o.order]), [['XYZ-1', 1, 1], ['ABC-1', 1, 2]]);
+    db.upsertTicket({ id: 'ABC-9', source: 't' });
+    assert.deepEqual(db.outcome('ABC-9'), { id: 'ABC-9', wave: 1, order: 3, created: db.outcome('ABC-9').created });
+    assert.equal(db.ticket('ABC-1').team, null);
+  } finally { db.close(); }
+});

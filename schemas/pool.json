@@ -1,0 +1,6 @@
+{"$id":"pool","version":1,"type":"object","additionalProperties":false,"required":["id","jobs","slots"],"properties":{
+ "id":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
+ "jobs":{"type":"array","minItems":1,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100}},
+ "slots":{"type":"integer","minimum":0,"maximum":1000},
+ "mode":{"type":"string","enum":["live","plan-only","off"]},
+ "description":{"type":"string","maxLength":2000}}}
