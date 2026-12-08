@@ -139,8 +139,8 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { 
   if (cfg.paused) return ctl.tick(); // paused: read and serve only; the tick ends running sessions and starts no job
   const pull = trackerHealth(db)?.pull;
   const due = !hooked || Date.now() - (pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? 10) * 60_000;
-  // After failures in a row the pull waits base * 2^failures (base cfg.pullBackoffSeconds, default 30; at most 15 minutes) from the last failure.
-  const wait = pull?.failures ? Math.min((cfg.pullBackoffSeconds ?? 30) * 1000 * 2 ** pull.failures, 15 * 60_000) : 0;
+  // After failures in a row the pull waits base * 2^failures (base cfg.pullBackoffSeconds, default 30; at most cfg.pullBackoffMaxMinutes, default 15) from the last failure.
+  const wait = pull?.failures ? Math.min((cfg.pullBackoffSeconds ?? 30) * 1000 * 2 ** pull.failures, (cfg.pullBackoffMaxMinutes ?? 15) * 60_000) : 0;
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
   if (adapters.tracker && due && !backedOff) {
     try { const evs = await adapters.tracker.pull(); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }

@@ -184,12 +184,12 @@ const commands = {
     // Each due-time reads the live config, so a changed interval takes effect at once; while "paused" is on, none of it runs.
     const learnOne = serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent, b.cfg.learn));
     // Stray pull requests (an open one on the engine's branches with no live run): closed with a comment, or adopted
-    // with "github": { "strays": "adopt" }; once an hour, never inside the tick.
+    // with "github": { "strays": "adopt" }; once an hour ("strays": { "everyHours": n } changes it), never inside the tick.
     const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix }));
     const due = periodic({
       update: { hours: () => b.cfg.update.everyHours ?? 6, first: 60_000, run: check },
       learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: learnOne },
-      strays: { hours: () => 1, run: straysOne },
+      strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: straysOne },
     }, { paused: () => b.cfg.paused });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;

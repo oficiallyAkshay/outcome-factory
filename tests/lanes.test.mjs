@@ -252,3 +252,18 @@ test('a reload logs "restart needed" for a changed key that is not live, and not
     assert.ok(!logs.some(m => /restart needed: (lanes|guard)/.test(m)), 'live keys are not named');
   } finally { w.close(); }
 });
+
+test('periodic settings are live: update, learn, strays and the pull backoff need no restart', async () => {
+  const { restartKeys } = await import('../src/lanes.mjs');
+  const keys = restartKeys({}, { update: { everyHours: 1 }, learn: { everyHours: 1 }, strays: { everyHours: 1 }, pullBackoffSeconds: 5, pullBackoffMaxMinutes: 2 });
+  assert.deepEqual(keys, []);
+});
+
+test('the stray sweep interval and the pull backoff cap load from the config', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-per-'));
+  const f = join(dir, 'c.json');
+  writeFileSync(f, JSON.stringify({ strays: { everyHours: 0.1 }, pullBackoffMaxMinutes: 2 }));
+  const cfg = loadConfig(f);
+  assert.equal(cfg.strays.everyHours, 0.1);
+  assert.equal(cfg.pullBackoffMaxMinutes, 2);
+});
