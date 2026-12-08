@@ -98,6 +98,7 @@ export function builtins(adapters) {
       for (const c of again) await hub(ticket).rerun(c.detailsUrl);
       if (again.length) return false;
       if (checks.failing.length && !checks.pending.length) {
+        await hub(ticket).checks(n); // not discarded: the adapter's check read throws a billing error when the failure is a billing refusal
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head: headRefOid });
       }
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date.

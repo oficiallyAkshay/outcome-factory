@@ -330,7 +330,7 @@ export function createController(db, cfg) {
       // One transaction: the run starts, a paused run of this ticket ends as superseded (it never resumes now),
       // and the ticket takes its lane.
       const began = db.tx(() => {
-        if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbooks[ticket.job] })) return false;
+        if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) })) return false;
         for (const p of db.runs(`ticket=? AND state='paused'`, ticket.id)) db.moveRun(p.id, ['paused'], 'superseded');
         db.upsertTicket({ ...db.ticket(ticket.id), lane });
         return true;
@@ -341,6 +341,9 @@ export function createController(db, cfg) {
     await sweep();
     return started;
   }
+
+  // The runbook a new run keeps. A runbook that cannot load is not kept here: the job meets the same fault and the start-failure count handles it.
+  function runbookOf(job) { try { return runbooks[job]; } catch { return undefined; } }
 
   // How long until the next deadline the database or this controller holds falls due (ms, 0 = now), or null when
   // none is pending: a retry time, a failed event's retry, an expired claim, the end of a capacity pause, the 15 s cancel escalation, the

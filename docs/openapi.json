@@ -369,6 +369,13 @@
               "null"
             ],
             "description": "The process that holds the run's claim."
+          },
+          "runbook_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The hash of the runbook the run started with (a blob); a resume runs those steps, not the edited live runbook. Null for a run made before this."
           }
         }
       },

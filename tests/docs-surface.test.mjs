@@ -50,7 +50,8 @@ test('the docs list every error code the engine emits, and the README size match
   const emitted = new Set(['internal', 'error']);
   const table = read('src/integrations.mjs').match(/const CODES = \{([^}]*)\}/)[1];
   for (const m of table.matchAll(/'([a-z_]+)'/g)) emitted.add(m[1]);
-  for (const f of readdirSync(join(root, 'src'))) for (const m of read(`src/${f}`).matchAll(/code: '([a-z_]+)'/g)) emitted.add(m[1]);
+  // router.mjs is skipped: its codes are hold reasons of a ticket, not API error codes.
+  for (const f of readdirSync(join(root, 'src')).filter(f => f !== 'router.mjs'))  for (const m of read(`src/${f}`).matchAll(/code: '([a-z_]+)'/g)) emitted.add(m[1]);
   const spec = JSON.parse(read('docs/openapi.json')).components.schemas.Error.properties.code.description;
   for (const c of emitted) {
     assert.ok(read('docs/api.md').includes(`\`${c}\``), `docs/api.md does not list error code ${c}`);

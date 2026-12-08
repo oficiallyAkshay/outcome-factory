@@ -115,7 +115,14 @@ test('POST /api/runs/:id/cancel stops a running job and ends a waiting run', asy
   assert.equal(db.ticket('c').stage, 'stopped');
   assert.ok(!log().includes('three'));
   assert.equal((await post('/api/runs/nope/cancel')).status, 404);
-  assert.equal((await post(`/api/runs/${encodeURIComponent(runId)}/cancel`)).status, 409);
+  // A repeat of a cancel is the same success (cancelRun: a lost response, a retry); a run that ended another way is a conflict.
+  const again = await post(`/api/runs/${encodeURIComponent(runId)}/cancel`);
+  assert.equal(again.status, 200);
+  assert.equal((await again.json()).state, 'cancelled');
+  db.upsertTicket(T('d', 'hang'));
+  db.startRun({ id: 'd#1', ticket: 'd', job: 'hang' });
+  db.moveRun('d#1', ['running'], 'done');
+  assert.equal((await post('/api/runs/d%231/cancel')).status, 409);
   db.upsertTicket(T('w', 'hang'));
   db.startRun({ id: 'w#1', ticket: 'w', job: 'hang' });
   db.moveRun('w#1', ['running','waiting'], 'waiting');

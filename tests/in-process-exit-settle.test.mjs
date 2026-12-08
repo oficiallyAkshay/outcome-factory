@@ -21,6 +21,6 @@ test('an in-process job that dies before any step wrote fails its run after a bo
     if (db.runs(`state='failed'`).length) break;
   }
   assert.equal(db.runs(`state='failed'`).length, 1);
-  assert.ok(starts <= START_FAILS, `started ${starts} times`);
+  assert.ok(starts <= 2 * START_FAILS, `read ${starts} times`); // each start reads the runbook twice: the tick keeps it for the run, the job loads it
   assert.ok(db.entries('T-1', 'finding').some(e => /died \d+ times before any step/.test(e.body.error)));
 });
