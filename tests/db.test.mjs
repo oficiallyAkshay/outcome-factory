@@ -2,12 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { open, SCHEMA_VERSION } from '../src/db.mjs';
+import { open, snapshots, SCHEMA_VERSION } from '../src/db.mjs';
 import { plan } from '../src/router.mjs';
 
 const DAY = 86_400_000;
@@ -254,4 +254,47 @@ test('tx keeps the original error when SQLite already rolled the transaction bac
   const boom = new Error('disk full');
   assert.throws(() => db.tx(() => { db.raw.exec('ROLLBACK'); throw boom; }), e => e === boom);
   assert.equal(db.tx(() => 7), 7); // the connection stays usable and depth is reset
+});
+
+test('a snapshot is kept before a migration climb and the newest few are kept', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'old.db');
+    const first = open(path);
+    first.upsertTicket({ id: 'kept', source: 'test' });
+    first.raw.exec(`DROP TRIGGER IF EXISTS runs_state_known; DROP TRIGGER IF EXISTS runs_state_known_update; DROP TRIGGER IF EXISTS steps_state_known; DROP TRIGGER IF EXISTS steps_state_known_update; DROP TRIGGER IF EXISTS tickets_intent_known; DROP TRIGGER IF EXISTS tickets_intent_known_update; DROP TRIGGER IF EXISTS entries_kind_known; DROP TRIGGER IF EXISTS entries_decision_kept; DROP TRIGGER IF EXISTS entries_decision_never_deleted; UPDATE meta SET value='30' WHERE key='version'`);
+    first.close();
+    assert.equal(snapshots(path).length, 0);
+    const db = open(path);
+    const snaps = snapshots(path);
+    assert.equal(snaps.length, 1);
+    const copy = new DatabaseSync(snaps[0]);
+    assert.equal(copy.prepare(`SELECT id FROM tickets`).get().id, 'kept');
+    copy.close();
+    for (let i = 0; i < 8; i++) { db.snapshot(); }
+    assert.ok(snapshots(path).length <= 5);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a corrupt work database refuses to start and names the newest snapshot', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db');
+    const db = open(path); db.snapshot(); db.close();
+    const snap = snapshots(path)[0];
+    const buf = readFileSync(path); for (let i = 100; i < buf.length; i++) buf[i] = 0xAB;
+    writeFileSync(path, buf); rmSync(`${path}-wal`, { force: true }); rmSync(`${path}-shm`, { force: true });
+    assert.throws(() => open(path), e => e.message.includes(snap));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a deleted or empty work database is never replaced by a fresh one while snapshots exist', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db');
+    const db = open(path); db.snapshot(); db.close();
+    rmSync(path); rmSync(`${path}-wal`, { force: true }); rmSync(`${path}-shm`, { force: true });
+    assert.throws(() => open(path), /snapshots of it exist/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
