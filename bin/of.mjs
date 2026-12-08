@@ -107,7 +107,7 @@ const commands = {
   async tick() { const b = await boot(); console.log(`started ${await pullAndTick(b)}`); await b.ctl.settle(); },
   async serve() {
     const b = await boot();
-    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos });
+    const api = createApi(b.db, { lanes: b.cfg.lanes, slots: b.cfg.slots, web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks) });
     api.listen(b.cfg.port, '127.0.0.1', () => console.log(`api on http://127.0.0.1:${b.cfg.port}`));
     const one = serial(e => console.error(e.message)); // one tick at a time
     const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); });

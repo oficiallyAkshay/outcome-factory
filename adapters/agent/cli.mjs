@@ -72,6 +72,10 @@ export function cliAgent(cfg = {}) {
         `Open question to them: ${JSON.stringify(question)}.\nTheir question: ${JSON.stringify(text)}\nAnswer it in a few plain lines.`;
       return env(async vars => (await call(prompt, { vars, step: { timeout: 300 } })).text.trim());
     },
+    // One model call: a prompt in, the reply text out. The planner uses it.
+    async complete(prompt) {
+      return (await env(vars => call(prompt, { vars, step: { maxTurns: 1, timeout: 180 } }))).text.trim();
+    },
     // Read a note for what it asks. It never matches the note to the offered choices.
     async interpret(note, question) {
       const prompt = `A person wrote a note on a ticket. Open question: ${JSON.stringify(question)}.\nNote: ${JSON.stringify(note.text)}\n` +
