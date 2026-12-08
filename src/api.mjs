@@ -30,9 +30,9 @@ const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !runs.length || runs.includes('planner') ? 'you' : 'review';
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
-const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind'];
+const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
-export const API_VERSION = '0.6.0';
+export const API_VERSION = '0.6.1';
 
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
@@ -539,10 +539,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.id !== 'string' || !p.id) throw httpError(400, 'payload.id is required');
         const bad = Object.keys(p).filter(k => !UI_TICKET_FIELDS.includes(k));
         if (bad.length) throw httpError(400, `payload may not set: ${bad.join(', ')}`);
+        if (p.intent !== undefined && !['open', 'held', 'closed', 'cancelled'].includes(p.intent)) throw httpError(400, 'intent must be one of: open, held, closed, cancelled');
         try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
         // A ticket a tracker (or any other source) owns is that source's truth: this door only makes and edits the app's own.
         const own = db.ticket(p.id);
-        if (own && own.source !== 'ui' && own.source !== 'cli') throw httpError(409, `${p.id} is owned by ${own.source}`, { code: 'ticket_owned' });
+        if (own && !['ui', 'cli', 'local'].includes(own.source)) throw httpError(409, `${p.id} is owned by ${own.source}`, { code: 'ticket_owned' });
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
       if (ev.type === 'note' && !db.ticket(ev.ticket)) throw httpError(404, 'no ticket');

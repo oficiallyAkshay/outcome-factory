@@ -359,8 +359,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       assertValid('ticket', t);
       return api.tx(() => {
       const cur = api.ticket(t.id) ?? {};
-      // The app's and the command line's own tickets may be edited by them; a ticket another source owns keeps its source.
-      const own = s => s === 'ui' || s === 'cli';
+      // The app's, the command line's and the local board's own tickets may be edited by them; a ticket another source owns keeps its source.
+      const own = s => s === 'ui' || s === 'cli' || s === 'local';
       if (cur.source && own(t.source) && !own(cur.source)) throw new Error(`ticket ${t.id} is owned by ${cur.source}`);
       // An update the tracker made before the one stored is old news: the ticket keeps the newer data.
       if (t.seen && cur.seen && t.seen < cur.seen) return api.ticket(t.id);
