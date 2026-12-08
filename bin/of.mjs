@@ -22,6 +22,7 @@ import { install, doctor, format } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
 import { running, claim, release, readClaim } from '../src/claim.mjs';
 import { importLessons, learn } from '../src/lessons.mjs';
+import { settleStrays } from '../src/strays.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
 import { compareLane, formatCompare } from '../src/compare.mjs';
 import { spawn } from 'node:child_process';
@@ -160,6 +161,10 @@ const commands = {
     // The learning pass, on a slow timer of its own (off unless "learn": { "everyHours": n }), never inside the tick.
     const learnHours = Number(b.cfg.learn.everyHours ?? 0);
     if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent)), learnHours * 3600_000).unref();
+    // Stray pull requests (an open one on the engine's branches with no live run): closed with a comment, or adopted
+    // with "github": { "strays": "adopt" }; once an hour, never inside the tick.
+    const strays = () => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix });
+    setInterval(serial(e => console.error(`strays: ${e.message}`))(strays), 3600_000).unref();
     // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
     watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
   },

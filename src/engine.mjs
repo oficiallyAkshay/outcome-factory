@@ -31,6 +31,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     github: github(a.github ?? {}),
     agent: a.repos ? routedAgent(a.repos, agentCfg) : cliAgent(agentCfg),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
+    // Every repository's GitHub adapter, for the sweeps that span them (stray pull requests).
+    githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path)) : null,
     githubFor: a.repos ? (t => { const r = a.repos[t?.repo]; if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path); }) : null,
     chat: chat(a.chat ?? {}),
     // The engine's own address: links in posts (a question's attachments) point at its API.

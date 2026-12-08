@@ -1,0 +1,32 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { settleStrays } from '../src/strays.mjs';
+
+// A fake GitHub adapter: the open pull requests, and what was closed.
+const hub = prs => ({ closed: [], async openPrs(prefix) { return prs.filter(p => p.head.startsWith(prefix)); },
+  async closePr(number, comment) { this.closed.push({ number, comment }); } });
+const board = () => {
+  const db = open(':memory:');
+  for (const id of ['T-1', 'T-2', 'T-3', 'T-4']) db.upsertTicket({ id, source: 'tracker', job: 'build', intent: 'open' });
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' }); // live
+  db.startRun({ id: 'r2', ticket: 'T-2', job: 'build' }); db.endRun('r2', 'failed'); // stray
+  db.startRun({ id: 'r3', ticket: 'T-3', job: 'build' }); db.endRun('r3', 'done'); // its runbook left the pull request open
+  return db;
+};
+const prs = [{ number: 1, head: 'of/T-1' }, { number: 2, head: 'of/T-2' }, { number: 3, head: 'of/T-3' }, { number: 4, head: 'of/T-9' }, { number: 5, head: 'feature/x' }];
+
+test('a pull request with no live run is closed with a comment by default', async () => {
+  const db = board(), g = hub(prs);
+  await settleStrays(db, [g]);
+  assert.deepEqual(g.closed.map(c => c.number), [2, 4]);
+  assert.match(g.closed[0].comment, /no live run/);
+  assert.match(db.entries('T-2', 'finding').at(-1).body.error, /closed pull request 2/);
+});
+
+test('a pull request with no live run is adopted when the config says adopt: an open ticket keeps it for its next run', async () => {
+  const db = board(), g = hub(prs);
+  await settleStrays(db, [g], { strays: 'adopt' });
+  assert.deepEqual(g.closed.map(c => c.number), [4]); // no ticket here can adopt it
+  assert.match(db.entries('T-2', 'finding').at(-1).body.error, /adopted pull request 2/);
+});
