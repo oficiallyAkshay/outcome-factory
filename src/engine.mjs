@@ -2,6 +2,7 @@
 // The controller and every job process build it the same way, so a job runs the same in either.
 import { join, dirname } from 'node:path';
 import { loadConfig } from './config.mjs';
+import { resolvePolicy } from './policy.mjs';
 import { builtins } from './steps.mjs';
 import { loadCodeSteps, workflowSteps } from './workflows.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
@@ -35,11 +36,13 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     chat: chat(a.chat ?? {}),
     // The outbound screen's settings (protected paths, deletion cap, known hosts, private word list file).
     screen: cfg.screen ?? {},
+    // The policy limits (src/policy.mjs): the code steps' timeout and the review round cap read it.
+    policy: cfg.policy ?? resolvePolicy(),
     // The engine's own address: links in posts (a question's attachments) point at its API.
     base: `http://127.0.0.1:${cfg.port ?? 7420}`,
   };
   const { code, waits } = await allSteps(cfg, adapters);
-  return { runbooks: cfg.runbooks, adapters, code, waits };
+  return { runbooks: cfg.runbooks, adapters, code, waits, policy: adapters.policy };
 }
 
 // The built-in steps, the workflow steps, and the config's own code module, in that order of override.

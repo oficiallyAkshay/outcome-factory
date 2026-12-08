@@ -4,6 +4,7 @@ import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync } from
 import { join, dirname, resolve, isAbsolute } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { layoutOf } from './lanes.mjs';
+import { resolvePolicy } from './policy.mjs';
 
 // The app's pages: an app-managed engine (OF_ENGINE_HOME) serves the page build the app installs beside it.
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
@@ -32,7 +33,7 @@ export function loadConfig(file) {
   }
   // Lanes by jobs (min, max, rank) are migrated to rows and pools here; a value in two lanes or mixed key kinds refuse the file.
   const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? 2, cfg.pools ?? []);
-  return { base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: cfg.port ?? 7420, web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, adapters: cfg.adapters ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows };
+  return { base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: cfg.port ?? 7420, web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, adapters: cfg.adapters ?? {}, guard: cfg.guard, policy: resolvePolicy(cfg.limits), dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows };
 }
 
 // The settings the app's page reads and writes: paused, slots and the companions (the helper program chosen for each

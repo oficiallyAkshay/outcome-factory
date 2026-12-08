@@ -18,14 +18,16 @@ export function builtins(adapters) {
   const screen = adapters.screen ?? {};
   const words = () => privateWords(screen.wordsFile);
   const say = (db, ticket, texts) => cleared(db, ticket.id, screenText(texts, words()));
+  // A step's own `timeout` (seconds) wins over the policy's step timeout.
+  const timeoutOf = step => step.timeout ? step.timeout * 1000 : adapters.policy?.stepTimeout;
   const code = {
-    'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id } })).trim(),
+    'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) })).trim(),
     'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, suggestion: step.suggestion }, adapters),
     // The repository's own check before a push (its command in the step), run in the run's worktree.
     // A failure goes back to the agent through the step's onFail, with the failure lines first.
     'repo.check': async ({ run, ticket, step }) => {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
-      return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id } })).trim().slice(-2000);
+      return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) })).trim().slice(-2000);
     },
     'tracker.comment': async ({ db, ticket, outputs }) => {
       const text = report(outputs);
@@ -57,7 +59,7 @@ export function builtins(adapters) {
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome).
     'outcome.children': ({ db, ticket }) => db.tickets('parent=?', ticket.id).map(t => ({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, blockers: t.blockers })),
     // with.rounds: the review rounds that may write work before the outcome asks its owner (default 3).
-    'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, { rounds: step.rounds ?? REVIEW_ROUNDS }),
+    'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, { rounds: step.rounds ?? adapters.policy?.reviewRounds ?? REVIEW_ROUNDS }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
   };
   const waits = {
