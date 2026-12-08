@@ -149,7 +149,7 @@ const commands = {
     const checker = setInterval(check, hours * 3600_000);
     // The learning pass, on a slow timer of its own (off unless "learn": { "everyHours": n }), never inside the tick.
     const learnHours = Number(b.cfg.learn.everyHours ?? 0);
-    if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent)), learnHours * 3600_000).unref();
+    if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent, b.cfg.learn)), learnHours * 3600_000).unref();
     // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
     watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
   },
@@ -233,10 +233,10 @@ const commands = {
   },
   // One learning pass now: read the runs finished since the last pass and propose lessons through the agent.
   async learn() {
-    const { db, adapters } = await boot();
+    const { cfg, db, adapters } = await boot();
     if (!adapters.agent?.complete) { console.error('no agent configured'); process.exitCode = 1; return; }
-    const r = await learn(db, adapters.agent);
-    console.log(`${r.runs} runs read, ${r.proposed} lessons proposed`);
+    const r = await learn(db, adapters.agent, cfg.learn);
+    console.log(`${r.runs} runs read, ${r.proposed} lessons proposed, ${r.refused.length} refused`);
   },
   lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|plan-only|off>');

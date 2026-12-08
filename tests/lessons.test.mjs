@@ -118,11 +118,29 @@ test('the learning pass reads the runs finished since the last pass and keeps th
   db.moveRun('P-1#1', ['running'], 'failed');
   const prompts = [];
   const agent = { complete: async p => { prompts.push(p); return JSON.stringify({ lessons: [{ text: 'Run the page tests before a push', runs: ['P-1#1', 'other'] }] }); } };
-  assert.deepEqual(await learn(db, agent), { runs: 1, proposed: 1 });
+  assert.deepEqual(await learn(db, agent), { runs: 1, proposed: 1, refused: [] });
   assert.match(prompts[0], /P-1#1[\s\S]*tests failed: page\.test/);
   assert.deepEqual(db.lessons().map(l => [l.text, l.status, l.runs]), [['Run the page tests before a push', 'proposed', ['P-1#1']]]);
-  assert.deepEqual(await learn(db, agent), { runs: 0, proposed: 0 }, 'a run is read once');
+  assert.deepEqual(await learn(db, agent), { runs: 0, proposed: 0, refused: [] }, 'a run is read once');
   assert.equal(prompts.length, 1, 'no finished run, no agent call');
+});
+
+test('the learning pass checks a lesson before it proposes it: length, private words, not a duplicate', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'P-1', source: 'test', job: 'build', title: 'Add a page' });
+  db.startRun({ id: 'P-1#1', ticket: 'P-1', job: 'build' });
+  db.moveRun('P-1#1', ['running'], 'failed');
+  db.keepLesson({ text: 'Run the page tests before a push', status: 'retired' });
+  const replies = [[{ text: 'Short' }, { text: 'x'.repeat(301) }, { text: 'Ask Acme before each deploy' }],
+    [{ text: 'run the page  tests before a push' }, { text: 'Name the failing test in the error' }]];
+  const agent = { complete: async () => JSON.stringify({ lessons: replies.shift() }) };
+  const first = await learn(db, agent, { privateWords: ['acme'] });
+  assert.deepEqual([first.proposed, first.refused.map(x => x.why)], [0, ['too short', 'too long', 'private word']]);
+  db.startRun({ id: 'P-1#2', ticket: 'P-1', job: 'build' });
+  db.moveRun('P-1#2', ['running'], 'failed');
+  const second = await learn(db, agent, { privateWords: ['acme'] });
+  assert.deepEqual([second.proposed, second.refused.map(x => x.why)], [1, ['duplicate']], 'a retired lesson is not proposed again');
+  assert.deepEqual(db.lessons({ status: 'proposed' }).map(l => l.text), ['Name the failing test in the error']);
 });
 
 test('the learning schedule is off unless the config sets learn.everyHours', t => {
