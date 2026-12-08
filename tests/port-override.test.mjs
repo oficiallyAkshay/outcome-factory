@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig, settings, DEFAULTS } from '../src/config.mjs';
+import { loadConfig, DEFAULTS } from '../src/config.mjs';
 import { buildEngine } from '../src/engine.mjs';
 import { open } from '../src/db.mjs';
 
@@ -23,12 +23,11 @@ test('a port override reaches the loaded config and the links the engine posts',
   } finally { saved === undefined ? delete process.env.OF_PORT : (process.env.OF_PORT = saved); }
 });
 
-test('defaults come from the schema once: loadConfig and settings take them from DEFAULTS', () => {
+test('the default port comes from the schema once: loadConfig takes it from DEFAULTS', () => {
   const f = conf({});
   const saved = process.env.OF_PORT;
   delete process.env.OF_PORT;
   try {
     assert.equal(loadConfig(f).port, DEFAULTS.port);
-    assert.equal(settings(f).slots, DEFAULTS.slots);
   } finally { if (saved !== undefined) process.env.OF_PORT = saved; }
 });

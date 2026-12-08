@@ -48,6 +48,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `cutover` | `{}` | `incumbent`: the results file of the worker this engine replaces; `minDone`: how many done tickets each side needs. With `incumbent` set, a lane goes live only when its gate is met. |
 | `cors` | `[]` | Origins that may call the API from a browser. |
 | `webhooks` | `{}` | `publicUrl`: the public address of this engine; `fallbackMinutes` (default 10): the tracker pull interval once webhooks exist. See `outcome-factory webhooks register`. |
+| `limits` | `{}` | The engine's policy limits. Each key left out keeps its default: `claimTtlSeconds` (60), `outputCap` (65536), `resumes` (3), `transientTries` (6), `recheckMinutes` (10), `graceSeconds` (30), `reviewRounds` (3), `stepTimeoutMinutes` (30). |
 | `guard` | none | A busy machine starts no new slots: `maxLoad` (default 1.75, load per core) and `minFree` (default 0.05, free memory share). |
 
 ### A lane
