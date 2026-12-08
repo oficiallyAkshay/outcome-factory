@@ -250,7 +250,18 @@ export function createController(db, cfg) {
         if (OPEN_RUN.includes(state)) db.setStep(run, id, 'done', MERGE_LATER);
         else db.meta(`disarmed:${run}:${id}`, 1);
         log(`${ticket.id} merge disarmed: ${why}`);
-      } catch (e) { log(`${ticket.id} merge not disarmed: ${e.message ?? e}`); }
+      } catch (e) {
+        log(`${ticket.id} merge not disarmed: ${e.message ?? e}`);
+        // A disarm that keeps failing (a repository no longer mapped) is tried a few times, then given up with one alarm,
+        // so the scan does not call the tracker on every tick for ever.
+        const tries = Number(db.meta(`disarmfail:${run}:${id}`) ?? 0) + 1;
+        if (tries < 5) db.meta(`disarmfail:${run}:${id}`, tries);
+        else {
+          db.alarm({ key: `disarm:${run}:${id}`, ticket: ticket.id, text: `gave up disarming the merge of ${run} after ${tries} tries: ${e.message ?? e}` });
+          if (OPEN_RUN.includes(state)) db.setStep(run, id, 'done', MERGE_LATER);
+          else db.meta(`disarmed:${run}:${id}`, 1);
+        }
+      }
     }
   }
 
