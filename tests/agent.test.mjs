@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -279,6 +279,24 @@ test('a run that ends unfinished keeps its local work: dirty edits become a WIP 
   const p2 = await wt.open('T-5#2-1'); // a new run id
   assert.equal(readFileSync(join(p2, 'progress.txt'), 'utf8'), 'half done\n');
   await wt.close('T-5#2-1');
+});
+
+test('close keeps the worktree and throws when the WIP commit fails, and a signing config cannot block it', async () => {
+  const { repo } = gitRepo();
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
+  const p = await wt.open('T-9#1-1');
+  writeFileSync(join(p, 'work.txt'), 'only copy\n');
+  execFileSync('git', ['-C', repo, 'config', 'commit.gpgsign', 'true']);
+  execFileSync('git', ['-C', repo, 'config', 'gpg.program', '/nonexistent-gpg']);
+  const lock = join(execFileSync('git', ['-C', p, 'rev-parse', '--absolute-git-dir']).toString().trim(), 'index.lock');
+  writeFileSync(lock, '');
+  await assert.rejects(wt.close('T-9#1-1'), /was kept/);
+  assert.ok(existsSync(join(p, 'work.txt')), 'the edits are still there');
+  rmSync(lock);
+  await wt.close('T-9#1-1'); // the retry commits despite the signing config
+  assert.ok(!existsSync(p));
+  const b = wt.branch('T-9#1-1');
+  assert.equal(execFileSync('git', ['-C', repo, 'show', `${b}:work.txt`]).toString(), 'only copy\n');
 });
 
 test('a worktree whose add was cut short (no ready marker) is removed and made again on resume, not reused', async () => {

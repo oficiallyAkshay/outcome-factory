@@ -27,7 +27,9 @@ function resolveAdapterPaths(a = {}, base) {
   return out;
 }
 
-export function loadConfig(file) {
+// A job process passes { job: true }: it runs from the run's stored runbook snapshot, so a live runbook or workflow
+// file that does not load is skipped with a warning instead of failing the job. Strict loading stays for the controller and `runbook check`.
+export function loadConfig(file, { job = false } = {}) {
   const path = resolve(file);
   const base = dirname(path);
   const text = readFileSync(path, 'utf8');
@@ -35,20 +37,22 @@ export function loadConfig(file) {
   const runbooks = {};
   const dir = join(base, cfg.runbooks ?? 'runbooks');
   if (existsSync(dir)) for (const f of readdirSync(dir).filter(f => f.endsWith('.json'))) {
-    const rb = assertValid('runbook', JSON.parse(readFileSync(join(dir, f), 'utf8')));
+    let rb;
+    try { rb = assertValid('runbook', JSON.parse(readFileSync(join(dir, f), 'utf8'))); } catch (e) { if (!job) throw e; console.error(`skipping runbook file ${f}: ${e.message}`); continue; }
     // An agent step's index file lives in the config folder; the agent runs elsewhere (a worktree), so the path is made absolute.
     for (const s of rb.steps) if (s.kind === 'agent' && s.index && !isAbsolute(s.index)) s.index = resolve(base, s.index);
     // Two files with one runbook id would overwrite each other without a word: refuse the file.
-    if (rb.id in runbooks) throw new Error(`duplicate runbook id ${rb.id} (in ${f})`);
+    if (rb.id in runbooks) { if (job) { console.error(`skipping runbook file ${f}: duplicate id ${rb.id}`); continue; } throw new Error(`duplicate runbook id ${rb.id} (in ${f})`); }
     runbooks[rb.id] = rb;
   }
   const workflows = {};
   const wdir = join(base, cfg.workflows ?? 'workflows');
   if (existsSync(wdir)) for (const f of readdirSync(wdir).filter(f => f.endsWith('.json'))) {
-    const wf = assertValid('workflow', JSON.parse(readFileSync(join(wdir, f), 'utf8')));
-    if (wf.id in workflows) throw new Error(`duplicate workflow id ${wf.id} (in ${f})`);
+    let wf;
+    try { wf = assertValid('workflow', JSON.parse(readFileSync(join(wdir, f), 'utf8'))); } catch (e) { if (!job) throw e; console.error(`skipping workflow file ${f}: ${e.message}`); continue; }
+    if (wf.id in workflows) { if (job) { console.error(`skipping workflow file ${f}: duplicate id ${wf.id}`); continue; } throw new Error(`duplicate workflow id ${wf.id} (in ${f})`); }
     // A workflow whose id is a runbook id would be dropped silently by the runbook of the same id.
-    if (wf.id in runbooks) throw new Error(`workflow id ${wf.id} is also a runbook id (in ${f})`);
+    if (wf.id in runbooks) { if (job) { console.error(`skipping workflow file ${f}: id ${wf.id} is also a runbook id`); continue; } throw new Error(`workflow id ${wf.id} is also a runbook id (in ${f})`); }
     workflows[wf.id] = wf;
     // A workflow is a runbook made of other runbooks, so the runner treats it as one.
     // A workflow that files tickets files them first, in a durable step of its own.

@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { schedule, inMode as modeLayout, ideal, openQuestion } from './router.mjs';
+import { schedule, inMode as modeLayout, ideal, openQuestion, hasPr } from './router.mjs';
 import { executeRun, backoff, bundleOf } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost } from './questions.mjs';
@@ -105,15 +105,18 @@ export function createController(db, cfg) {
     // The machine stays awake while any job runs (the platform adapter's sleep blocker).
     awake?.acquire();
     const launched = db.now();
+    const handle = {}; // this launch's own entry: an end acts on the run only while the entry is still this one
     if (!proc) {
       const done = executeRun(db, runId, { runbooks, code, waits, adapters, policy }, { ttl, stopping: () => stopping, log })
         .then(res => ({ lost: res?.state === 'lost' }), e => { log(`${runId} ${e.message ?? e}`); return { fault: true }; }) // a job process exits 2 on the same throw
         .then(({ lost, fault }) => {
-          live.delete(runId); awake?.release();
-          if (!lost) settleExit(runId, launched, fault ? 2 : 0, null); // the same settle as a job process that ended
+          const mine = live.get(runId) === handle;
+          if (mine) live.delete(runId);
+          awake?.release();
+          if (mine && !lost) settleExit(runId, launched, fault ? 2 : 0, null); // the same settle as a job process that ended
           db.wake(); // the slot is free: wake the tick
         });
-      live.set(runId, { done });
+      handle.done = done; live.set(runId, handle);
       return;
     }
     const args = ['--disable-warning=ExperimentalWarning', JOB_PROCESS, '--db', proc.db, '--run', runId, '--engine', proc.engine, '--ttl', String(ttl)];
@@ -127,9 +130,10 @@ export function createController(db, cfg) {
       const onEnd = (code, signal) => {
         if (ended) return;
         ended = true;
-        live.delete(runId);
+        const mine = live.get(runId) === handle;
+        if (mine) live.delete(runId);
         awake?.release();
-        try { settleExit(runId, launched, code, signal); }
+        try { if (mine) settleExit(runId, launched, code, signal); }
         catch (e) { log(`${runId} job end not recorded: ${e.message ?? e}`); } // a locked or full database must not escape an event callback
         try { db.wake(); } catch {} // the slot is free and the claim has lapsed: the engine's own writes do not touch the wake file
         ok({ code, signal });
@@ -137,7 +141,7 @@ export function createController(db, cfg) {
       child.on('exit', onEnd);
       child.on('error', e => { log(`${runId} job did not start: ${e.message ?? e}`); onEnd(e.code ?? 'spawn-error', null); });
     });
-    live.set(runId, { done, child });
+    handle.done = done; handle.child = child; live.set(runId, handle);
   }
 
   // One settle for a job that ended, in a child process or in this one: a cancel completes; a run left 'running'
@@ -220,8 +224,8 @@ export function createController(db, cfg) {
     const checking = db.checkingRuns();
     for (const r of db.runs(`state IN ('running','interrupted')`)) {
       const t = db.ticket(r.ticket);
-      if (!t || checking.has(r.id) || t.stage === 'done' || keep.has(t.id)) continue;
-      const byTracker = t.intent === 'cancelled';
+      if (!t || checking.has(r.id) || (t.stage === 'done' && hasPr(db, r.id)) || keep.has(t.id)) continue;
+      const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn' })) continue;
       if (!byTracker) db.addEntry({ ticket: t.id, kind: 'withdrawn', body: { run: r.id }, key: `withdrawn:${r.id}` });
@@ -243,31 +247,41 @@ export function createController(db, cfg) {
     await disarmArmed([...OPEN_RUN, 'cancelled'], 'paused');
   }
 
-  // Disarm the pull request of each armed merge in the given run states. A step of an ended run cannot be written
-  // (migration 25), so its disarm is recorded under a meta key that the loop skips: it is never repeated.
-  // A live run's arm step reads MERGE_LATER.
+  // Disarm the pull request of each run that has one, in the given run states. The pull request number is the fact
+  // (the arm step's output is not: a redo erases it, a MERGE_LATER wait arms on its own, a killed arm step stores
+  // nothing), and disarmMerge is safe on a pull request that is not armed. A run of an ended state is disarmed once
+  // (recorded under a meta key, since its steps cannot be written, migration 25); a live run once per pause.
+  // A live run's arm step then reads MERGE_LATER.
+  const disarmedHold = new Set();
   async function disarmArmed(states, why) {
-    const armed = db.raw.prepare(`SELECT s.run, s.id, r.state FROM steps s JOIN runs r ON r.id=s.run WHERE r.state IN (${states.map(() => '?').join(',')}) AND s.output='"armed"'`).all(...states);
-    for (const { run, id, state } of armed) {
-      if (db.meta(`disarmed:${run}:${id}`)) continue;
+    const runs = db.raw.prepare(`SELECT r.id, r.state FROM runs r WHERE r.state IN (${states.map(() => '?').join(',')}) AND EXISTS (SELECT 1 FROM steps s WHERE s.run=r.id AND s.output LIKE '%/pull/%')`).all(...states);
+    for (const { id: run, state } of runs) {
+      const live = OPEN_RUN.includes(state);
+      if (disarmedHold.has(run) || (!live && db.meta(`disarmed:${run}`))) continue;
       const ticket = db.ticket(db.run(run).ticket);
+      const steps = db.runSteps(run);
+      let n = null;
+      try { n = prNumber(Object.fromEntries(steps.map(x => [x.id, x.output]))); } catch { /* no pull request */ }
+      if (n === null) continue;
+      // The arm step names the alarm: the one that reads armed or MERGE_LATER, else the one that is called arm.
+      const armId = (steps.find(x => x.output === 'armed' || x.output === MERGE_LATER) ?? steps.find(x => /(^|\/)arm$/.test(x.id)))?.id ?? 'arm';
+      const done = () => {
+        if (live) { disarmedHold.add(run); for (const x of steps) if (x.output === 'armed') db.setStep(run, x.id, 'done', MERGE_LATER); }
+        else db.meta(`disarmed:${run}`, 1);
+      };
       try {
-        let n = null;
-        try { n = prNumber(Object.fromEntries(db.runSteps(run).map(x => [x.id, x.output]))); } catch { /* no pull request */ }
-        if (n !== null) await bound(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(n)));
-        if (OPEN_RUN.includes(state)) db.setStep(run, id, 'done', MERGE_LATER);
-        else db.meta(`disarmed:${run}:${id}`, 1);
+        await bound(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(n)));
+        done();
         log(`${ticket.id} merge disarmed: ${why}`);
       } catch (e) {
         log(`${ticket.id} merge not disarmed: ${e.message ?? e}`);
         // A disarm that keeps failing (a repository no longer mapped) is tried a few times, then given up with one alarm,
         // so the scan does not call the tracker on every tick for ever.
-        const tries = Number(db.meta(`disarmfail:${run}:${id}`) ?? 0) + 1;
-        if (tries < 5) db.meta(`disarmfail:${run}:${id}`, tries);
+        const tries = Number(db.meta(`disarmfail:${run}`) ?? 0) + 1;
+        if (tries < 5) db.meta(`disarmfail:${run}`, tries);
         else {
-          db.alarm({ key: `disarm:${run}:${id}`, ticket: ticket.id, text: `gave up disarming the merge of ${run} after ${tries} tries: ${e.message ?? e}` });
-          if (OPEN_RUN.includes(state)) db.setStep(run, id, 'done', MERGE_LATER);
-          else db.meta(`disarmed:${run}:${id}`, 1);
+          db.alarm({ key: `disarm:${run}:${armId}`, ticket: ticket.id, text: `gave up disarming the merge of ${run} after ${tries} tries: ${e.message ?? e}` });
+          done();
         }
       }
     }
@@ -288,6 +302,7 @@ export function createController(db, cfg) {
   }
 
   async function tick() {
+    if (!paused) disarmedHold.clear();
     if (paused) { await hold(); endCancels(); await sweep(); return 0; }
     // One event that throws (an agent that is down, a payload the schema refuses, a locked database) must not stop the
     // tick, or it is retried first on every tick and nothing else ever runs. It is tried again after a back-off; after
@@ -373,7 +388,7 @@ export function createController(db, cfg) {
     // event woke is checked again after `recheck`. Its finished steps are skipped.
     let wanted; // the tickets a fresh plan picks, read once and only when a run with no wait left needs it
     for (const r of db.runs(`state='waiting'`)) {
-      if (openQuestion(db, r.ticket)) continue;
+      if (openQuestion(db, r.ticket) || live.has(r.id)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       // No step left to wait on (a redo after failed checks): the run goes back to agent work, which needs a slot.
       // It resumes only when the planner would pick its ticket, so withdraw() never cancels it on the next tick.

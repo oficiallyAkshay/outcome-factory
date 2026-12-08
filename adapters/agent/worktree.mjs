@@ -112,9 +112,14 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         b = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim() || null;
         // An unfinished run keeps its uncommitted edits: they become a WIP commit on the ticket branch.
         if (!done && b) {
-          const wip = (...a) => run('git', ['-C', path, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', ...a]);
-          if (String(await wip('status', '--porcelain').catch(() => '')).trim()) {
-            await wip('add', '-A').then(() => wip('commit', '-q', '--no-verify', '-m', 'WIP: work of a run that ended before it finished')).catch(() => {});
+          const wip = (...a) => run('git', ['-C', path, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', ...a]);
+          // A failed status or commit must not lose the only copy of the work: the worktree stays and close() throws, so the sweep retries.
+          let dirty;
+          try { dirty = String(await wip('status', '--porcelain')).trim(); }
+          catch (e) { throw new Error(`the worktree ${path} was kept: its status could not be read (${e?.message ?? e})`); }
+          if (dirty) {
+            try { await wip('add', '-A'); await wip('commit', '-q', '--no-verify', '-m', 'WIP: work of a run that ended before it finished'); }
+            catch (e) { throw new Error(`the worktree ${path} was kept: its edits could not be committed (${e?.message ?? e})`); }
           }
         }
         await git('worktree', 'remove', '--force', path);
