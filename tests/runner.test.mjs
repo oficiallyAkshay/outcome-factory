@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, openSync, closeSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, openSync, closeSync, utimesSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -304,6 +304,20 @@ test('a job loads the config the engine validated, not the live file an edit lef
   assert.equal(loadConfig(pinned.path).paused, true);
   assert.equal(pinned.path, pinConfig(config, good.text).path); // same content, same copy
   assert.equal(dirname(pinned.path), dir);
+});
+
+test('a CLI boot never deletes the config copy the serving engine still launches jobs with', async t => {
+  const { pinConfig, prunePins } = await import('../src/config.mjs');
+  const { config } = install(t);
+  const old = pinConfig(config, '{"paused":true}');
+  const gone = pinConfig(config, '{"paused":false}');
+  const aged = new Date(Date.now() - 2 * 3600_000);
+  utimesSync(old.path, aged, aged); utimesSync(gone.path, aged, aged);
+  pinConfig(config, '{"slots":3}'); // a CLI boot an hour later pins the new text
+  assert.ok(existsSync(old.path), 'pinning alone deletes nothing');
+  prunePins(config, [old.path]); // the serving engine keeps its own copy
+  assert.ok(existsSync(old.path));
+  assert.ok(!existsSync(gone.path), 'an old copy no engine uses goes');
 });
 
 test('a job whose run was taken over stops, renews nothing and writes no end state', async () => {

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.5.0",
+    "version": "0.6.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -625,42 +625,207 @@
         }
       },
       "OutcomeView": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/Ticket"
+        "type": "object",
+        "description": "An outcome. id is the outcome key (a project name under outcomeFrom \"project\"), not always a ticket id. The head ticket's fields (title, stage, source, rank, blockers, updated and the rest of Ticket) are present only when head is not null.",
+        "required": [
+          "id",
+          "head",
+          "lane",
+          "order",
+          "members",
+          "done",
+          "lines",
+          "rounds",
+          "released",
+          "children"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "description": "The Done-when lines of the ticket's text, in order. An outcome is met only when every line is met.",
+            "items": {
+              "$ref": "#/components/schemas/Line"
+            }
           },
-          {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rank": {
+            "type": "number"
+          },
+          "priority": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "The tracker's priority: 0 none, 1 urgent, 2 high, 3 normal, 4 low. An Urgent ticket, and the open blockers that hold it, go before every other ready ticket on every lane; it needs no outcome; a pause still stops it."
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "new",
+              "ready",
+              "running",
+              "waiting",
+              "done",
+              "stopped"
+            ],
+            "description": "Derived from intent and the engine's runs, never copied from the tracker: running is an open run that runs, waiting an open run that waits or an open question."
+          },
+          "intent": {
+            "type": "string",
+            "enum": [
+              "open",
+              "held",
+              "closed",
+              "cancelled"
+            ],
+            "description": "The tracker's intent. A held ticket (a tracker state the config does not map) is never built."
+          },
+          "change": {
+            "type": "integer",
+            "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
+          },
+          "opened": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "When the ticket was last reopened (ms since epoch); a run that stopped before it no longer stops the ticket."
+          },
+          "lane": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run_lane": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lane or pool stamped by the ticket's last run start."
+          },
+          "job": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "work",
+              "gate"
+            ],
+            "description": "Under an outcome: work holds the outcome's review; a gate (a closing ticket, a round review) never runs, never holds it, and closes with the outcome."
+          },
+          "updated": {
+            "type": "integer"
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "team": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tracker team key, when the tracker gives one."
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "On an outcome ticket only: its position from 0 inside its lane."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ticket's text from the tracker."
+          },
+          "seen": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tracker's own update time of the ticket; an older update never overwrites a newer one."
+          },
+          "explain": {
+            "type": "string",
+            "description": "In lists: one plain line on why the ticket is not starting, or that it starts next."
+          },
+          "rounds": {
+            "type": "integer"
+          },
+          "released": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "children": {
             "type": "object",
             "properties": {
-              "rounds": {
+              "total": {
                 "type": "integer"
               },
-              "released": {
+              "done": {
+                "type": "integer"
+              },
+              "ids": {
                 "type": "array",
                 "items": {
-                  "type": "object"
-                }
-              },
-              "children": {
-                "type": "object",
-                "properties": {
-                  "total": {
-                    "type": "integer"
-                  },
-                  "done": {
-                    "type": "integer"
-                  },
-                  "ids": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  }
+                  "type": "string"
                 }
               }
             }
+          },
+          "head": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The head ticket id, or null while the outcome has no head ticket (a child pulled before its parent). The ticket fields below are present only when there is a head."
+          },
+          "members": {
+            "type": "integer",
+            "description": "How many tickets the outcome holds."
+          },
+          "done": {
+            "type": "boolean"
           }
-        ]
+        }
       },
       "RunRecord": {
         "allOf": [
@@ -1730,12 +1895,17 @@
                 "properties": {
                   "order": {
                     "type": "integer",
-                    "description": "The position from 0 inside the lane. Renumber the whole lane after a move."
+                    "description": "The raw sort key (older door). Not the position that reads show; send before or after to move."
+                  },
+                  "before": {
+                    "type": "string",
+                    "description": "Move the outcome just before this outcome of the same lane, in one write."
+                  },
+                  "after": {
+                    "type": "string",
+                    "description": "Move the outcome just after this outcome of the same lane, in one write."
                   }
-                },
-                "required": [
-                  "order"
-                ]
+                }
               }
             }
           }

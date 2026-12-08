@@ -155,3 +155,24 @@ test('the controller starts no new slots while the guard says busy, and keeps th
   await c.settle();
   assert.deepEqual(seen, ['up', 'down']);
 });
+
+test('a load guard that hangs or throws does not stall the tick: it counts as not busy', async () => {
+  for (const guard of [() => new Promise(() => {}), async () => { throw new Error('vm_stat wedged'); }]) {
+    const db = open(':memory:');
+    db.upsertTicket({ id: 'T-1', source: 'test', job: 'j', outcome: 'a', rank: 1, stage: 'ready' });
+    const logs = [];
+    const c = createController(db, { lanes: [{ id: 'any', min: 0, max: 5, rank: 1 }], slots: 1, policy: { callTimeout: 50 }, log: m => logs.push(m),
+      runbooks: { j: { id: 'j', steps: [{ id: 's', kind: 'code', run: 'ok' }] } }, code: { ok: () => 'ok' }, guard });
+    assert.equal(await c.tick(), 1);
+    await c.settle();
+    assert.ok(logs.some(l => /load guard not read/.test(l)));
+  }
+});
+
+test('the macOS memory read passes vm_stat a short timeout', async () => {
+  const seen = [];
+  const run = async (cmd, args, o) => { seen.push({ cmd, o }); return 'page size of 4096 bytes\nPages free: 10.\n'; };
+  const sys = { loadavg: () => [0, 0, 0], cpus: () => [1], freemem: () => 1, totalmem: () => 1e6 };
+  await createPlatform({ os: 'darwin', home: tempHome(), run, env: {}, sys }).busy();
+  assert.ok(seen.find(x => x.cmd === 'vm_stat').o.timeout <= 10000);
+});

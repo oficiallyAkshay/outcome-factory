@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { request as httpRequest } from 'node:http';
 import { open } from '../src/db.mjs';
@@ -1310,4 +1311,51 @@ test('an outcome grouped by project is listed, read and placed by its outcome ke
     assert.equal(db.outcome('Web').order, 4);
     assert.equal((await put(base, '/api/outcomes/Nope/place', { order: 0 })).status, 404);
   } finally { srv.close(); }
+});
+
+test('PUT /api/outcomes/:id/place with before or after moves one outcome in one write and keeps the other lanes', async () => {
+  const db = open();
+  for (const id of ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4']) db.upsertTicket({ id, source: 't', job: 'review', repo: 'web-app' });
+  db.upsertTicket({ id: 'XYZ-1', source: 't', job: 'review', repo: 'docs' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const lane = async () => (await (await fetch(`${base}/api/outcomes`)).json()).filter(o => o.lane === 'web').sort((a, b) => a.order - b.order).map(o => o.id);
+    assert.deepEqual(await lane(), ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4']);
+    assert.equal((await put(base, '/api/outcomes/ABC-4/place', { before: 'ABC-1' })).status, 200);
+    assert.deepEqual(await lane(), ['ABC-4', 'ABC-1', 'ABC-2', 'ABC-3']);
+    const r = await put(base, '/api/outcomes/ABC-4/place', { after: 'ABC-2' });
+    assert.equal((await r.json()).order, 2);
+    assert.deepEqual(await lane(), ['ABC-1', 'ABC-2', 'ABC-4', 'ABC-3']);
+    for (const bad of [{ before: 'ABC-4' }, { before: 'XYZ-1' }, { before: 'ABC-1', after: 'ABC-2' }, { before: 'ABC-1', order: 1 }]) assert.equal((await put(base, '/api/outcomes/ABC-4/place', bad)).status, 400, JSON.stringify(bad));
+    assert.equal((await put(base, '/api/outcomes/ABC-4/place', { before: 'NOPE-1' })).status, 404);
+    assert.deepEqual(await lane(), ['ABC-1', 'ABC-2', 'ABC-4', 'ABC-3']);
+  } finally { srv.close(); }
+});
+
+test('an outcome with no head ticket and an outcome with one both match the OutcomeView schema', async () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  const db = open();
+  db.upsertTicket({ id: 'C-2', source: 't', job: 'build', parent: 'P-1', repo: 'web-app' }); // its parent is not known yet: a headless outcome
+  db.upsertTicket({ id: 'H-1', source: 't', job: 'review', repo: 'web-app', title: 'With a head' });
+  const { srv, base } = await serve(db);
+  try {
+    const list = await (await fetch(`${base}/api/outcomes`)).json();
+    assert.ok(list.some(o => o.head === null), 'the list holds a headless outcome');
+    assert.ok(list.some(o => o.head === 'H-1'), 'the list holds an outcome with a head');
+    const schema = { $ref: '#/components/schemas/OutcomeView' };
+    for (const o of list) assert.deepEqual(violations(spec, schema, o), [], o.id);
+    const one = list.find(o => o.head === null);
+    const r = await fetch(`${base}/api/outcomes/${one.id}`);
+    assert.deepEqual(violations(spec, schema, await r.json()), [], 'GET /api/outcomes/:id');
+  } finally { srv.close(); }
+});
+
+test('the contract hash of docs/openapi.json is stored for the API version: a changed route or schema needs a new version', () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  const { info, ...contract } = spec;
+  const sorted = v => Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sorted(v[k])])) : v;
+  const hash = createHash('sha256').update(JSON.stringify(sorted(contract))).digest('hex');
+  const stored = JSON.parse(readFileSync(`${root}tests/contract-hashes.json`, 'utf8'));
+  assert.equal(stored[info.version], hash,
+    `the routes or schemas changed under API ${info.version}: raise API_VERSION and info.version, say in docs/changelog.md what changed, then add "${info.version}": "${hash}" to tests/contract-hashes.json`);
 });

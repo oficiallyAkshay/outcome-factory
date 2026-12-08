@@ -9,7 +9,7 @@ import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, openQuestion, hasPr } from './router.mjs';
-import { executeRun, backoff, bundleOf } from './runner.mjs';
+import { executeRun, backoff, bundleOf, kindOf } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
@@ -62,8 +62,10 @@ export function createController(db, cfg) {
   const gate = cfg.onGate ?? (() => {});
   const setPause = t => { const was = db.meta('capacity_until'); db.meta('capacity_until', t); if (String(t) !== String(was)) gate(); };
   const setGuard = r => { const was = db.meta('guard_reason'); if ((r ?? null) === was) return; db.meta('guard_reason', r ?? null); gate(); };
-  let swept = null; // runs that ended after this time still get their worktree removed (see sweep)
-  const unswept = new Set(); // runs whose worktree removal failed: each sweep tries them again until one works
+  // Runs that ended after the swept watermark still get their worktree removed (see sweep); the runs whose removal
+  // failed are kept too. Both live in meta, so a restart after a long sleep forgets neither.
+  const unswept = new Set(JSON.parse(db.meta('unswept') ?? '[]'));
+  const keepUnswept = () => db.meta('unswept', unswept.size ? JSON.stringify([...unswept]) : null);
   // Every run move writes its ticket's stage, so only a stage an older engine stored can differ: heal it once here.
   db.healStages();
 
@@ -185,8 +187,8 @@ export function createController(db, cfg) {
   // Each such run's worktree is removed here; the runner removes the worktree of a run it ends itself.
   async function sweep() {
     if (!adapters.agent?.finish) return;
-    const since = swept ?? db.now() - 24 * 3600_000;
-    swept = db.now();
+    const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback'));
+    db.meta('swept_at', db.now());
     // A done run is here too: its job may have died between the end of the run and the removal.
     const runs = new Map(db.runs(`state IN ('done','failed','cancelled','paused','superseded') AND ended >= ?`, since).map(r => [r.id, r]));
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
@@ -195,6 +197,7 @@ export function createController(db, cfg) {
       try { await bound(adapters.agent.finish({ run: r.id, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } })); unswept.delete(r.id); }
       catch (e) { unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`); }
     }
+    keepUnswept();
   }
 
   // Runs that a job from an earlier engine process still holds (an update handed them over): the machine stays
@@ -257,7 +260,12 @@ export function createController(db, cfg) {
     const runs = db.raw.prepare(`SELECT r.id, r.state FROM runs r WHERE r.state IN (${states.map(() => '?').join(',')}) AND EXISTS (SELECT 1 FROM steps s WHERE s.run=r.id AND s.output LIKE '%/pull/%')`).all(...states);
     for (const { id: run, state } of runs) {
       const live = OPEN_RUN.includes(state);
-      if (disarmedHold.has(run) || (!live && db.meta(`disarmed:${run}`))) continue;
+      // The once-per-pause memory is keyed by run and state: a run that moves to 'cancelled' in the pause (its in-flight
+      // arm landed after the first disarm) is disarmed again, under the ended-run record.
+      const holdKey = `${run}:${state}`;
+      if (disarmedHold.has(holdKey) || (!live && db.meta(`disarmed:${run}`))) continue;
+      // A short fault waits out its retry time; it never counts toward the give-up.
+      if (Number(db.meta(`disarmwait:${run}`) ?? 0) > db.now()) continue;
       const ticket = db.ticket(db.run(run).ticket);
       const steps = db.runSteps(run);
       let n = null;
@@ -266,7 +274,8 @@ export function createController(db, cfg) {
       // The arm step names the alarm: the one that reads armed or MERGE_LATER, else the one that is called arm.
       const armId = (steps.find(x => x.output === 'armed' || x.output === MERGE_LATER) ?? steps.find(x => /(^|\/)arm$/.test(x.id)))?.id ?? 'arm';
       const done = () => {
-        if (live) { disarmedHold.add(run); for (const x of steps) if (x.output === 'armed') db.setStep(run, x.id, 'done', MERGE_LATER); }
+        db.meta(`disarmwait:${run}`, null); db.meta(`disarmfail:${run}`, null);
+        if (live) { disarmedHold.add(holdKey); for (const x of steps) if (x.output === 'armed') db.setStep(run, x.id, 'done', MERGE_LATER); }
         else db.meta(`disarmed:${run}`, 1);
       };
       try {
@@ -275,8 +284,15 @@ export function createController(db, cfg) {
         log(`${ticket.id} merge disarmed: ${why}`);
       } catch (e) {
         log(`${ticket.id} merge not disarmed: ${e.message ?? e}`);
-        // A disarm that keeps failing (a repository no longer mapped) is tried a few times, then given up with one alarm,
-        // so the scan does not call the tracker on every tick for ever.
+        // A short fault (rate limit, server, network) is tried again after its retry time or a growing back-off, with no
+        // cap: giving up would leave the pull request armed. A fault that keeps failing for good (a repository no longer
+        // mapped) is tried a few times, then given up with one alarm, so the scan does not call the tracker on every tick.
+        if (kindOf(e) === 'transient') {
+          const n = Number(db.meta(`disarmtransient:${run}`) ?? 0) + 1;
+          db.meta(`disarmtransient:${run}`, n);
+          db.meta(`disarmwait:${run}`, e?.retryAt ?? db.now() + backoff(n));
+          continue;
+        }
         const tries = Number(db.meta(`disarmfail:${run}`) ?? 0) + 1;
         if (tries < 5) db.meta(`disarmfail:${run}`, tries);
         else {
@@ -403,7 +419,8 @@ export function createController(db, cfg) {
       launch(r.id); started++;
     }
     // A busy machine (CPU or memory, from the platform adapter's guard) starts no new slots this tick.
-    const load = guard ? await guard() : null;
+    // A guard that hangs or fails reads as not busy, so one stuck read cannot stall the serial tick chain.
+    const load = guard ? await bound(Promise.resolve().then(guard)).catch(e => { log(`load guard not read, taken as not busy: ${e.message ?? e}`); return null; }) : null;
     if (load?.busy) log(`busy, no new slots: ${load.reason}`);
     // A new run needs room on the disk for its worktree (minFreeGb, default 5). A disk that could not be read is not
     // a low disk: it holds new runs for this pass under its own reason, and is read again on the next.
