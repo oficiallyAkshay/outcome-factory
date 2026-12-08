@@ -1,4 +1,4 @@
-// The work database: 10 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status) and account_usage and account_state (the account pool) and a small intake key-value table (read and written only through db.kv, db.kvKeys and db.kvDelete), SQLite in WAL mode.
+// The work database: 13 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status, lines, alarms, meta) and account_usage and account_state (the account pool) and a small intake key-value table (read and written only through db.kv, db.kvKeys and db.kvDelete), SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';

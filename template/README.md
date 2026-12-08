@@ -126,8 +126,10 @@ A child ticket can itself be an outcome: a goal of goals is the same review, one
 | `github.repo` | `owner/name` of the repository the pull requests go to. |
 | `github.requiredCheck` | The one check that decides a merge, such as `gate`. Other checks on the pull request are not read, and no merge is made or armed while its newest run on the base branch failed. Empty: every check counts. |
 | `repos` | `{ "<name>": { "path": "<local clone>", "github": "owner/name", "requiredCheck": "<check>" } }`. `init --repo <path>` writes it. A goal's `--repo` names one. |
-| `agent.preset` | The agent CLI. Now: `claude-code`. |
-| `agent.cmd` | Any other agent CLI: the command to run. |
+| `agent.preset` | The agent CLI: `claude-code` (the default), `codex` or `gemini-cli`. |
+| `agent.cmd` | Any other agent CLI: the command to run. A custom `cmd` also needs `agent.args` and `agent.output`; without them it keeps the preset's arguments. |
+| `agent.args` | The arguments of `agent.cmd`. The prompt goes in on standard input. |
+| `agent.output` | What the CLI prints: `text`, or `stream-json` (the claude-code stream). |
 | `agent.branchPrefix` | The prefix of each ticket's branch. Default `of/`: ticket `ABC-12` builds on `of/ABC-12`. |
 | `agent.base` | The branch each run starts from, fetched fresh. Default: the remote's default branch. `HEAD` keeps the local checkout. |
 | `agent.remote` | The remote to fetch from. Default `origin`. |
@@ -149,6 +151,17 @@ A child ticket can itself be an outcome: a goal of goals is the same review, one
 | `until` | For `wait`: the condition, such as `github.pr.merged`. |
 | `workflow` | For `workflow`: the runbook id to run. |
 | `retries` | How many times to run the step again when it fails. |
+| `description` | A note on what the step does. |
+| `with` | Settings the step passes to its call or agent, as an object. |
+| `command` | For `code`: the shell command to run. |
+| `text` | For `code`: text the call uses, such as a comment body. |
+| `timeout` | Seconds the step may run before it fails. |
+| `onFail` | For `code`: the id of an earlier `agent` step to send back to when this step fails, such as a refused push. The agent gets the failure as its input. |
+| `onConflict` | For `wait`: the id of an earlier `agent` step to send back to when the pull request conflicts or its checks fail. |
+| `maxRedo` | How many times `onFail` or `onConflict` may send the run back (0 to 10). Past it, the run fails. Without them, a refused push or a conflict ends the run as failed. |
+| `model`, `maxTurns`, `permissionMode` | For `agent`: override the config's value for this step. |
+| `silent` | For `agent`: seconds without output before the step fails. |
+| `promptBudget` | For `agent`: the most characters of input to send; the largest inputs are cut first. |
 
 ## A workflow
 

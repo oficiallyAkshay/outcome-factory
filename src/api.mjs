@@ -298,7 +298,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, r);
     } },
     { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
-      json(res, 200, cancelRun(db, params.id));
+      cancelRun(db, params.id);
+      json(res, 200, db.runRecord(params.id)); // the same run a read of it gives
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     // Save the lanes and pools: the body is GET /api/lanes without used. A value in two lanes or mixed key kinds is a 400.
@@ -322,7 +323,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       watcher.config();
       json(res, 200, laneView());
     } },
-    // Every outcome (a head ticket) with its state, in lane order. Read one with GET /api/outcomes/:id.
+    // Every outcome (a head ticket) with its state, in rank order (rank DESC, id). Read one with GET /api/outcomes/:id.
     // Paged like every list (?limit=&offset=, default 100; x-total-count). The head test and the explainer are built once per request.
     { method: 'GET', path: '/api/outcomes', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100);
@@ -344,9 +345,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (b.order < 0 || b.order > 9999) throw httpError(400, 'order must be 0 to 9999');
       if (!db.placeOutcome(params.id, { order: b.order })) throw httpError(404, 'no outcome');
       db.wake();
-      const t = db.ticket(params.id);
-      const p = board(db, L).place.get(params.id);
-      json(res, 200, { ...(t ? placed([t])[0] : { id: params.id }), lane: p?.lane ?? null, order: p?.pos ?? 0 });
+      const ctx = placeCtx(), t = db.ticket(params.id);
+      json(res, 200, t ? outcomeView(t, ctx) : { id: params.id, lane: null, order: 0 }); // the same view GET /api/outcomes/:id gives
     } },
     { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, schedule(db, L, { paused: isPaused() }).live.map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
     { method: 'GET', path: '/api/alarms', handler: ({ res }) => json(res, 200, db.alarms()) },
@@ -465,7 +465,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message); }
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
-      json(res, 200, { added: db.addEvent({ ...ev, key: `ui:${ev.key}`, source: 'ui' }) });
+      const added = db.addEvent({ ...ev, key: `ui:${ev.key}`, source: 'ui' });
+      json(res, added ? 201 : 200, { added });
     } },
   ];
   // The routes that call a model or start a process: each has a deadline (504 when it passes), an abort signal that

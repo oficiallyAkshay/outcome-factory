@@ -66,7 +66,7 @@ test('a write from a foreign origin is refused before its handler runs, with no 
   assert.equal((await fetch(`${base}/api/events`, { method: 'POST', headers: evil, body: ev })).status, 403);
   assert.equal((await fetch(`${base}/api/goals`, { method: 'POST', headers: evil, body: JSON.stringify({ text: 'x' }) })).status, 403);
   assert.equal(db.pendingEvents().length, 0);
-  assert.equal((await fetch(`${base}/api/events`, { method: 'POST', headers: { origin: base }, body: ev })).status, 200);
+  assert.equal((await fetch(`${base}/api/events`, { method: 'POST', headers: { origin: base }, body: ev })).status, 201);
   assert.equal(db.pendingEvents().length, 1);
   srv.close();
 });
@@ -613,7 +613,7 @@ test('the events door stamps source ui and refuses types only an adapter may sen
   assert.equal((await post({ key: 'f1', source: 'linear', type: 'ticket.done', ticket: 'X' })).status, 400);
   assert.equal((await post({ key: 'f2', source: 'linear', type: 'capacity', payload: { state: 'exhausted' } })).status, 400);
   assert.equal(db.pendingEvents().length, 0);
-  assert.equal((await post({ key: 'f3', source: 'linear', type: 'note', ticket: 'X', payload: { text: 'hi' } })).status, 200);
+  assert.equal((await post({ key: 'f3', source: 'linear', type: 'note', ticket: 'X', payload: { text: 'hi' } })).status, 201);
   assert.equal(db.pendingEvents()[0].source, 'ui');
   srv.close();
 });
@@ -967,7 +967,8 @@ test('the events door namespaces its key and refuses a ticket.upsert that sets t
   assert.equal((await post({ key: 'x', type: 'note', payload: {} })).status, 400);
   assert.equal((await post({ key: 'x', type: 'place', ticket: 'ABC-1', payload: { order: 'a' } })).status, 400);
   assert.equal(db.pendingEvents().length, 0);
-  assert.equal((await post({ key: 'linear:ABC-1:5', type: 'note', ticket: 'ABC-1', payload: { text: 'hi' } })).status, 200);
+  assert.equal((await post({ key: 'linear:ABC-1:5', type: 'note', ticket: 'ABC-1', payload: { text: 'hi' } })).status, 201);
+  assert.equal((await post({ key: 'linear:ABC-1:5', type: 'note', ticket: 'ABC-1', payload: { text: 'hi' } })).status, 200, 'a repeat of the same key adds nothing and answers 200');
   assert.equal(db.pendingEvents()[0].key, 'ui:linear:ABC-1:5');
   assert.equal(db.addEvent({ key: 'linear:ABC-1:5', source: 'linear', type: 'ticket.upsert', payload: { id: 'ABC-1' } }), true);
   srv.close();
@@ -993,6 +994,18 @@ test('a stream read that fails keeps its marks: the rows it missed go out with t
   await new Promise(r => srv.close(r));
 });
 
+test('PUT /api/outcomes/:id/place answers the same view GET /api/outcomes/:id gives', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app', team: 'ABC' });
+  db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1', team: 'ABC' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const placed = await (await put(base, '/api/outcomes/ABC-1/place', { order: 0 })).json();
+    assert.deepEqual(placed, await (await fetch(`${base}/api/outcomes/ABC-1`)).json());
+    assert.deepEqual(placed.children.ids, ['ABC-2']);
+  } finally { srv.close(); }
+});
+
 test('POST /api/runs/:id/cancel is idempotent: a repeat on a cancelling or cancelled run answers 200 with its state', async () => {
   const db = open();
   db.upsertTicket({ id: 'C-1', source: 't', job: 'build' });
@@ -1000,11 +1013,13 @@ test('POST /api/runs/:id/cancel is idempotent: a repeat on a cancelling or cance
   const { srv, base } = await serve(db);
   try {
     const post = () => fetch(`${base}/api/runs/C-1%231/cancel`, { method: 'POST' });
-    for (let i = 0; i < 2; i++) { const r = await post(); assert.equal(r.status, 200); assert.deepEqual(await r.json(), { ok: true, state: 'cancelling' }); }
+    for (let i = 0; i < 2; i++) { const r = await post(); assert.equal(r.status, 200); assert.equal((await r.json()).state, 'cancelling'); }
     db.moveRun('C-1#1', ['cancelling'], 'cancelled');
     const r = await post();
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { ok: true, state: 'cancelled' });
+    const run = await r.json();
+    assert.equal(run.state, 'cancelled');
+    assert.deepEqual(run, await (await fetch(`${base}/api/runs/C-1%231`)).json(), 'cancel answers the run a read of it gives');
   } finally { srv.close(); }
 });
 
