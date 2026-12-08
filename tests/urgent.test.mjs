@@ -4,6 +4,7 @@ import { open } from '../src/db.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { plan, ideal } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
+import { createController } from '../src/controller.mjs';
 
 const issue = (id, over = {}) => ({ id: `uuid-${id}`, identifier: id, title: `Title ${id}`, sortOrder: -1, updatedAt: '2026-12-01T00:00:00.000Z',
   state: { name: 'Todo', type: 'unstarted' }, parent: null, project: null, labels: { nodes: [] },
@@ -60,4 +61,29 @@ test('an-urgent-ticket-goes-ahead-of-every-lane-order', () => {
   goal(db, 'A-1'); kid(db, 'A-2', 'A-1');
   goal(db, 'B-1'); kid(db, 'B-2', 'B-1', { priority: 1 });
   assert.deepEqual(ids(plan(db, lanes)), ['B-2@side']);
+});
+
+test('an-urgent-ticket-lifts-the-hold-of-its-blockers', () => {
+  const db = open(':memory:', { now: clock() });
+  const lane = layoutOf([{ id: 'all', catchAll: true, slots: 1 }], 0, []);
+  goal(db, 'C-1'); kid(db, 'C-2', 'C-1', { rank: 9 });
+  goal(db, 'A-1'); kid(db, 'A-2', 'A-1'); kid(db, 'A-3', 'A-1', { blockers: ['A-4'] }); kid(db, 'A-4', 'A-1', { blockers: ['A-5'] });
+  goal(db, 'B-1'); kid(db, 'B-2', 'B-1', { priority: 1, blockers: ['A-3'] });
+  // B-2 waits on A-3, which waits on A-4, which waits on A-5 (unknown here): nothing of that chain is ready yet.
+  assert.deepEqual(ids(plan(db, lane)), ['C-2@all']);
+  kid(db, 'A-5', 'A-1', { stage: 'done' });
+  // A-4 holds the Urgent ticket, so it goes before C-2 (the first outcome) and A-2 (its own outcome's first ticket).
+  assert.deepEqual(ids(plan(db, lane)), ['A-4@all']);
+});
+
+test('pause-still-stops-an-urgent-ticket', async () => {
+  let t = 1000; const now = () => t;
+  const db = open(':memory:', { now });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], runbooks: { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'noop' }] } }, code: { noop: () => 1 } });
+  db.addEvent({ key: 'cap1', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: now() + 60_000 } });
+  db.addEvent({ key: 't1', source: 't', type: 'ticket.upsert', payload: { id: 'U-1', job: 'build', priority: 1 } });
+  assert.equal(await ctl.tick(), 0, 'a capacity pause starts no job, an Urgent one included');
+  t += 61_000;
+  assert.equal(await ctl.tick(), 1);
+  await ctl.settle();
 });
