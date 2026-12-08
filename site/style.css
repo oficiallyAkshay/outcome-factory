@@ -757,3 +757,6 @@ h2.big { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.04
 .flinks { display: inline-flex; gap: 22px; justify-self: end; }
 @media (max-width: 900px) { .flinks { justify-self: center; } }
 @media (max-width: 760px) { .timeline { grid-template-columns: 46px 1fr; gap: 10px; padding: 6px 10px; } .twhat { display: none; } }
+.alpha { margin-left: 10px; padding: 2px 7px; border: 1px solid var(--amber, #e0a458); border-radius: 6px; color: var(--amber, #e0a458); font-size: 11px; font-weight: 600; vertical-align: 2px; }
+.alphanote { margin-top: 18px; font-size: 14px; color: #a9a59d; }
+.brandrow { display: inline-flex; align-items: center; }

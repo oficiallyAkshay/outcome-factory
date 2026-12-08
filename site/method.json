@@ -1,0 +1,70 @@
+{
+  "references": "Black stage: raycast.com, linear.app, ghostty.org, apple.com/apple-vision-pro; Editorial object: press.stripe.com, teenage.engineering, diabrowser.com, once.com; Stark text: are.na, oxide.computer, zed.dev; Struck: product-in-frame hero: warp.dev, factory.ai, cursor.com, devin.ai, ampcode.com, conductor.build; Anti-reference: generic AI look: jasper.ai",
+  "struck": [
+    "proof",
+    "scoreboard",
+    "commercial framing",
+    "glow",
+    "pageantry",
+    "generic AI-startup look (purple gradients, sparkles, blobs)",
+    "dashboard screenshot hero",
+    "the story of a ticket",
+    "the factory metaphor"
+  ],
+  "directions": "Value lines: Your taste, at full scale. / Imagine it. Then it is real. / AI that answers to you. (all three, in sequence); Hero statement: H2, more ideas than hands; Voice: quiet power, cinematic, command",
+  "pick": {
+    "words": "Mix 1 + 2: black stage for the opening and the demo, editorial warmth for the taste sections",
+    "date": "2026-12-07"
+  },
+  "changed": "The subject is an open-source engine, not a device or a book. The lit object becomes a written goal turning into finished work; editorial warmth carries the taste section; no product screenshots.",
+  "referenceBoard": [
+    {
+      "grammar": "Black stage",
+      "sites": [
+        "raycast.com",
+        "linear.app",
+        "ghostty.org",
+        "apple.com/apple-vision-pro"
+      ]
+    },
+    {
+      "grammar": "Editorial object",
+      "sites": [
+        "press.stripe.com",
+        "teenage.engineering",
+        "diabrowser.com",
+        "once.com"
+      ]
+    },
+    {
+      "grammar": "Stark text",
+      "sites": [
+        "are.na",
+        "oxide.computer",
+        "zed.dev"
+      ]
+    },
+    {
+      "grammar": "Struck: product-in-frame hero",
+      "sites": [
+        "warp.dev",
+        "factory.ai",
+        "cursor.com",
+        "devin.ai",
+        "ampcode.com",
+        "conductor.build"
+      ]
+    },
+    {
+      "grammar": "Anti-reference: generic AI look",
+      "sites": [
+        "jasper.ai"
+      ]
+    }
+  ],
+  "directionList": [
+    "Value lines: Your taste, at full scale. / Imagine it. Then it is real. / AI that answers to you. (all three, in sequence)",
+    "Hero statement: H2, more ideas than hands",
+    "Voice: quiet power, cinematic, command"
+  ]
+}
