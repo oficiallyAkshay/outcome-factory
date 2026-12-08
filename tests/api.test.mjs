@@ -536,3 +536,21 @@ test('GET /api/outcomes lists the heads with state, lines, rounds and children; 
     assert.equal((await fetch(`${base}/api/outcomes/NOPE-1`)).status, 404);
   } finally { srv.close(); }
 });
+
+test('a restart, a place and a typed goal wake the controller without adding a row to the event log', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'W-1', source: 't', job: 'build' });
+  db.startRun({ id: 'W-1#1', ticket: 'W-1', job: 'build' });
+  db.moveRun('W-1#1', ['running'], 'failed'); db.refreshStage('W-1');
+  const woke = [];
+  db.on('event', () => woke.push(1));
+  const { srv, base } = await serve(db);
+  const events = () => db.raw.prepare('SELECT count(*) n FROM events').get().n;
+  const before = events();
+  assert.equal((await fetch(`${base}/api/tickets/W-1/restart`, { method: 'POST' })).status, 200);
+  assert.equal((await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text: 'Add a dark mode' }) })).status, 201);
+  await put(base, '/api/outcomes/W-1/place', { order: 1 });
+  assert.ok(woke.length >= 3, 'each write wakes the controller');
+  assert.equal(events(), before, 'no wake-only event is written');
+  srv.close();
+});

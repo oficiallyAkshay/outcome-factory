@@ -199,7 +199,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       if (!db.reopen(params.id)) throw httpError(409, 'the ticket is not stopped');
-      db.addEvent({ key: `restart:${params.id}:${db.now()}`, source: 'ui', type: 'restart', ticket: params.id, payload: {} }); // wakes the controller
+      db.wake(); // the reopen is a committed write; wake the controller at once (no event row)
       json(res, 200, db.ticket(params.id));
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
@@ -270,7 +270,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (b.order === undefined) throw httpError(400, 'order is required');
       if (b.order !== undefined && !Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
       if (!db.placeOutcome(params.id, { order: b.order })) throw httpError(404, 'no outcome');
-      db.addEvent({ key: `place:${params.id}:${db.now()}`, source: 'ui', type: 'place', ticket: db.ticket(params.id) ? params.id : null, payload: { order: b.order } }); // wakes the controller
+      db.wake();
       const t = db.ticket(params.id);
       const p = board(db, L).place.get(params.id);
       json(res, 200, { ...(t ? placed([t])[0] : { id: params.id }), lane: p?.lane ?? null, order: p?.pos ?? 0 });
@@ -288,7 +288,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'POST', path: '/api/goals', handler: async ({ req, res }) => {
       const b = await body(req);
       const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
-      db.addEvent({ key: `goal:${t.id}`, source: 'ui', type: 'goal', ticket: t.id, payload: {} }); // wakes the controller
+      db.wake();
       json(res, 201, t);
     } },
     // The planner behind the New outcome page: one model call per message. Body: { outcome, message, history }.
