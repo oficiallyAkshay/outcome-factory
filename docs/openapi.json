@@ -1869,9 +1869,22 @@
                 "retired"
               ]
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 0 }
           }
         ],
         "responses": {
+          "400": {
+            "description": "Bad status, limit or offset."
+          },
           "200": {
             "description": "The lessons.",
             "content": {
@@ -2179,6 +2192,9 @@
           },
           "400": {
             "description": "No ticket given."
+          },
+          "404": {
+            "description": "No such ticket."
           }
         }
       }

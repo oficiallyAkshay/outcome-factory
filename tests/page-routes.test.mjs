@@ -79,7 +79,7 @@ test('GET /api/metrics gives the newest measured value of each done-when line of
     const m = await (await fetch(`${base}/api/metrics?ticket=G`)).json();
     assert.deepEqual(m.map(x => [x.line, x.text, x.value]), [[2, 'Ten sign-ups', '12']]);
     assert.equal(typeof m[0].at, 'number');
-    assert.deepEqual(await (await fetch(`${base}/api/metrics?ticket=none`)).json(), []);
+    assert.equal((await fetch(`${base}/api/metrics?ticket=none`)).status, 404); // an unknown ticket is a 404, not []
     assert.equal((await fetch(`${base}/api/metrics`)).status, 400);
   } finally { srv.close(); }
 });

@@ -204,6 +204,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     // Save the lanes and pools: the body is GET /api/lanes without used. A value in two lanes or mixed key kinds is a 400.
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
+      if (!configFile) throw httpError(409, 'no config file');
       L = saveLanes(configFile, await body(req));
       json(res, 200, laneView());
     } },
@@ -228,6 +229,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (b.wave !== undefined) throw httpError(400, 'waves are removed; send { order } only');
       if (b.order === undefined) throw httpError(400, 'order is required');
       if (b.order !== undefined && !Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
+      if (b.order < 0 || b.order > 9999) throw httpError(400, 'order must be 0 to 9999');
       if (!db.placeOutcome(params.id, { order: b.order })) throw httpError(404, 'no outcome');
       db.addEvent({ key: `place:${params.id}:${db.now()}`, source: 'ui', type: 'place', ticket: db.ticket(params.id) ? params.id : null, payload: { order: b.order } }); // wakes the controller
       const t = db.ticket(params.id);
@@ -272,8 +274,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // sources are the runs (or files) it came from. ?scope= takes a kind (repo) or a kind and name (repo:web); ?status= filters.
     { method: 'GET', path: '/api/lessons', handler: ({ url, res }) => {
       const scope = url.searchParams.get('scope');
-      json(res, 200, db.lessons({ status: url.searchParams.get('status') })
-        .filter(l => !scope || l.scope === scope || l.scope.split(':')[0] === scope).map(lessonView));
+      const status = url.searchParams.get('status');
+      if (status !== null && !['proposed', 'kept', 'retired'].includes(status)) throw httpError(400, 'status must be proposed, kept or retired');
+      const { limit, offset } = page(url, 1000);
+      const all = db.lessons({ status })
+        .filter(l => !scope || l.scope === scope || l.scope.split(':')[0] === scope);
+      json(res, 200, all.slice(offset, offset + limit).map(lessonView), { 'x-total-count': all.length });
     } },
     // Keep or retire a lesson ({ status }), or change its text ({ text }, trimmed; an empty text is ignored).
     { method: 'POST', path: '/api/lessons/:id', handler: async ({ params, req, res }) => {
@@ -311,7 +317,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/metrics', handler: ({ url, res }) => {
       const ticket = url.searchParams.get('ticket');
       if (!ticket) throw httpError(400, 'ticket is required');
-      json(res, 200, db.lines(ticket).filter(l => l.value != null).map(({ line, text, value, at }) => ({ line, text, value, at })));
+      const lines = db.lines(ticket);
+      if (!db.ticket(ticket) && !lines.length) throw httpError(404, 'no ticket');
+      json(res, 200, lines.filter(l => l.value != null).map(({ line, text, value, at }) => ({ line, text, value, at })));
     } },
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => json(res, 200, { added: db.addEvent(await body(req)) }) },
   ];
