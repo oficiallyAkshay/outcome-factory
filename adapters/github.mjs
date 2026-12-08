@@ -108,7 +108,11 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
       return mergeable === 'CONFLICTING' ? true : mergeable === 'MERGEABLE' ? false : null;
     },
     async merge(number, { auto = false, method = 'squash' } = {}) {
-      await gh('pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`);
+      // A squash commit is the title and number only: GitHub's default message adds the pull request text and every
+      // commit message, which can carry a tracker id into a public history.
+      const title = method === 'squash' ? (await json('pr', 'view', String(number), '--json', 'title'))?.title : null;
+      const msg = method === 'squash' ? ['--subject', title ? `${title} (#${number})` : `Pull request #${number}`, '--body', ''] : [];
+      await gh('pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`, ...msg);
       return auto ? 'armed' : 'merged';
     },
     // Arms auto-merge; where the repository does not allow it, merges now if the checks pass.

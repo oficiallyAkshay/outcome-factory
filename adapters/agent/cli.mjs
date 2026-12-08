@@ -66,7 +66,7 @@ export function cliAgent(cfg = {}) {
         const r = parseResult(text);
         if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { proof });
         // The run's worktree branch holds the commits, whatever branch the agent names: the push step reads it from here.
-        if (dir) r.branch = wt.branch(runId);
+        if (dir) r.branch = await wt.branchAt(runId);
         return proof ? { ...r, proof: { usage: proof.usage, costUsd: proof.costUsd, turns: proof.turns, sessionId: proof.sessionId } } : r;
       });
     },

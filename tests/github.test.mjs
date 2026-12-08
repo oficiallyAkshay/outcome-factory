@@ -61,8 +61,8 @@ test('the GitHub adapter merges with squash now, or arms auto-merge', async () =
   const { g, calls } = gh([]);
   await g.merge(4);
   await g.merge(5, { auto: true });
-  assert.ok(calls.includes('gh pr merge 4 --squash --repo o/r'));
-  assert.ok(calls.includes('gh pr merge 5 --auto --squash --repo o/r'));
+  assert.ok(calls.includes('gh pr merge 4 --squash --subject Pull request #4 --body  --repo o/r'));
+  assert.ok(calls.includes('gh pr merge 5 --auto --squash --subject Pull request #5 --body  --repo o/r'));
 });
 
 test('the GitHub adapter merges now when the repository does not allow auto-merge and checks pass', async () => {
@@ -71,7 +71,7 @@ test('the GitHub adapter merges now when the repository does not allow auto-merg
     ['pr view', { statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
   ]);
   assert.equal(await g.armMerge(4), 'merged');
-  assert.ok(calls.includes('gh pr merge 4 --squash --repo o/r'));
+  assert.ok(calls.includes('gh pr merge 4 --squash --subject Pull request #4 --body  --repo o/r'));
 });
 
 test('the GitHub adapter detects a merge conflict', async () => {
@@ -184,4 +184,12 @@ test('the rate guard lets calls through when the limit cannot be read', async ()
   const guard = rateGuard();
   await guard.before(async () => { throw new Error('gh: not logged in'); });
   await guard.before(async () => '');
+});
+
+test('a squash merge writes only the title and number as its commit message, so no tracker id or pull request text reaches the history', async () => {
+  const { g, calls } = gh([['pr view 9 --json title', { title: 'Fix the bin link' }]]);
+  await g.merge(9, { auto: true, method: 'squash' });
+  const m = calls.find(c => c.includes('pr merge 9'));
+  assert.ok(m.includes('--subject Fix the bin link (#9)'), m);
+  assert.ok(m.includes('--body '), m);
 });
