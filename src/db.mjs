@@ -589,7 +589,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
-      if (moved && !['running', 'interrupted', 'cancelling', 'waiting'].includes(to)) st('DELETE FROM meta WHERE key=?').run(`startfails:${id}`);
+      if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) st('DELETE FROM meta WHERE key=?').run(`startfails:${id}`);
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;
       });
