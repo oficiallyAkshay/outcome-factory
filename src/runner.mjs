@@ -225,8 +225,12 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head 
   const target = runbook.steps.findIndex(s => s.id === to);
   const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
   if (target < 0 || redos >= (step.maxRedo ?? 2)) return null;
-  db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}) } });
-  for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
+  // The instruction and every step reset are one transaction: a cut part-way (a lost claim, SQLITE_BUSY, a crash)
+  // leaves no redo at all, never a reset agent step with the push and pull request steps still done.
+  db.tx(() => {
+    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}) } });
+    for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
+  });
   return { state: 'waiting', step: sid, redo: to };
 }
 
@@ -256,6 +260,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   // (a sleep, a freeze) cannot write over the job that took it. onLost aborts the step in flight.
   db = { ...raw,
     setStep: (r, id, state, output) => raw.setStep(r, id, state, output, epoch),
+    moveRun: (id, from, to, o = {}) => raw.moveRun(id, from, to, { ...o, epoch }), // an end move is fenced too
     addEntry: e => { if (raw.run(runId)?.epoch !== epoch) throw Object.assign(new Error(`run ${runId} was taken over`), { kind: 'fatal', lost: true }); return raw.addEntry(e); } };
   const check = () => {
     if (raw.run(runId)?.state === 'cancelling') cancelled = true;

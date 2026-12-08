@@ -503,7 +503,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // 'cancelling' touches nothing else, 'interrupted' drops the claim, and any other end state stamps ended too.
     // The ticket's stage is written in the same transaction, so no reader sees a run moved and its ticket's stage
     // not yet (a claim renewal, running to running, changes no stage; keepStage leaves it for a wait check).
-    moveRun(id, from, to, { claimUntil, owner, keepStage = false, reason } = {}) {
+    // A job passes the epoch it holds: the move then applies only while the run is still at that epoch.
+    moveRun(id, from, to, { claimUntil, owner, keepStage = false, reason, epoch } = {}) {
       return api.tx(() => {
       const take = to === 'running' && !from.every(f => f === 'running');
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)', ...(take ? ['epoch=epoch+1'] : [])] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
@@ -511,8 +512,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
       // The reason the run ends (end_reason) is written by the same statement as the move.
       if (reason) { set.push('end_reason=?'); args.push(reason); }
-      const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
-        .run(to, ...args, id, ...from).changes === 1;
+      const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
+        .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
       if (moved && !['running', 'interrupted', 'cancelling', 'waiting'].includes(to)) st('DELETE FROM meta WHERE key=?').run(`startfails:${id}`);
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;
