@@ -7,7 +7,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/api/tickets` | Tickets, highest rank first. Paged. Each ticket carries `explain` (its waiting reason) and `team` when the tracker gives one. An outcome ticket also carries its `lane`, `wave` and `order` (its position from 0 inside its lane and wave). |
+| GET | `/api/tickets` | Tickets, highest rank first. Paged. Each ticket carries `explain` (its waiting reason) and `team` when the tracker gives one. An outcome ticket also carries its `lane` and `order` (its position from 0 inside its lane). |
 | GET | `/api/tickets/:id` | One ticket with its entries and runs. |
 | GET | `/api/tickets/:id/why` | `{ ticket, why, explain }`: one plain line on why the ticket is not starting, such as `3rd in web, 2 slots`, `Wave 2 in web: waits on ABC-12, ABC-15`, `Blocked by ABC-9` or `Waits for your answer`. |
 | POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
@@ -15,7 +15,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | POST | `/api/runs/:id/cancel` | Cancel a run: a running job stops and the run ends `cancelled`. 409 when it already ended. |
 | GET | `/api/lanes` | `{ key, lanes: [{ id, values, slots, used, catchAll? }], pools: [{ id, jobs, slots, used }] }`. `key` is `repo` or `team`. |
 | PUT | `/api/lanes` | Save lanes and pools to the config file. The body is the GET answer without `used`. `400` with a reason on a value in two lanes, mixed key kinds or two catch-all lanes. |
-| PUT | `/api/outcomes/:id/place` | Place an outcome: `{ wave, order }`, where `order` is the position from 0 inside the (lane, wave) cell; renumber the cell after a move. Answers the outcome with its `lane`, `wave` and `order`. `400` on a wave below 1. |
+| PUT | `/api/outcomes/:id/place` | Place an outcome: `{ order }`, the position from 0 inside its lane; renumber the lane after a move. Answers the outcome with its `lane` and `order`. `400` when `order` is missing or not a whole number, or when the body has a `wave` (waves are removed). |
 | GET | `/api/next` | What the router would start next. |
 | GET | `/api/stats` | Counts by stage, slots used per lane and pool, claim-to-done times, and `tracker` (last success, last error and failures in a row for the tracker pull and push). |
 | GET | `/api/stream` | Live changes as Server-Sent Events. |

@@ -61,7 +61,7 @@ outcome-factory goal "Add a dark mode. Done when: every page reads well in dark 
 
 Outcome Factory takes the goals you rank and works each one to done, on your own machine.
 
-- 🧭 **Your order holds.** Each goal runs in the lane of its repository or team, in the wave and order you set. A lane has a fixed number of slots, so you can see what runs and why.
+- 🧭 **Your order holds.** Each goal runs in the lane of its repository or team, in the order you set. A lane has a fixed number of slots, so you can see what runs and why.
 - 🔁 **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts.
 - 🙋 **It asks, you decide.** A question comes with options and a recommendation. Only the branch that needs your answer waits.
 - 🧰 **Bring your own tools.** Your tracker, your code host, your coding agents, your chat, on your machine.
@@ -70,7 +70,7 @@ Outcome Factory takes the goals you rank and works each one to done, on your own
 ## Lanes
 
 A lane is a row: a filter (repositories or tracker teams) and a fixed number of slots. One catch-all lane takes the rest.
-Pools run triage and review for every lane. Inside a lane, goals go in waves, and in your order inside a wave.
+Pools run triage and review for every lane. Inside a lane, goals go in your order; one goal waits on another only through a blocker.
 The fields are in the [config README](template/README.md#a-lane).
 
 A config with the old lanes by jobs (`min`, `max`, `rank`) still loads, mapped like this:

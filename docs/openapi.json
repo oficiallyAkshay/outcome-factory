@@ -114,15 +114,10 @@
             ],
             "description": "The tracker team key, when the tracker gives one."
           },
-          "wave": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "On an outcome ticket only: its wave in its lane."
-          },
           "order": {
             "type": "integer",
             "minimum": 0,
-            "description": "On an outcome ticket only: its position from 0 inside its (lane, wave) cell."
+            "description": "On an outcome ticket only: its position from 0 inside its lane."
           },
           "explain": {
             "type": "string",
@@ -916,7 +911,7 @@
     },
     "/api/outcomes/{id}/place": {
       "put": {
-        "summary": "Place an outcome in its lane: its wave and its order inside the wave.",
+        "summary": "Place an outcome in its lane: its order there.",
         "security": [
           {
             "bearer": []
@@ -940,22 +935,21 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "wave": {
-                    "type": "integer",
-                    "minimum": 1
-                  },
                   "order": {
                     "type": "integer",
-                    "description": "The position from 0 inside the (lane, wave) cell. Renumber the whole cell after a move."
+                    "description": "The position from 0 inside the lane. Renumber the whole lane after a move."
                   }
-                }
+                },
+                "required": [
+                  "order"
+                ]
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "The outcome with its lane, wave and order.",
+            "description": "The outcome with its lane and order.",
             "content": {
               "application/json": {
                 "schema": {
@@ -965,7 +959,7 @@
             }
           },
           "400": {
-            "description": "A wave below 1, an order that is not a whole number, or neither given.",
+            "description": "An order that is missing or not a whole number, or a body with a wave (waves are removed).",
             "content": {
               "application/json": {
                 "schema": {
