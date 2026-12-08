@@ -25,6 +25,24 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | POST | `/api/integrations/:id/install` | Install one tool with its fixed command. Refused from another origin. |
 | POST | `/api/events` | Add an event. The same key twice adds it once. A `ticket.upsert` with source `ui` or `cli`, no `parent` and no `job` (or a job no runbook names) is an outcome: it gets the `review` job, like a typed goal. A ticket may carry `kind`: `work` (the default) or `gate`. |
 
+## Stage
+
+Each ticket carries `stage` and `intent`. `intent` is the tracker's: `open`, `held` (a tracker state the config does
+not map; never built), `closed` or `cancelled`. `stage` is derived from the intent and the engine's runs, never
+copied from the tracker:
+
+| Stage | When |
+| --- | --- |
+| `done` | The tracker closed it, or its last run finished done (a review that wrote more work keeps it open). |
+| `stopped` | The tracker cancelled it, or its last run failed or was cancelled (not withdrawn for other work) and it was not reopened since. |
+| `running` | It has an open run that is running. |
+| `waiting` | It has an open run that waits, or an open question. |
+| `ready` | Open and buildable (it has a job and is not a gate), with no open run. |
+| `new` | Held, or open with nothing to build. |
+
+A `ticket.upsert` event may state intent by a stage name: `done` is closed, `stopped` is cancelled, any other is
+open. Each tick heals a stored stage that differs from the derived one.
+
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
 Errors are JSON: `{ "error": "..." }`.
 

@@ -131,7 +131,7 @@ test('a duplicate Linear issue is never ready work', () => {
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
   const i = { identifier: 'T-7', title: 'Same as T-6', sortOrder: 1, state: { name: 'Duplicate', type: 'duplicate' },
     parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
-  assert.equal(t.toTicket(i).stage, 'stopped');
+  assert.equal(t.toTicket(i).intent, 'cancelled');
 });
 
 test('a merge conflict sends the run back to its build step with a rebase instruction, then it finishes', async () => {
@@ -376,9 +376,12 @@ test('Linear write-back: by default a finished ticket moves to Done and a starte
   };
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
-  for (const s of ['running', 'waiting', 'running', 'done']) db.setStage('T-1', s);
+  // The stages come from the run: running, waiting, running, done.
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1');
+  for (const [from, to] of [['running', 'waiting'], ['waiting', 'running'], ['running', 'done']]) { db.moveRun('T-1#1', [from], to); db.refreshStage('T-1'); }
   db.upsertTicket({ id: 'T-2', source: 'linear', job: 'build' });
-  db.setStage('T-2', 'stopped');
+  db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build' });
+  db.moveRun('T-2#1', ['running'], 'failed'); db.refreshStage('T-2');
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
   await t.push(db);
   const muts = calls.filter(c => /mutation/.test(c.query));
@@ -502,14 +505,14 @@ test('a run waiting on a merge does not flip its ticket to running and back on e
   const c = createController(db, { lanes: [], slots: 1, runbooks: { build: runbook }, waits: { never: async () => false } });
   db.upsertTicket({ id: 'W-2', source: 's', job: 'build', stage: 'waiting' });
   db.startRun({ id: 'W-2#1', ticket: 'W-2', job: 'build' });
-  db.endRun('W-2#1', 'waiting');
+  db.endRun('W-2#1', 'waiting'); db.refreshStage('W-2');
   const before = db.entries('W-2', 'stage').length;
   for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
   assert.equal(db.ticket('W-2').stage, 'waiting');
   assert.equal(db.entries('W-2', 'stage').length, before);
 });
 
-test('a waiting run whose ticket the tracker closed resumes, finishes its steps and leaves the ticket done', async () => {
+test('a waiting run whose ticket the tracker closed is cancelled and leaves the ticket done', async () => {
   const { createController } = await import('../src/controller.mjs');
   const db = open(':memory:');
   let merged = false, reported = 0;
@@ -526,8 +529,8 @@ test('a waiting run whose ticket the tracker closed resumes, finishes its steps 
   merged = true;
   db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'D-1', payload: { ...db.ticket('D-1'), stage: 'done' } });
   await c.tick(); await c.settle();
-  assert.equal(reported, 1);
-  assert.equal(db.runs(`ticket='D-1'`)[0].state, 'done');
+  assert.equal(reported, 0);
+  assert.equal(db.runs(`ticket='D-1'`)[0].state, 'cancelled');
   assert.deepEqual(db.entries('D-1', 'stage').map(e => e.body.stage).slice(-1), ['done']);
   assert.ok(!db.entries('D-1', 'stage').slice(2).some(e => e.body.stage === 'running'));
 });
@@ -567,8 +570,7 @@ test('a ticket the engine stopped stays stopped when the tracker still says it i
   const c = createController(db, { lanes: [], slots: 1, runbooks: {} });
   db.upsertTicket({ id: 'S-1', source: 'linear', job: 'build', stage: 'running' });
   db.startRun({ id: 'S-1#1', ticket: 'S-1', job: 'build' });
-  db.endRun('S-1#1', 'failed');
-  db.setStage('S-1', 'stopped');
+  db.endRun('S-1#1', 'failed'); db.refreshStage('S-1');
   db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'S-1', payload: { ...db.ticket('S-1'), stage: 'running' } });
   await c.tick();
   assert.equal(db.ticket('S-1').stage, 'stopped');

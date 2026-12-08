@@ -1,0 +1,107 @@
+// The derived stage: the tracker owns a ticket's intent (open, held, closed, cancelled); the kernel owns its runs and
+// questions. One function computes the stage from both; the stored stage is a cache it writes, healed every tick.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { linear } from '../adapters/tracker/linear.mjs';
+
+const ticket = (id, more = {}) => ({ id, source: 'tracker', job: 'build', ...more });
+
+test('the tracker saying running or waiting never makes a ticket running or waiting', async () => {
+  const db = open(':memory:');
+  const c = createController(db, { lanes: [], slots: 0 });
+  db.addEvent({ key: 'a', source: 'tracker', type: 'ticket.upsert', ticket: 'T-1', payload: ticket('T-1', { stage: 'running' }) });
+  db.addEvent({ key: 'b', source: 'tracker', type: 'ticket.upsert', ticket: 'T-2', payload: ticket('T-2', { stage: 'waiting' }) });
+  await c.tick();
+  assert.equal(db.ticket('T-1').stage, 'ready', 'no run, so not running');
+  assert.equal(db.ticket('T-2').stage, 'ready', 'no waiting run and no question, so not waiting');
+});
+
+test('the stage is derived from intent and runs: running, waiting, stopped, done and ready', () => {
+  const db = open(':memory:');
+  db.upsertTicket(ticket('T-1'));
+  assert.equal(db.ticket('T-1').stage, 'ready', 'open, buildable, no open run');
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
+  assert.equal(db.refreshStage('T-1'), 'running', 'an open run that is running');
+  db.moveRun('r1', ['running'], 'waiting');
+  assert.equal(db.refreshStage('T-1'), 'waiting', 'an open run that waits');
+  db.moveRun('r1', ['waiting'], 'failed');
+  assert.equal(db.refreshStage('T-1'), 'stopped', 'the last run failed');
+  db.startRun({ id: 'r2', ticket: 'T-1', job: 'build' });
+  db.moveRun('r2', ['running'], 'done');
+  assert.equal(db.refreshStage('T-1'), 'done', 'its run finished done');
+  db.upsertTicket(ticket('T-2'));
+  db.setIntent('T-2', 'closed');
+  assert.equal(db.ticket('T-2').stage, 'done', 'the tracker closed it');
+});
+
+test('a ticket in a tracker state the config does not map is not buildable', async () => {
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const issue = (id, state) => ({ identifier: id, title: 'x', sortOrder: 1, state, project: null, parent: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } });
+  const db = open(':memory:');
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { build: { id: 'build', steps: [] } } });
+  const held = t.toTicket(issue('T-1', { name: 'Backlog', type: 'backlog' }));
+  const open_ = t.toTicket(issue('T-2', { name: 'Todo', type: 'unstarted' }));
+  db.addEvent({ key: 'a', source: 'linear', type: 'ticket.upsert', ticket: 'T-1', payload: held });
+  db.addEvent({ key: 'b', source: 'linear', type: 'ticket.upsert', ticket: 'T-2', payload: open_ });
+  await c.tick(); await c.settle();
+  assert.equal(db.runs(`ticket='T-1'`).length, 0, 'a backlog ticket never starts');
+  assert.equal(db.ticket('T-1').stage, 'new');
+  assert.equal(db.runs(`ticket='T-2'`).length, 1, 'a ticket in a mapped open state starts');
+});
+
+test('each tick heals a cached stage that differs from the derived stage', async () => {
+  const db = open(':memory:');
+  const c = createController(db, { lanes: [], slots: 0 });
+  db.upsertTicket(ticket('T-1'));
+  // A stage an older engine stored: running with no run.
+  db.raw.prepare(`UPDATE tickets SET stage='running' WHERE id='T-1'`).run();
+  await c.tick();
+  assert.equal(db.ticket('T-1').stage, 'ready');
+});
+
+test('a resume of an interrupted run never moves a done ticket back to running', async () => {
+  const db = open(':memory:');
+  let release;
+  const runbooks = { build: { id: 'build', steps: [{ id: 'work', kind: 'code', run: 'slow' }] } };
+  const c = createController(db, { lanes: [], slots: 0, runbooks, code: { slow: () => new Promise(ok => { release = ok; }) } });
+  db.upsertTicket(ticket('T-1'));
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.moveRun('T-1#1', ['running'], 'interrupted');
+  // The tracker closes it (its pull request merged) while no job holds the run.
+  db.addEvent({ key: 'close', source: 'tracker', type: 'ticket.upsert', ticket: 'T-1', payload: ticket('T-1', { stage: 'done' }) });
+  await c.tick();
+  assert.equal(db.run('T-1#1').state, 'running', 'the run resumes');
+  assert.equal(db.ticket('T-1').stage, 'done');
+  await new Promise(ok => setTimeout(ok, 20));
+  assert.equal(db.ticket('T-1').stage, 'done', 'its step starting again does not mark it running');
+  release?.('ok'); await c.settle();
+  assert.ok(!db.entries('T-1', 'stage').some(e => e.body.stage === 'running'));
+});
+
+test('a run left waiting on a ticket the tracker stopped or closed is cancelled', async () => {
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
+  let checks = 0;
+  const c = createController(db, { lanes: [], slots: 0, runbooks, waits: { merged: () => { checks++; return false; } } });
+  for (const [id, stage] of [['T-1', 'stopped'], ['T-2', 'done']]) {
+    db.upsertTicket(ticket(id));
+    db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
+    db.moveRun(`${id}#1`, ['running'], 'waiting');
+    db.addEvent({ key: `move-${id}`, source: 'tracker', type: 'ticket.upsert', ticket: id, payload: ticket(id, { stage }) });
+  }
+  await c.tick(); await c.settle();
+  assert.equal(db.run('T-1#1').state, 'cancelled');
+  assert.equal(db.run('T-2#1').state, 'cancelled');
+  assert.equal(checks, 0, 'neither wait is checked again');
+  assert.equal(db.ticket('T-1').stage, 'stopped');
+  assert.equal(db.ticket('T-2').stage, 'done');
+  // Moved back to a ready state, the stopped ticket starts again: no waiting run holds it.
+  db.addEvent({ key: 'again', source: 'tracker', type: 'ticket.upsert', ticket: 'T-1', payload: ticket('T-1', { stage: 'ready' }) });
+  await c.tick();
+  assert.equal(db.ticket('T-1').stage, 'ready');
+});

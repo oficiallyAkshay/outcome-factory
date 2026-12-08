@@ -30,7 +30,7 @@ export function isOutcomeHead(t, runbooks = {}) {
 // one that fails is recorded as a finding and is tried again on the next close, never fails the review.
 export async function closeOutcome(db, outcome, { tracker } = {}) {
   const gates = db.tickets('parent=?', outcome.id).filter(isGate);
-  for (const g of gates) if (!settled(g)) db.setStage(g.id, 'done');
+  for (const g of gates) if (!settled(g)) db.setIntent(g.id, 'closed');
   const held = new Set([outcome.id, ...gates.map(g => g.id)]);
   const released = [];
   for (const t of db.tickets(`blockers != '[]'`)) {

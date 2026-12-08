@@ -2,6 +2,10 @@
 
 ## Next
 
+- Derived stage: the tracker owns a ticket's intent (`open`, `held`, `closed`, `cancelled`; schema migration 9 keeps old rows), the engine its runs, and one function derives the stage from both. The tracker's "In Progress" never makes a ticket running: running means an open run. Each tick heals any stored stage that differs, so a ticket left at running with no run is ready again.
+- A ticket in a tracker state the config does not map (Linear backlog and triage by default) is held and never built.
+- A resume of an interrupted run never moves a done ticket back to running.
+- A run left waiting on a ticket the tracker stopped or closed is cancelled (its worktree is removed), so a later reopen starts the ticket again. A merge the tracker closes first no longer runs the steps after the wait (such as the report comment).
 - Builds: each run's worktree starts from a fresh fetch of the remote's default branch (`adapters.agent.base` to name another), not the local checkout.
 - One branch per ticket, `of/<ticket>` (`adapters.agent.branchPrefix` sets the prefix), instead of one per run: a retry or a redo updates the same pull request.
 - The push reads the remote branch first and pushes with that value as its lease, or plainly when the remote branch is behind; a push the remote turns away says so (`refused`).

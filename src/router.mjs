@@ -6,10 +6,11 @@
 // A ticket waiting on a blocker or an answer is not ready, so it holds no slot.
 import { layoutOf } from './lanes.mjs';
 
-// A ticket is ready when its stage allows work, every blocker is done, and no question waits for an answer.
+// A ticket is ready when the tracker holds it open (not in a state the config leaves unmapped), its stage allows
+// work, every blocker is done, and no question waits for an answer.
 // ctx (optional, from plan): byId, every ticket by id; asked, the ids with any question. Saves a query per ticket.
 export function isReady(db, t, ctx) {
-  if (!['new', 'ready'].includes(t.stage)) return false;
+  if (!['new', 'ready'].includes(t.stage) || (t.intent ?? 'open') !== 'open') return false;
   if (!t.job || isGate(t)) return false; // a gate never runs: it closes with its outcome
   for (const b of t.blockers ?? []) if ((ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done') return false;
   // An outcome waits for its open work children: its review runs once they have all settled (done or stopped).

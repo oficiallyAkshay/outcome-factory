@@ -16,4 +16,6 @@
  "lane":{"type":["string","null"],"maxLength":100},
  "job":{"type":["string","null"],"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
  "kind":{"type":"string","enum":["work","gate"]},
+ "intent":{"type":"string","enum":["open","held","closed","cancelled"]},
+ "opened":{"type":["integer","null"],"minimum":0},
  "updated":{"type":"integer","minimum":0}}}
