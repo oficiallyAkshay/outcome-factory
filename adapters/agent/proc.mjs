@@ -9,11 +9,22 @@ export function killAgentGroups(sig = 'SIGKILL') {
   for (const pid of agentGroups) { try { process.kill(-pid, sig); } catch {} }
 }
 
+// A kill of the job (a SIGKILL after the shutdown grace, an OOM kill) cannot be caught, and the agent's group is not
+// the job's group. So a small watcher process outside both ends the agent's group once the job's pid is gone.
+const WATCHER = `const [job, agent] = process.argv.slice(1).map(Number);
+const alive = p => { try { process.kill(p, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+setInterval(() => {
+  if (!alive(agent)) process.exit();
+  if (!alive(job)) { try { process.kill(-agent, 'SIGKILL'); } catch {} process.exit(); }
+}, 300);`;
+
 export function runTree(cmd, args, { cwd, env, input, timeout = 30 * 60_000, grace = 5000, onStdout } = {}) {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     agentGroups.add(p.pid);
-    p.on('exit', () => agentGroups.delete(p.pid));
+    const watcher = spawn(process.execPath, ['-e', WATCHER, String(process.pid), String(p.pid)], { detached: true, stdio: 'ignore' });
+    watcher.on('error', () => {}); watcher.unref();
+    p.on('exit', () => { agentGroups.delete(p.pid); try { watcher.kill(); } catch {} });
     let out = '', err = '', settled = false, hard;
     const group = sig => { try { process.kill(-p.pid, sig); } catch {} };
     const settle = (fn, v) => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(hard); fn(v); };
