@@ -298,7 +298,7 @@ export function cancelRun(db, id) {
   // A repeat of a cancel (a lost response, a retry) is the same success: the run is already going or gone that way.
   if (['cancelling', 'cancelled'].includes(run.state)) return { ok: true, state: run.state };
   const to = run.state === 'running' ? 'cancelling' : ['waiting', 'interrupted'].includes(run.state) ? 'cancelled' : null;
-  if (to && db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to)) return { ok: true, state: to };
+  if (to && db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to)) { db.wake(); return { ok: true, state: to }; } // the job gets its SIGTERM now
   // The run moved between the read and the write (the controller won the race): report where it is now.
   const now = db.run(id).state;
   if (['cancelling', 'cancelled'].includes(now)) return { ok: true, state: now };

@@ -13,6 +13,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/tickets/:id/why` | `{ ticket, why, explain }`: one plain line on why the ticket is not starting, such as `3rd in web, 2 slots`, `Blocked by ABC-9, ABC-12`, `Blocked by ABC-9` or `Waits for your answer`. |
 | POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
 | POST | `/api/tickets/:id/restart` | Restart a stopped ticket: it becomes `ready`, so a new run can start (`outcome-factory restart <id>` does the same). Answers the ticket; a repeat on an already open ticket answers it again (200). 409 when it is done. |
+| GET | `/api/questions` | Questions as records, oldest first: one row per ticket and round with the typed body (`text`, `choices`, `class`, `suggestion`, `evidence`, `attachments`), `at`, `answered` and `answer` (`{ choice, text, at }`, or null). `?state=open\|answered\|all` (default `all`), `?ticket=<id>`, paged (`limit` default 100, `offset`, total in `x-total-count`). 400 on another state. |
 | POST | `/api/tickets/:id/answer` | Answer an open question: `{ round, choice, text }`. Recorded as it is, with no agent reading it. See [Questions](#questions). |
 | GET | `/api/blobs/:hash` | One stored file, such as a picture on a question, by the SHA-256 of its bytes. Needs no token: the hash is the capability, so a link in a tracker comment works. Served with `nosniff` and a sandbox CSP; only png, jpeg, gif and webp show inline, every other type downloads. The bytes never change. 404 when there is none. |
 | GET | `/api/runs` | Runs, newest first. Paged. |
@@ -179,8 +180,8 @@ show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`. The tr
 question link each attachment at `webhooks.publicUrl` when it is set, else at the engine's local address.
 An agent that ends blocked names its attachments as file paths in its worktree (`"attachments": ["shot.png"]` in
 its RESULT); the engine stores each as a blob. A path outside the worktree is dropped.
-A tracker comment that fails leaves a `note` entry on the ticket (`{ "unposted": "tracker", "error": "..." }`); each
-tick posts it again under the key `q:<ticket>:<round>` while the question is open, so it lands once.
+A new question is recorded with a `note` entry on the ticket (`{ "unposted": "tracker", "pending": true }`), in the same commit, and a `{ "posted": "tracker" }` entry when the comment lands; a question with the first and not the second (a failed post, or an engine that stopped before the post) is posted again each
+tick under the key `q:<ticket>:<round>` while the question is open, so it lands once.
 
 Answer with a choice, free text, or both:
 

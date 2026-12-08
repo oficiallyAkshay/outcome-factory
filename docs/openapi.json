@@ -1186,6 +1186,30 @@
         }
       }
     },
+    "/api/questions": {
+      "get": {
+        "summary": "List questions as records, oldest first: one row per ticket and round, with the typed body, answered and the answer.",
+        "parameters": [
+          { "name": "state", "in": "query", "schema": { "type": "string", "enum": ["open", "answered", "all"], "default": "all" } },
+          { "name": "ticket", "in": "query", "schema": { "type": "string" }, "description": "Only this ticket's questions." },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }, "description": "Most items to return (default 100)." },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 }, "description": "Items to skip." }
+        ],
+        "responses": {
+          "200": {
+            "description": "The questions.",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "properties": {
+              "ticket": { "type": "string" }, "round": { "type": "integer" }, "text": { "type": "string" },
+              "choices": { "type": "array", "items": { "type": "object" } }, "class": { "type": "string" },
+              "suggestion": { "type": ["string", "null"] }, "evidence": {}, "attachments": { "type": "array", "items": { "type": "object" } },
+              "at": { "type": "integer" }, "answered": { "type": "boolean" },
+              "answer": { "type": ["object", "null"], "properties": { "choice": { "type": ["string", "null"] }, "text": { "type": "string" }, "at": { "type": "integer" } } } } } } } },
+            "headers": { "x-total-count": { "description": "All items, before paging.", "schema": { "type": "integer" } } }
+          },
+          "400": { "description": "Bad state, limit or offset.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/tickets/{id}/answer": {
       "post": {
         "summary": "Answer an open question: a choice it offers and free text, recorded with no agent in between.",
