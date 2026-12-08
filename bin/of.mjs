@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | service | schema check | runbook check | workflow plan <id> | lanes | lane
+// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | service | schema check | runbook check | workflow plan <id> | lanes | lane | lessons import <folder>
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
@@ -21,13 +21,14 @@ import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
 import { running, claim, release, readClaim } from '../src/claim.mjs';
+import { importLessons } from '../src/lessons.mjs';
 import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 async function boot() {
@@ -43,7 +44,7 @@ async function boot() {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | lessons import <folder> [--scope all|repo:<name>|board:<name>] | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -207,6 +208,15 @@ const commands = {
       ...pools.map(p => ({ id: p.id, kind: 'pool', mode: modeOf(p), slots: p.slots, of: `jobs ${p.jobs.join(', ')}` }))];
     console.log(o.json ? JSON.stringify(rows.map(({ id, kind, mode }) => ({ id, kind, mode })))
       : rows.map(r => `${r.id.padEnd(16)} ${r.kind} ${r.mode.padEnd(9)} ${r.slots} slots  ${r.of}`).join('\n'));
+  },
+  // Fill the lesson store from a folder of markdown lesson files; a lesson already there is not added again.
+  lessons([sub, dir]) {
+    if (sub !== 'import' || !dir) return console.log('usage: lessons import <folder> [--scope all|repo:<name>|board:<name>]');
+    const db = open(loadConfig(o.config).db);
+    try {
+      const r = importLessons(db, resolve(dir), { scope: o.scope });
+      console.log(`${r.found} lessons found, ${r.added} new`);
+    } finally { db.close(); }
   },
   lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|plan-only|off>');

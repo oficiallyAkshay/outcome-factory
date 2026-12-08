@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
+import { importLessons } from '../src/lessons.mjs';
 
 async function serve(db, opts = {}) {
   const srv = createApi(db, opts).listen(0);
@@ -64,4 +65,19 @@ test('the planner keeps the lessons the model returns as proposed lessons', asyn
     assert.deepEqual((await r.json()).lessons, ['Ask before you spend money']);
     assert.deepEqual(db.lessons().map(l => [l.text, l.status, l.scope, l.runs]), [['Ask before you spend money', 'proposed', 'all', ['planner']]]);
   } finally { await close(); }
+});
+
+test('lessons import reads each list item and each heading with no list as one kept lesson, once', () => {
+  const db = open();
+  const dir = new URL('./fixtures/lessons/', import.meta.url).pathname;
+  assert.deepEqual(importLessons(db, dir, { scope: 'board:A' }), { found: 5, added: 5 });
+  assert.deepEqual(db.lessons().map(l => l.text).sort(), [
+    'Name each test after the behaviour.',
+    'Run the whole suite before a push.',
+    'Ship behind a flag first: A change people can see goes to a test link before it goes live.',
+    'Tag each release.',
+    'Write the failing test first, then the change. A nested point stays with its item.',
+  ]);
+  assert.ok(db.lessons().every(l => l.status === 'kept' && l.scope === 'board:A' && l.runs[0].startsWith('file:')));
+  assert.deepEqual(importLessons(db, dir), { found: 5, added: 0 }, 'a second import adds nothing');
 });
