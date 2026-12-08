@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { setLaneMode, watchConfig } from '../src/lanes.mjs';
+import { setLaneMode, watchConfig, layoutOf } from '../src/lanes.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const clock = () => { let t = 1000; return () => ++t; };
@@ -373,4 +373,11 @@ test('a waiting run with no step left to wait on resumes only when the planner w
   db.moveRun('b1#1', ['running'], 'done');
   await ctl.tick();
   assert.notEqual(db.run('a1#1').state, 'waiting', 'it resumes once the lane has room');
+});
+
+test('a row lane with no slots is refused, not folded into one catch-all lane', () => {
+  const lanes = [{ id: 'web', key: 'repo', values: ['web'] }, { id: 'api', key: 'repo', values: ['api'] }];
+  assert.throws(() => layoutOf(lanes, 2), /slots must be a whole number/);
+  const ok = layoutOf(lanes.map(l => ({ ...l, slots: 1 })), 2);
+  assert.deepEqual(ok.lanes.map(l => l.id), ['web', 'api']);
 });
