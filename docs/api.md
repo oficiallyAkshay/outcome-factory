@@ -220,7 +220,7 @@ event: entry
 data: {"key":"...","ticket":"T-1","kind":"stage","body":{"stage":"running"},...}
 
 event: outcome
-data: {"id":"T-1","order":2,"created":...}
+data: {"id":"T-1","sort_key":2,"created":...}
 
 event: line
 data: {"outcome":"T-1","line":1,"state":"met",...}
@@ -228,6 +228,8 @@ data: {"outcome":"T-1","line":1,"state":"met",...}
 event: board
 data: {"change":42}
 ```
+
+An `outcome` message carries the stored sort key as `sort_key`, not `order`: `order` on the API is the position from 0 inside the lane, and the stream does not send it. Re-read the outcome for its lane position.
 
 Tickets, runs, steps, entries, outcomes and Done-when lines share one change counter. Each message's `id:` is its row's `change`
 number (the row carries it too), and messages come oldest change first. To catch up after a gap, reconnect with the

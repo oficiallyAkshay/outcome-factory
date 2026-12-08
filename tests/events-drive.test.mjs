@@ -198,7 +198,7 @@ test('a stream that reconnects with Last-Event-ID gets every change it missed, s
   assert.ok(got.every(e => e.id > lastId));
   const ids = got.filter(e => e.event !== 'board').map(e => e.id);
   assert.deepEqual(ids, [...ids].sort((a, b) => a - b), 'oldest change first');
-  assert.equal(got.filter(e => e.event === 'outcome' && e.data.id === 'A-3').at(-1).data.order, 7);
+  assert.equal(got.filter(e => e.event === 'outcome' && e.data.id === 'A-3').at(-1).data.sort_key, 7);
   // ?since= does the same; a counter from another database resets; a bad one is refused.
   const viaQuery = await readIds(`${base}/api/stream?since=${lastId}`, {}, null, s => s.some(e => e.data.key === 'n9'));
   assert.equal(viaQuery.find(e => e.data.key === 'n9').data.body.text, 'while away');
@@ -232,4 +232,17 @@ test('an event that fails once is tried again after a back-off, and recorded and
   const r = db.raw.prepare(`SELECT handled, attempts FROM events WHERE key='f'`).get();
   assert.deepEqual({ ...r }, { handled: 1, attempts: 5 });
   assert.equal(db.entries('A', 'finding').length, 1);
+});
+
+test('an outcome stream message names its stored sort key sort_key, never the lane position field order', async () => {
+  const db = open(':memory:', { now: clock() });
+  const srv = createApi(db).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  db.upsertTicket(T('A-1'));
+  const seen = await readStream(`http://127.0.0.1:${srv.address().port}`, () => db.placeOutcome('A-1', { order: 5 }), s => s.some(e => e.event === 'outcome'));
+  const o = seen.find(e => e.event === 'outcome').data;
+  assert.equal(o.id, 'A-1');
+  assert.ok('sort_key' in o);
+  assert.ok(!('order' in o), 'order is the lane position on the API, so the stream does not reuse it');
+  srv.close();
 });
