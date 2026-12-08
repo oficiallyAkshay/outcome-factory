@@ -184,7 +184,8 @@ export function linear({
     },
     // Make an issue under a parent, with its blockers; returns it as a ticket. The outcome review calls it.
     // kind 'gate': the issue carries the first gate label, so a pull reads it back as a gate.
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work' }) {
+    // key: a stable key for the write; a retry with the same key reuses the issue it made and adds only the blockers it lacks.
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work', key: writeKey = null }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
       const key = teamOfId(parent);
       const teamId = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;
@@ -195,11 +196,19 @@ export function linear({
       let labelIds;
       if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }
       else if (job && job !== defaultJob) labelIds = [await label(`${jobPrefix}${job}`)];
-      const input = { teamId, title, ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
-      const { issueCreate } = await gql(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input });
+      const id = writeKey ? idOf(writeKey) : null;
+      const found = async () => id ? (await gql(`query($id:String!){issue(id:$id){id identifier inverseRelations{nodes{type issue{identifier}}}}}`, { id }).catch(() => null))?.issue ?? null : null;
+      let made = await found();
+      if (!made) {
+        const input = { ...(id ? { id } : {}), teamId, title, ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
+        try { made = (await gql(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input })).issueCreate.issue; }
+        catch (e) { if (!(made = await found())) throw e; }
+      }
+      // A relation already there is not made again, so a retry after a fault between two calls ends with the same blockers.
+      const have = new Set((made.inverseRelations?.nodes ?? []).filter(r => r.type === 'blocks').map(r => r.issue?.identifier));
       for (const b of blockers)
-        await gql(`mutation($a:String!,$b:String!){issueRelationCreate(input:{issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, { a: await uuid(b), b: issueCreate.issue.id });
-      const { issue } = await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: issueCreate.issue.identifier });
+        if (!have.has(b)) await gql(`mutation($a:String!,$b:String!){issueRelationCreate(input:{issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, { a: await uuid(b), b: made.id });
+      const { issue } = await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: made.identifier });
       return { ...api.toTicket(issue), ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) };
     },
     // Release a block: delete the "blocks" relation from blocker to blocked. A closed outcome calls it.
