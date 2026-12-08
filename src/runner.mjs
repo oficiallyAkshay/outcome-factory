@@ -88,7 +88,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A code step the repository refuses (a push its hooks reject) goes back to the agent with the reason (onFail).
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, to: step.onFail,
-            text: `The ${step.id} step failed. Fix the cause in this branch, run the repository's checks again and commit. Its output:\n${String(e.message ?? e).slice(-3000)}` });
+            text: `The ${step.id} step failed. Fix the cause in this branch, run the repository's checks again and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
           if (r) return r;
         }
         db.setStep(run, sid, 'failed', { error: String(e.message ?? e) });
