@@ -263,9 +263,9 @@ export function linear({
     // Returns how many entries it sent. The first push starts at "now" unless pushFrom is 'start'.
     async push(db) {
       const rows = q => db.raw.prepare(q);
-      // The push cursor lives in the work database, beside the entries it indexes. A cursor file from before keeps its value.
+      // The push cursor lives in the work database, beside the entries it indexes.
       const stored = db.kv('linear:pushed') ?? undefined;
-      const pushed = stored !== undefined ? Number(stored) : cursor.pushed ?? (pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m);
+      const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m);
       const keep = n => db.kv('linear:pushed', n);
       if (stored === undefined) keep(pushed);
       const owe = id => { if (db.kv(`linear:owed:${id}`) === null) db.kv(`linear:owed:${id}`, 1); };

@@ -330,3 +330,17 @@ test('restartKeys can list only the boot keys', async () => {
   const a = { limits: { resumes: 1 }, companions: { agent: 'x' } }, b = { limits: { resumes: 2 }, companions: { agent: 'y' } };
   assert.deepEqual(restartKeys(a, b, ['boot']), ['limits']);
 });
+
+test('a reload names each lane key that no longer applies (outcomeMax, aging) instead of dropping it silently', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-'));
+  const f = join(dir, 'c.json');
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')] }));
+  const logs = [];
+  const w = watchConfig(f, () => {}, m => logs.push(m), { interval: 30, debounce: 20 });
+  try {
+    await new Promise(r => setTimeout(r, 100));
+    writeFileSync(f, JSON.stringify({ lanes: [{ ...lane('x', 'live'), outcomeMax: 2, aging: { after: 5, boost: 1 } }] }));
+    assert.ok(await until(() => logs.some(m => /lane x: outcomeMax/.test(m))), 'outcomeMax is named');
+    assert.ok(logs.some(m => /lane x: aging/.test(m)), 'aging is named');
+  } finally { w.close(); }
+});
