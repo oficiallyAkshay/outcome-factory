@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Updates: `serve` installs a newer release and restarts on it at once; running jobs keep running through the restart and nothing runs twice. `update` and `version` commands. The release carries the Mac app download over.
 - The public website in `site/`, deployed by the pages workflow.
 - Clone counts (clonometer) and the repository numbers file (footfall).
 - README, CONTRIBUTING, AGENTS.md and these docs, written to the readmerlin rules.

@@ -6,7 +6,7 @@
   "license": "MIT",
   "engines": { "node": ">=22.5" },
   "bin": { "outcome-factory": "bin/of.mjs" },
-  "files": ["bin/", "src/", "adapters/", "template/", "schemas/"],
+  "files": ["bin/", "src/", "adapters/", "template/", "schemas/", "release.json"],
   "publishConfig": { "access": "public" },
   "scripts": {
     "test": "node --no-warnings --test tests/*.test.mjs",

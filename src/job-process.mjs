@@ -16,7 +16,17 @@ let stopping = false;
 process.on('SIGTERM', () => { stopping = true; });
 process.on('SIGINT', () => { stopping = true; });
 
+// A job can outlive the engine that started it (an update restart hands it over). Then nothing reads its output:
+// a closed pipe must not end the job.
+for (const s of [process.stdout, process.stderr]) s.on('error', () => {});
+
 const db = open(o.db);
+// A cancel asked for while no engine holds this job: stop the whole process group (the agent, the shell) at once.
+// The controller that started a job does this itself; a job handed over to a newer engine does it here.
+const watch = setInterval(() => {
+  try { if (db.run(o.run)?.state === 'cancelling') process.kill(-process.pid, 'SIGKILL'); } catch {}
+}, 1000);
+watch.unref();
 try {
   const mod = await import(pathToFileURL(resolve(o.engine)).href);
   const engine = await (mod.default ?? mod.engine)({ config: o.config, db });
