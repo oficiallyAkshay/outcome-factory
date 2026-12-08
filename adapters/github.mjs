@@ -44,6 +44,9 @@ export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, maxWai
 
 const shared = rateGuard();
 const isRateError = e => /rate limit/i.test(String(e?.message ?? e));
+// A fault on GitHub's side or on the way to it: the same call usually works a few seconds later.
+const isServerError = e => /something went wrong while executing your query|HTTP 50[0234]|50[234] (bad gateway|service unavailable|gateway time-?out)|connection reset|i\/o timeout|TLS handshake timeout|unexpected EOF/i.test(String(e?.message ?? e));
+const SERVER_TRIES = [2000, 8000, 30000];
 
 // GitHub's two wordings for a merge method the repository refuses.
 const NOT_ALLOWED = /merge method \w+ merging is not allowed|\w+ merges are not allowed/i;
@@ -52,11 +55,17 @@ export const NO_CHANGE = 'no-change';
 // armMerge's answer when the repo allows no auto-merge and checks still run: the merged wait merges once they pass.
 export const MERGE_LATER = 'merge-when-green';
 
-export function github({ repo, run = exec, cwd, guard = shared } = {}) {
+export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   const gh = async (...a) => {
-    await guard.before(run);
-    try { return await run('gh', [...a, ...(repo ? ['--repo', repo] : [])], cwd ? { cwd } : undefined); }
-    catch (e) { if (isRateError(e)) guard.exhausted(); throw e; }
+    for (let i = 0; ; i++) {
+      await guard.before(run);
+      try { return await run('gh', [...a, ...(repo ? ['--repo', repo] : [])], cwd ? { cwd } : undefined); }
+      catch (e) {
+        if (isRateError(e)) guard.exhausted();
+        if (!isServerError(e) || i >= SERVER_TRIES.length) throw e;
+        await sleep(SERVER_TRIES[i]);
+      }
+    }
   };
   const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
   return {
