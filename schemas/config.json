@@ -16,7 +16,9 @@
  "update":{"type":"object","additionalProperties":false,"properties":{"auto":{"type":"boolean"},"everyHours":{"type":"number","exclusiveMinimum":0}}},
  "learn":{"type":"object","additionalProperties":false,"properties":{"everyHours":{"type":"number","exclusiveMinimum":0}}},
  "screen":{"type":"object","additionalProperties":false,"properties":{"protected":{"type":"array","items":{"type":"string","minLength":1,"maxLength":1000},"maxItems":1000},"maxDeletions":{"type":"integer","minimum":0},"hosts":{"type":"array","items":{"type":"string","minLength":1,"maxLength":253},"maxItems":1000},"wordsFile":{"type":"string","minLength":1,"maxLength":1000}}},
+ "cutover":{"type":"object","additionalProperties":false,"properties":{"incumbent":{"type":"string","minLength":1,"maxLength":1000},"minDone":{"type":"integer","minimum":1}}},
  "cors":{"type":"array","items":{"type":"string","minLength":1,"maxLength":1000},"maxItems":100},
+ "webhooks":{"type":"object","additionalProperties":false,"properties":{"publicUrl":{"type":"string","pattern":"^https?://","maxLength":1000},"fallbackMinutes":{"type":"number","minimum":1,"maximum":1440}}},
  "guard":{"type":"object","additionalProperties":false,"properties":{"maxLoad":{"type":"number","minimum":0},"minFree":{"type":"number","minimum":0,"maximum":1}}},
  "adapters":{"type":"object","additionalProperties":{"type":"object"},"properties":{
   "tracker":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},"team":{"anyOf":[{"type":"string","maxLength":100},{"type":"array","items":{"type":"string","maxLength":100},"maxItems":50}]}}},
