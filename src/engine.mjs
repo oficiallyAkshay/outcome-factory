@@ -33,6 +33,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubFor: a.repos ? (t => { const r = a.repos[t?.repo]; if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path); }) : null,
     chat: chat(a.chat ?? {}),
+    // The outbound screen's settings (protected paths, deletion cap, known hosts, private word list file).
+    screen: cfg.screen ?? {},
     // The engine's own address: links in posts (a question's attachments) point at its API.
     base: `http://127.0.0.1:${cfg.port ?? 7420}`,
   };

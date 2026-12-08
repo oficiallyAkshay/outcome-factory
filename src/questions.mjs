@@ -6,14 +6,15 @@ import { openQuestion } from './router.mjs';
 // attachments ({ hash, name, type }: blobs in the kernel, never inline). While one is open, a new ask adds nothing
 // and returns the open round.
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
-export function ask(db, ticket, { text, choices = [], suggestion = null, attachments = [], cap = false }) {
+// screen: the approval key of an outbound screen stop (src/screen.mjs); its answer approves those lines only.
+export function ask(db, ticket, { text, choices = [], suggestion = null, attachments = [], cap = false, screen = null }) {
   const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c));
   // The open-question check and the new question are one transaction: two asks at once make one question.
   return db.tx(() => {
     const open = openQuestion(db, ticket);
     if (open) return open.round;
     const round = db.entries(ticket, 'question').length + 1;
-    db.addEntry({ ticket, kind: 'question', round, body: { text, choices: typed, suggestion, attachments, ...(cap ? { cap: true } : {}) }, key: `q:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'question', round, body: { text, choices: typed, suggestion, attachments, ...(cap ? { cap: true } : {}), ...(screen ? { screen } : {}) }, key: `q:${ticket}:${round}` });
     db.refreshStage(ticket);
     return round;
   });
