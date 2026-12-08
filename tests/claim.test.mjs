@@ -1,0 +1,93 @@
+// One engine per Mac: the claim file, the refusal of a second serve, stale claims, and the planned restart.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { claim, release, running, readClaim, claimFile, engineHome } from '../src/claim.mjs';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const tmp = () => mkdtempSync(join(tmpdir(), 'of-claim-'));
+const listen = srv => new Promise(ok => srv.listen(0, '127.0.0.1', () => ok(srv.address().port)));
+const deadPid = () => { const r = spawnSync(process.execPath, ['-e', '0']); return r.pid; };
+
+test('the claim holds pid, port, url, version and start time, and OF_HOME picks the folder', () => {
+  const home = tmp();
+  assert.equal(engineHome({ OF_HOME: home }), home);
+  const c = claim({ home, port: 7420, version: '1.2.3', now: new Date('2026-01-02T03:04:05Z') });
+  assert.deepEqual(readClaim(home), { pid: process.pid, port: 7420, url: 'http://127.0.0.1:7420', version: '1.2.3', startedAt: '2026-01-02T03:04:05.000Z' });
+  assert.deepEqual(JSON.parse(readFileSync(claimFile(home), 'utf8')), c);
+});
+
+test('a live pid that answers refuses a second engine; a stale claim is replaced', async () => {
+  const home = tmp();
+  const srv = createServer((q, r) => r.end('[]'));
+  const port = await listen(srv);
+  claim({ home, port, version: '1' });
+  assert.equal((await running({ home }))?.port, port);
+  // the pid is alive but nothing answers on the port
+  await new Promise(ok => srv.close(ok));
+  assert.equal(await running({ home }), null);
+  // the pid is gone
+  claim({ home, port, version: '1', pid: deadPid() });
+  assert.equal(await running({ home }), null);
+  claim({ home, port: 1, version: '2' }); // a new engine overwrites the stale claim
+  assert.equal(readClaim(home).version, '2');
+});
+
+test('release removes the claim only while it names this process', () => {
+  const home = tmp();
+  claim({ home, port: 1, version: '1', pid: process.pid + 1 });
+  assert.equal(release({ home }), false);
+  assert.ok(existsSync(claimFile(home)));
+  claim({ home, port: 1, version: '1' });
+  assert.equal(release({ home }), true);
+  assert.ok(!existsSync(claimFile(home)));
+});
+
+test('a planned restart is not refused by the engine it replaces', async () => {
+  const home = tmp();
+  const srv = createServer((q, r) => r.end('[]'));
+  const port = await listen(srv);
+  claim({ home, port, version: '1' }); // the old engine, still answering
+  assert.equal(await running({ home }) !== null, true);
+  assert.equal(await running({ home, except: [process.pid] }), null);
+  await new Promise(ok => srv.close(ok));
+});
+
+// Real processes: serve claims on start, a second serve says so and exits 0, SIGTERM frees the claim.
+function serve(cwd, env, ...args) {
+  const p = spawn(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'serve', ...args], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  p.out = '';
+  p.stdout.on('data', d => { p.out += d; });
+  p.stderr.on('data', d => { p.out += d; });
+  p.exited = new Promise(ok => p.on('exit', (code) => ok(code)));
+  return p;
+}
+const until = async (f, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await f(); if (v) return v; await new Promise(r => setTimeout(r, 50)); } throw new Error('timed out'); };
+
+test('serve claims the real port, a second serve exits 0 without starting, and the first one frees the claim on SIGTERM', async () => {
+  const home = tmp(), work = tmp();
+  const init = spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'init', '.'], { cwd: work, env: { ...process.env, OF_HOME: home } });
+  assert.equal(init.status, 0);
+  const env = { OF_HOME: home, OF_PORT: '0' };
+  const first = serve(work, env);
+  try {
+    const c = await until(() => readClaim(home));
+    assert.equal(c.pid, first.pid);
+    assert.ok(c.port > 0, 'the claim holds the bound port, not the requested 0');
+    assert.equal(c.url, `http://127.0.0.1:${c.port}`);
+    const second = serve(work, env, '--port', '7999');
+    assert.equal(await second.exited, 0);
+    assert.match(second.out, new RegExp(`Outcome Factory already runs on port ${c.port} \\(pid ${first.pid}\\)`));
+    assert.equal(readClaim(home).pid, first.pid);
+    const st = spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'status'], { cwd: work, env: { ...process.env, ...env }, encoding: 'utf8' });
+    assert.match(st.stdout, new RegExp(`engine http://127.0.0.1:${c.port} pid ${first.pid}`));
+    first.kill('SIGTERM');
+    await first.exited;
+    assert.ok(!existsSync(claimFile(home)));
+  } finally { first.kill('SIGKILL'); rmSync(home, { recursive: true, force: true }); }
+});
