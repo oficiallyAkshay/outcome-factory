@@ -179,7 +179,8 @@ export function createController(db, cfg) {
   }
 
   // Paused (config paused): every running session ends, its ticket ready again once the pause lifts (a withdrawn run
-  // is no stop), and every armed merge is disarmed so nothing lands. The arm step then reads MERGE_LATER, so the
+  // is no stop), and every armed merge is disarmed so nothing lands, whatever state its run is in (a run that was
+  // re-checking its merge wait is withdrawn above, and its pull request is still disarmed). The arm step then reads MERGE_LATER, so the
   // merged wait arms it again when the run resumes.
   async function hold() {
     for (const r of db.runs(`state IN ('running','interrupted')`)) {
@@ -187,7 +188,7 @@ export function createController(db, cfg) {
       db.addEntry({ ticket: r.ticket, kind: 'withdrawn', body: { run: r.id, paused: true }, key: `withdrawn:${r.id}` });
       log(`${r.ticket} withdrawn: paused`);
     }
-    const armed = db.raw.prepare(`SELECT s.run, s.id FROM steps s JOIN runs r ON r.id=s.run WHERE r.state='waiting' AND s.output='"armed"'`).all();
+    const armed = db.raw.prepare(`SELECT s.run, s.id FROM steps s JOIN runs r ON r.id=s.run WHERE r.state IN ('waiting','running','interrupted','cancelling','cancelled') AND s.output='"armed"'`).all();
     for (const { run, id } of armed) {
       const ticket = db.ticket(db.run(run).ticket);
       const pr = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND output LIKE '%/pull/%'`).all(run).map(x => JSON.parse(x.output)).join(' ').match(/\/pull\/(\d+)/);
