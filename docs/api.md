@@ -8,7 +8,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | Method | Path | What it does |
 | --- | --- | --- |
 | GET | `/api/version` | `{ version, api }`: the engine version and the API version (`info.version` in openapi.json). The API version goes up when a route is added or changes. A page names the lowest API version it needs, and the app checks it against the engine that answers. |
-| GET | `/api/tickets` | Tickets, highest rank first. Paged. Each ticket carries `explain` (its waiting reason) and `team` when the tracker gives one. An outcome ticket also carries its `lane` and `order` (its position from 0 inside its lane). Each ticket carries `lines`: its Done-when lines (see below). |
+| GET | `/api/tickets` | Tickets, highest rank first. Paged. Each ticket carries `explain` (its waiting reason), `priority` (the tracker's: 0 none, 1 urgent, 2 high, 3 normal, 4 low) and `team` when the tracker gives one. An outcome ticket also carries its `lane` and `order` (its position from 0 inside its lane). Each ticket carries `lines`: its Done-when lines (see below). |
 | GET | `/api/tickets/:id` | One ticket with its Done-when `lines`, entries and runs. |
 | GET | `/api/tickets/:id/why` | `{ ticket, why, explain }`: one plain line on why the ticket is not starting, such as `3rd in web, 2 slots`, `Wave 2 in web: waits on ABC-12, ABC-15`, `Blocked by ABC-9` or `Waits for your answer`. |
 | POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
@@ -48,6 +48,10 @@ copied from the tracker:
 | `waiting` | It has an open run that waits, or an open question. |
 | `ready` | Open and buildable (it has a job and is not a gate), with no open run. |
 | `new` | Held, or open with nothing to build. |
+
+An Urgent ticket (`priority` 1) goes before every other ready ticket, whatever its lane, lane rank, outcome order or
+own rank, and takes a free slot of its lane before any lane's minimum; a build that is not Urgent gives its slot up to
+it. Its open blockers rank as Urgent too. It needs no outcome: a scoped install still reads it. A pause still stops it.
 
 A `ticket.upsert` event may state intent by a stage name: `done` is closed, `stopped` is cancelled, any other is
 open. Each tick heals a stored stage that differs from the derived one. A reopen is a restart: when the tracker moves

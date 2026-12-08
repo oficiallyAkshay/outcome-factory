@@ -116,6 +116,12 @@
           "rank": {
             "type": "number"
           },
+          "priority": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "The tracker's priority: 0 none, 1 urgent, 2 high, 3 normal, 4 low. An Urgent ticket, and the open blockers that hold it, go before every other ready ticket on every lane; it needs no outcome; a pause still stops it."
+          },
           "stage": {
             "type": "string",
             "enum": ["new", "ready", "running", "waiting", "done", "stopped"],

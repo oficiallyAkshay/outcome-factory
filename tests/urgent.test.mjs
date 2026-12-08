@@ -5,6 +5,8 @@ import { linear } from '../adapters/tracker/linear.mjs';
 import { plan, ideal } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { createController } from '../src/controller.mjs';
+import { createApi } from '../src/api.mjs';
+import { readFileSync } from 'node:fs';
 
 const issue = (id, over = {}) => ({ id: `uuid-${id}`, identifier: id, title: `Title ${id}`, sortOrder: -1, updatedAt: '2026-12-01T00:00:00.000Z',
   state: { name: 'Todo', type: 'unstarted' }, parent: null, project: null, labels: { nodes: [] },
@@ -96,4 +98,18 @@ test('an-urgent-ticket-needs-no-outcome-to-be-picked', async () => {
   const db = open(':memory:', { now: clock() });
   for (const e of evs) db.upsertTicket({ ...e.payload, source: 'linear' });
   assert.deepEqual(ids(plan(db, layoutOf([{ id: 'all', catchAll: true, slots: 1 }], 0, []))), ['T-9@all']);
+});
+
+test('the-app-sees-an-urgent-ticket', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'U-1', source: 'linear', job: 'build', priority: 1 });
+  const srv = createApi(db).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  try {
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    assert.equal((await (await fetch(`${base}/api/tickets/U-1`)).json()).priority, 1);
+    assert.equal((await (await fetch(`${base}/api/tickets`)).json())[0].priority, 1);
+  } finally { srv.close(); }
+  const spec = JSON.parse(readFileSync(new URL('../docs/openapi.json', import.meta.url), 'utf8'));
+  assert.equal(spec.components.schemas.Ticket.properties.priority?.type, 'integer', 'the API contract names the field');
 });
