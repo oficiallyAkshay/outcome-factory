@@ -2,6 +2,7 @@
 
 ## Next
 
+- `POST /api/tickets/:id/redo` sends a ticket back to work (ready, a done ticket too), with the owner's note of what to change.
 - `GET` and `POST /api/config` read and change pause, total slots and the chosen companion tool for each role, from the page.
 - `GET /api/stats` gives `host` (cores, memory, load now, and a slot advice: one core and 2 GB a run, two cores kept back) and `paused`.
 - `GET /api/roles` groups the companion tools by job. New tools: Claude Code (agent) and virama (machine load). A tool in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin` is found even when the service path leaves those folders out.

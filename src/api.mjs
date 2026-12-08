@@ -141,6 +141,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
     } },
+    // Redo: the owner sends a ticket back to work, with what to change. Any stage but a live run: a done ticket builds again.
+    { method: 'POST', path: '/api/tickets/:id/redo', handler: async ({ params, req, res }) => {
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      if (db.runs(`ticket=? AND state IN ('running','cancelling')`, params.id).length) throw httpError(409, 'a run is going; cancel it first');
+      const b = await body(req).catch(() => ({}));
+      const text = typeof b?.text === 'string' ? b.text.trim() : '';
+      if (text) db.addEvent({ key: `ui:redo:${randomUUID()}`, source: 'ui', type: 'note', ticket: params.id, payload: { text: `Redo: ${text}` } });
+      db.setStage(params.id, 'ready');
+      json(res, 200, { ticket: db.ticket(params.id) });
+    } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
       json(res, 200, db.runs('1=1 ORDER BY started DESC, id LIMIT ? OFFSET ?', limit, offset), { 'x-total-count': count('runs') });

@@ -85,6 +85,24 @@ test('a note from the UI becomes a note event on the ticket', async () => {
   srv.close();
 });
 
+test('redo sends a ticket back to ready with the owner\'s note, and refuses while a run is going', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'A-1', source: 't', stage: 'done', job: 'build' });
+  db.upsertTicket({ id: 'B-1', source: 't', stage: 'running', job: 'build' });
+  db.startRun({ id: 'r1', ticket: 'B-1', job: 'build', lane: 'main' });
+  const { srv, base } = await serve(db, { token: 's' });
+  try {
+    const redo = (id, body) => fetch(`${base}/api/tickets/${id}/redo`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify(body) });
+    assert.equal((await redo('NO', {})).status, 404);
+    assert.equal((await redo('B-1', {})).status, 409);
+    const r = await redo('A-1', { text: 'use the blue one' });
+    assert.equal(r.status, 200);
+    assert.equal(db.ticket('A-1').stage, 'ready');
+    const ev = db.pendingEvents();
+    assert.equal(ev.length, 1); assert.equal(ev[0].type, 'note'); assert.equal(ev[0].payload.text, 'Redo: use the blue one');
+  } finally { srv.close(); }
+});
+
 test('stats give stage counts, slots per lane, and claim-to-done times', async () => {
   let t = 0;
   const db = open(':memory:', { now: () => t });
