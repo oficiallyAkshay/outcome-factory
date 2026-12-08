@@ -277,9 +277,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const state = url.searchParams.get('state') ?? 'all';
       if (!['open', 'answered', 'all'].includes(state)) throw httpError(400, 'state must be open, answered or all');
       const ticket = url.searchParams.get('ticket');
+      // 'open' is the kernel's definition (the current question of a ticket with no answer of its round); 'answered' has an answer of its round.
+      const openIds = db.openQuestionIds();
       const from = `FROM entries q LEFT JOIN entries a ON a.ticket=q.ticket AND a.kind='answer' AND a.round=q.round
-        WHERE q.kind='question'${state === 'open' ? ' AND a.key IS NULL' : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
-      const args = ticket ? [ticket] : [];
+        WHERE q.kind='question'${state === 'open' ? ` AND a.key IS NULL AND q.ticket IN (${openIds.map(() => '?').join(',') || "''"}) AND q.round = (SELECT max(round) FROM entries WHERE ticket=q.ticket AND kind='question')` : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
+      const args = [...(state === 'open' ? openIds : []), ...(ticket ? [ticket] : [])];
       const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
         .map(r => ({ ticket: r.ticket, round: r.round, ...JSON.parse(r.body), at: r.at, answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
       json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });

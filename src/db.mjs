@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
-import { stageOf, stageFacts, intentOfStage, OPEN_RUN } from './stage.mjs';
+import { stageOf, stageFacts, openQuestionRows, intentOfStage, OPEN_RUN } from './stage.mjs';
 import { doneWhen } from './outcomes.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 
@@ -431,6 +431,9 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // page ({ limit, offset }) is optional: with it, one page of the entries, still oldest first.
     entries: (ticket, kind, page) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid${page ? ' LIMIT ? OFFSET ?' : ''}`)
       .all(...(kind ? [ticket, kind] : [ticket]), ...(page ? [page.limit, page.offset] : [])).map(r => ({ ...r, body: JSON.parse(r.body) })),
+    // The open question of a ticket (its entry, body parsed) or null; the ids of every ticket that has one. One definition: stage.mjs.
+    openQuestion: ticket => openQuestionRows(db, [ticket]).map(r => ({ ...r, body: JSON.parse(r.body) }))[0] ?? null,
+    openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
     // Store a file once by its content hash; returns the hash. The same bytes again change nothing.
     putBlob(data, type = 'application/octet-stream') {
       const hash = createHash('sha256').update(data).digest('hex');

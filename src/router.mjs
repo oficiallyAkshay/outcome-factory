@@ -32,13 +32,7 @@ export function holdReason(db, t, ctx) {
   return null;
 }
 
-export function openQuestion(db, ticketId) {
-  const qs = db.entries(ticketId, 'question');
-  if (!qs.length) return null;
-  const last = qs.at(-1);
-  const answered = db.entries(ticketId, 'answer').some(a => a.round === last.round);
-  return answered ? null : last;
-}
+export const openQuestion = (db, ticketId) => db.openQuestion(ticketId);
 
 // The open billing alarm of a repository: GitHub refused its checks for the account's billing, and the owner has not
 // answered the question it raised yet. While it is open, no ticket of that repository is claimed.
