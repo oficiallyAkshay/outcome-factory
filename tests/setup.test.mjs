@@ -70,6 +70,7 @@ test('doctor passes a good setup and names the fix for each failure', async () =
   await new Promise(r => busy.once('listening', r));
   const cfg = JSON.parse(readFileSync(join(src, 'outcome-factory.json'), 'utf8'));
   cfg.port = busy.address().port;
+  cfg.adapters.tracker = { kind: 'linear', team: 'TEAM' }; // a tracker that needs a key
   writeFileSync(join(src, 'outcome-factory.json'), JSON.stringify(cfg));
   const bad = await doctor(join(src, 'outcome-factory.json'), { run: async () => { throw new Error('no'); }, env: {}, node: '20.1.0', secret: async () => null });
   busy.close();
@@ -81,6 +82,8 @@ test('doctor passes a good setup and names the fix for each failure', async () =
 
 test('doctor reads the tracker key from the platform secret store first', async () => {
   const src = configRepo();
+  const file = join(src, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), adapters: { tracker: { kind: 'linear', team: 'TEAM' } } }));
   const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: {}, node: '22.12.0', secret: async n => (n === 'LINEAR_API_KEY' ? 'k' : null) });
   assert.ok(r.lines.find(l => l.name === 'tracker key').ok);
 });

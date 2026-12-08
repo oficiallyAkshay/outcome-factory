@@ -5,6 +5,7 @@ import { loadConfig } from './config.mjs';
 import { builtins } from './steps.mjs';
 import { loadCodeSteps, workflowSteps } from './workflows.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
+import { local } from '../adapters/tracker/local.mjs';
 import { github } from '../adapters/github.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
@@ -16,7 +17,9 @@ export async function buildEngine(cfg, { db } = {}) {
   const pool = a.accounts?.length ? accountPool({ accounts: a.accounts, db }) : null;
   const agentCfg = { ...(a.agent ?? {}), ...(pool && { env: pool.env }) };
   const adapters = {
-    tracker: a.tracker?.kind === 'linear' ? linear({ cursorFile: join(dirname(cfg.db), 'linear-cursor.json'), ...(a.repos && { repos: Object.keys(a.repos) }), ...a.tracker }) : null,
+    // No tracker set (or kind "local"): the engine's own database is the board.
+    tracker: a.tracker?.kind === 'linear' ? linear({ cursorFile: join(dirname(cfg.db), 'linear-cursor.json'), ...(a.repos && { repos: Object.keys(a.repos) }), ...a.tracker })
+      : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db }) : null,
     github: github(a.github ?? {}),
     agent: a.repos ? routedAgent(a.repos, agentCfg) : cliAgent(agentCfg),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.

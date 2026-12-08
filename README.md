@@ -25,6 +25,27 @@
   <a href="https://github.com"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-1e1b4b?logo=github&logoColor=white"></a>
 </p>
 
+## No Linear needed
+
+You need three things: Node 22.5 or newer, Claude Code signed in (`claude`), and the GitHub CLI signed in (`gh auth login`). The engine keeps its tickets in its own database.
+
+```bash
+npm install -g outcome-factory
+outcome-factory init my-factory --repo ~/code/my-app
+cd my-factory
+outcome-factory serve
+```
+
+`--repo` is a local clone of a GitHub repository. In a second terminal, in the same folder, type a goal:
+
+```bash
+outcome-factory goal "Add a dark mode. Done when: every page reads well in dark mode."
+```
+
+`of` is a short name for `outcome-factory`: `of goal "..."` does the same. The goal becomes ticket `G-1`. Its review writes the build tickets (`G-1-1`, `G-1-2`, ...). Each one is built by Claude Code in its own worktree and merged as a pull request. When every piece is in, the review checks the goal and closes it. `outcome-factory status` shows the board, and `GET /api/tickets` lists it for a front end. A front end types a goal with `POST /api/goals`.
+
+To use Linear as the board instead, set `LINEAR_API_KEY` and run `init` with `--team <team key>`.
+
 ## Features
 
 Outcome Factory takes the goals you rank and works each one to done, on your own machine.
@@ -41,7 +62,7 @@ Use it when:
 
 - You have more goals than hours, and each one takes many steps over days.
 - You want work to keep going while you sleep, and to wait for you only where your call matters.
-- You already keep your goals in a work tracker and your code on GitHub.
+- Your code is on GitHub. Your goals can stay in the engine's own board, or in Linear.
 
 Look elsewhere when:
 
@@ -54,7 +75,7 @@ It needs Node 22.5 or newer on a Mac or a Linux machine. Install it from npm as 
 
 | | Outcome Factory | [smtg-ai/claude-squad](https://github.com/smtg-ai/claude-squad) | [BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban) |
 | --- | --- | --- | --- |
-| Work tracker | Linear | None | Own board |
+| Work tracker | Own board or Linear | None | Own board |
 | Unattended runs | ✅ | Experimental | ❌ |
 | Resume after a crash | ✅ | ❌ | ❌ |
 | Questions to you | Chat | ❌ | ❌ |

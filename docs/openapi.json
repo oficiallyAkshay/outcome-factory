@@ -792,6 +792,71 @@
         }
       }
     },
+    "/api/goals": {
+      "post": {
+        "summary": "Type a goal: it becomes a parent ticket (G-<n>) that runs the outcome review, which writes its build tickets and closes it when met.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "text"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "description": "What the goal is and when it is done. The first line is the title."
+                  },
+                  "repo": {
+                    "type": "string",
+                    "description": "A repo name from adapters.repos. Needed only when the config has more than one."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The goal ticket.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No text, or an unknown or missing repo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/events": {
       "post": {
         "summary": "Add an event (idempotent by key).",
