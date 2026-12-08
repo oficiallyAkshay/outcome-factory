@@ -39,6 +39,7 @@ function routedAgent(repos, cfg) {
   return {
     name: cfg.preset ?? 'claude-code',
     run: async ctx => forRepo(ctx.ticket?.repo).run(ctx),
+    dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
     finish: async ctx => { for (const a of Object.values(made)) await a.finish?.(ctx); },
     interpret: (...x) => cliAgent(cfg).interpret?.(...x),
     reply: (...x) => cliAgent(cfg).reply?.(...x),
