@@ -62,6 +62,8 @@ export function cliAgent(cfg = {}) {
         return proof ? { ...r, proof: { usage: proof.usage, costUsd: proof.costUsd, turns: proof.turns, sessionId: proof.sessionId } } : r;
       });
     },
+    // The run's worktree, for steps that work in it (the check before a push).
+    dir: ({ run: runId }) => (wt && runId ? wt.path(runId) : cwd ?? repo ?? null),
     // Remove the run's worktree. The controller calls it when the run is done.
     async finish({ run: runId }) { if (wt) await wt.close(runId); },
     // Answer a note that is itself a question. The text it returns is posted where the note came from.

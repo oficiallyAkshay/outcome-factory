@@ -100,12 +100,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
 }
 
 // Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the
-// same worktree. maxRedo (default 2) bounds the loop across every redo of the run; null once it is used up.
+// same worktree. maxRedo (default 2) bounds the redos each step asks for in a run (a refused push and failed
+// checks each have their own); null once it is used up.
 function redo(db, { run, runbook, ticket, step, sid, to, text }) {
   const target = runbook.steps.findIndex(s => s.id === to);
-  const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`)).length;
+  const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
   if (target < 0 || redos >= (step.maxRedo ?? 2)) return null;
-  db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${redos + 1}`, body: { text } });
+  db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${sid}:${redos + 1}`, body: { text } });
   for (const s of runbook.steps.slice(target)) db.setStep(run, `${runbook.id}/${s.id}`, 'redo');
   return { state: 'waiting', step: sid, redo: to };
 }
