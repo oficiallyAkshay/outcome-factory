@@ -52,15 +52,15 @@ export function bundleOf(runbooks, job) {
 
 // A call that never settles must not hold its lane slot for ever (the heartbeat keeps its claim alive): past `limit` ms
 // it fails with a transient error, so the step waits and tries again. No limit (0 or none) leaves the call as it is.
-async function withDeadline(call, limit, what) {
+async function withDeadline(call, limit, what, onLate) {
   if (!(limit > 0)) return call();
   let stuck;
   try {
-    return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind: 'transient' })), limit); })]);
+    return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => { onLate?.(); no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind: 'transient' })); }, limit); })]);
   } finally { clearTimeout(stuck); }
 }
-// An agent adapter has its own timeouts (the CLI agent's 30 minutes); this cap is the step's time plus that, a last bound.
-const AGENT_EXTRA_MS = 35 * 60_000;
+// The runner's last bound on an agent step is the limit the adapter reports for it (agent.limitMs(step)) plus two kill
+// graces. An adapter that reports none gets the step's own time or the policy's.
 
 export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '' }) {
   assertValid('runbook', (({ children, ...rb }) => rb)(runbook)); // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field
@@ -163,8 +163,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // names (a failed read leaves them out; the run goes on); lessons the agent returns are proposed for its repository.
           const hub = adapters.githubFor?.(ticket) ?? adapters.github;
           const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${ticket.title ?? ''}\n${ticket.body ?? ''}`))).catch(() => []) ?? [];
-          const agentLimit = step.timeout ? step.timeout * 1000 : policy.stepTimeout;
-          out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket, run, outputs, instructions, lessons: db.lessonsFor(ticket).map(l => l.text), merges }), agentLimit > 0 ? agentLimit + AGENT_EXTRA_MS : 0, `agent step ${step.id}`);
+          const own = adapters.agent.limitMs?.(step);
+          const agentLimit = Number.isFinite(own) ? own : step.timeout ? step.timeout * 1000 : policy.stepTimeout;
+          // A deadline that fires aborts the agent's process group, so a retry never runs beside a live agent.
+          const stop = new AbortController();
+          out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket, run, outputs, instructions, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) : 0, `agent step ${step.id}`, () => stop.abort());
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
             db.keepLesson({ text: text.slice(0, 300), scope: ticket.repo ? `repo:${ticket.repo}` : 'all', source: run });
           giveInstructions(db, ticket.id, run, sid, taken);
