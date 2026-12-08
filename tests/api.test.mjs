@@ -378,3 +378,23 @@ test('the ticket and run lists take since and return only the rows changed after
     assert.equal((await fetch(`${base}/api/runs?since=x`)).status, 400);
   } finally { srv.close(); }
 });
+
+test('the API answers a request target that is not a valid URL with 400 and does not raise an unhandled rejection', async () => {
+  const { connect } = await import('node:net');
+  const seen = [];
+  const onRej = e => seen.push(e);
+  process.on('unhandledRejection', onRej);
+  const { srv } = await serve(open());
+  const raw = target => new Promise(resolve => {
+    const s = connect(srv.address().port, '127.0.0.1', () => s.write(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+    let buf = '';
+    s.on('data', d => buf += d);
+    s.on('close', () => resolve(buf));
+    s.on('error', () => resolve(buf));
+  });
+  for (const t of ['//', '/\\', '/api/tickets/%E0%A4%A']) assert.match(await raw(t), /^HTTP\/1\.1 (400|404) /, t);
+  await new Promise(r => setTimeout(r, 50));
+  process.off('unhandledRejection', onRej);
+  srv.close();
+  assert.deepEqual(seen, []);
+});
