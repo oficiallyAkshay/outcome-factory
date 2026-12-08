@@ -6,10 +6,10 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { plan, ideal, openQuestion } from './router.mjs';
+import { schedule, inMode as modeLayout, ideal, openQuestion } from './router.mjs';
 import { executeRun, CLAIM_TTL } from './runner.mjs';
 import { takeNote } from './questions.mjs';
-import { modeOf, layoutOf } from './lanes.mjs';
+import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead } from './outcomes.mjs';
 import { intentOfStage } from './stage.mjs';
 
@@ -124,11 +124,7 @@ export function createController(db, cfg) {
 
   // Each mode plans on its own: lanes and pools in another mode keep their tickets but get no slot.
   // A plan-only lane records each pick once and starts nothing, so it takes no slot from a live lane.
-  function inMode(m) {
-    const L = layoutOf(lanes, slots, pools);
-    const only = xs => xs.map(l => (modeOf(l) === m ? l : { ...l, slots: 0 }));
-    return { ...L, lanes: only(L.lanes), pools: only(L.pools) };
-  }
+  const inMode = m => modeLayout(layoutOf(lanes, slots, pools), m);
 
   // After any change (a ticket, an order, a lane, the slots) only the builds a fresh plan picks keep running:
   // every other build stops at once and goes back to ready. A build the tracker stopped stays stopped.
@@ -221,9 +217,10 @@ export function createController(db, cfg) {
     // A busy machine (CPU or memory, from the platform adapter's guard) starts no new slots this tick.
     const load = guard ? await guard() : null;
     if (load?.busy) log(`busy, no new slots: ${load.reason}`);
-    for (const { ticket, lane } of plan(db, inMode('plan-only')))
+    const { live: picks, planOnly } = schedule(db, layoutOf(lanes, slots, pools), { busy: load?.busy });
+    for (const { ticket, lane } of planOnly)
       db.addEntry({ ticket: ticket.id, kind: 'plan', body: { lane, job: ticket.job, rank: ticket.rank }, key: `plan:${lane}:${ticket.id}` });
-    for (const { ticket, lane } of load?.busy ? [] : plan(db, inMode('live'))) {
+    for (const { ticket, lane } of picks) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       // One transaction: the run starts, a paused run of this ticket ends as superseded (it never resumes now),
       // and the ticket takes its lane.

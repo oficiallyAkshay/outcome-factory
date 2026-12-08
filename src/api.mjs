@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { readFile, realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
-import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
+import { schedule, explain, explainer, board, usage, outcomeKey } from './router.mjs';
 import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
 import { compareLane } from './compare.mjs';
 import { cancelRun } from './runner.mjs';
@@ -117,6 +117,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
+  const isPaused = () => (configFile ? settings(configFile).paused : false);
   const laneView = () => {
     const used = usage(db, L);
     return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
@@ -126,7 +127,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // no parent) also carries its lane and order: its position from 0 inside its lane.
   const placed = (tickets, B = board(db, L)) => {
     const parents = new Set(db.raw.prepare('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent));
-    const why = explainer(db, L);
+    const why = explainer(db, L, { paused: isPaused() });
     return tickets.map(t => {
       const out = { ...t, explain: why(t), lines: db.lines(t.id) };
       if (outcomeKey(t) !== t.id && !(parents.has(t.id) && !t.parent)) return out;
@@ -152,7 +153,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      const why = explain(db, params.id, L);
+      const why = explain(db, params.id, L, undefined, undefined, { paused: isPaused() });
       json(res, 200, { ticket: params.id, why, explain: why });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
@@ -234,7 +235,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const p = board(db, L).place.get(params.id);
       json(res, 200, { ...(t ? placed([t])[0] : { id: params.id }), lane: p?.lane ?? null, order: p?.pos ?? 0 });
     } },
-    { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, plan(db, L).map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
+    { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, schedule(db, L, { paused: isPaused() }).live.map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
     { method: 'GET', path: '/api/stream', handler: ({ res }) => {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
