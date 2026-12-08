@@ -95,7 +95,9 @@ test('a database from before ticket kinds migrates in place and keeps its rows a
   db.close();
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   const raw = new DatabaseSync(file);
-  raw.exec(`ALTER TABLE tickets DROP COLUMN kind; ALTER TABLE tickets DROP COLUMN intent; ALTER TABLE tickets DROP COLUMN opened; ALTER TABLE tickets DROP COLUMN seen; ALTER TABLE outcomes ADD COLUMN wave INTEGER NOT NULL DEFAULT 1; UPDATE meta SET value='7' WHERE key='version';
+  raw.exec(`ALTER TABLE tickets DROP COLUMN kind; ALTER TABLE tickets DROP COLUMN intent; ALTER TABLE tickets DROP COLUMN opened; ALTER TABLE tickets DROP COLUMN seen;
+    DROP TABLE run_inputs; ALTER TABLE runs DROP COLUMN model; ALTER TABLE runs DROP COLUMN account; ALTER TABLE runs DROP COLUMN cost;
+    ALTER TABLE runs DROP COLUMN tokens; ALTER TABLE runs DROP COLUMN repo_commit; ALTER TABLE outcomes ADD COLUMN wave INTEGER NOT NULL DEFAULT 1; UPDATE meta SET value='7' WHERE key='version';
     INSERT INTO tickets (id, source, title, parent, stage, job, updated) VALUES ('A', 's', 'kept', NULL, 'ready', 'build', 1);`);
   raw.close();
   const again = open(file);
