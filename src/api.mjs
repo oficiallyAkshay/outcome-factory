@@ -76,8 +76,12 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
     // The stored sort key is sent as sort_key: `order` elsewhere is the position from 0 inside the lane.
     outcome: src('outcomes', ({ ord, ...r }) => ({ ...r, sort_key: ord })),
     line: src('lines', r => r),
+    // An alarm row also carries its count: 0 means the fault is gone.
+    alarm: src('alarms', r => r),
   };
-  const BOARD = new Set(['ticket', 'run', 'outcome', 'line']);
+  // An entry moves the board only when it feeds a hold or an explain: a question, an answer or a billing alarm entry.
+  const BOARD = new Set(['ticket', 'run', 'outcome', 'line', 'alarm']);
+  const moves = (k, d) => BOARD.has(k) || (k === 'entry' && (d.kind === 'question' || d.kind === 'answer' || String(d.key).startsWith('alarm:billing:')));
   const clients = new Set();
   const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   // The messages for every row of the given kinds changed after the marks, oldest change first, then one board signal.
@@ -91,7 +95,7 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
     }
     out.sort((x, y) => x[0] - y[0]);
     const text = out.map(([c, k, d]) => frame(c, k, d));
-    if (out.some(([, k]) => BOARD.has(k))) text.push(frame(out.at(-1)[0], 'board', { change: out.at(-1)[0] }));
+    if (out.some(([, k, d]) => moves(k, d))) text.push(frame(out.at(-1)[0], 'board', { change: out.at(-1)[0] }));
     return text;
   }
   let mark = {};
@@ -330,6 +334,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, { ...(t ? placed([t])[0] : { id: params.id }), lane: p?.lane ?? null, order: p?.pos ?? 0 });
     } },
     { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, schedule(db, L, { paused: isPaused() }).live.map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
+    { method: 'GET', path: '/api/alarms', handler: ({ res }) => json(res, 200, db.alarms()) },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
     { method: 'GET', path: '/api/stream', handler: ({ req, res }) => {
       if (watcher.full()) throw httpError(503, 'too many stream clients');
