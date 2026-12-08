@@ -317,6 +317,32 @@ test('the app sets a lane mode: POST /api/lanes/:id writes it to the config file
   } finally { srv.close(); }
 });
 
+test('/api/next and /why follow the controller: a lane that is off, plan-only or paused starts nothing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-sched-'));
+  const file = join(dir, 'outcome-factory.json');
+  const cfg = { slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }] };
+  writeFileSync(file, JSON.stringify(cfg));
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', stage: 'ready' });
+  const { srv, base } = await serve(db, { ...JSON.parse(JSON.stringify(cfg)), configFile: file });
+  const next = async () => (await (await fetch(`${base}/api/next`)).json()).map(x => x.ticket);
+  const why = async () => (await (await fetch(`${base}/api/tickets/ABC-1/why`)).json()).why;
+  const setLane = mode => fetch(`${base}/api/lanes/web`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }) });
+  try {
+    assert.deepEqual(await next(), ['ABC-1']);
+    assert.match(await why(), /starts next in web/);
+    for (const mode of ['plan-only', 'off']) {
+      assert.equal((await setLane(mode)).status, 200);
+      assert.deepEqual(await next(), []);
+      assert.match(await why(), new RegExp(`web is ${mode}`));
+    }
+    assert.equal((await setLane('live')).status, 200);
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), paused: true }));
+    assert.deepEqual(await next(), []);
+    assert.match(await why(), /paused/);
+  } finally { srv.close(); }
+});
+
 // The page's calls come from the app repository: its scripts/api-routes.mjs writes tests/fixtures/app-routes.json.
 test('every route the app calls is in docs/openapi.json, unless the app marks it pending', () => {
   const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));

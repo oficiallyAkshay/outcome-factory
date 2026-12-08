@@ -4,7 +4,7 @@
 // that a pool runs (triage, review), which runs in that pool. Inside a lane, free slots go by outcome order; one
 // outcome waits on another only through a blocker between their tickets.
 // A ticket waiting on a blocker or an answer is not ready, so it holds no slot.
-import { layoutOf } from './lanes.mjs';
+import { layoutOf, modeOf } from './lanes.mjs';
 
 // A ticket is ready when the tracker holds it open (not in a state the config leaves unmapped), its stage allows
 // work, every blocker is done, and no question waits for an answer.
@@ -160,6 +160,18 @@ export function plan(db, lanes, slots, pools) {
   return planState(db, asLayout(lanes, slots, pools)).picks;
 }
 
+// One mode's view of a layout: lanes and pools in another mode keep their tickets but get no slot.
+export function inMode(L, m) {
+  const only = xs => xs.map(l => (modeOf(l) === m ? l : { ...l, slots: 0 }));
+  return { ...L, lanes: only(L.lanes), pools: only(L.pools) };
+}
+
+// What the engine starts now, in one place for the controller and the API. live: the picks that start (none while
+// paused or busy); planOnly: the picks a plan-only lane only records.
+export function schedule(db, L, { paused = false, busy = false } = {}) {
+  return { live: paused || busy ? [] : plan(db, inMode(L, 'live')), planOnly: paused ? [] : plan(db, inMode(L, 'plan-only')) };
+}
+
 // The builds that should run now if nothing ran: every working build competes again with every ready ticket.
 // A build that is not picked should stop. At a tie the build that already runs wins, so equal work never swaps.
 // A build whose ticket the tracker closed still finishes its last steps and keeps its slot.
@@ -210,15 +222,15 @@ const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 // One plain line on why a ticket is not starting (or that it starts next).
-export function explain(db, ticketId, lanes = [], slots = 1, pools = []) {
+export function explain(db, ticketId, lanes = [], slots = 1, pools = [], opts) {
   const t = db.ticket(ticketId);
-  return t ? explainer(db, asLayout(lanes, slots, pools))(t) : `no ticket ${ticketId}`;
+  return t ? explainer(db, asLayout(lanes, slots, pools), opts)(t) : `no ticket ${ticketId}`;
 }
 
 // The same lines for many tickets: the plan, cycles and children are read once.
-export function explainer(db, L) {
+export function explainer(db, L, { paused = false } = {}) {
   let s, cycles, kids;
-  const state = () => (s ??= planState(db, L));
+  const state = () => (s ??= planState(db, inMode(L, 'live')));
   return t => {
     if (t.stage === 'done') return 'done';
     if (t.stage === 'running') return 'running now';
@@ -236,6 +248,9 @@ export function explainer(db, L) {
     const st = state();
     const at = st.B.route(t);
     if (!at) return 'no lane accepts it';
+    const mode = modeOf([...L.lanes, ...L.pools].find(x => x.id === at) ?? {});
+    if (mode !== 'live') return `${at} is ${mode}: it starts nothing`;
+    if (paused) return 'starts are paused';
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}`;
     const line = st.ready.filter(x => st.B.route(x) === at);
     const n = line.findIndex(x => x.id === t.id) + 1;
