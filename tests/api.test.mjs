@@ -98,7 +98,7 @@ test('stats give stage counts, slots per lane, and claim-to-done times', async (
   db.startRun({ id: 'live', ticket: 'C', job: 'build', lane: 'main' });
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], pools: [{ id: 'audits', jobs: ['audit'], slots: 1 }] });
   const s = await (await fetch(`${base}/api/stats`)).json();
-  assert.deepEqual(s.stages, { done: 2, new: 1 });
+  assert.deepEqual(s.stages, { done: 2, running: 1 }); // C has a live run, so it is running
   assert.deepEqual(s.lanes, [{ id: 'main', used: 1, max: 2 }, { id: 'audits', used: 0, max: 1 }]);
   assert.deepEqual(s.slots, { used: 1, total: 3 });
   assert.deepEqual(s.claim_to_done.last5.ms, [100, 90, 80, 70, 60]);
@@ -370,7 +370,8 @@ test('the ticket and run lists take since and return only the rows changed after
     db.upsertTicket({ ...db.ticket('T-2'), title: 'new title' });
     db.moveRun('r1', ['running'], 'done');
     const tickets = await get(`/api/tickets?since=${last}`);
-    assert.deepEqual([tickets.total, tickets.rows.map(t => [t.id, t.title])], ['1', [['T-2', 'new title']]]);
+    // T-1 changed too: its run ended, and the move wrote its stage.
+    assert.deepEqual([tickets.total, tickets.rows.map(t => [t.id, t.title])], ['2', [['T-2', 'new title'], ['T-1', null]]]);
     assert.ok(tickets.rows[0].change > last && 'explain' in tickets.rows[0]);
     const runs = await get(`/api/runs?since=${last}`);
     assert.deepEqual([runs.total, runs.rows.map(r => [r.id, r.state])], ['1', [['r1', 'done']]]);

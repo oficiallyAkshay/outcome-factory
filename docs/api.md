@@ -16,7 +16,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | POST | `/api/tickets/:id/answer` | Answer an open question: `{ round, choice, text }`. Recorded as it is, with no agent reading it. See [Questions](#questions). |
 | GET | `/api/blobs/:hash` | One stored file, such as a picture on a question, by the SHA-256 of its bytes. Served with its content type; the bytes never change. 404 when there is none. |
 | GET | `/api/runs` | Runs, newest first. Paged. |
-| GET | `/api/runs/:id` | One run's record: the run with `model`, `account`, `cost` (US dollars), `tokens` and `repo_commit` (the commit it started from); `inputs`, the content hash each step used last for each input (`runbook`, `rules`, `brief`); and `changed`, each input whose hash changed when the run resumed (`{ step, role, from, to, at }`). 404 for an unknown run. |
+| GET | `/api/runs/:id` | One run's record: the run with `model`, `account`, `cost` (US dollars), `tokens` and `repo_commit` (the commit it started from); `inputs`, the content hash each step used last for each input (`runbook`, `rules`, `brief`, `lessons`, `merges`: the pull requests merged in the last 14 days on the paths the ticket names; `command`: a code step's supplied command); and `changed`, each input whose hash changed when the run resumed (`{ step, role, from, to, at }`). 404 for an unknown run. |
 | POST | `/api/runs/:id/cancel` | Cancel a run: a running job stops and the run ends `cancelled`. 409 when it already ended. |
 | GET | `/api/lanes` | `{ key, lanes: [{ id, values, slots, used, mode, catchAll? }], pools: [{ id, jobs, slots, used, mode }] }`. `key` is `repo` or `team`. `mode` is `live`, `plan-only` or `off`. |
 | PUT | `/api/lanes` | Save lanes and pools to the config file. The body is the GET answer without `used`. `400` with a reason on a value in two lanes, mixed key kinds or two catch-all lanes. |
@@ -125,6 +125,17 @@ A question entry's `body` is a typed record:
   "choices": [{ "label": "Round" }, { "label": "Square", "description": "sharp corners" }],
   "attachments": [{ "hash": "<sha-256>", "name": "logo.png", "type": "image/png" }] }
 ```
+
+A question from the outbound screen also holds `screen`: the hash of the exact lines it stopped, with choices
+`Approve` and `Refuse`. Before the engine pushes a branch it screens the branch's diff (protected paths, more net
+removed lines than the cap, a host the base never named, a private word); before it writes a branch name, a pull
+request title or body, a comment or a ticket's text it screens that text for private words. The question names
+the rule and, for a private word, only the place. `Approve` lets those exact lines through, on this run and later
+ones; a changed line asks again. `Refuse` ends the step as `refused` with the reason. Settings, in the config's
+`screen`: `protected` (path globs, none by default), `maxDeletions` (150), `hosts` (hosts that are never new) and
+`wordsFile` (a private word list, one regular expression a line, kept outside every repository; a file set but
+unreadable refuses). `outcome-factory screen history <repo>` names each commit of a repository whose message,
+added lines or file names hold a private word, before the repository goes public.
 
 Older questions may hold choices as plain strings; read a string as its label. An attachment is a blob:
 show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`.

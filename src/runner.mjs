@@ -7,6 +7,9 @@ import { takeInstructions, raise } from './questions.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
+// The repository paths a ticket's text names: words with a slash or a file extension, never a link.
+const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
+  .map(w => w.replace(/[.:]+$/, '')).filter(w => !w.includes('://') && /^[\w.-]+(\/[\w.-]*)*$/.test(w) && (w.includes('/') || /\w\.[a-z]{1,5}$/i.test(w))))];
 
 export const CLAIM_TTL = 60_000; // a run's claim lasts this long unless its heartbeat renews it
 export const OUTPUT_CAP = 64 * 1024; // the largest step output kept, in characters of JSON
@@ -92,12 +95,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (step.kind === 'code') {
           const fn = code[step.run];
           if (!fn) throw new Error(`no code step: ${step.run}`);
+          // A supplied command is an input of the run: a resumed run whose command changed records the change.
+          if (step.command) db.recordInputs(run, step.id, { command: step.command });
           out = await fn(ctx);
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
           const instructions = takeInstructions(db, ticket.id, run, sid);
-          // The run package carries the kept lessons of the ticket's scope; lessons the agent returns are proposed for its repository.
-          out = await adapters.agent.run({ db, runbook, step, index: step.index, ticket, run, outputs, instructions, lessons: db.lessonsFor(ticket).map(l => l.text) });
+          // The run package carries the kept lessons of the ticket's scope and the recent merges on the paths its text
+          // names (a failed read leaves them out; the run goes on); lessons the agent returns are proposed for its repository.
+          const hub = adapters.githubFor?.(ticket) ?? adapters.github;
+          const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${ticket.title ?? ''}\n${ticket.body ?? ''}`))).catch(() => []) ?? [];
+          out = await adapters.agent.run({ db, runbook, step, index: step.index, ticket, run, outputs, instructions, lessons: db.lessonsFor(ticket).map(l => l.text), merges });
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
             db.keepLesson({ text: text.slice(0, 300), scope: ticket.repo ? `repo:${ticket.repo}` : 'all', source: run });
         } else if (step.kind === 'workflow') {
@@ -174,7 +182,7 @@ function redo(db, { run, runbook, ticket, step, sid, to, text }) {
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction, so no reader
 // sees the run ended with the ticket's stage from before. A run already cancelled keeps that state.
 function finishRun(db, id, state, ticket) {
-  return db.tx(() => { const moved = db.moveRun(id, ['running', 'cancelling'], state); db.refreshStage(ticket); return moved; });
+  return db.moveRun(id, ['running', 'cancelling'], state);
 }
 
 // Run one claimed run to its next stop and write the result: done, waiting, failed, cancelled, or interrupted.
@@ -241,7 +249,6 @@ export function cancelRun(db, id) {
   }
   if (['waiting', 'interrupted'].includes(run.state)) {
     db.moveRun(id, ['waiting', 'interrupted'], 'cancelled');
-    db.refreshStage(run.ticket);
     return { ok: true, state: 'cancelled' };
   }
   return { ok: false, state: run.state, error: `run is ${run.state}` };
