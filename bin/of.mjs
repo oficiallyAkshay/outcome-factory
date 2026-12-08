@@ -26,6 +26,7 @@ import { importLessons, learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { settleStrays } from '../src/strays.mjs';
+import { restartEngine } from '../src/restart.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
 import { compareLane, formatCompare, guardReload } from '../src/compare.mjs';
 import { spawn } from 'node:child_process';
@@ -162,18 +163,9 @@ const commands = {
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
     // are handed over, not stopped and not waited for. Off with "update": { "auto": false } in the config.
     const auto = () => b.cfg.update.auto !== false;
-    const restart = async version => {
-      sched.close();
-      await new Promise(ok => api.close(ok));
-      const { handed } = await b.ctl.handoff();
-      b.db.close();
-      release(); // the new engine must not find this one's claim
-      console.log(new Date().toISOString(), `updated to ${version}; restarting, ${handed.length} running job(s) keep running`);
-      // A supervisor (the service, the Mac app) starts the new version; on its own, the engine starts it itself.
-      if (process.env.OF_SUPERVISED) process.exit(75);
-      spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true, env: { ...process.env, OF_REPLACES_PID: String(process.pid) } }).unref();
-      process.exit(0);
-    };
+    const restart = version => restartEngine({ sched, api, ctl: b.ctl, db: b.db, release, version, supervised: process.env.OF_SUPERVISED,
+      spawnNew: () => spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true, env: { ...process.env, OF_REPLACES_PID: String(process.pid) } }).unref(),
+      exit: code => process.exit(code) });
     const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick
       if (!auto()) return;
       const r = await update();
