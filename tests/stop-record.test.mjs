@@ -7,6 +7,8 @@ import { linear } from '../adapters/tracker/linear.mjs';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { once } from 'node:events';
+import { createApi } from '../src/api.mjs';
 
 const failing = (err, adapters = {}) => ({
   runbooks: { bad: { id: 'bad', steps: [{ id: 'a', kind: 'code', run: 'boom' }] } },
@@ -57,4 +59,15 @@ test('one alert per ticket and kind: a repeat stop updates its comment, never du
   assert.match([...comments.values()][0], /second/, 'the repeat updates the alert');
   await stopWith(3, 'refused', 'third');
   assert.equal(comments.size, 2, 'another kind is its own alert');
+});
+
+test('the stats list the stopped tickets with their stop kind and class', async () => {
+  const db = open(':memory:');
+  await stop(db, 'T-1', failing(Object.assign(new Error('no'), { kind: 'refused', class: 'release' })));
+  db.upsertTicket({ id: 'T-2', source: 'test', job: 'bad' });
+  const srv = createApi(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }] }).listen(0);
+  await once(srv, 'listening');
+  const s = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/stats`)).json();
+  srv.close();
+  assert.deepEqual(s.stopped, [{ id: 'T-1', kind: 'refused', class: 'release', error: 'no' }]);
 });

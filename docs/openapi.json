@@ -1503,6 +1503,19 @@
                         "type": "integer"
                       }
                     },
+                    "stopped": {
+                      "type": "array",
+                      "description": "Each stopped ticket, newest first, with its stop: the error kind, the owner's class and the error of its last finding.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "string" },
+                          "kind": { "type": ["string", "null"] },
+                          "class": { "type": ["string", "null"] },
+                          "error": { "type": ["string", "null"] }
+                        }
+                      }
+                    },
                     "tracker": {
                       "type": "object",
                       "description": "Present once a tracker call has run: per call (pull, push) the last success time in ms, the last error and the failures in a row.",
