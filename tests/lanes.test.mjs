@@ -235,3 +235,18 @@ test('a live install with lanes by outcomes still loads and keeps each lane, its
   assert.equal(db.ticket('x-0').stage, 'ready', 'an outcome no lane lists gets no lane');
   await c.settle();
 });
+
+test('a reload logs "restart needed" for a changed key that is not live, and not for a live one', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-'));
+  const f = join(dir, 'c.json');
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')], guard: { maxLoad: 4 } }));
+  const logs = [];
+  const w = watchConfig(f, () => {}, m => logs.push(m), { interval: 30, debounce: 20 });
+  try {
+    await new Promise(r => setTimeout(r, 100));
+    writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'live')], guard: { maxLoad: 4 }, cutover: { minDone: 5 }, port: 7500 }));
+    assert.ok(await until(() => logs.some(m => /restart needed: port/.test(m))), 'port is named');
+    assert.ok(logs.some(m => /restart needed: cutover/.test(m)), 'cutover is named');
+    assert.ok(!logs.some(m => /restart needed: (lanes|guard)/.test(m)), 'live keys are not named');
+  } finally { w.close(); }
+});

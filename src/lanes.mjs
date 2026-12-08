@@ -9,7 +9,7 @@
 import { readFileSync, watchFile, unwatchFile } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadConfig, writeConfig } from './config.mjs';
-import { assertValid } from './schema.mjs';
+import { assertValid, SCHEMAS } from './schema.mjs';
 
 export const MODES = ['live', 'plan-only', 'off'];
 export const modeOf = l => l.mode ?? 'live';
@@ -139,12 +139,29 @@ export function saveLanes(file, body) {
 
 // Watch the config file. On a change: load and check it, then hand it over. A bad file keeps the old config.
 // The file is polled by its stat, so a file that an editor or setLaneMode replaces is still seen.
+// The schema marks each top-level key x-reload: live (takes effect on the next tick), job (only job processes,
+// which re-read the file, see it) or boot (needs a restart). restartKeys lists the changed keys that need more than a reload.
+export function restartKeys(before, after) {
+  const props = SCHEMAS.config.properties;
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  return Object.keys(props).filter(k => props[k]['x-reload'] && props[k]['x-reload'] !== 'live' && !same(before?.[k], after?.[k]));
+}
+
 export function watchConfig(file, onChange, log = () => {}, { interval = 1000, debounce = 200 } = {}) {
   const path = resolve(file);
   let timer = null;
+  let last = null;
+  try { last = loadConfig(path); } catch {}
   const reload = () => {
     timer = null;
-    try { onChange(loadConfig(path)); log(`config reloaded from ${path}`); }
+    try {
+      const next = loadConfig(path);
+      const keys = last ? restartKeys(last, next) : [];
+      last = next;
+      onChange(next);
+      log(`config reloaded from ${path}`);
+      for (const k of keys) log(`restart needed: ${k}`);
+    }
     catch (e) { log(`config not reloaded, old config kept: ${e.message}`); }
   };
   const onStat = (cur, prev) => {

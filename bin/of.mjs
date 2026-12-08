@@ -39,13 +39,16 @@ async function boot() {
   const cfg = loadConfig(o.config);
   mkdirSync(dirname(cfg.db), { recursive: true });
   const db = open(cfg.db);
+  let b;
   const { adapters, code, waits } = await buildEngine(cfg, { db });
   // Each job runs in its own process, built from the same config.
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: resolve(o.config) };
   const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
-    guard: () => platform.busy(cfg.guard), awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
+    guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
+    awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
-  return { cfg, db, adapters, ctl, hooks, hooked: !!hooks };
+  b = { cfg, db, adapters, ctl, hooks, hooked: !!hooks };
+  return b;
 }
 
 const commands = {
@@ -162,7 +165,8 @@ const commands = {
     // The learning pass, on a slow timer of its own (off unless "learn": { "everyHours": n }), never inside the tick.
     const learnHours = Number(b.cfg.learn.everyHours ?? 0);
     if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent)), learnHours * 3600_000).unref();
-    // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
+    // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
+    // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
     watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
   },
   async update() {
