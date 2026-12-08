@@ -7,6 +7,7 @@ import { mkdirSync, existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, intentOfStage } from './stage.mjs';
+import { doneWhen } from './outcomes.mjs';
 
 
 // Append only: never edit a shipped migration; add the next number.
@@ -81,6 +82,11 @@ const MIGRATIONS = [
   CREATE INDEX IF NOT EXISTS entries_kind ON entries(kind, ticket);
   CREATE INDEX IF NOT EXISTS tickets_parent ON tickets(parent);
   CREATE INDEX IF NOT EXISTS tickets_updated ON tickets(updated);`,
+  // 13: an outcome's Done-when lines. The text comes from the tracker; state, value, evidence and the judging run
+  // come from the review. A state outside open, met and not met is refused.
+  `CREATE TABLE IF NOT EXISTS lines (outcome TEXT NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','met','not met')), value TEXT, evidence TEXT, run TEXT, at INTEGER,
+    PRIMARY KEY (outcome, line));`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -151,6 +157,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, updated=excluded.updated`)
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, now());
+      if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
       api.refreshStage(t.id);
       // A new outcome takes the next order, so outcomes start in the order they were made.
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
@@ -207,6 +214,27 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     setStage(id, stage, extra = {}) {
       const t = api.ticket(id);
       if (t) api.upsertTicket({ ...t, ...extra, intent: intentOfStage(stage) });
+    },
+    // An outcome's Done-when lines in order: { line, text, state, value, evidence, run, at }. line counts from 1.
+    lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
+    // The line texts as the tracker has them: a new or changed text is an open line, a line past the end is gone.
+    readLines(outcome, texts) {
+      api.tx(() => {
+        texts.forEach((text, i) => st(`INSERT INTO lines (outcome,line,text) VALUES (?,?,?) ON CONFLICT(outcome,line) DO UPDATE
+          SET text=excluded.text, state='open', value=NULL, evidence=NULL, run=NULL, at=NULL WHERE text IS NOT excluded.text`).run(outcome, i + 1, text));
+        st('DELETE FROM lines WHERE outcome=? AND line>?').run(outcome, texts.length);
+      });
+    },
+    // The review's verdict on each line ({ line, met, value, evidence }), all in one transaction; an unknown line is refused.
+    judgeLines(outcome, run, verdicts) {
+      api.tx(() => {
+        for (const v of verdicts) {
+          const r = st('UPDATE lines SET state=?, value=?, evidence=?, run=?, at=? WHERE outcome=? AND line=?')
+            .run(v.met ? 'met' : 'not met', v.value == null ? null : String(v.value), v.evidence == null ? null : String(v.evidence), run, now(), outcome, v.line);
+          if (r.changes !== 1) throw new Error(`${outcome} has no Done-when line ${v.line}`);
+        }
+      });
+      return api.lines(outcome);
     },
     addEntry(e) {
       assertValid('entry', e);

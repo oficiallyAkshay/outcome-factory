@@ -74,6 +74,11 @@ export function builtins(adapters) {
 // its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner instead of writing more.
 async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW_ROUNDS } = {}) {
   const r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
+  // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
+  db.tx(() => {
+    const open = (r.lines?.length ? db.judgeLines(ticket.id, run, r.lines) : db.lines(ticket.id)).filter(l => l.state !== 'met').map(l => l.line);
+    if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
+  });
   if (r.verdict === 'met') {
     const { gates, released } = await closeOutcome(db, ticket, adapters);
     return { verdict: 'met', closed: gates, released };

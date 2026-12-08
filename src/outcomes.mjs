@@ -25,6 +25,23 @@ export function isOutcomeHead(t, runbooks = {}) {
   return !t.job || (Object.keys(runbooks).length > 0 && !(t.job in runbooks));
 }
 
+// The Done-when lines of a ticket's text: the list items under a "Done when" heading, up to the next heading or a
+// blank line after the list, with any checkbox taken off. The text is the tracker's; a tick on it is not a result.
+export function doneWhen(body) {
+  const rows = String(body ?? '').split('\n');
+  const at = rows.findIndex(l => DONE_WHEN.test(l));
+  const out = [];
+  if (at < 0) return out;
+  for (const l of rows.slice(at + 1)) {
+    if (/^\s*#/.test(l) || (out.length && !l.trim())) break;
+    const m = l.match(ITEM);
+    if (m) out.push(m[2]);
+  }
+  return out;
+}
+const DONE_WHEN = /^\s*(#+\s*)?(done when|kept true when)\b/i;
+const ITEM = /^\s*[-*]\s*(\[[ xX]\]\s*)?(.+?)\s*$/;
+
 // Close an outcome's gates and release the blocks it (or one of its gates) holds on tickets outside it.
 // Each release is recorded on the outcome, so a retry sends it once. The tracker's release is a projection:
 // one that fails is recorded as a finding and is tried again on the next close, never fails the review.
