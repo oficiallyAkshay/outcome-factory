@@ -89,7 +89,8 @@ A run's worktree is removed whenever the run ends; its ticket branch (`of/<ticke
 and the next run of the ticket pushes to the same branch, so it updates the same pull request.
 
 A failed step's output, and the `finding` entry of a failed run, carry `kind`: `transient`, `conflict`, `checks-failed`,
-`billing`, `refused` (a push the remote turned away) or `fatal`. A `transient` error (network, a GitHub 5xx or GraphQL error, a rate limit)
+`billing`, `refused` (a push the remote turned away), `silent` (an agent alive with no output for `adapters.agent.silent` seconds,
+default 1200, 0 = off: its process tree is stopped as hung) or `fatal`. A `transient` error (network, a GitHub 5xx or GraphQL error, a rate limit)
 does not fail a wait step: the step stays `waiting` with `{ retryAt, tries, kind, error }` and is checked again after a backoff.
 `billing` is a failed check whose annotations say GitHub would not run it for the account's billing (payments failed, or the
 spending limit). The run stops with no fix round. The first one in a repository asks a question on its ticket (choice
