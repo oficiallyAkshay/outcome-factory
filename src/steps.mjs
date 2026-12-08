@@ -1,6 +1,7 @@
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
 import { raise } from './questions.mjs';
+import { openQuestion } from './router.mjs';
 import { NO_CHANGE, MERGE_LATER, summarizeChecks } from '../adapters/github.mjs';
 import { childTicket } from '../adapters/tracker/local.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -69,10 +70,7 @@ export function builtins(adapters) {
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
   };
   const waits = {
-    'question.answered': ({ db, ticket }) => {
-      const q = db.entries(ticket.id, 'question').at(-1);
-      return !q || db.entries(ticket.id, 'answer').some(a => a.round === q.round);
-    },
+    'question.answered': ({ db, ticket }) => openQuestion(db, ticket.id) === null,
     // Met when every check passes; waits while any run; fails the job on a failed check or a conflict.
     'github.checks.green': wakesOn(['check.finished'], patient(async ({ db, run, ticket, outputs, step }) => {
       if (noPr(outputs)) return true;

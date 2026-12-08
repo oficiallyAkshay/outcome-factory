@@ -5,6 +5,7 @@
 // outcome waits on another only through a blocker between their tickets.
 // A ticket waiting on a blocker or an answer is not ready, so it holds no slot.
 import { layoutOf, modeOf } from './lanes.mjs';
+import { stageFacts } from './stage.mjs';
 
 // A ticket is ready when the tracker holds it open (not in a state the config leaves unmapped), its stage allows
 // work, every blocker is done, and no question waits for an answer.
@@ -204,7 +205,7 @@ function planState(db, L, { fresh = false } = {}) {
   // A ticket whose run is still open (a wait re-check, a resume) is never started twice.
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
-  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.raw.prepare(`SELECT DISTINCT ticket FROM entries WHERE kind='question'`).all().map(r => r.ticket)) };
+  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set([...stageFacts(db.raw)].filter(([, f]) => f.asked).map(([id]) => id)) };
   ctx.billed = new Set([...new Set(db.keyed('alarm:billing:').map(a => a.body.repo ?? ''))].filter(r => billingHold(db, r)));
   ctx.kids = new Map();
   for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
