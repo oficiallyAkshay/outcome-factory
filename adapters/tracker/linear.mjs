@@ -37,7 +37,7 @@ export function linear({
   // or it carries one of gateLabels. A gate never holds its outcome's review, never runs, and closes with the outcome.
   gateTitles = [], gateLabels = [],
   outcomes = null, // outcomes: the outcome ids this install works; set, only those and their child tickets are read
-  retries = 5, minRemaining = 5, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now(),
+  minRemaining = 5, now = () => Date.now(),
 } = {}) {
   // team: one key, or a list: one install reads every team, and each ticket's team is the prefix of its identifier.
   const teams = [team].flat().filter(Boolean);
@@ -48,7 +48,7 @@ export function linear({
   const isGate = i => gateRes.some(r => r.test(i.title ?? '')) || (i.labels?.nodes ?? []).some(l => gateLabels.includes(l.name));
   const outcomeFor = outcomeOf ?? (i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? teamOfId(i.identifier)));
   const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
-  const limit = { remaining: null, reset: null };
+  const limit = { remaining: null, reset: null, retryAt: null };
   // Several processes read the cursor (the controller and each job): a save replaces the file whole (write, then
   // rename), and a file that cannot be read counts as no cursor rather than stopping the process.
   const load = () => { try { return JSON.parse(readFileSync(cursorFile, 'utf8')) ?? {}; } catch { return {}; } };
@@ -67,27 +67,25 @@ export function linear({
     if (rem !== null) limit.remaining = Number(rem);
     if (reset !== null) limit.reset = Number(reset);
   }
-  const untilReset = () => Math.max(0, (limit.reset ?? 0) - now());
+  // A rate limit never sleeps the caller (the loop or a job): the call fails at once with the retry time, kept here,
+  // and every call before that time fails the same way without going out. The next tick tries again.
+  const limited = () => Object.assign(new Error(`linear: rate limit, retry at ${new Date(limit.retryAt).toISOString()}`), { retryAt: limit.retryAt });
 
   async function gql(query, variables) {
-    for (let attempt = 0, waited = false; ; attempt++) {
-      // Back off before the call when the last answer said the budget is nearly spent.
-      if (!waited && limit.remaining !== null && limit.remaining < minRemaining && untilReset() > 0) await sleep(untilReset());
-      const r = await fetchImpl(API, { method: 'POST', headers: { 'content-type': 'application/json', authorization: apiKey }, body: JSON.stringify({ query, variables }) });
-      if (r.headers?.get) readLimit(r.headers);
-      const j = await r.json().catch(() => ({}));
-      const limited = r.status === 429 || j.errors?.some(e => e.extensions?.code === 'RATELIMITED');
-      if (limited) {
-        if (attempt >= retries) throw new Error('linear: rate limit, gave up after retries');
-        limit.remaining = 0;
-        await sleep(untilReset() || 1000 * 2 ** attempt);
-        waited = true;
-        continue;
-      }
-      if (j.errors) throw new Error(`linear: ${j.errors.map(e => e.message).join('; ')}`);
-      if (r.ok === false) throw new Error(`linear: HTTP ${r.status}`);
-      return j.data;
+    if (limit.retryAt > now()) throw limited();
+    // The last answer said the budget is nearly spent: defer to its reset.
+    if (limit.remaining !== null && limit.remaining < minRemaining && limit.reset > now()) { limit.retryAt = limit.reset; throw limited(); }
+    const r = await fetchImpl(API, { method: 'POST', headers: { 'content-type': 'application/json', authorization: apiKey }, body: JSON.stringify({ query, variables }) });
+    if (r.headers?.get) readLimit(r.headers);
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 429 || j.errors?.some(e => e.extensions?.code === 'RATELIMITED')) {
+      limit.remaining = 0;
+      limit.retryAt = limit.reset > now() ? limit.reset : now() + 60_000;
+      throw limited();
     }
+    if (j.errors) throw new Error(`linear: ${j.errors.map(e => e.message).join('; ')}`);
+    if (r.ok === false) throw new Error(`linear: HTTP ${r.status}`);
+    return j.data;
   }
 
   // With a cursor the pull asks only for issues updated at or after it (the overlap is harmless:
