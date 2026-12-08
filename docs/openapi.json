@@ -90,6 +90,14 @@
               "null"
             ]
           },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "work",
+              "gate"
+            ],
+            "description": "Under an outcome: work holds the outcome's review; a gate (a closing ticket, a round review) never runs, never holds it, and closes with the outcome."
+          },
           "updated": {
             "type": "integer"
           },
