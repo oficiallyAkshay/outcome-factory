@@ -1311,3 +1311,22 @@ test('an outcome grouped by project is listed, read and placed by its outcome ke
     assert.equal((await put(base, '/api/outcomes/Nope/place', { order: 0 })).status, 404);
   } finally { srv.close(); }
 });
+
+test('PUT /api/outcomes/:id/place with before or after moves one outcome in one write and keeps the other lanes', async () => {
+  const db = open();
+  for (const id of ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4']) db.upsertTicket({ id, source: 't', job: 'review', repo: 'web-app' });
+  db.upsertTicket({ id: 'XYZ-1', source: 't', job: 'review', repo: 'docs' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const lane = async () => (await (await fetch(`${base}/api/outcomes`)).json()).filter(o => o.lane === 'web').sort((a, b) => a.order - b.order).map(o => o.id);
+    assert.deepEqual(await lane(), ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4']);
+    assert.equal((await put(base, '/api/outcomes/ABC-4/place', { before: 'ABC-1' })).status, 200);
+    assert.deepEqual(await lane(), ['ABC-4', 'ABC-1', 'ABC-2', 'ABC-3']);
+    const r = await put(base, '/api/outcomes/ABC-4/place', { after: 'ABC-2' });
+    assert.equal((await r.json()).order, 2);
+    assert.deepEqual(await lane(), ['ABC-1', 'ABC-2', 'ABC-4', 'ABC-3']);
+    for (const bad of [{ before: 'ABC-4' }, { before: 'XYZ-1' }, { before: 'ABC-1', after: 'ABC-2' }, { before: 'ABC-1', order: 1 }]) assert.equal((await put(base, '/api/outcomes/ABC-4/place', bad)).status, 400, JSON.stringify(bad));
+    assert.equal((await put(base, '/api/outcomes/ABC-4/place', { before: 'NOPE-1' })).status, 404);
+    assert.deepEqual(await lane(), ['ABC-1', 'ABC-2', 'ABC-4', 'ABC-3']);
+  } finally { srv.close(); }
+});

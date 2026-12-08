@@ -379,15 +379,31 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (key === null) throw httpError(404, 'no outcome');
       json(res, 200, outcomeView(key, ctx));
     } },
-    // Place an outcome in its lane: its order there. Body: { order }. Waves are gone: a body with wave is refused.
+    // Place an outcome in its lane. Body: { before: <id> } or { after: <id> } moves it next to that outcome of the same lane in one
+    // write (the page's drag); { order } sets the raw sort key (an older door). Waves are gone: a body with wave is refused.
     { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {
       const b = await body(req);
-      if (b.wave !== undefined) throw httpError(400, 'waves are removed; send { order } only');
-      if (b.order === undefined) throw httpError(400, 'order is required');
-      if (!Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
-      if (b.order < 0 || b.order > 9999) throw httpError(400, 'order must be 0 to 9999');
-      const key = outcomeKeyOf(params.id, placeCtx());
-      if (key === null || !db.placeOutcome(key, { order: b.order })) throw httpError(404, 'no outcome');
+      if (b.wave !== undefined) throw httpError(400, 'waves are removed; send { before } or { after }, or { order }');
+      const rel = ['before', 'after'].filter(k => b[k] !== undefined);
+      if (rel.length > 1 || (rel.length && b.order !== undefined)) throw httpError(400, 'send one of before, after or order');
+      if (!rel.length) {
+        if (b.order === undefined) throw httpError(400, 'order, before or after is required');
+        if (!Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
+        if (b.order < 0 || b.order > 9999) throw httpError(400, 'order must be 0 to 9999');
+      }
+      const ctx = placeCtx();
+      const key = outcomeKeyOf(params.id, ctx);
+      if (key === null) throw httpError(404, 'no outcome');
+      if (rel.length) {
+        const target = typeof b[rel[0]] === 'string' ? outcomeKeyOf(b[rel[0]], ctx) : null;
+        if (target === null) throw httpError(404, `no outcome for ${rel[0]}`);
+        if (target === key) throw httpError(400, `${rel[0]} must name another outcome`);
+        const lane = ctx.B.place.get(key).lane;
+        if (ctx.B.place.get(target).lane !== lane) throw httpError(400, `${rel[0]} must name an outcome of the same lane`);
+        const ids = [...ctx.B.place.values()].filter(p => p.lane === lane && p.id !== key).sort((x, y) => x.pos - y.pos).map(p => p.id);
+        ids.splice(ids.indexOf(target) + (rel[0] === 'after' ? 1 : 0), 0, key);
+        db.reorderOutcomes(ids);
+      } else if (!db.placeOutcome(key, { order: b.order })) throw httpError(404, 'no outcome');
       db.wake();
       json(res, 200, outcomeView(key, placeCtx())); // the same view GET /api/outcomes/:id gives
     } },

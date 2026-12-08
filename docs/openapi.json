@@ -1730,12 +1730,17 @@
                 "properties": {
                   "order": {
                     "type": "integer",
-                    "description": "The position from 0 inside the lane. Renumber the whole lane after a move."
+                    "description": "The raw sort key (older door). Not the position that reads show; send before or after to move."
+                  },
+                  "before": {
+                    "type": "string",
+                    "description": "Move the outcome just before this outcome of the same lane, in one write."
+                  },
+                  "after": {
+                    "type": "string",
+                    "description": "Move the outcome just after this outcome of the same lane, in one write."
                   }
-                },
-                "required": [
-                  "order"
-                ]
+                }
               }
             }
           }

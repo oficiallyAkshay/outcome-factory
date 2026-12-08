@@ -359,6 +359,18 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       changed('outcome');
       return api.outcome(id);
     },
+    // Put these outcomes in this order in one write: they take their own order keys again, sorted, so other lanes keep theirs.
+    reorderOutcomes(ids) {
+      return api.tx(() => {
+        const keys = ids.map(id => api.outcome(id)?.order);
+        if (keys.some(k => k === undefined)) return false;
+        keys.sort((a, b) => a - b);
+        let prev = -Infinity;
+        ids.forEach((id, i) => { prev = Math.max(keys[i], prev + 1); st('UPDATE outcomes SET ord=? WHERE id=?').run(prev, id); });
+        changed('outcome');
+        return true;
+      });
+    },
     tickets: (where = '1=1', ...a) => st(`SELECT * FROM tickets WHERE ${where} ORDER BY rank DESC, id`).all(...a).map(row),
     // The one writer of the stage cache: derive the ticket's stage (stage.mjs) and store it when it differs, with a
     // stage entry that the tracker push reads. Returns the stage.
