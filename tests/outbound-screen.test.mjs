@@ -148,7 +148,7 @@ test('outbound-screen-approval-is-bound-to-the-changed-lines', async () => {
 
 test('outbound-screen-github-adapter-reads-the-diff-and-known-hosts', async () => {
   const root = dir(), remote = join(root, 'remote.git'), repo = join(root, 'repo');
-  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main', ...a], { stdio: 'pipe' });
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'init.defaultBranch=main', ...a], { stdio: 'pipe' });
   g('init', '-q', '--bare', remote);
   g('clone', '-q', remote, repo);
   writeFileSync(join(repo, 'a.js'), 'fetch("https://old.example.org")\n');
@@ -167,7 +167,7 @@ test('outbound-screen-github-adapter-reads-the-diff-and-known-hosts', async () =
 
 test('outbound-screen-history-names-each-commit-with-a-private-word', () => {
   const root = dir(), repo = join(root, 'repo');
-  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-C', repo, ...a], { stdio: 'pipe' }).toString().trim();
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-C', repo, ...a], { stdio: 'pipe' }).toString().trim();
   execFileSync('git', ['init', '-q', repo]);
   const commit = (file, text, msg) => { writeFileSync(join(repo, file), text); g('add', '.'); g('commit', '-qm', msg); return g('rev-parse', 'HEAD'); };
   const clean = commit('a.md', 'plain\n', 'start');
