@@ -50,7 +50,7 @@ test('one branch per ticket: named from the ticket id with the configured prefix
   assert.equal(branchFor('.hidden.'), 'of/hidden');
 });
 
-test('a retry run of a ticket reuses its branch from fresh main, and a resumed run keeps its own commits', async () => {
+test('a retry run of a ticket reuses its branch, keeps the earlier run\'s commits and takes in fresh main; a resumed run keeps its own commits', async () => {
   const { repo } = remoteAndClone();
   const dir = tmp('of-builds-wt-');
   const wt = worktrees({ repo, dir, prefix: 'work/' });
@@ -61,10 +61,12 @@ test('a retry run of a ticket reuses its branch from fresh main, and a resumed r
   git(repo, 'worktree', 'remove', '--force', p1);
   const again = await wt.open('T-2#1-1', 'T-2');
   assert.equal(git(again, 'log', '-1', '--format=%s'), 'first try');
-  // A new run of the ticket (the first one left its worktree behind) gets the same branch, started from fresh main.
+  // A new run of the ticket (the first one left its worktree behind) gets the same branch, which keeps the first try and takes in fresh main.
   const p2 = await wt.open('T-2#2-1', 'T-2');
   assert.equal(git(p2, 'branch', '--show-current'), 'work/T-2');
-  assert.equal(git(p2, 'log', '-1', '--format=%s'), 'two');
+  const subjects = git(p2, 'log', '--format=%s');
+  assert.match(subjects, /two/);
+  assert.match(subjects, /first try/);
   assert.ok(!existsSync(again), 'the old run no longer holds the branch');
 });
 
@@ -384,4 +386,20 @@ test('a fix round that leaves the head unchanged re-runs the failed jobs once in
   head = 'bbb';
   assert.equal((await go()).redo, 'build');
   assert.deepEqual(reruns, [4]);
+});
+
+test('a capacity pause lists no claim or wait deadline that its early return cannot settle, so the engine does not spin', async () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'pr' }] };
+  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 1000 });
+  db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', lane: 'm', rank: 1, parent: null, blockers: [] });
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'b', lane: 'm', ttl: 60_000, owner: 'o' });
+  const waits = { pr: () => { throw Object.assign(new Error('x'), { kind: 'transient' }); } };
+  await runJob(db, { run: 'r1', runbook, ticket: { id: 'T-1' }, waits });
+  db.moveRun('r1', ['running'], 'waiting', { keepStage: true });
+  t += 100_000;
+  db.addEvent({ key: 'cap', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: t + 3 * 3600_000 } });
+  await ctl.tick();
+  assert.equal(ctl.nextDue(), 3 * 3600_000, 'the only timer in a pause is its end');
 });

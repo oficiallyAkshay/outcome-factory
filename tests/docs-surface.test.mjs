@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,6 +23,16 @@ test('the template README lists every top-level field of the config schema', () 
   const props = Object.keys(JSON.parse(read('schemas/config.json')).properties);
   const readme = read('template/README.md');
   for (const p of props) assert.ok(readme.includes(`| \`${p}\` |`), `template/README.md has no row for config field ${p}`);
+});
+
+test('the template README lists every step field of the runbook schema and every agent config field', () => {
+  const readme = read('template/README.md');
+  const defs = JSON.parse(read('schemas/runbook.json')).$defs;
+  const fields = new Set(defs.step.oneOf.flatMap(o => Object.keys(o.properties)));
+  for (const f of fields) assert.ok(new RegExp(`\\| [^|\\n]*\`${f}\`[^|\\n]* \\|`).test(readme), `template/README.md has no row for runbook step field ${f}`);
+  const agent = JSON.parse(read('schemas/config.json')).properties.adapters.properties.agent.properties;
+  for (const f of ['args', 'output']) assert.ok(agent[f], `the config schema refuses agent.${f}`);
+  for (const f of ['preset', 'cmd', 'args', 'output']) assert.ok(readme.includes(`| \`agent.${f}\``), `template/README.md has no row for agent.${f}`);
 });
 
 test('the docs name no wave line the router cannot produce', () => {
@@ -61,4 +72,10 @@ test('the docs list every error code the engine emits, and the README size match
   const m = read('README.md').match(/About ([\d,]+) lines in (\d+) files/);
   assert.equal(Number(m[2]), facts.files, 'README file count differs from site/facts.json');
   assert.ok(Math.abs(Number(m[1].replace(',', '')) - facts.lines) <= 100, 'README line count is not within 100 of site/facts.json');
+  // The size claims are checked against the code itself, not against each other.
+  const files = execFileSync('git', ['ls-files', 'src', 'bin', 'adapters'], { cwd: root, encoding: 'utf8' }).split('\n').filter(f => f.endsWith('.mjs'));
+  const lines = files.reduce((s, f) => s + read(f).split('\n').length - 1, 0);
+  assert.equal(facts.files, files.length, `site/facts.json lists ${facts.files} files, the code has ${files.length}: run node site/facts.mjs`);
+  assert.ok(Math.abs(facts.lines - lines) <= 100, `site/facts.json says ${facts.lines} lines, the code has ${lines}: run node site/facts.mjs`);
+  assert.ok(Math.abs(Number(m[1].replace(',', '')) - lines) <= 200, `README says ${m[1]} lines, the code has ${lines}`);
 });

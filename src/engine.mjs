@@ -19,6 +19,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   // The companions chosen in the app fill what adapters leave unset: companions.agent names the agent preset and
   // companions.logins says whether the cswap logins are the pool. An adapters key always wins.
   const co = cfg.companions ?? {};
+  db?.setLessonRules?.({ privateWords: cfg.learn?.privateWords ?? [] }); // every lesson writer is held to the same rule (db.keepLesson)
   const a = { ...cfg.adapters, ...(!cfg.adapters?.agent && PRESETS[co.agent] && { agent: { preset: co.agent } }) };
   const swap = !co.logins || co.logins === 'claude-swap';
   // adapters.accounts: the pool agent runs draw from (see adapters/accounts). Not set: the logins cswap holds,

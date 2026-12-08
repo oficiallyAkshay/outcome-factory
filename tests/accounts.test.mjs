@@ -144,3 +144,16 @@ test('a capacity pause survives an engine restart, and an event with no time doe
   assert.equal(await ctl2.tick(), 1, 'a pause with no time ends after one recheck');
   await ctl2.settle();
 });
+
+test('accounts out by measured usage give a pause with no time, and the controller floors it at one recheck', async () => {
+  const now = clock();
+  const db = open(':memory:', { now });
+  const pool = accountPool({ accounts: ACCOUNTS, db, now, environ: { KEY_B: 'k' } });
+  pool.record('a', 10); pool.record('b', 10);
+  assert.equal(pool.pick(), null);
+  const ev = db.pendingEvents().find(e => e.type === 'capacity');
+  assert.equal(ev.payload.until, null, 'no account has a reset time in the future');
+  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {}, recheck: 60_000 });
+  await ctl.tick();
+  assert.equal(ctl.nextDue(), 60_000, 'the pause lasts one recheck, not 1 ms');
+});

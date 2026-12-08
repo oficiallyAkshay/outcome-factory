@@ -8,7 +8,7 @@ Prints the ticket count by stage and what would start next. When a tracker pull 
 
 | Flag | What it does |
 | --- | --- |
-| `--json` | Print JSON: `{ stages, next, tracker }`; `tracker` appears once a tracker call has run. |
+| `--json` | Print JSON: `{ engine, stages, next, tracker }`; `tracker` appears once a tracker call has run. |
 
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
