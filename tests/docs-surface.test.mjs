@@ -28,3 +28,11 @@ test('the docs name no wave line the router cannot produce', () => {
   for (const f of ['docs/api.md', 'docs/changelog.md']) assert.ok(!/Wave \d+ in/.test(read(f)), `${f} shows a wave line`);
   assert.ok(!/minimum, maximum and rank/.test(read('docs/reference/lanes.md')), 'lanes.md names the old lane fields');
 });
+
+test('the README states auto-update is on by default and keeps outcome lanes in the migration table', () => {
+  const readme = read('README.md');
+  assert.ok(!/❌ updates itself/.test(readme), 'README says the engine does not update itself');
+  assert.ok(/updates itself by default/.test(readme) && readme.includes('"auto": false'), 'README does not say auto-update is on and how to turn it off');
+  assert.ok(!/\| `rank`, `min`, `outcomeMax`, `aging`, `outcomes` \| Dropped/.test(readme), 'README drops rank, min and outcomes for outcome lanes');
+  assert.ok(/lists `outcomes`[^\n]*`rank` and `min`/.test(readme), 'README migration table does not keep rank and min for outcome lanes');
+});
