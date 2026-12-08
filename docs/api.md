@@ -130,6 +130,15 @@ changed line is open again, and a tick on the tracker is not a result. The revie
 (`lines: [{ line, met, value, evidence }]`), written in one transaction. A `met` verdict is refused while any line is
 not met. Each met line's checkbox is then ticked on the tracker once (a `ticked` entry); nothing else in the text changes.
 
+A run carries `epoch`, which a takeover (a claim, or a move to running from another state) adds one to; a job renews its claim only at the epoch
+it started under, so a job that lost its run stops. A run that ends carries `end_reason`: `keep_open` (a review that wrote more work or asked, so
+its outcome stays open) or `withdrawn` (the run was taken back for other work), or null. A step is written only while its run is open, and a done
+step is final (a trigger refuses any other write).
+
+An event whose handling fails is tried again after 5 s, 30 s, 2 min and 10 min. The fifth failure is final: the event is marked handled and is
+not tried again. The engine records that once, as a `finding` entry on the event's ticket (`event <type> failed: <error>`; a failed note is
+kept as a note with its text), so a dead event is visible on its ticket.
+
 ## Notes
 
 ```
