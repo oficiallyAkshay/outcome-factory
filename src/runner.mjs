@@ -25,7 +25,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const prior = db.step(run, sid);
     if (prior?.state === 'done') { outputs[step.id] = prior.output; continue; }
     if (shouldStop()) return { state: 'interrupted', step: sid };
-    const ctx = { db, run, ticket, outputs, step };
+    // A code step's settings sit in its `with` block; the step's own fields win.
+    const ctx = { db, run, ticket, outputs, step: { ...step.with, ...step } };
     if (step.kind === 'wait') {
       let met;
       try { met = await (waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); }))(ctx); }

@@ -125,7 +125,7 @@ test('code steps come from the config module', async () => {
   assert.equal(code.hello(), 'hi');
   assert.equal(waits.always(), true);
   writeFileSync(join(dir, 'fn.mjs'), 'export default (adapters) => ({ code: { who: () => adapters.name } });\n');
-  const two = await loadCodeSteps({ base: dir, raw: { code: './fn.mjs' } }, { name: 'x' });
+  const two = await loadCodeSteps({ base: dir, code: './fn.mjs' }, { name: 'x' });
   assert.equal(two.code.who(), 'x');
 });
 

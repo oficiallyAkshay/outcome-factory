@@ -190,7 +190,7 @@ test('a repo: label routes the ticket, and steps reach that repository', async (
   assert.equal(db.ticket('T-5').repo, 'leakgate');
   const { buildEngine } = await import('../src/engine.mjs');
   const cfg = { db: ':memory:', adapters: { repos: { leakgate: { path: '/r/leakgate', github: 'o/leakgate' }, boomerang: { path: '/r/boomerang', github: 'o/boomerang' } } } };
-  const { adapters } = await buildEngine({ ...cfg, raw: cfg, runbooks: {}, workflows: {} }, { db });
+  const { adapters } = await buildEngine({ ...cfg, runbooks: {}, workflows: {} }, { db });
   assert.equal(adapters.githubFor({ id: 'T-5', repo: 'boomerang' }), adapters.githubFor({ id: 'T-6', repo: 'boomerang' }));
   assert.notEqual(adapters.githubFor({ id: 'T-5', repo: 'leakgate' }), adapters.githubFor({ id: 'T-6', repo: 'boomerang' }));
   assert.throws(() => adapters.githubFor({ id: 'T-7', repo: 'nope' }), /no known repo/);
