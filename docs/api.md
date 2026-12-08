@@ -137,7 +137,7 @@ an answer to an open question, a new question, or an instruction.
 A question entry's `body` is a typed record:
 
 ```
-{ "text": "Which logo?", "suggestion": "Round",
+{ "text": "Which logo?", "class": "brand", "suggestion": "Round", "evidence": ["the mark is round"],
   "choices": [{ "label": "Round" }, { "label": "Square", "description": "sharp corners" }],
   "attachments": [{ "hash": "<sha-256>", "name": "logo.png", "type": "image/png" }] }
 ```
@@ -153,7 +153,10 @@ ones; a changed line asks again. `Refuse` ends the step as `refused` with the re
 unreadable refuses). `outcome-factory screen history <repo>` names each commit of a repository whose message,
 added lines or file names hold a private word, before the repository goes public.
 
-Older questions may hold choices as plain strings; read a string as its label. An attachment is a blob:
+`class` is the owner's class of the question: `money`, `client data`, `brand`, `security`, `release` or `other` (a
+config may give its own list; any other value is `other`). `suggestion` is the recommendation and `evidence` a line
+or a list of lines that back it. A question without both is refused, so a bare ask never reaches the owner; older
+questions may lack them. Older questions may hold choices as plain strings; read a string as its label. An attachment is a blob:
 show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`. The tracker comment and chat post of a
 question link each attachment at `webhooks.publicUrl` when it is set, else at the engine's local address.
 An agent that ends blocked names its attachments as file paths in its worktree (`"attachments": ["shot.png"]` in

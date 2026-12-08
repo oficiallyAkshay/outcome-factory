@@ -20,7 +20,7 @@ export function builtins(adapters) {
   const say = (db, ticket, texts) => cleared(db, ticket.id, screenText(texts, words()));
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id } })).trim(),
-    'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, suggestion: step.suggestion }, adapters),
+    'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters),
     // The repository's own check before a push (its command in the step), run in the run's worktree.
     // A failure goes back to the agent through the step's onFail, with the failure lines first.
     'repo.check': async ({ run, ticket, step }) => {
@@ -123,7 +123,7 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
   }
   if (r.verdict === 'ask') {
     const q = r.question ?? {};
-    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], suggestion: q.suggestion ?? null }, adapters);
+    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null }, adapters);
     return { verdict: 'ask', keepOpen: true };
   }
   if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more or ask');
@@ -132,7 +132,7 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
   if (!made && reviewRounds(db, ticket.id, run) >= rounds) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
     await raise(db, ticket.id, { text: `This outcome has had ${rounds} review rounds and is not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`,
-      choices: ['Go on', 'Stop'], suggestion: null, cap: true }, adapters);
+      choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
   cleared(db, ticket.id, screenText(Object.fromEntries(r.tickets.flatMap((t, i) => [[`ticket ${i + 1} title`, t.title], [`ticket ${i + 1} body`, t.body]])), privateWords(adapters.screen?.wordsFile)));

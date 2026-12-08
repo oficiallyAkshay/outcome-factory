@@ -65,7 +65,7 @@ test('a question and the stage it sets are one write', () => {
   db.upsertTicket(T('K-4'));
   // A ready ticket with no run: the question alone makes it waiting.
   db.raw.exec(`CREATE TRIGGER no_stage_entry BEFORE INSERT ON entries WHEN NEW.kind='stage' BEGIN SELECT RAISE(ABORT, 'refused'); END;`);
-  assert.throws(() => ask(db, 'K-4', { text: 'Which?' }), /refused/);
+  assert.throws(() => ask(db, 'K-4', { suggestion: 'yes', evidence: 'a test', text: 'Which?' }), /refused/);
   assert.equal(db.entries('K-4', 'question').length, 0, 'no question without its stage');
 });
 
