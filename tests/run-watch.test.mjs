@@ -109,3 +109,21 @@ test('disk-unread-holds-the-claim-and-names-its-reason', async () => {
   assert.match(unread.logs, /the disk could not be read: EIO/);
   assert.doesNotMatch(unread.logs, /0(\.0)? GB/, 'an unread disk is never reported as 0 GB');
 });
+
+test('pause-disarms-an-ended-run-once-and-finds-an-object-output-pull-request', async () => {
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.setStep('T-1#1', 'build/open', 'done', { url: 'https://example.invalid/o/r/pull/5' });
+  db.setStep('T-1#1', 'build/arm', 'done', 'armed');
+  db.moveRun('T-1#1', ['running'], 'cancelling', { reason: 'withdrawn' });
+  db.moveRun('T-1#1', ['cancelling'], 'cancelled');
+  const disarmed = [];
+  const github = { disarmMerge: async n => disarmed.push(n) };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 3, rank: 1 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true });
+  await c.tick();
+  await c.tick();
+  await c.tick();
+  assert.deepEqual(disarmed, [5], 'an ended run is disarmed once, never again');
+});
