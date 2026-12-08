@@ -287,3 +287,36 @@ test('a question raised on a Linear ticket is posted once: the push never posts 
   assert.equal(asked.length, 1);
   assert.match(asked[0].variables.b, /Choices: a \/ b/);
 });
+
+test('a retried tracker create makes the child once: it carries a stable id and adds only the blockers it lacks', async () => {
+  const issues = new Map(); // uuid -> { id, identifier, rels: [blocker identifiers] }
+  let failRelation = true;
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const b = JSON.parse(init.body); calls.push(b);
+    const headers = new Headers({ 'x-ratelimit-requests-remaining': '1000' });
+    let data;
+    if (/issueCreate/.test(b.query)) {
+      const i = { id: b.variables.input.id ?? `auto-${issues.size}`, identifier: `T-${issues.size + 10}`, rels: [] };
+      issues.set(i.id, i); data = { issueCreate: { issue: { id: i.id, identifier: i.identifier } } };
+    } else if (/issueRelationCreate/.test(b.query)) {
+      if (failRelation) return new Response(JSON.stringify({ errors: [{ message: 'boom' }] }), { status: 200, headers });
+      issues.get(b.variables.b).rels.push(b.variables.a.replace('uuid-', '')); data = { issueRelationCreate: { success: true } };
+    } else if (/inverseRelations/.test(b.query) && !/title/.test(b.query)) {
+      const i = issues.get(b.variables.id);
+      data = { issue: i ? { id: i.id, identifier: i.identifier, inverseRelations: { nodes: i.rels.map(r => ({ type: 'blocks', issue: { identifier: r } })) } } : null };
+    } else if (/teams\(/.test(b.query)) data = { teams: { nodes: [{ id: 'team-1' }] } };
+    else if (/issue\(id:\$id\)\{id\}/.test(b.query)) data = { issue: { id: `uuid-${b.variables.id}` } };
+    else if (/issue\(id:\$id\)/.test(b.query)) { const i = [...issues.values()].find(x => x.identifier === b.variables.id); data = { issue: { ...issue(i.identifier), id: i.id } }; }
+    return new Response(JSON.stringify({ data }), { status: 200, headers });
+  };
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl });
+  const args = { title: 'child', parent: 'T-1', blockers: ['T-2', 'T-3'], key: 'made:run1:0' };
+  await assert.rejects(t.create(args), /boom/);
+  failRelation = false;
+  const made = await t.create(args);
+  assert.equal(issues.size, 1, 'the retry makes no second issue');
+  assert.equal(calls.filter(c => /issueCreate/.test(c.query)).length, 1);
+  assert.deepEqual([...issues.values()][0].rels.sort(), ['T-2', 'T-3']);
+  assert.equal(made.id, 'T-10');
+});
