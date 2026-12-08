@@ -109,3 +109,24 @@ test('disk-unread-holds-the-claim-and-names-its-reason', async () => {
   assert.match(unread.logs, /the disk could not be read: EIO/);
   assert.doesNotMatch(unread.logs, /0(\.0)? GB/, 'an unread disk is never reported as 0 GB');
 });
+
+test('a-tracker-cancel-of-a-waiting-run-disarms-its-armed-merge', async () => {
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/5');
+  db.setStep('T-1#1', 'build/arm', 'done', 'armed');
+  db.setStep('T-1#1', 'build/merged', 'waiting', { wake: ['pr.merged'] });
+  db.moveRun('T-1#1', ['running'], 'waiting');
+  db.setIntent('T-1', 'cancelled');
+  const disarmed = [];
+  const github = { disarmMerge: async n => disarmed.push(n) };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 3, rank: 1 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github } });
+  await c.tick();
+  await c.settle();
+  assert.equal(db.run('T-1#1').state, 'cancelled');
+  assert.deepEqual(disarmed, [5], 'the cancelled run leaves no armed merge');
+  await c.tick();
+  assert.deepEqual(disarmed, [5], 'it is disarmed once');
+});

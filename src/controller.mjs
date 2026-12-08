@@ -215,14 +215,22 @@ export function createController(db, cfg) {
       db.addEntry({ ticket: r.ticket, kind: 'withdrawn', body: { run: r.id, paused: true }, key: `withdrawn:${r.id}` });
       log(`${r.ticket} withdrawn: paused`);
     }
-    const armed = db.raw.prepare(`SELECT s.run, s.id FROM steps s JOIN runs r ON r.id=s.run WHERE r.state IN ('waiting','running','interrupted','cancelling','cancelled') AND s.output='"armed"'`).all();
-    for (const { run, id } of armed) {
+    await disarmArmed(`'waiting','running','interrupted','cancelling','cancelled'`, 'paused');
+  }
+
+  // Disarm the pull request of each armed merge in the given run states. A run that has ended refuses a step write
+  // (migration 25), so its disarm is marked in meta and never repeated; a live run's arm step reads MERGE_LATER.
+  async function disarmArmed(states, why) {
+    const armed = db.raw.prepare(`SELECT s.run, s.id, r.state FROM steps s JOIN runs r ON r.id=s.run WHERE r.state IN (${states}) AND s.output='"armed"'`).all();
+    for (const { run, id, state } of armed) {
+      const ended = state === 'cancelled';
+      if (ended && db.meta(`disarmed:${run}`)) continue;
       const ticket = db.ticket(db.run(run).ticket);
       const pr = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND output LIKE '%/pull/%'`).all(run).map(x => JSON.parse(x.output)).join(' ').match(/\/pull\/(\d+)/);
       try {
         if (pr) await bounded(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(Number(pr[1]))));
-        db.setStep(run, id, 'done', MERGE_LATER);
-        log(`${ticket.id} merge disarmed: paused`);
+        if (ended) db.meta(`disarmed:${run}`, 1); else db.setStep(run, id, 'done', MERGE_LATER);
+        log(`${ticket.id} merge disarmed: ${why}`);
       } catch (e) { log(`${ticket.id} merge not disarmed: ${e.message ?? e}`); }
     }
   }
@@ -277,6 +285,8 @@ export function createController(db, cfg) {
       log(`${r.ticket} waiting run ${r.id} cancelled: the tracker ${t.intent === 'closed' ? 'closed' : 'stopped'} the ticket`);
     }
     endCancels();
+    // A cancelled run must not leave its pull request armed: it would merge while the tracker says stopped.
+    await disarmArmed(`'cancelled'`, 'cancelled');
     // A question whose tracker post failed is posted again, paused or not: the owner still has to see it.
     await bounded(repost(db, adapters)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     if (stopping || db.now() < pausedUntil()) return 0;
