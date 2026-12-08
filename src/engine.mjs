@@ -10,11 +10,15 @@ import { github } from '../adapters/github.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
+import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
 
-export async function buildEngine(cfg, { db } = {}) {
+export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const a = cfg.adapters;
-  // adapters.accounts: the pool agent runs draw from (see adapters/accounts). None: the agent CLI's own login.
-  const pool = a.accounts?.length ? accountPool({ accounts: a.accounts, db }) : null;
+  // adapters.accounts: the pool agent runs draw from (see adapters/accounts). Not set: the logins cswap holds,
+  // when it is installed and the agent is Claude Code. An empty list: the agent CLI's own login.
+  const claude = (a.agent?.preset ?? 'claude-code') === 'claude-code' && !a.agent?.cmd;
+  const accounts = a.accounts ?? (claude ? await detect() : null);
+  const pool = accounts?.length ? accountPool({ accounts, db }) : null;
   const agentCfg = { ...(a.agent ?? {}), ...(pool && { env: pool.env }) };
   const adapters = {
     // No tracker set (or kind "local"): the engine's own database is the board.

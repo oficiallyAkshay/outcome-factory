@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { install } from '../src/setup.mjs';
+import { buildEngine } from '../src/engine.mjs';
+import { integrations } from '../src/integrations.mjs';
+import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
+import { accountPool } from '../adapters/accounts/index.mjs';
+import { cliAgent } from '../adapters/agent/cli.mjs';
+import { createApi } from '../src/api.mjs';
+import { open as openDb } from '../src/db.mjs';
+
+const login = (number, pct, usageStatus = 'ok') => ({ number, usageStatus, usage: { sevenDay: { pct } } });
+const listing = (...a) => async () => JSON.stringify({ accounts: a });
+
+test('cswap with two logins: the run uses the one with the most room, through cswap run', async () => {
+  const accounts = await cswapAccounts({ run: listing(login(1, 90), login(2, 10), login(3, 0, 'error')) });
+  assert.deepEqual(accounts.map(a => a.name), ['cswap-1', 'cswap-2']);
+  const calls = [];
+  const agent = cliAgent({ env: accountPool({ accounts }).env, run: async (cmd, args) => { calls.push([cmd, ...args.slice(0, 3)]); return '{"type":"result","result":"ok"}'; } });
+  await agent.complete('hi');
+  assert.deepEqual(calls[0].slice(0, 4), ['cswap', 'run', '2', '--']);
+});
+
+test('cswap absent, broken or with one login: no pool, the CLI keeps its own login', async () => {
+  assert.equal(await cswapAccounts({ run: async () => { throw new Error('ENOENT'); } }), null);
+  assert.equal(await cswapAccounts({ run: async () => 'not json' }), null);
+  assert.equal(await cswapAccounts({ run: listing(login(1, 0)) }), null);
+});
+
+test('integrations list what is installed, and install runs only the fixed command', async () => {
+  const ran = [];
+  const have = new Set();
+  const tools = integrations({ os: 'darwin', run: async (c, a) => {
+    if (a[0] === '--version' || a[0] === 'help') { if (!have.has(c)) throw new Error('ENOENT'); return ''; }
+    ran.push([c, ...a].join(' ')); have.add('poolshark'); return '';
+  } });
+  assert.deepEqual((await tools.list()).map(t => [t.id, t.installed]), [['trash-panda', false], ['virama', false], ['claude-swap', false], ['poolshark', false]]);
+  assert.equal((await tools.install('poolshark')).installed, true);
+  assert.deepEqual(ran, ['npm install -g poolshark']);
+  await assert.rejects(tools.install('virama'), { status: 409 });
+  await assert.rejects(tools.install('rm'), { status: 404 });
+});
+
+test('a page from another origin cannot start an install', async () => {
+  let installs = 0;
+  const server = createApi(openDb(':memory:'), { tools: { list: async () => [], install: async () => ({ n: ++installs }) } });
+  await new Promise(ok => server.listen(0, '127.0.0.1', ok));
+  const url = `http://127.0.0.1:${server.address().port}/api/integrations/poolshark/install`;
+  assert.equal((await fetch(url, { method: 'POST', headers: { origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await fetch(url, { method: 'POST', headers: { origin: 'http://localhost:5000' } })).status, 200);
+  assert.equal(installs, 1);
+  server.close();
+});
+
+test('a missing optional tool is a hint, never a failed install', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-opt-'));
+  writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ tools: 'tools.json', lanes: [], runbooks: {} }));
+  writeFileSync(join(dir, 'tools.json'), JSON.stringify([{ name: 'nope', optional: true, install: 'get it' }, { name: 'elsewhere', os: 'no-such-os' }]));
+  const r = await install(dir, { home: dir, service: false, run: async () => { throw new Error('ENOENT'); } });
+  assert.deepEqual(r.tools.map(t => [t.name, t.ok, t.missing]), [['nope', true, true]]);
+  assert.equal(r.ok, true);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('cswap is read only when the config names no accounts', async () => {
+  let reads = 0;
+  const detect = async () => (reads++, null);
+  const cfg = accounts => ({ adapters: accounts ? { accounts } : {}, runbooks: {}, workflows: {}, raw: {}, base: process.cwd(), db: join(tmpdir(), 'x.db') });
+  await buildEngine(cfg([]), { detect });
+  assert.equal(reads, 0);
+  await buildEngine(cfg(), { detect });
+  assert.equal(reads, 1);
+});
