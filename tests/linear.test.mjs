@@ -196,6 +196,17 @@ test('a push entry that keeps failing is skipped with a finding, and the entries
   assert.ok(f.calls.some(c => /issueUpdate/.test(c.query) && c.variables.i === 'T-2'));
 });
 
+test('the push failure count lives in entries, so a restart does not reset it', async () => {
+  const f = fakeLinear({ states: [{ id: 's1', name: 'Done', type: 'completed' }] });
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
+  const engine = () => linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1'); // the team has no "In Progress" state
+  await assert.rejects(engine().push(db)); await assert.rejects(engine().push(db));
+  assert.equal(await engine().push(db), 1);
+  assert.match(db.entries('T-1', 'finding').at(-1).body.error, /no workflow state named In Progress/);
+});
+
 test('the push cursor lives in the work database, so a copied database keeps its place', async () => {
   const { open } = await import('../src/db.mjs');
   const fetchImpl = async (url, init) => {

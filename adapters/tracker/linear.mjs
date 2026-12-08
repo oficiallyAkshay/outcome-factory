@@ -122,7 +122,7 @@ export function linear({
     return scope.get(id);
   }
 
-  const stateIds = {}, teamIds = {}, failures = new Map();
+  const stateIds = {}, teamIds = {};
   async function stateId(name, key = teams[0]) {
     if (!stateIds[key]) {
       const { workflowStates } = await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type}}}`, { team: key });
@@ -252,10 +252,13 @@ export function linear({
         }
         } catch (err) {
           // An entry that keeps failing (a state the team lacks, a deleted issue) must not block every later one:
-          // after a few tries it is skipped and recorded on its ticket.
-          if ((failures.set(e.seq, (failures.get(e.seq) ?? 0) + 1).get(e.seq)) < PUSH_TRIES) throw err;
+          // each try is counted in entries, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
+          const tries = rows(`SELECT count(*) n FROM entries WHERE key LIKE ?`).get(`pf:${e.seq}:%`).n + 1;
+          if (tries < PUSH_TRIES) {
+            db.addEntry({ ticket: e.ticket, kind: 'note', body: { unpushed: e.kind, error: String(err.message ?? err) }, key: `pf:${e.seq}:${tries}` });
+            throw err;
+          }
           db.addEntry({ ticket: e.ticket, kind: 'finding', key: `push:${e.seq}`, body: { error: `linear: could not write ${e.kind} back: ${err.message ?? err}` } });
-          failures.delete(e.seq);
         }
         keep(e.seq); // saved per entry, so a failure part way resends nothing already sent
       }
