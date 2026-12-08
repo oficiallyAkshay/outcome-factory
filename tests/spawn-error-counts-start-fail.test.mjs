@@ -1,0 +1,24 @@
+// A job process that cannot be spawned (EAGAIN, ENOMEM, EMFILE) is counted as a start failure and fails the run; it does not crash the engine.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { open } from '../src/db.mjs';
+import { createController, START_FAILS } from '../src/controller.mjs';
+
+test('a spawn error counts as a start failure and ends in a failed run with a finding', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-spawnerr-'));
+  const db = open(join(dir, 'engine.db'));
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
+  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: { steps: [{ id: 'a', kind: 'code', code: 'noop' }] } },
+    code: { noop: () => 1 }, process: { db: dir, engine: join(dir, 'none.mjs'), node: join(dir, 'no-such-node') }, log: () => {} });
+  for (let i = 0; i < START_FAILS + 3; i++) {
+    await ctl.tick();
+    await ctl.settle?.();
+    db.raw.prepare(`UPDATE runs SET claim_until=0 WHERE state='running'`).run();
+    if (db.runs(`state='failed'`).length) break;
+  }
+  assert.equal(db.runs(`state='failed'`).length, 1);
+  assert.ok(db.entries('T-1', 'finding').some(e => /died \d+ times before any step/.test(e.body.error)));
+});

@@ -21,9 +21,9 @@ Every command has its own page under [docs/reference](../docs/reference/).
 An engine for outcomes. You put goals in as tickets; it runs agentic workflows on them until each goal is met.
 
 - **Work tracker** (the local board by default, or Linear) holds what a ticket is: title, text, parent, blockers, order.
-- **Work database** (SQLite, WAL) holds what the engine does with each ticket, in 5 tables: tickets, entries, runs, steps, events. Questions, answers, findings, proof and stage changes are typed entries.
+- **Work database** (SQLite, WAL) holds what the engine does with each ticket, in SQLite tables (tickets, entries, runs, steps, events, outcomes, blobs, lessons and others; `src/db.mjs` lists them in its header). Questions, answers, findings, proof and stage changes are typed entries.
 - **Readiness check** is plain code: a ticket is ready when its blockers are done and no question waits.
-- **Lanes** share slots. A lane below its minimum gets a slot first, then the highest-ranked lane below its maximum. A blocker borrows the rank of the higher lane it holds up. A lane may cap each outcome (`outcomeMax`: a number, or a map of outcome to number) and age waiting work (`aging: { after, boost }`: a ticket gains `boost` rank for each `after` ms it stays ready). A blocker cycle is reported, never followed.
+- **Lanes** are rows with a filter (repositories or teams) and a fixed slot count; one catch-all lane takes the rest. Inside a lane, free slots go by outcome order, and a pool runs only the jobs it lists. See `src/lanes.mjs` and `src/router.mjs`.
 - **Jobs** are typed runbooks of `code`, `agent`, `wait` and `workflow` steps. A finished step never runs again. The merge is part of the build job.
 - **Workflows** are the formulas. They compose runbooks, call other workflows, take parameters with defaults (`{{name}}` in text), and file tickets in the tracker with blockers between them (`files`). Cycles are refused. The engine ships no runbooks; your config repository fills the runbook slots, and `"code": "./steps.mjs"` in the config adds your own code steps and wait checks.
 - **Questions** run over many rounds, with no timers. A note is read for what it asks.

@@ -115,7 +115,14 @@ test('POST /api/runs/:id/cancel stops a running job and ends a waiting run', asy
   assert.equal(db.ticket('c').stage, 'stopped');
   assert.ok(!log().includes('three'));
   assert.equal((await post('/api/runs/nope/cancel')).status, 404);
-  assert.equal((await post(`/api/runs/${encodeURIComponent(runId)}/cancel`)).status, 409);
+  // A repeat of a cancel is the same success (cancelRun: a lost response, a retry); a run that ended another way is a conflict.
+  const again = await post(`/api/runs/${encodeURIComponent(runId)}/cancel`);
+  assert.equal(again.status, 200);
+  assert.equal((await again.json()).state, 'cancelled');
+  db.upsertTicket(T('d', 'hang'));
+  db.startRun({ id: 'd#1', ticket: 'd', job: 'hang' });
+  db.moveRun('d#1', ['running'], 'done');
+  assert.equal((await post('/api/runs/d%231/cancel')).status, 409);
   db.upsertTicket(T('w', 'hang'));
   db.startRun({ id: 'w#1', ticket: 'w', job: 'hang' });
   db.moveRun('w#1', ['running','waiting'], 'waiting');
@@ -324,6 +331,28 @@ test('a job whose run was taken over stops, renews nothing and writes no end sta
   assert.equal(db.run('r1').owner, 'new');
 });
 
+test('a job that lost its run aborts its step in flight and cannot write over the new holder', async () => {
+  const { executeRun } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  let release, lostCalls = 0;
+  const gate = new Promise(ok => (release = ok));
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }] } };
+  db.upsertTicket(T('g', 'build'));
+  assert.ok(db.startRun({ id: 'r2', ticket: 'g', job: 'build', owner: 'old', ttl: 60_000 }));
+  const job = executeRun(db, 'r2', { runbooks, code: { a: () => gate } }, { ttl: 3000, beat: 50, onLost: () => { lostCalls++; } });
+  await sleep(100);
+  db.raw.prepare(`UPDATE runs SET claim_until=1 WHERE id='r2'`).run();
+  assert.ok(db.claim('r2', { owner: 'new', ttl: 60_000 }));
+  db.setStep('r2', 'build/a', 'running'); // the new holder starts the step again
+  await sleep(200);
+  assert.equal(lostCalls, 1, 'the job was told to abort its step');
+  release('late output of the old job');
+  const res = await job;
+  assert.equal(res.state, 'lost');
+  assert.equal(db.step('r2', 'build/a').state, 'running', 'the old job did not mark the step done');
+  assert.equal(db.step('r2', 'build/a').output, null);
+});
+
 test('an unclassified network, timeout or 5xx error is transient: the step waits and the run does not fail', async () => {
   const { kindOf } = await import('../src/runner.mjs');
   for (const e of [new Error('linear: HTTP 502'), new TypeError('fetch failed'), Object.assign(new Error('x'), { code: 'ECONNRESET' }),
@@ -351,4 +380,25 @@ test('a cancel lets the running step finish and record itself before the job end
   assert.ok(log().includes('long-end'), 'the step was not killed in the middle');
   assert.ok(!log().includes('three'), 'no step starts after the cancel');
   assert.equal(db.raw.prepare(`SELECT count(*) n FROM steps WHERE run=? AND state='running'`).get(runId).n, 0, 'no step is left running');
+});
+
+test('a run resumes under the runbook it started with, not the edited live one', async () => {
+  const { executeRun } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  const old = { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }, { id: 'b', kind: 'code', run: 'b' }] };
+  const edited = { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }, { id: 'x', kind: 'code', run: 'x' }, { id: 'b', kind: 'code', run: 'b' }] };
+  const ran = [];
+  const code = { a: () => (ran.push('a'), 'ok'), b: () => (ran.push('b'), 'ok'), x: () => (ran.push('x'), 'ok') };
+  db.upsertTicket(T('f', 'build'));
+  assert.ok(db.startRun({ id: 'r1', ticket: 'f', job: 'build', runbook: old }));
+  assert.ok(db.run('r1').runbook_hash);
+  const res = await executeRun(db, 'r1', { runbooks: { build: edited }, code });
+  assert.equal(res.state, 'done');
+  assert.deepEqual(ran, ['a', 'b'], 'the run kept its own step list');
+  // A run that stored no runbook (made before this) reads the live one.
+  db.upsertTicket(T('g', 'build'));
+  assert.ok(db.startRun({ id: 'r2', ticket: 'g', job: 'build' }));
+  ran.length = 0;
+  await executeRun(db, 'r2', { runbooks: { build: edited }, code });
+  assert.deepEqual(ran, ['a', 'x', 'b']);
 });

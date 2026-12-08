@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { builtins } from '../src/steps.mjs';
 import { runJob } from '../src/runner.mjs';
-import { answer } from '../src/questions.mjs';
+import { answer, takeNote } from '../src/questions.mjs';
 import { open } from '../src/db.mjs';
 import { github } from '../adapters/github.mjs';
 import { exec } from '../adapters/exec.mjs';
@@ -191,4 +191,17 @@ test('outbound-screen-history-names-each-commit-with-a-private-word', () => {
   assert.notEqual(none.code, 0);
   assert.match(none.out, /no private word list/);
   rmSync(root, { recursive: true, force: true });
+});
+
+test('outbound-screen-a-typed-approval-clears-the-stop', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
+  const hub = { ...hubWith(''), diff: async () => diffOf('deploy/a.conf', ['+a = 1']) };
+  const { code } = builtins({ github: hub, screen: { protected: ['deploy/**'] } });
+  const runbook = { id: 'ship', steps: [{ id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-1' } }] };
+  const go = run => runJob(db, { run, runbook, ticket: { id: 'T-1' }, code });
+  assert.equal((await go('r1')).state, 'waiting');
+  await takeNote(db, 'T-1', { id: 'n1', text: 'yes, approved' });
+  assert.equal((await go('r1')).state, 'done');
+  assert.deepEqual(hub.pushed, ['of/T-1']);
 });
