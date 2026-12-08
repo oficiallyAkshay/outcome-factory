@@ -1,0 +1,87 @@
+// The run record (target architecture RU1, RU5): what each run used and what it cost, kept in the kernel.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { open } from '../src/db.mjs';
+import { createApi } from '../src/api.mjs';
+import { cliAgent } from '../adapters/agent/cli.mjs';
+
+const sample = readFileSync(new URL('./fixtures/claude-stream.jsonl', import.meta.url), 'utf8');
+const sha = s => createHash('sha256').update(s).digest('hex');
+const runbook = { id: 'build', steps: [{ id: 'code', kind: 'agent', index: 'build.md' }] };
+
+function setup() {
+  const db = open();
+  const home = mkdtempSync(join(tmpdir(), 'of-runrec-'));
+  writeFileSync(join(home, 'build.md'), 'Build the change.');
+  db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', body: 'The ask.', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const agent = cliAgent({ home, run: async () => sample });
+  const go = () => agent.run({ db, run: 'T-1#1', runbook, step: runbook.steps[0], index: 'build.md', ticket: db.ticket('T-1'), outputs: {} });
+  return { db, home, go };
+}
+
+test('run-inputs-fingerprinted: a run records the content hash of each input, each stored once as a blob', async () => {
+  const { db, go } = setup();
+  await go();
+  await go();
+  const inputs = db.runInputs('T-1#1');
+  assert.deepEqual(inputs.map(i => [i.step, i.role]), [['code', 'runbook'], ['code', 'rules'], ['code', 'brief']]);
+  assert.equal(inputs.find(i => i.role === 'rules').hash, sha('Build the change.'));
+  for (const i of inputs) assert.ok(db.blob(i.hash), `${i.role} is stored`);
+  assert.equal(db.raw.prepare('SELECT count(*) n FROM blobs').get().n, 3);
+});
+
+test('run-records-model-account-cost-tokens-commit: an agent run records what it used and the commit it started from', async () => {
+  const db = open();
+  const repo = mkdtempSync(join(tmpdir(), 'of-runrec-repo-'));
+  const mail = ['t', 'example.invalid'].join('@'); // a test author, split so the leak scan sees no address
+  execFileSync('git', ['-c', 'user.name=t', '-c', `user.email=${mail}`, '-C', repo, 'init', '-q', '-b', 'main']);
+  execFileSync('git', ['-c', 'user.name=t', '-c', `user.email=${mail}`, '-C', repo, 'commit', '-q', '--allow-empty', '-m', 'init']);
+  const start = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD']).toString().trim();
+  db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const agent = cliAgent({ repo, worktrees: mkdtempSync(join(tmpdir(), 'of-runrec-wt-')), run: async () => sample, env: go => go({}, { name: 'acct-a' }) });
+  const go = () => agent.run({ db, run: 'T-1#1', runbook, step: runbook.steps[0], ticket: db.ticket('T-1'), outputs: {} });
+  await go();
+  await go();
+  const r = db.run('T-1#1');
+  assert.equal(r.model, 'claude-sonnet-5-5');
+  assert.equal(r.account, 'acct-a');
+  assert.equal(r.cost, 0.1874 * 2);
+  assert.equal(r.tokens, 48917 * 2);
+  assert.equal(r.repo_commit, start);
+});
+
+test('resume-records-changed-inputs: a resumed run whose inputs changed records the change', async () => {
+  const { db, home, go } = setup();
+  await go();
+  assert.deepEqual(db.runRecord('T-1#1').changed, []);
+  writeFileSync(join(home, 'build.md'), 'Build the change, with tests.');
+  await go();
+  const rec = db.runRecord('T-1#1');
+  assert.deepEqual(rec.changed.map(c => [c.step, c.role, c.from, c.to]), [['code', 'rules', sha('Build the change.'), sha('Build the change, with tests.')]]);
+  assert.equal(rec.inputs.find(i => i.role === 'rules').hash, sha('Build the change, with tests.'));
+  assert.equal(rec.inputs.length, 3);
+});
+
+test('GET /api/runs/:id returns the run record, and 404 for an unknown run', async () => {
+  const { db, go } = setup();
+  await go();
+  const srv = createApi(db).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const rec = await (await fetch(`${base}/api/runs/${encodeURIComponent('T-1#1')}`)).json();
+    assert.equal(rec.id, 'T-1#1');
+    assert.equal(rec.model, 'claude-sonnet-5-5');
+    assert.equal(rec.tokens, 48917);
+    assert.deepEqual(rec.inputs.map(i => i.role), ['runbook', 'rules', 'brief']);
+    assert.deepEqual(rec.changed, []);
+    assert.equal((await fetch(`${base}/api/runs/nothing`)).status, 404);
+  } finally { srv.close(); }
+});

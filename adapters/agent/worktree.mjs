@@ -65,6 +65,8 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (!existsSync(path)) return branch(id, ticket);
       return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id, ticket);
     },
+    // The commit the run's worktree is at.
+    head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
     async open(id, ticket) {
       const path = join(root, name(id));
       if (existsSync(path)) return path;

@@ -1,8 +1,9 @@
-// The work database: 6 tables (tickets, entries, runs, steps, events, outcomes) and a small intake key-value table, SQLite in WAL mode.
+// The work database: 8 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs) and a small intake key-value table, SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 import { mkdirSync, existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
@@ -98,6 +99,17 @@ const MIGRATIONS = [
     `CREATE TRIGGER IF NOT EXISTS ${t}_change_${n} AFTER ${on} ON ${t} ${when} BEGIN
       UPDATE meta SET value=value+1 WHERE key='change';
       UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`)).join('\n  ')}`,
+  // 15: the run record. Each run's model, account, cost, tokens and the repository commit it started from; each input
+  // (runbook, rules, brief) by the hash of its content, a new row only when the content changed; blobs hold each
+  // content once (the same table as a question's attachments). Existing runs keep their rows, with the new facts empty.
+  `CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL, at INTEGER NOT NULL);
+  ALTER TABLE runs ADD COLUMN model TEXT;
+  ALTER TABLE runs ADD COLUMN account TEXT;
+  ALTER TABLE runs ADD COLUMN cost REAL;
+  ALTER TABLE runs ADD COLUMN tokens INTEGER;
+  ALTER TABLE runs ADD COLUMN repo_commit TEXT;
+  CREATE TABLE IF NOT EXISTS run_inputs (run TEXT NOT NULL, step TEXT NOT NULL, role TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS run_inputs_run ON run_inputs(run);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -256,6 +268,38 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
       .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: JSON.parse(r.body) })),
+    // Store a file once by its content hash; returns the hash. The same bytes again change nothing.
+    putBlob(data, type = 'application/octet-stream') {
+      const hash = createHash('sha256').update(data).digest('hex');
+      st('INSERT OR IGNORE INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run(hash, type, data, now());
+      return hash;
+    },
+    blob: hash => st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash),
+    // Fingerprint a run step's inputs ({ role: text }): each text is a blob, and a role gets a new row only when its
+    // hash differs from the one last recorded for the step, so a resumed run with changed inputs records the change.
+    recordInputs(run, step, inputs) {
+      api.tx(() => {
+        for (const [role, text] of Object.entries(inputs)) {
+          if (text == null) continue;
+          const hash = api.putBlob(String(text), 'text/plain');
+          const last = st('SELECT hash FROM run_inputs WHERE run=? AND step=? AND role=? ORDER BY rowid DESC LIMIT 1').get(run, step, role);
+          if (last?.hash !== hash) st('INSERT INTO run_inputs (run,step,role,hash,at) VALUES (?,?,?,?,?)').run(run, step, role, hash, now());
+        }
+      });
+    },
+    runInputs: run => st('SELECT step, role, hash, at FROM run_inputs WHERE run=? ORDER BY rowid').all(run),
+    // A run's record: the run, the inputs each step used last, and each input that changed when the run resumed.
+    runRecord(id) {
+      const r = api.run(id);
+      if (!r) return null;
+      const last = new Map(), changed = [];
+      for (const i of api.runInputs(id)) {
+        const k = `${i.step}\0${i.role}`, prev = last.get(k);
+        if (prev) changed.push({ step: i.step, role: i.role, from: prev.hash, to: i.hash, at: i.at });
+        last.set(k, i);
+      }
+      return { ...r, inputs: [...last.values()], changed };
+    },
     addEvent(ev) {
       assertValid('event', ev);
       const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at) VALUES (?,?,?,?,?,?)')
@@ -291,6 +335,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
       return st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
         .run(to, ...args, id, ...from).changes === 1;
+    },
+    // What an agent call of a run used: the latest model and account, its cost and tokens added up, and the repository
+    // commit the run started from (the first one kept).
+    noteRun(id, { model, account, cost, tokens, commit } = {}) {
+      st(`UPDATE runs SET model=coalesce(?,model), account=coalesce(?,account), cost=coalesce(cost,0)+?, tokens=coalesce(tokens,0)+?,
+        repo_commit=coalesce(repo_commit,?) WHERE id=?`).run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, id);
     },
     endRun: (id, state) => st('UPDATE runs SET state=?, ended=?, claim_until=NULL WHERE id=?').run(state, now(), id),
     step: (run, id) => {

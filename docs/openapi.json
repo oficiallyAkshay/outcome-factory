@@ -241,6 +241,39 @@
           "change": {
             "type": "integer",
             "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "US dollars, added up over the run's agent calls."
+          },
+          "tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Tokens of every kind, added up over the run's agent calls."
+          },
+          "repo_commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The repository commit the run started from."
           }
         }
       },
@@ -470,6 +503,69 @@
             }
           }
         }
+      },
+      "RunRecord": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Run"
+          },
+          {
+            "type": "object",
+            "required": [
+              "inputs",
+              "changed"
+            ],
+            "properties": {
+              "inputs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "step": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string",
+                      "description": "runbook, rules or brief."
+                    },
+                    "hash": {
+                      "type": "string",
+                      "description": "SHA-256 of the input's content."
+                    },
+                    "at": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "description": "The hash each step used last for each input."
+              },
+              "changed": {
+                "type": "array",
+                "description": "Each input whose hash changed when the run resumed.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "step": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "at": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
       }
     }
   },
@@ -907,6 +1003,44 @@
           },
           "400": {
             "description": "Bad limit or offset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{id}": {
+      "get": {
+        "summary": "One run's record: model, account, cost, tokens, the commit it started from, the hash of each input, and the inputs that changed when it resumed.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The run id, URL-encoded (it holds a '#')."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such run.",
             "content": {
               "application/json": {
                 "schema": {
