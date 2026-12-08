@@ -153,14 +153,14 @@ const byTurn = (B, keep = new Set()) => (a, b) => {
   return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || keep.has(b.id) - keep.has(a.id) || a.id.localeCompare(b.id);
 };
 
-// Runs now in each lane and pool, counted by where each running ticket routes today.
-// A run whose job only re-checks a wait (its wait step stays 'waiting' while it looks) does no work: it holds no slot.
-// Otherwise every tick that re-checks more waiting runs than there are slots leaves no slot for new work.
+// The runs that hold a slot: running, except a run whose job only re-checks a wait (its wait step stays 'waiting'
+// while it looks). The planner and the API both count slots from this one list.
 export function workingRuns(db) {
-  const checking = db.checkingRuns();
+  const checking = new Set(db.raw.prepare(`SELECT DISTINCT s.run FROM steps s JOIN runs r ON r.id = s.run WHERE r.state = 'running' AND s.state = 'waiting'`).all().map(x => x.run));
   return db.runs(`state='running'`).filter(r => !checking.has(r.id));
 }
 
+// Runs now in each lane and pool, counted by where each running ticket routes today.
 // The planner and every view of "used" count the same runs: the working ones.
 export function usage(db, L, B = board(db, L), runs = workingRuns(db)) {
   const used = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, 0]));

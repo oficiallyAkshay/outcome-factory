@@ -2,11 +2,13 @@
 // The controller and every job process build it the same way, so a job runs the same in either.
 import { join, dirname } from 'node:path';
 import { loadConfig } from './config.mjs';
+import { resolvePolicy } from './policy.mjs';
 import { builtins } from './steps.mjs';
 import { loadCodeSteps, workflowSteps } from './workflows.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { github } from '../adapters/github.mjs';
+import { PRESETS } from '../adapters/agent/presets.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
@@ -14,14 +16,18 @@ import { assertAdapters } from '../adapters/contracts.mjs';
 import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
 
 export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
-  const a = cfg.adapters;
+  // The companions chosen in the app fill what adapters leave unset: companions.agent names the agent preset and
+  // companions.logins says whether the cswap logins are the pool. An adapters key always wins.
+  const co = cfg.companions ?? {};
+  const a = { ...cfg.adapters, ...(!cfg.adapters?.agent && PRESETS[co.agent] && { agent: { preset: co.agent } }) };
+  const swap = !co.logins || co.logins === 'claude-swap';
   // adapters.accounts: the pool agent runs draw from (see adapters/accounts). Not set: the logins cswap holds,
   // when it is installed and the agent is Claude Code. An empty list: the agent CLI's own login. The pool is made
   // at the first agent call, so a job that only checks a wait never reads the accounts.
   const claude = (a.agent?.preset ?? 'claude-code') === 'claude-code' && !a.agent?.cmd;
   let pool;
   const poolOf = () => (pool ??= (async () => {
-    const accounts = a.accounts ?? (claude ? await detect() : null);
+    const accounts = a.accounts ?? (claude && swap ? await detect() : null);
     return accounts?.length ? accountPool({ accounts, db }) : null;
   })());
   // Each lane's ability catalog (lanes[].abilities) goes into the prompt of a run in that lane. Every worktree lives under
@@ -41,14 +47,16 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     chat: chat(a.chat ?? {}),
     // The outbound screen's settings (protected paths, deletion cap, known hosts, private word list file).
     screen: cfg.screen ?? {},
+    // The policy limits (src/policy.mjs): the code steps' timeout and the review round cap read it.
+    policy: cfg.policy ?? resolvePolicy(),
     // The engine's address that links in posts (a question's attachments) point at: the public one when set.
-    base: cfg.webhooks?.publicUrl?.replace(/\/+$/, '') || `http://127.0.0.1:${cfg.port ?? 7420}`,
+    base: cfg.webhooks?.publicUrl?.replace(/\/+$/, '') || `http://127.0.0.1:${cfg.port}`,
     // The owner's classes a stop or a question may carry (questions.mjs CLASSES when not set).
     ...(cfg.classes && { classes: cfg.classes }),
   };
   assertAdapters(adapters);
   const { code, waits } = await allSteps(cfg, adapters);
-  return { runbooks: cfg.runbooks, adapters, code, waits };
+  return { runbooks: cfg.runbooks, adapters, code, waits, policy: adapters.policy };
 }
 
 // The built-in steps, the workflow steps, and the config's own code module, in that order of override.

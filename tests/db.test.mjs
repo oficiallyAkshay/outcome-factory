@@ -135,7 +135,7 @@ test('plan() over 10,000 tickets with blockers does not read the database once p
       const blockers = i % 3 === 0 && i > 0 ? [`t${i - 1}`] : i % 7 === 0 && i > 10 ? [`t${i - 10}`, `t${i - 5}`] : [];
       db.upsertTicket(T(`t${i}`, { outcome: i % 2 ? 'a' : 'b', rank: i % 13, blockers, stage: i % 5 === 0 ? 'done' : 'new' }));
     }
-    for (let i = 0; i < 200; i++) db.addEntry({ ticket: `t${i * 17}`, kind: 'question', round: 1, body: { q: 'why' } });
+    for (let i = 0; i < 200; i++) db.addEntry({ ticket: `t${i * 17}`, kind: 'question', round: 1, body: { text: 'why' } });
   });
   const lanes = [{ id: 'A', outcomes: ['a'], min: 1, max: 20, rank: 5 }, { id: 'B', outcomes: ['b'], min: 0, max: 20, rank: 3 }];
   // Count the database reads plan() makes instead of timing it. It reads per candidate it weighs (about 200 here),

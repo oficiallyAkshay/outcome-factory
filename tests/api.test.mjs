@@ -90,6 +90,22 @@ test('a note from the UI becomes a note event on the ticket', async () => {
   srv.close();
 });
 
+test('the dashboard counts slots like the planner: a run that only re-checks its wait holds none', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'W', source: 't', stage: 'waiting' });
+  db.upsertTicket({ id: 'C', source: 't' });
+  db.startRun({ id: 'w#1', ticket: 'W', job: 'build', lane: 'main' });
+  db.setStep('w#1', 'build/merged', 'waiting');
+  db.startRun({ id: 'c#1', ticket: 'C', job: 'build', lane: 'main' });
+  const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }] });
+  try {
+    const s = await (await fetch(`${base}/api/stats`)).json();
+    assert.deepEqual(s.slots, { used: 1, total: 2 });
+    assert.deepEqual(s.lanes, [{ id: 'main', used: 1, max: 2 }]);
+    assert.equal((await (await fetch(`${base}/api/lanes`)).json()).lanes[0].used, 1);
+  } finally { srv.close(); }
+});
+
 test('stats give stage counts, slots per lane, and claim-to-done times', async () => {
   let t = 0;
   const db = open(':memory:', { now: () => t });
@@ -143,6 +159,58 @@ test('the stream sends ticket, run and step changes as server-sent events', asyn
   assert.equal(seen.find(e => e.event === 'ticket').data.id, 'NEW');
   assert.equal(seen.find(e => e.event === 'run').data.id, 'r1');
   assert.equal(seen.find(e => e.event === 'step').data.id, 's1');
+  await new Promise(r => srv.close(r));
+});
+
+// Read the stream until `done(text)` is true; returns the text read.
+async function readStream(base, headers, done, { act, opts } = {}) {
+  const ac = new AbortController();
+  const r = await fetch(`${base}/api/stream`, { signal: ac.signal, headers });
+  const reader = r.body.getReader();
+  if (act) setTimeout(act, 50);
+  let text = '';
+  while (!done(text)) {
+    const { value, done: end } = await reader.read();
+    if (end) break;
+    text += new TextDecoder().decode(value);
+  }
+  ac.abort();
+  return text;
+}
+
+test('the stream resumes: the event id is the change number and a stale Last-Event-ID gets one reset', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'A', source: 't' });
+  const { srv, base } = await serve(db);
+  const cur = Number(db.raw.prepare("SELECT value FROM meta WHERE key='change'").get().value);
+  // a client that is exactly current gets no reset; its next event carries the new change number as its id
+  const live = await readStream(base, { 'last-event-id': String(cur) }, t => t.includes('event: ticket'), { act: () => db.upsertTicket({ id: 'B', source: 't' }) });
+  assert.ok(!live.includes('event: reset'));
+  const next = Number(db.raw.prepare("SELECT value FROM meta WHERE key='change'").get().value);
+  assert.ok(next > cur);
+  assert.match(live, new RegExp(`id: ${next}\\nevent: ticket`));
+  // a stale, missing or garbled id gets one reset first, with the current change number
+  for (const h of [{ 'last-event-id': String(cur) }, {}, { 'last-event-id': 'x' }]) {
+    const t = await readStream(base, h, t => t.includes('event: reset'));
+    assert.match(t, new RegExp(`id: ${next}\\nevent: reset\\ndata: \\{"change":${next}\\}`));
+  }
+  await new Promise(r => srv.close(r));
+});
+
+test('the stream caps its clients and closes a client whose buffer passes the bound', async () => {
+  const db = open();
+  const { srv, base } = await serve(db, { stream: { maxClients: 1, maxBuffered: -1 } });
+  const ac = new AbortController();
+  const first = await fetch(`${base}/api/stream`, { signal: ac.signal });
+  assert.equal(first.status, 200);
+  assert.equal((await fetch(`${base}/api/stream`)).status, 503);
+  // any write finds the buffer past the bound (-1), so the server closes that client instead of buffering
+  setTimeout(() => db.upsertTicket({ id: 'X', source: 't' }), 50);
+  const reader = first.body.getReader();
+  let ended = false;
+  try { while (true) { const { done } = await reader.read(); if (done) { ended = true; break; } } } catch { ended = true; }
+  assert.ok(ended, 'the slow client is closed');
+  ac.abort();
   await new Promise(r => srv.close(r));
 });
 
@@ -379,6 +447,20 @@ test('the engine serves the app pages on its own port, fresh on each page load',
   } finally { srv.close(); }
 });
 
+test('the static server answers a folder with 404 and refuses a symlink that leaves the web folder', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-static-'));
+  mkdirSync(join(dir, 'web', 'sub'), { recursive: true }); mkdirSync(join(dir, 'web-old'));
+  writeFileSync(join(dir, 'web', 'index.html'), 'in'); writeFileSync(join(dir, 'web-old', 'secret.txt'), 'out');
+  symlinkSync(join(dir, 'web-old', 'secret.txt'), join(dir, 'web', 'leak.txt'));
+  const { srv, base } = await serve(open(), { web: join(dir, 'web') });
+  try {
+    assert.equal((await fetch(`${base}/sub`)).status, 404);
+    assert.equal((await fetch(`${base}/leak.txt`)).status, 403);
+    assert.equal((await fetch(`${base}/nope.txt`)).status, 404);
+    assert.equal(await (await fetch(`${base}/`)).text(), 'in');
+  } finally { srv.close(); }
+});
+
 test('an app-managed engine serves the pages installed beside it by default', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-home-'));
   writeFileSync(join(dir, 'c.json'), '{}');
@@ -562,4 +644,164 @@ test('a restart, a place and a typed goal wake the controller without adding a r
   assert.ok(woke.length >= 3, 'each write wakes the controller');
   assert.equal(events(), before, 'no wake-only event is written');
   srv.close();
+});
+// ---- A slow adapter does not hold a request (finding api-health-A7) ----
+test('a slow planner answers 504 at its deadline and its adapter is told to stop', async () => {
+  let seen;
+  const agent = { complete: (p, o) => new Promise((_, no) => { seen = o?.signal; o?.signal?.addEventListener('abort', () => no(new Error('aborted'))); }) };
+  const srv = createApi(open(), { agent, jobs: ['build'], limits: { model: 80 } }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const r = await fetch(`${base}/api/planner/stream`, { method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', parts: [{ type: 'text', text: 'x' }] }] }) });
+  assert.equal(r.status, 504);
+  assert.equal(seen.aborted, true);
+  await new Promise(r => srv.close(r));
+});
+
+test('a rapid burst on a process route is capped: calls past the in-flight limit answer 429', async () => {
+  let started = 0;
+  const tools = { list: o => { started++; return new Promise(r => o.signal.addEventListener('abort', () => r([]))); } };
+  const srv = createApi(open(), { tools, limits: { process: 300, busy: 2 } }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const rs = await Promise.all([1, 2, 3, 4, 5].map(() => fetch(`${base}/api/integrations`)));
+  assert.deepEqual(rs.map(r => r.status).sort(), [200, 200, 429, 429, 429].sort().map((x, i) => x).sort());
+  assert.equal(started, 2, 'only the allowed calls start work');
+  await new Promise(r => srv.close(r));
+});
+
+test('a client that leaves aborts the work behind an integrations call', async () => {
+  let signal;
+  const tools = { list: o => { signal = o.signal; return new Promise(() => {}); } };
+  const srv = createApi(open(), { tools }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const ac = new AbortController();
+  const p = fetch(`http://127.0.0.1:${srv.address().port}/api/integrations`, { signal: ac.signal }).catch(() => {});
+  await new Promise(r => setTimeout(r, 100));
+  ac.abort(); await p;
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(signal.aborted, true);
+  srv.closeAllConnections?.(); await new Promise(r => srv.close(r));
+});
+
+test('the ticket list pages by an after cursor that never skips a row while ranks change, and defaults to 100', async () => {
+  const db = open();
+  for (let i = 0; i < 150; i++) db.upsertTicket({ id: `P-${String(i).padStart(3, '0')}`, source: 't', rank: i });
+  const { srv, base } = await serve(db);
+  try {
+    const get = async path => { const r = await fetch(`${base}${path}`); return { total: r.headers.get('x-total-count'), rows: await r.json() }; };
+    assert.equal((await get('/api/tickets')).rows.length, 100);
+    const seen = [];
+    let after = 0;
+    for (let n = 0; n < 10; n++) {
+      const page = await get(`/api/tickets?after=${after}&limit=40`);
+      if (!page.rows.length) break;
+      seen.push(...page.rows.map(t => t.id));
+      after = page.rows.at(-1).change;
+      db.upsertTicket({ ...db.ticket('P-000'), rank: 1000 + n });
+    }
+    assert.equal(new Set(seen).size, 150);
+    assert.equal((await fetch(`${base}/api/tickets?after=x`)).status, 400);
+  } finally { srv.close(); }
+});
+
+test('a goal posted twice with the same key makes one goal', async () => {
+  const db = open();
+  const { srv, base } = await serve(db);
+  const post = (body, headers = {}) => fetch(`${base}/api/goals`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const a = await post({ text: 'Ship it', key: 'k1' });
+  const b = await post({ text: 'Ship it', key: 'k1' });
+  assert.equal(a.status, 201);
+  assert.equal(b.status, 200);
+  assert.equal((await b.json()).id, (await a.json()).id);
+  const c = await post({ text: 'Other' }, { 'idempotency-key': 'k2' });
+  const d = await post({ text: 'Other' }, { 'idempotency-key': 'k2' });
+  assert.equal(c.status, 201);
+  assert.equal(d.status, 200);
+  assert.equal((await d.json()).id, (await c.json()).id);
+  assert.equal(db.raw.prepare("SELECT count(*) n FROM tickets WHERE id GLOB 'G-*'").get().n, 2);
+  srv.close();
+});
+
+test('the API refuses bad input at the edge: no config file, unknown ticket, bad status, bad order, paged lessons', async () => {
+  const db = open();
+  db.keepLesson({ text: 'one', source: 'planner' });
+  db.keepLesson({ text: 'two', source: 'planner' });
+  const { srv, base } = await serve(db);
+  const put = (path, b) => fetch(`${base}${path}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+  assert.equal((await put('/api/lanes', { key: 'repo', lanes: [] })).status, 409);
+  assert.equal((await fetch(`${base}/api/metrics?ticket=nope`)).status, 404);
+  assert.equal((await fetch(`${base}/api/lessons?status=bogus`)).status, 400);
+  assert.equal((await fetch(`${base}/api/lessons?status=`)).status, 400);
+  const page1 = await fetch(`${base}/api/lessons?limit=1`);
+  assert.equal(page1.status, 200);
+  assert.equal((await page1.json()).length, 1);
+  assert.equal(page1.headers.get('x-total-count'), '2');
+  assert.equal((await fetch(`${base}/api/lessons?limit=0`)).status, 400);
+  for (const order of [-1, 10000]) assert.equal((await put('/api/outcomes/x/place', { order })).status, 400);
+  srv.close();
+});
+
+// A small JSON Schema check for the parts docs/openapi.json uses: $ref, allOf, type (one or a list), enum, required,
+// properties, items, additionalProperties, minimum and maximum. It names every place a reply differs from its schema.
+// A property the schema does not list is a difference too: a field added or renamed ships under the same API version otherwise.
+function violations(spec, schema, value, at = '$') {
+  if (schema.$ref) return violations(spec, spec.components.schemas[schema.$ref.split('/').pop()], value, at);
+  if (schema.allOf) { // one schema: the parts' properties and required lists together
+    const parts = schema.allOf.map(s => s.$ref ? spec.components.schemas[s.$ref.split('/').pop()] : s);
+    return violations(spec, { type: 'object', required: parts.flatMap(s => s.required ?? []), properties: Object.assign({}, ...parts.map(s => s.properties)) }, value, at);
+  }
+  const kind = v => v === null ? 'null' : Array.isArray(v) ? 'array' : Number.isInteger(v) ? 'integer' : typeof v;
+  const types = schema.type && [].concat(schema.type);
+  if (types && !types.some(t => t === kind(value) || (t === 'number' && typeof value === 'number'))) return [`${at}: ${JSON.stringify(value)} is not ${types.join(' or ')}`];
+  const out = [];
+  if (schema.enum && !schema.enum.includes(value)) out.push(`${at}: ${JSON.stringify(value)} is not one of ${schema.enum.join(', ')}`);
+  if (typeof value === 'number' && (value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity))) out.push(`${at}: ${value} is out of range`);
+  if (Array.isArray(value) && schema.items) value.forEach((v, i) => out.push(...violations(spec, schema.items, v, `${at}[${i}]`)));
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const k of schema.required ?? []) if (!(k in value)) out.push(`${at}.${k}: missing`);
+    for (const [k, v] of Object.entries(value)) {
+      if (schema.properties?.[k]) out.push(...violations(spec, schema.properties[k], v, `${at}.${k}`));
+      else if (schema.properties && schema.additionalProperties === undefined) out.push(`${at}.${k}: not in the schema`);
+      else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') out.push(...violations(spec, schema.additionalProperties, v, `${at}.${k}`));
+    }
+  }
+  return out;
+}
+
+test('real replies match the response schemas in docs/openapi.json, so a shape change cannot ship under the same API version', async () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  const dir = mkdtempSync(join(tmpdir(), 'of-shape-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ slots: 2, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }] }));
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app', title: 'Outcome' });
+  db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1', repo: 'web-app' });
+  db.startRun({ id: 'r1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setStep('r1', 's1', 'running'); db.setStage('ABC-2', 'running');
+  const { srv, base } = await serve(db, { ...LANES, configFile: file });
+  const checked = [];
+  try {
+    for (const path of ['/api/version', '/api/tickets', '/api/tickets/ABC-2', '/api/tickets/ABC-2/why', '/api/runs', '/api/runs/r1',
+      '/api/lanes', '/api/next', '/api/stats', '/api/lessons', '/api/config', '/api/roles', '/api/metrics?ticket=ABC-1']) {
+      const r = await fetch(`${base}${path}`);
+      assert.equal(r.status, 200, path);
+      const op = spec.paths[path.split('?')[0].replace(/\/(ABC-2|r1)/g, (m, id) => m === '/r1' ? '/{id}' : '/{id}')]?.get;
+      assert.ok(op, `${path} is documented`);
+      const schema = op.responses['200'].content['application/json'].schema;
+      assert.deepEqual(violations(spec, schema, await r.json()), [], path);
+      checked.push(path);
+    }
+  } finally { srv.close(); }
+  assert.equal(checked.length, 13);
+});
+
+test('the shape check names a field that differs from its schema', () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  const ticket = { id: 'A', source: 't', stage: 'ready', rank: 1, blockers: [], updated: 1 };
+  assert.deepEqual(violations(spec, { $ref: '#/components/schemas/Ticket' }, ticket), []);
+  assert.match(violations(spec, { $ref: '#/components/schemas/Ticket' }, { ...ticket, rank: 'high' })[0], /rank/);
+  assert.match(violations(spec, { $ref: '#/components/schemas/Ticket' }, { ...ticket, stage: 'later' })[0], /stage/);
+  assert.match(violations(spec, { $ref: '#/components/schemas/Ticket' }, { ...ticket, renamed: 1 })[0], /renamed: not in the schema/);
+  const { blockers, ...lacking } = ticket;
+  assert.deepEqual(violations(spec, { $ref: '#/components/schemas/Ticket' }, lacking), ['$.blockers: missing']);
 });

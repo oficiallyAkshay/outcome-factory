@@ -151,3 +151,25 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { 
   }
   return started;
 }
+
+// Named periodic work with live due-times. `tasks` maps a name to { hours(): the interval now (0 or less is off), first: ms from start to the
+// first run (default one interval), run }. `due()` reads the live config through those functions and runs what is due; while `paused()` is true
+// it runs nothing. Call it from one timer. A change to an interval takes effect at the next call.
+export function periodic(tasks, { paused = () => false, now = Date.now } = {}) {
+  const start = now();
+  const last = {};
+  return async function due() {
+    if (paused()) return [];
+    const ran = [];
+    for (const [name, t] of Object.entries(tasks)) {
+      const ms = Number(t.hours()) * 3600_000;
+      if (!(ms > 0)) continue;
+      const since = last[name] ?? start;
+      if (now() - since < (last[name] === undefined ? (t.first ?? ms) : ms)) continue;
+      last[name] = now();
+      ran.push(name);
+      await t.run();
+    }
+    return ran;
+  };
+}

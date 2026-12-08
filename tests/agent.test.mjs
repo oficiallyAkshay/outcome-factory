@@ -228,6 +228,25 @@ test('a prompt of 4 MB reaches the agent intact by stdin and the argument list s
   assert.ok(seen.join(' ').length < 1000);
 });
 
+test('the agent sends each purpose to its own model: a step model, then models[purpose], then model, else the CLI default', async () => {
+  const seen = [];
+  const run = async (cmd, args) => { seen.push(args); return sample; };
+  const modelOf = a => { const i = a.indexOf('--model'); return i < 0 ? null : a[i + 1]; };
+  const agent = cliAgent({ run, model: 'base', models: { plan: 'cheap-plan', interpret: 'cheap-read' } });
+  await agent.complete('p').catch(() => {});
+  await agent.interpret({ text: 'n' }, null).catch(() => {});
+  await agent.reply({ ticket, text: 't', question: null }).catch(() => {});
+  await agent.run({ step: { id: 'b' }, index: 'i.md', ticket, outputs: {} }).catch(() => {});
+  await agent.run({ step: { id: 'b', model: 'step-model' }, index: 'i.md', ticket, outputs: {} }).catch(() => {});
+  assert.deepEqual(seen.map(modelOf), ['cheap-plan', 'cheap-read', 'cheap-read', 'base', 'step-model']);
+  seen.length = 0;
+  await cliAgent({ run }).complete('p').catch(() => {});
+  assert.equal(modelOf(seen[0]), null);
+  seen.length = 0;
+  await cliAgent({ preset: 'codex', run, model: 'm' }).run({ index: 'i.md', ticket, outputs: {} }).catch(() => {});
+  assert.equal(modelOf(seen[0]), 'm');
+});
+
 test('a prompt budget trims the largest inputs first and records what it cut', async () => {
   let prompt;
   const run = async (cmd, args, { input }) => { prompt = input; return 'RESULT: {"status":"done","result":"ok"}'; };

@@ -79,7 +79,7 @@ test('a lane goes live only when its gates are at least as good as the incumbent
   try {
     const r = await s.post('web', { mode: 'live' });
     assert.equal(r.status, 409);
-    const g = await r.json();
+    const g = (await r.json()).details; // the gate sits in details of the one error shape
     assert.equal(g.ok, false);
     assert.equal(g.engine.done, 3); // the gate reads every record, the older run too
     assert.equal(g.engine.stopsPer100Done, 33.33);
@@ -101,7 +101,7 @@ test('a lane goes live only when its gates are at least as good as the incumbent
   try {
     const r = await s.post('web', { mode: 'live' });
     assert.equal(r.status, 409);
-    assert.match((await r.json()).why.join(), /needs 3/);
+    assert.match((await r.json()).details.why.join(), /needs 3/); // the gate sits in details of the one error shape
   } finally { s.srv.close(); }
 });
 

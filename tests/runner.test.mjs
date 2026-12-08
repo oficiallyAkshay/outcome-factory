@@ -336,3 +336,19 @@ test('an unclassified network, timeout or 5xx error is transient: the step waits
   const res = await runJob(db, { run: 'r', runbook, ticket: T('N-1', 'x'), code: { c: () => { throw new Error('linear: HTTP 502'); } } });
   assert.equal(res.state, 'waiting'); assert.equal(res.kind, 'transient');
 });
+
+test('a cancel lets the running step finish and record itself before the job ends', async t => {
+  const { db, controller, log } = install(t);
+  db.upsertTicket(T('k', 'long'));
+  const c = controller();
+  await c.tick();
+  const [runId] = c.live();
+  await until(() => log().includes('long-start'));
+  db.raw.prepare(`UPDATE runs SET state='cancelling' WHERE id=?`).run(runId);
+  await c.tick();
+  await c.settle();
+  assert.equal(db.run(runId).state, 'cancelled');
+  assert.ok(log().includes('long-end'), 'the step was not killed in the middle');
+  assert.ok(!log().includes('three'), 'no step starts after the cancel');
+  assert.equal(db.raw.prepare(`SELECT count(*) n FROM steps WHERE run=? AND state='running'`).get(runId).n, 0, 'no step is left running');
+});

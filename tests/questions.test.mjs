@@ -345,6 +345,15 @@ test('a chat note read while a typed answer lands leaves one answer for the roun
   assert.equal(db.entries('a', 'note').length, 1);
 });
 
+test('a question with no text or a malformed choice is refused when asked, so every saved question can be answered', () => {
+  const db = fresh();
+  db.upsertTicket(T('T-1'));
+  assert.throws(() => ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'the test needs them', text: undefined, choices: [{ foo: 1 }, null] }), /invalid question/);
+  assert.throws(() => ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'the test needs them', text: 'ok?', choices: [null] }), /invalid question/);
+  assert.equal(db.entries('T-1', 'question').length, 0);
+  assert.equal(ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'the test needs them', text: 'ok?', choices: ['a', { label: 'b', description: 'bee' }], attachments: [{ hash: 'h', name: 'n', type: 't' }] }), 1);
+});
+
 test('a question whose tracker post fails is recorded and posted again under its stable key', async () => {
   const db = fresh();
   db.upsertTicket(T('a'));

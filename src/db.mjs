@@ -4,7 +4,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, watch } from 'node:fs';
+import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, intentOfStage, OPEN_RUN } from './stage.mjs';
@@ -133,6 +133,12 @@ const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS alarms (key TEXT PRIMARY KEY, ticket TEXT, text TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1,
     first INTEGER NOT NULL, last INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS alarms_ticket ON alarms(ticket);`,
+  // 21: why a run ended, as a field of the run: 'withdrawn' (cancelled because other work ranks ahead, not stopped) or
+  // 'keep_open' (a review that wrote more work or asked). It is written in the same statement as the move to the
+  // state. Runs from before get it from the step outputs and entries that held it.
+  `ALTER TABLE runs ADD COLUMN end_reason TEXT;
+  UPDATE runs SET end_reason='keep_open' WHERE EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND json_valid(s.output) AND json_extract(s.output,'$.keepOpen')=1);
+  UPDATE runs SET end_reason='withdrawn' WHERE EXISTS (SELECT 1 FROM entries e WHERE e.ticket=runs.ticket AND e.key='withdrawn:' || runs.id);`,
   // 22: the one change counter (14) also numbers steps, entries, outcomes and Done-when lines, so the live stream
   // can name every event by its change number and replay from one. Rows from before keep 0.
   `${['steps', 'entries', 'outcomes', 'lines'].map(t => `ALTER TABLE ${t} ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
@@ -179,6 +185,8 @@ function migrate(db) {
   } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 
+const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the controller across processes
+
 export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
@@ -208,15 +216,33 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   const bus = new EventEmitter();
   const wakeFile = path === ':memory:' ? null : `${path}.wake`;
   let watcher = null;
-  const touch = () => { if (wakeFile && !watcher) try { writeFileSync(wakeFile, String(now())); } catch {} };
+  // The wake file is a log of kinds, one per line, so the listener wakes the controller only for what it plans from
+  // (an event, a run or a ticket) and not for every step or entry a busy job writes. It reads from a stored offset,
+  // so a notification that merges two writes loses neither kind.
+  const touch = kind => { if (wakeFile && !watcher) try { appendFileSync(wakeFile, `${kind}\n`); } catch {} };
   const listen = () => {
     if (!wakeFile || watcher) return;
     writeFileSync(wakeFile, '');
-    watcher = watch(wakeFile, () => { bus.emit('event'); bus.emit('change'); });
+    let at = 0;
+    watcher = watch(wakeFile, () => {
+      let text = '';
+      try {
+        const size = statSync(wakeFile).size;
+        if (size < at) at = 0; // the file was made shorter
+        const buf = Buffer.alloc(size - at);
+        const fd = openSync(wakeFile, 'r');
+        try { readSync(fd, buf, 0, buf.length, at); } finally { closeSync(fd); }
+        at = size; text = buf.toString('utf8');
+        if (size > 65536) { writeFileSync(wakeFile, ''); at = 0; } // a lost line is covered by the controller's own loop
+      } catch { text = 'event\n'; } // unreadable: wake for everything
+      const kinds = text.split('\n').filter(Boolean);
+      if (kinds.some(k => WAKES.has(k))) bus.emit('event');
+      for (const k of new Set(kinds)) bus.emit('change', k);
+    });
     watcher.unref();
   };
   let held = [];
-  const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch()));
+  const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch(kind)));
   const api = {
     raw: db,
     on: (name, fn) => { listen(); return bus.on(name, fn); },
@@ -342,6 +368,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     addEntry(e) {
       assertValid('entry', e);
+      if (e.kind === 'question') assertValid('question', e.body);
       const key = e.key ?? `${e.ticket}:${e.kind}:${e.round ?? 0}:${JSON.stringify(e.body)}`;
       const r = st('INSERT OR IGNORE INTO entries (key,ticket,kind,round,body,at) VALUES (?,?,?,?,?,?)')
         .run(key, e.ticket, e.kind, e.round ?? null, JSON.stringify(e.body), now());
@@ -396,7 +423,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       assertValid('event', ev);
       const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at) VALUES (?,?,?,?,?,?)')
         .run(ev.key, ev.source, ev.type, ev.ticket ?? null, JSON.stringify(ev.payload ?? {}), now());
-      if (r.changes === 1) { bus.emit('event', ev); touch(); }
+      if (r.changes === 1) { bus.emit('event', ev); touch('event'); }
       return r.changes === 1;
     },
     pendingEvents: () => st('SELECT * FROM events WHERE handled=0 AND (retry_at IS NULL OR retry_at<=?) ORDER BY at, rowid').all(now())
@@ -447,12 +474,14 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // 'cancelling' touches nothing else, 'interrupted' drops the claim, and any other end state stamps ended too.
     // The ticket's stage is written in the same transaction, so no reader sees a run moved and its ticket's stage
     // not yet (a claim renewal, running to running, changes no stage; keepStage leaves it for a wait check).
-    moveRun(id, from, to, { claimUntil, owner, keepStage = false } = {}) {
+    moveRun(id, from, to, { claimUntil, owner, keepStage = false, reason } = {}) {
       return api.tx(() => {
       const take = to === 'running' && !from.every(f => f === 'running');
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)', ...(take ? ['epoch=epoch+1'] : [])] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
+      // The reason the run ends (end_reason) is written by the same statement as the move.
+      if (reason) { set.push('end_reason=?'); args.push(reason); }
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
         .run(to, ...args, id, ...from).changes === 1;
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
