@@ -16,7 +16,8 @@ const RATE_TEXT = /rate limit/i;
 const msg = e => String(e?.message ?? e);
 const chain = e => { const out = []; for (let x = e, i = 0; x && typeof x === 'object' && i < 3; x = x.cause, i++) out.push(x); return out; };
 
-export const isLocalFault = e => chain(e).some(x => LOCAL_CODES.test(String(x.code ?? '')) || LOCAL_CODES.test(String(x.errstr ?? '')) || LOCAL_TEXT.test(msg(x)));
+export const isLocalFault = e => chain(e).some(x => LOCAL_CODES.test(String(x.code ?? '')) || LOCAL_CODES.test(String(x.errstr ?? '')) || (x.kind !== 'fatal' && LOCAL_TEXT.test(msg(x))));
+// An error tagged fatal at its call site (the work's own command output, an agent's result text) carries content, so its text is not read for local faults.
 export function isNetworkFault(e) {
   for (const x of chain(e)) {
     if (NET_CODES.test(String(x.code ?? ''))) return true;

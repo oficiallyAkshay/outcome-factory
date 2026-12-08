@@ -21,14 +21,18 @@ export function builtins(adapters) {
   const say = (db, ticket, texts) => cleared(db, ticket.id, screenText(texts, words()));
   // A step's own `timeout` (seconds) wins over the policy's step timeout.
   const timeoutOf = step => step.timeout ? step.timeout * 1000 : adapters.policy?.stepTimeout;
+  // The output of the work's own command is content, not a fault of the transport: its text (a test that prints
+  // 'connection refused' or 'database is locked') must not read as a network or local fault. A command that exits
+  // non-zero is tagged fatal, so it goes to onFail or fails the step; a timeout, an abort or a spawn fault keeps its own kind.
+  const content = e => { if (typeof e?.code === 'number' && !e.timedOut && !e.aborted && !e.kind) e.kind = 'fatal'; throw e; };
   const code = {
-    'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) })).trim(),
+    'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim(),
     'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters),
     // The repository's own check before a push (its command in the step), run in the run's worktree.
     // A failure goes back to the agent through the step's onFail, with the failure lines first.
     'repo.check': async ({ run, ticket, step }) => {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
-      return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) })).trim().slice(-2000);
+      return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim().slice(-2000);
     },
     'tracker.comment': async ({ db, run, ticket, outputs, step }) => {
       const text = report(outputs);
