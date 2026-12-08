@@ -104,10 +104,17 @@ export function choiceOf(question, a) {
   return hit.length === 1 ? hit[0] : null;
 }
 
+export const answerInstruction = (question, choice, text) =>
+  `You asked: ${question ?? ''}\nThe owner answered: ${[choice, text].filter(Boolean).join(': ')}`;
+
 export function answer(db, ticket, { round, choice = null, text = '', note }) {
   const added = db.tx(() => {
     if (db.entries(ticket, 'answer').some(a => a.round === round)) return false;
     db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice, text } : { choice, text, note }, key: `a:${ticket}:${round}` });
+    // Every answer reaches an agent once, as an instruction (takeInstructions): the next agent step of any run sees it.
+    // The runner writes the same key for a step that waited on this round, so the two never both deliver.
+    const q = db.entries(ticket, 'question').find(e => e.round === round);
+    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q?.body?.text, choice, text) } });
     db.refreshStage(ticket);
     return true;
   });
