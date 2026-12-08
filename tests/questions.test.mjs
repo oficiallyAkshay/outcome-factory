@@ -329,3 +329,18 @@ test('a reply posted to the tracker carries a stable key, so a retried write pos
   await replyJob(db, 'r', { id: 'n1', text: 'Why?' }, { agent: { reply: async () => 'Because.' }, tracker: { comment: async (id, body, key) => { keys.push(key); } } });
   assert.deepEqual(keys, ['r:r:n1']);
 });
+
+test('a chat note read while a typed answer lands leaves one answer for the round', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  ask(db, 'a', { text: 'which?' });
+  const r = await takeNote(db, 'a', { id: 'n1', text: 'use x' }, {
+    interpret: async n => { answer(db, 'a', { round: 1, text: 'typed' }); return { kind: 'answer', text: n.text }; },
+  });
+  const answers = db.entries('a', 'answer');
+  assert.equal(answers.length, 1);
+  assert.equal(answers[0].body.text, 'typed');
+  assert.equal(answers[0].key, 'a:a:1');
+  assert.equal(r.kind, 'note');
+  assert.equal(db.entries('a', 'note').length, 1);
+});
