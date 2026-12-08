@@ -13,7 +13,7 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { schedule } from '../src/router.mjs';
 import { setLaneMode, watchConfig, bootView, modeOf, restartKeys, layoutOf } from '../src/lanes.mjs';
-import { scheduler } from '../src/scheduler.mjs';
+import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { serial, periodic, pullAndTick, trackerHealth } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
@@ -35,7 +35,7 @@ import { spawn } from 'node:child_process';
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
-  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
+  config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
   dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, lane: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, force: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
@@ -126,6 +126,7 @@ const commands = {
     console.log(`started ${await pullAndTick(b)}`); await b.ctl.settle();
   },
   async serve() {
+    try { pullSeconds(o.every); } catch (e) { console.error(e.message); process.exitCode = 1; return; } // a bad --every stops here, before any engine work
     // One engine per Mac: when one already answers, this start is a no-op. A planned restart names the engine it replaces.
     const other = await running({ except: [Number(process.env.OF_REPLACES_PID)].filter(Boolean) });
     if (other) return console.log(`Outcome Factory already runs on port ${other.port} (pid ${other.pid})`);
@@ -161,7 +162,9 @@ const commands = {
     const wake = one(async () => { try { await pullAndTick(b, { pull: false }); } finally { arm(); } }); // tick, then push at once; a paused tick is cheap and holds the sessions at once
     sched.listen(b.db, 'event', wake); // a new event wakes the controller at once
     loop();
-    sched.interval(loop, Number(o.every) * 1000);
+    // The pull beat re-reads the live config each time, so a changed pullEverySeconds applies at the next beat.
+    const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg) * 1000);
+    beat();
     // Shut down gracefully: running steps finish (or are recorded for resume), then the process exits.
     const stop = async () => { sched.close(); api.close(); await b.ctl.shutdown(); await work.drain(); b.db.close(); process.exit(0); };
     process.once('SIGTERM', stop);
