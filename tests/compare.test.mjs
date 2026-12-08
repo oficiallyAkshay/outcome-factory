@@ -104,3 +104,25 @@ test('a lane goes live only when its gates are at least as good as the incumbent
     assert.match((await r.json()).why.join(), /needs 3/);
   } finally { s.srv.close(); }
 });
+
+test('a lane set live in the config file goes through the cutover gate too: a reload holds it, records the numbers, and an override by the API is recorded as forced', async () => {
+  const { guardReload, decideLaneMode } = await import('../src/compare.mjs');
+  const { loadConfig } = await import('../src/config.mjs');
+  const dir = fixture(), cfg = loadConfig(join(dir, 'outcome-factory.json')), db = open(cfg.db, { now: () => day + 10 * H });
+  try {
+    const edited = { ...cfg, lanes: cfg.lanes.map(l => (l.id === 'web' ? { ...l, mode: 'live' } : l)) };
+    const held = guardReload(db, cfg, edited);
+    assert.equal(held.lanes.find(l => l.id === 'web').mode, 'plan-only');
+    const e = db.entries('lane:web', 'cutover').map(r => r.body);
+    assert.deepEqual([e[0].by, e[0].decision, e[0].engine.done], ['config', 'held', 3]);
+    // No incumbent file at all: nothing is measured, so the lane is held too.
+    const bare = { ...cfg, cutover: { incumbent: null } };
+    assert.equal(guardReload(db, cfg, edited, bare.cutover).lanes.find(l => l.id === 'web').mode, 'plan-only');
+    // A forced API change is an explicit, recorded override; the reload that follows it keeps it.
+    const lane = cfg.lanes.find(l => l.id === 'web');
+    const d = decideLaneMode(db, lane, 'live', { cutover: cfg.cutover, force: true, by: 'api' });
+    assert.deepEqual([d.ok, d.forced], [true, true]);
+    assert.equal(guardReload(db, cfg, edited).lanes.find(l => l.id === 'web').mode, 'live');
+    assert.equal(db.entries('lane:web', 'cutover').at(-1).body.decision, 'forced');
+  } finally { db.close(); }
+});

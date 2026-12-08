@@ -25,7 +25,7 @@ import { importLessons, learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
-import { compareLane, formatCompare } from '../src/compare.mjs';
+import { compareLane, formatCompare, guardReload } from '../src/compare.mjs';
 import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
@@ -183,7 +183,7 @@ const commands = {
     if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent)), learnHours * 3600_000).unref();
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
     // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
-    watchConfig(o.config, cfg => { b.cfg = cfg; b.proc.config = pinConfig(o.config, cfg.text).path; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
+    watchConfig(o.config, cfg => { cfg = guardReload(b.db, b.cfg, cfg); b.cfg = cfg; b.proc.config = pinConfig(o.config, cfg.text).path; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
   },
   async update() {
     const r = await update({ install: !o.check });

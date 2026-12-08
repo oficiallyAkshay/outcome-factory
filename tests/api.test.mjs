@@ -327,7 +327,8 @@ test('/api/next and /why follow the controller: a lane that is off, plan-only or
   const { srv, base } = await serve(db, { ...JSON.parse(JSON.stringify(cfg)), configFile: file });
   const next = async () => (await (await fetch(`${base}/api/next`)).json()).map(x => x.ticket);
   const why = async () => (await (await fetch(`${base}/api/tickets/ABC-1/why`)).json()).why;
-  const setLane = mode => fetch(`${base}/api/lanes/web`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }) });
+  // Going live from another mode needs the cutover gate; this config has no incumbent file, so the way back to live is forced.
+  const setLane = mode => fetch(`${base}/api/lanes/web`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode, ...(mode === 'live' ? { force: true } : {}) }) });
   try {
     assert.deepEqual(await next(), ['ABC-1']);
     assert.match(await why(), /starts next in web/);
