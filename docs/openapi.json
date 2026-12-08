@@ -598,10 +598,9 @@
       },
       "Settings": {
         "type": "object",
-        "required": ["paused", "slots", "companions"],
+        "required": ["paused", "companions"],
         "properties": {
           "paused": { "type": "boolean" },
-          "slots": { "type": "integer" },
           "companions": {
             "type": "object",
             "description": "The helper program chosen for each role; null when none is set.",
@@ -2017,7 +2016,7 @@
     },
     "/api/config": {
       "get": {
-        "summary": "The engine's settings from its config file: paused, slots and the companion chosen for each role (null when none).",
+        "summary": "The engine's settings from its config file: paused and the companion chosen for each role (null when none).",
         "responses": {
           "200": {
             "description": "The settings.",
@@ -2035,7 +2034,7 @@
         }
       },
       "post": {
-        "summary": "Change some settings: { paused?, slots?, companions? }. The file is checked against the config schema and written whole; the engine reloads it without a restart.",
+        "summary": "Change some settings: { paused?, companions? }. The file is checked against the config schema and written whole; the engine reloads it without a restart.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2044,7 +2043,6 @@
                 "additionalProperties": false,
                 "properties": {
                   "paused": { "type": "boolean" },
-                  "slots": { "type": "integer", "minimum": 1 },
                   "companions": { "type": "object" }
                 }
               }
