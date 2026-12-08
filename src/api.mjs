@@ -509,6 +509,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         const bad = Object.keys(p).filter(k => !UI_TICKET_FIELDS.includes(k));
         if (bad.length) throw httpError(400, `payload may not set: ${bad.join(', ')}`);
         try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
+        // A ticket a tracker (or any other source) owns is that source's truth: this door only makes and edits the app's own.
+        const own = db.ticket(p.id);
+        if (own && own.source !== 'ui' && own.source !== 'cli') throw httpError(409, `${p.id} is owned by ${own.source}`, { code: 'ticket_owned' });
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
       if (ev.type === 'note' && !db.ticket(ev.ticket)) throw httpError(404, 'no ticket');

@@ -1244,3 +1244,20 @@ test('a capacity pause shows in stats, why and next; a guard reason shows in sta
     assert.equal(typeof srv.changed, 'function');
   } finally { srv.close(); }
 });
+
+test('the events door refuses a ticket.upsert for a ticket another source owns', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-12', source: 'linear', title: 'tracker title', blockers: ['ABC-1'] });
+  db.upsertTicket({ id: 'UI-1', source: 'ui', title: 'mine', parent: null, job: 'review' });
+  const { srv, base } = await serve(db);
+  try {
+    const post = ev => fetch(`${base}/api/events`, { method: 'POST', body: JSON.stringify(ev) });
+    const r = await post({ type: 'ticket.upsert', key: 'k1', payload: { id: 'ABC-12', title: 'x', blockers: [] } });
+    assert.equal(r.status, 409);
+    assert.equal((await r.json()).code, 'ticket_owned');
+    const t = db.ticket('ABC-12');
+    assert.equal(t.source, 'linear'); assert.equal(t.title, 'tracker title'); assert.deepEqual(t.blockers, ['ABC-1']);
+    assert.equal((await post({ type: 'ticket.upsert', key: 'k2', payload: { id: 'UI-1', title: 'edited' } })).status, 201);
+    assert.throws(() => db.upsertTicket({ id: 'ABC-12', source: 'ui', title: 'x' }), /owned/);
+  } finally { srv.close(); }
+});

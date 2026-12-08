@@ -2594,7 +2594,7 @@
     },
     "/api/events": {
       "post": {
-        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes). A note for a ticket that does not exist answers 404.",
+        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes). A note for a ticket that does not exist answers 404. A ticket.upsert for an id that another source owns answers 409 (ticket_owned).",
         "security": [
           {
             "bearer": []
