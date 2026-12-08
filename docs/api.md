@@ -50,7 +50,7 @@ copied from the tracker:
 | `new` | Held, or open with nothing to build. |
 
 A `ticket.upsert` event may state intent by a stage name: `done` is closed, `stopped` is cancelled, any other is
-open. Each tick heals a stored stage that differs from the derived one. A reopen is a restart: when the tracker moves
+open. The engine heals a stored stage that differs from the derived one when it starts. A reopen is a restart: when the tracker moves
 a closed or cancelled ticket to an open state, or a restart lifts a stop, the run that ended before it no longer
 makes the ticket `done` or `stopped`.
 
