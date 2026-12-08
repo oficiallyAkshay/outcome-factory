@@ -512,7 +512,7 @@ test('a run waiting on a merge does not flip its ticket to running and back on e
   assert.equal(db.entries('W-2', 'stage').length, before);
 });
 
-test('a waiting run whose ticket the tracker closed resumes, finishes its steps and leaves the ticket done', async () => {
+test('a waiting run whose ticket the tracker closed is cancelled and leaves the ticket done', async () => {
   const { createController } = await import('../src/controller.mjs');
   const db = open(':memory:');
   let merged = false, reported = 0;
@@ -529,8 +529,8 @@ test('a waiting run whose ticket the tracker closed resumes, finishes its steps 
   merged = true;
   db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'D-1', payload: { ...db.ticket('D-1'), stage: 'done' } });
   await c.tick(); await c.settle();
-  assert.equal(reported, 1);
-  assert.equal(db.runs(`ticket='D-1'`)[0].state, 'done');
+  assert.equal(reported, 0);
+  assert.equal(db.runs(`ticket='D-1'`)[0].state, 'cancelled');
   assert.deepEqual(db.entries('D-1', 'stage').map(e => e.body.stage).slice(-1), ['done']);
   assert.ok(!db.entries('D-1', 'stage').slice(2).some(e => e.body.stage === 'running'));
 });

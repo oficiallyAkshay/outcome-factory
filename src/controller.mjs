@@ -164,6 +164,14 @@ export function createController(db, cfg) {
     // another process ended), so the plan reads true stages.
     db.healStages();
     withdraw();
+    // A run left waiting on a ticket the tracker stopped or closed is cancelled: no job holds it, so it ends now,
+    // and a later reopen finds no waiting run in its way.
+    for (const r of db.runs(`state='waiting'`)) {
+      const t = db.ticket(r.ticket);
+      if (!['cancelled', 'closed'].includes(t?.intent) || !db.moveRun(r.id, ['waiting'], 'cancelled')) continue;
+      db.refreshStage(r.ticket);
+      log(`${r.ticket} waiting run ${r.id} cancelled: the tracker ${t.intent === 'closed' ? 'closed' : 'stopped'} the ticket`);
+    }
     // Cancels: stop the job if it runs here; end the run if no job holds it any more.
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
@@ -189,8 +197,7 @@ export function createController(db, cfg) {
     // A waiting run resumes when its wait check now passes; its finished steps are skipped.
     for (const r of db.runs(`state='waiting'`)) {
       const t = db.ticket(r.ticket);
-      // A ticket the tracker closed (its pull request merged) still resumes: the run finishes its last steps.
-      if (t.intent === 'cancelled' || openQuestion(db, t.id)) continue;
+      if (openQuestion(db, t.id)) continue;
       // A step held by a rate limit waits until its reset time.
       const held = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND state='waiting'`).get(r.id);
       const retryAt = held?.output ? JSON.parse(held.output)?.retryAt : null;

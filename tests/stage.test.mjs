@@ -82,3 +82,26 @@ test('a resume of an interrupted run never moves a done ticket back to running',
   release?.('ok'); await c.settle();
   assert.ok(!db.entries('T-1', 'stage').some(e => e.body.stage === 'running'));
 });
+
+test('a run left waiting on a ticket the tracker stopped or closed is cancelled', async () => {
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
+  let checks = 0;
+  const c = createController(db, { lanes: [], slots: 0, runbooks, waits: { merged: () => { checks++; return false; } } });
+  for (const [id, stage] of [['T-1', 'stopped'], ['T-2', 'done']]) {
+    db.upsertTicket(ticket(id));
+    db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
+    db.moveRun(`${id}#1`, ['running'], 'waiting');
+    db.addEvent({ key: `move-${id}`, source: 'tracker', type: 'ticket.upsert', ticket: id, payload: ticket(id, { stage }) });
+  }
+  await c.tick(); await c.settle();
+  assert.equal(db.run('T-1#1').state, 'cancelled');
+  assert.equal(db.run('T-2#1').state, 'cancelled');
+  assert.equal(checks, 0, 'neither wait is checked again');
+  assert.equal(db.ticket('T-1').stage, 'stopped');
+  assert.equal(db.ticket('T-2').stage, 'done');
+  // Moved back to a ready state, the stopped ticket starts again: no waiting run holds it.
+  db.addEvent({ key: 'again', source: 'tracker', type: 'ticket.upsert', ticket: 'T-1', payload: ticket('T-1', { stage: 'ready' }) });
+  await c.tick();
+  assert.equal(db.ticket('T-1').stage, 'ready');
+});
