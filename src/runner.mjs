@@ -1,7 +1,7 @@
 // The job runner. A job is a typed runbook of code, agent, wait and workflow steps.
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
 import { assertValid } from './schema.mjs';
-import { takeInstructions, ask } from './questions.mjs';
+import { takeInstructions, raise } from './questions.mjs';
 
 export const CLAIM_TTL = 60_000; // a run's claim lasts this long unless its heartbeat renews it
 export const OUTPUT_CAP = 64 * 1024; // the largest step output kept, in characters of JSON
@@ -107,9 +107,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.setStep(run, sid, 'waiting', { retryAt: e.retryAt ?? null, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, retryAt: e.retryAt ?? null };
         }
-        // A blocked agent is not a failure: it asks its question and the run waits for the answer.
+        // A blocked agent is not a failure: it asks its question the way a review does (tracker and chat) and the
+        // run waits for the answer.
         if (e?.blocked && e.question?.text) {
-          const round = ask(db, ticket.id, e.question);
+          const round = await raise(db, ticket.id, e.question, adapters);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };
         }

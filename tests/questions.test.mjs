@@ -257,3 +257,20 @@ test('a question is a typed record: choices by label, attachments as blob links,
     assert.doesNotMatch(out, /object Object|picture bytes/);
   }
 });
+
+test('a blocked agent asks the way a review does: its question reaches the tracker and chat once', async () => {
+  const db = open();
+  const f = fakes();
+  const run = async () => 'RESULT: {"status":"blocked","result":"Which colour?","choices":["Blue","Green"]}';
+  const agent = cliAgent({ preset: 'codex', run });
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, chat: f.chat } });
+  db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
+  await c.tick(); await c.settle();
+  await c.tick(); await c.settle();
+  assert.equal(db.ticket('L-1').stage, 'waiting');
+  assert.equal(f.comments.length, 1);
+  assert.match(f.comments[0].body, /Which colour\?\nChoices: Blue \/ Green/);
+  assert.equal(f.posts.length, 1);
+  assert.equal(questionThread(db, 'L-1', 1), 't1');
+});
