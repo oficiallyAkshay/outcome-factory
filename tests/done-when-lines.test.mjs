@@ -1,6 +1,9 @@
 // An outcome's Done-when lines are kernel records: the tracker owns their text, the review owns their results.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { createApi } from '../src/api.mjs';
@@ -93,4 +96,15 @@ test('the ticket routes return the line records', async () => {
     const all = await (await fetch(`${base}/api/tickets`)).json();
     assert.deepEqual(all.find(t => t.id === 'G').lines, one.lines);
   } finally { srv.close(); }
+});
+
+test('a database from before the line records reads the lines of the tickets it holds', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'of-lines-')), 'work.db');
+  const db = open(path);
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
+  db.raw.exec('DELETE FROM lines'); // as a live database stands right after the migration
+  db.close();
+  const again = open(path);
+  assert.deepEqual(again.lines('G').map(l => l.text), ['The page loads', 'Ten people sign up (now 3)', 'The log is clean']);
+  again.close();
 });

@@ -301,5 +301,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     close: () => { cache.clear(); db.close(); },
   };
+  // A ticket stored before the line records (or whose text no write has read since) gets its lines read now.
+  for (const t of st(`SELECT id, body FROM tickets t WHERE (body LIKE '%done when%' OR body LIKE '%kept true when%')
+    AND NOT EXISTS (SELECT 1 FROM lines WHERE outcome=t.id)`).all()) api.readLines(t.id, doneWhen(t.body));
   return api;
 }
