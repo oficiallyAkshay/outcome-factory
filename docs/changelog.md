@@ -2,6 +2,7 @@
 
 ## Next
 
+- Run watch: an agent alive with no output for `silent` seconds (agent config or step, default 20 minutes) is stopped with its process tree, and its step fails with kind `silent`.
 - Learning: a lesson store in the kernel (schema migration 18: text, scope `all`, `repo:<name>` or `board:<name>`, status `proposed`, `kept` or `retired`, source runs). `GET /api/lessons` and `POST /api/lessons/:id`. The planner and the review keep the lessons the model returns as proposed; every agent prompt carries the kept lessons of its scope. `outcome-factory lessons import <folder>` fills the store from markdown lesson files; `outcome-factory learn` (and `"learn": { "everyHours": n }`, off by default) proposes lessons from the runs that ended since the last pass.
 - The kernel refuses bad writes (schema migration 11 keeps old rows): one open run per ticket (a second process cannot start a second run; older duplicate open runs end as cancelled), a run that ended never moves again, and events are append only. Handled events are no longer pruned. A stage change and its entry, a ticket update, and a question with its stage are each one transaction.
 - Derived stage: the tracker owns a ticket's intent (`open`, `held`, `closed`, `cancelled`; schema migration 9 keeps old rows), the engine its runs, and one function derives the stage from both. The tracker's "In Progress" never makes a ticket running: running means an open run. Each tick heals any stored stage that differs, so a ticket left at running with no run is ready again.
