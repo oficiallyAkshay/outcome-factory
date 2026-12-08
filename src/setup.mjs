@@ -92,7 +92,7 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   catch { line('agent cli', false, `${agentCmd} not found`, `install ${agentCmd}, or set adapters.agent.cmd to your agent CLI`); }
 
   const tracker = cfg?.adapters.tracker;
-  if (!tracker) line('tracker key', true, 'no tracker set');
+  if (!tracker || tracker.kind === 'local') line('tracker key', true, 'local board: tickets live in the work database');
   else {
     const name = `${tracker.kind.toUpperCase()}_API_KEY`;
     let key = tracker.apiKey;
