@@ -1490,7 +1490,7 @@
         }
       },
       "put": {
-        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. A new or renamed lane or pool id starts plan-only; go live with POST /api/lanes/{id}.",
+        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. A new or renamed lane or pool id starts plan-only; go live with POST /api/lanes/{id}. A value or pool job that joins a live lane or pool answers 409 cutover_gate. A file with a lane by outcomes answers 400.",
         "security": [
           {
             "bearer": []
