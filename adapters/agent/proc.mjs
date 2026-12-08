@@ -5,7 +5,9 @@
 import { spawn } from 'node:child_process';
 import { trackGroup } from '../group-track.mjs';
 
+const MAX_TIMER = 2 ** 31 - 1; // a larger setTimeout delay fires after 1 ms
 export function runTree(cmd, args, { cwd, env, input, timeout = 30 * 60_000, silent = 0, grace = 5000, onStdout, signal } = {}) {
+  timeout = Math.min(timeout, MAX_TIMER); silent = Math.min(silent, MAX_TIMER); grace = Math.min(grace, MAX_TIMER);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd} aborted`), { aborted: true }));
     const p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
