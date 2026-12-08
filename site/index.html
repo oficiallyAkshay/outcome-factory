@@ -5,12 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Outcome Factory</title>
 <meta name="description" content="More ideas than hours. Outcome Factory breaks each goal down, works on its own, and asks you only what only you can decide. Open source.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Ctitle%3EOutcome%20Factory%3C%2Ftitle%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%23050505%22%2F%3E%3Ctext%20x%3D%2216%22%20y%3D%2223%22%20font-family%3D%22Helvetica%2CArial%2Csans-serif%22%20font-size%3D%2220%22%20font-weight%3D%22700%22%20text-anchor%3D%22middle%22%20fill%3D%22%238fd08e%22%3EO%3C%2Ftext%3E%3C%2Fsvg%3E">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="nav">
-  <a class="brand" href="#top">Outcome Factory</a>
-  <nav><a href="#story">How it works</a><a href="#open">Open source</a><a class="strong" href="#download">Download</a></nav>
+  <a class="brand" href="#top"><span class="wm">Outcome Factory</span></a>
+  <nav><a href="#story">How it works</a><a href="#open">Open source</a><a class="strong" data-repo="releases/latest" href="#download">Download</a></nav>
 </header>
 
 <main id="top">
@@ -26,7 +27,7 @@
 
   <!-- 1. Imagine it: one sentence becomes what done means, then done -->
   <section class="scene dark tall" id="imagine">
-    <h2 class="big">Imagine it.<br>Then it is <em class="k1">real</em>.</h2>
+    <h2 class="big">Imagine it.<br>Then it is <span class="hl k1">real</span>.</h2>
     <div class="burst" aria-label="A goal you wrote, broken down into what done means, each line met">
       <p class="bgoal"></p>
       <svg class="bwires" aria-hidden="true"></svg>
@@ -37,7 +38,7 @@
 
   <!-- 2. Your order holds: what runs next is your order, and only what it needs jumps the line -->
   <section class="scene dark tall" id="order">
-    <h2 class="big">Your order <em class="k2">holds</em>.</h2>
+    <h2 class="big">Your order <span class="hl k2">holds</span>.</h2>
     <div class="queue" aria-label="Your ranked goals on the left, the two running now on the right">
       <div class="qcol"><span class="qlbl">Your order</span><ol class="qlist"></ol></div>
       <div class="qmid" aria-hidden="true"><span class="qscan"></span></div>
@@ -47,7 +48,7 @@
 
   <!-- 3. AI that answers to you: every piece of work traces to a line you wrote, and reports back -->
   <section class="scene dark tall" id="answers">
-    <h2 class="big">AI that <em class="k3">answers to you</em>.</h2>
+    <h2 class="big">AI that <span class="hl k3">answers to you</span>.</h2>
     <div class="trace" aria-label="Your goal, what done means, and the work under each line, reporting back up">
       <svg class="twires" aria-hidden="true"></svg>
       <div class="tgoal"><small>Your goal</small>The game from your page is live on the App Store</div>
@@ -58,7 +59,7 @@
 
   <!-- 4. It picks up where it stopped -->
   <section class="scene dark tall" id="resume">
-    <h2 class="big">It picks up<br><em class="k1">where it stopped</em>.</h2>
+    <h2 class="big">It picks up<br><span class="hl k1">where it stopped</span>.</h2>
     <div class="days" aria-label="A run over nine days: each stop, and where it picked up">
       <div class="dtrack"></div>
       <div class="dcount"><div><b class="cOnce">0</b><span>steps done</span></div><div><b class="cStops">0</b><span>stops along the way</span></div><div><b class="cTwice">0</b><span>steps run twice</span></div></div>
@@ -67,7 +68,7 @@
 
   <!-- 5. It asks. You decide. -->
   <section class="scene dark tall" id="asks">
-    <h2 class="big">It asks.<br><em class="amber">You decide.</em></h2>
+    <h2 class="big">It asks.<br><span class="hl amber">You decide.</span></h2>
     <div class="decide" aria-label="A decision card with options, beside the work: only the branch that needs your answer waits">
       <div class="dcard">
         <div class="dctop"><span class="dcfor">For: <b>Live on the App Store</b></span><span class="dcround"></span></div>
@@ -104,7 +105,7 @@
 
   <!-- 7. Bring your own tools: a harness with sockets -->
   <section class="scene dark tall" id="tools">
-    <h2 class="big">Bring your <em class="k2">own tools</em>.</h2>
+    <h2 class="big">Bring your <span class="hl k2">own tools</span>.</h2>
     <div class="harness" aria-label="Outcome Factory as a harness: each socket takes the tool you use">
       <div class="hring"><div class="hcore"><b>Outcome Factory</b><span>the harness</span></div></div>
     </div>
@@ -112,7 +113,7 @@
 
   <!-- 8. Small enough to read -->
   <section class="scene dark tall" id="open">
-    <h2 class="big">Small enough<br>to <em class="k1">read</em>.</h2>
+    <h2 class="big">Small enough<br>to <span class="hl k1">read</span>.</h2>
     <div class="size" aria-label="Every file of the engine, sized by its lines">
       <p class="snum"><b class="sLines">0</b> lines <span class="sFiles"></span></p>
       <div class="tree"></div>
@@ -124,14 +125,14 @@
   <section class="scene dark tall finale" id="download">
     <div class="wall" aria-hidden="true"></div>
     <div class="fin">
-      <h2 class="big">One goal tonight.<br><em class="k1">Every idea</em> after.</h2>
-      <p class="cta"><a class="btn primary big" href="#download">Download for Mac</a><a class="btn ghost big" href="#download">Open source on GitHub</a></p>
+      <h2 class="big">One goal tonight.<br><span class="hl k1">Every idea</span> after.</h2>
+      <p class="cta"><a class="btn primary big" data-repo="releases/latest" href="#download">Download for Mac</a><a class="btn ghost big" data-repo="" href="#download">Read the code</a></p>
     </div>
   </section>
 </main>
 
 <footer class="foot">
-  <div class="frow"><span class="fname">Outcome Factory</span><span class="fval">Your taste, at full scale.</span><a class="fgh" href="#download">Open source on GitHub</a></div>
+  <div class="frow"><span class="fname"><span class="wm">Outcome Factory</span></span><span class="fval">Your taste, at full scale.</span><span class="flinks"><a class="fgh" data-repo="issues" href="#download">Report an issue</a><a class="fgh" data-repo="" href="#download">Open source on GitHub</a></span></div>
   <div class="ff-bar" role="group" aria-label="Repository numbers" hidden></div>
 </footer>
 
