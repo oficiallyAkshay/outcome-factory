@@ -15,11 +15,15 @@ import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
 export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const a = cfg.adapters;
   // adapters.accounts: the pool agent runs draw from (see adapters/accounts). Not set: the logins cswap holds,
-  // when it is installed and the agent is Claude Code. An empty list: the agent CLI's own login.
+  // when it is installed and the agent is Claude Code. An empty list: the agent CLI's own login. The pool is made
+  // at the first agent call, so a job that only checks a wait never reads the accounts.
   const claude = (a.agent?.preset ?? 'claude-code') === 'claude-code' && !a.agent?.cmd;
-  const accounts = a.accounts ?? (claude ? await detect() : null);
-  const pool = accounts?.length ? accountPool({ accounts, db }) : null;
-  const agentCfg = { ...(a.agent ?? {}), ...(pool && { env: pool.env }) };
+  let pool;
+  const poolOf = () => (pool ??= (async () => {
+    const accounts = a.accounts ?? (claude ? await detect() : null);
+    return accounts?.length ? accountPool({ accounts, db }) : null;
+  })());
+  const agentCfg = { ...(a.agent ?? {}), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   const adapters = {
     // No tracker set (or kind "local"): the engine's own database is the board.
     tracker: a.tracker?.kind === 'linear' ? linear({ cursorFile: join(dirname(cfg.db), 'linear-cursor.json'), ...(a.repos && { repos: Object.keys(a.repos) }), ...a.tracker })
