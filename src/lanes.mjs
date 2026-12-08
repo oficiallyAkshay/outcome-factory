@@ -74,7 +74,7 @@ export function checkLanes(lanes = [], pools = []) {
 export function layoutOf(lanes = [], slots = 2, pools = []) {
   const m = lanes.some(isLegacy) ? migrateLanes(lanes, slots) : { lanes, pools };
   const problems = checkLanes(m.lanes, m.pools);
-  if (problems.length) throw Object.assign(new Error(`lanes: ${problems.join('; ')}`), { status: 400 });
+  if (problems.length) throw Object.assign(new Error(`lanes: ${problems.join('; ')}`), { status: 400, details: problems });
   const key = m.lanes.find(l => !l.catchAll)?.key ?? 'repo';
   const sum = [...m.lanes, ...m.pools].reduce((n, x) => n + x.slots, 0);
   // Lanes by outcomes share the machine total (slots); every other layout's total is the sum of its slots.
@@ -97,7 +97,7 @@ export function setLaneMode(file, id, mode) {
 // Save lanes and pools to the config file (the page's lane editor). body: { key, lanes: [{ id, values, slots, catchAll? }],
 // pools: [{ id, jobs, slots }] }. A lane or pool keeps its mode, description and abilities; a new id starts plan-only. Checked before it is written; written whole.
 export function saveLanes(file, body) {
-  const bad = m => { throw Object.assign(new Error(m), { status: 400 }); };
+  const bad = (m, details) => { throw Object.assign(new Error(m), { status: 400 }, details ? { details } : {}); };
   if (!body || typeof body !== 'object') bad('body must be an object');
   const { key } = body;
   if (!KEYS.includes(key)) bad(`key must be one of ${KEYS.join(', ')}`);
@@ -124,12 +124,12 @@ export function saveLanes(file, body) {
     return { id: p.id, jobs: [...p.jobs], slots: p.slots, ...keep(p.id) };
   });
   const problems = checkLanes(lanes, pools);
-  if (problems.length) bad(problems.join('; '));
+  if (problems.length) bad(problems.join('; '), problems);
   if (path) {
     raw.lanes = lanes;
     raw.pools = pools;
     delete raw.slots; // the machine total is the sum of the slots
-    try { assertValid('config', raw); } catch (e) { bad(e.message); }
+    try { assertValid('config', raw); } catch (e) { bad(e.message, e.errors); }
     writeConfig(path, raw);
   }
   return layoutOf(lanes, 0, pools);
