@@ -20,13 +20,14 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | POST | `/api/runs/:id/cancel` | Cancel a run: a running job stops and the run ends `cancelled`. 409 when it already ended. |
 | GET | `/api/lanes` | `{ key, lanes: [{ id, values, slots, used, mode, catchAll? }], pools: [{ id, jobs, slots, used, mode }] }`. `key` is `repo` or `team`. `mode` is `live`, `plan-only` or `off`. |
 | PUT | `/api/lanes` | Save lanes and pools to the config file. The body is the GET answer without `used`. `400` with a reason on a value in two lanes, mixed key kinds or two catch-all lanes. |
-| POST | `/api/lanes/:id` | Set one lane's or pool's mode: `{ mode }`, written to the config file. `400` on another word, `404` on no such lane or pool, `409` when the engine has no config file. |
+| POST | `/api/lanes/:id` | Set one lane's or pool's mode: `{ mode, force? }`, written to the config file. `400` on another word, `404` on no such lane or pool, `409` when the engine has no config file. With `cutover.incumbent` in the config, going `live` needs the lane's cutover gate met (see `outcome-factory compare`); otherwise `409` with `{ error, lane, engine, incumbent, minDone, ok, why }`, unless `force: true`. |
 | PUT | `/api/outcomes/:id/place` | Place an outcome: `{ order }`, the position from 0 inside its lane; renumber the lane after a move. Answers the outcome with its `lane` and `order`. `400` when `order` is missing or not a whole number, or when the body has a `wave` (waves are removed). |
 | GET | `/api/next` | What the router would start next. |
 | GET | `/api/stats` | Counts by stage, slots used per lane and pool, claim-to-done times, and `tracker` (last success, last error and failures in a row for the tracker pull and push). |
 | GET | `/api/stream` | Live changes as Server-Sent Events. |
 | POST | `/api/goals` | Type a goal (`{ text, repo? }`). It becomes a ticket `G-<n>` that runs the outcome review. |
 | POST | `/api/planner` | Plan an outcome in chat (`{ outcome, message, history }`). One agent call answers with a reply, follow-up questions, new done-when lines, a plan and lessons. The lessons are kept as proposed lessons (source `planner`). 501 with no agent; 502 when the agent fails. |
+| POST | `/api/planner/stream` | The intake chat of the New outcome page (`{ outcome, messages }`, AI SDK UI messages). Answers as an AI SDK UI message stream (protocol v1, header `x-vercel-ai-ui-message-stream: v1`): a text part, then an `askQuestion` tool part (`{ question, choices }`) while the outcome is unclear, or a `proposeOutcome` tool part (`{ title, lines, plan }`) once it is clear. An agent failure is an `error` chunk. 501 with no agent; 400 with no user message. |
 | GET | `/api/lessons` | Lessons, newest first: `[{ id, text, scope, repo?, board?, status, sources, at }]`. `scope` is `all`, `repo` or `board`, with the name in `repo` or `board`; `status` is `proposed`, `kept` or `retired`; `sources` names the runs or files it came from. `?scope=` (`repo` or `repo:<name>`) and `?status=` filter. |
 | POST | `/api/lessons/:id` | Keep or retire a lesson, or change its text: `{ status?, text? }` (an empty text is ignored). A kept lesson goes into every run of its scope. 400 on another status; 404 when there is no such lesson. |
 | GET | `/api/integrations` | The companion tools this machine can use, and whether each is installed. |
@@ -201,8 +202,13 @@ is in docs/openapi.json` fails when the page calls a route this file does not li
 ## Webhooks
 
 `POST /hooks/linear` and `POST /hooks/github` take signed webhooks (they sit outside `/api/` and need no token).
-Each checks an HMAC SHA-256 of the exact body against a secret from the environment:
-`OF_LINEAR_WEBHOOK_SECRET` (header `linear-signature`) and `OF_GITHUB_WEBHOOK_SECRET` (header `x-hub-signature-256`).
+Each checks an HMAC SHA-256 of the exact body against its secret (header `linear-signature` for Linear,
+`x-hub-signature-256` for GitHub). `outcome-factory webhooks register` makes both webhooks at `webhooks.publicUrl`
+(config: the public address that reaches this engine) with new secrets, kept owner-only beside the database; the
+environment (`OF_LINEAR_WEBHOOK_SECRET`, `OF_GITHUB_WEBHOOK_SECRET`) is used when none were registered.
+With webhooks registered, the tracker pull is a slow fallback: once per `webhooks.fallbackMinutes` (default 10),
+reading only what changed since the last pull. A pull request or check on a branch named `<branchPrefix><ticket>`
+is matched to that ticket.
 A hook with no secret set answers `503`; a bad signature, or a Linear `webhookTimestamp` more than 60 seconds off, answers `401`.
 
 | From | Becomes | Key |
