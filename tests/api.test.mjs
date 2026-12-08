@@ -1212,3 +1212,20 @@ test('a bad PUT /api/lanes body answers 400 with its code and the problem list i
     assert.ok(Array.isArray(j.details) && j.details.length > 0);
   } finally { srv.close(); }
 });
+
+test('a capacity pause shows in stats, why and next; a guard reason shows in stats', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', stage: 'ready' });
+  const { srv, base } = await serve(db, { slots: 1, lanes: [{ id: 'rest', catchAll: true, slots: 1 }] });
+  const get = async p => (await fetch(`${base}${p}`)).json();
+  try {
+    assert.match((await get('/api/tickets/ABC-1/why')).why, /starts next/);
+    db.meta('capacity_until', db.now() + 3_600_000);
+    assert.deepEqual(await get('/api/next'), []);
+    assert.match((await get('/api/tickets/ABC-1/why')).why, /capacity/);
+    assert.ok((await get('/api/stats')).capacity_until > db.now());
+    db.meta('guard_reason', 'low disk: 1.0 GB free');
+    assert.equal((await get('/api/stats')).guard, 'low disk: 1.0 GB free');
+    assert.equal(typeof srv.changed, 'function');
+  } finally { srv.close(); }
+});

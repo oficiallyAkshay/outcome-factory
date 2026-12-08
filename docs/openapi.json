@@ -1899,6 +1899,18 @@
                         }
                       }
                     },
+                    "capacity_until": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "guard": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "claim_to_done": {
                       "type": "object",
                       "properties": {

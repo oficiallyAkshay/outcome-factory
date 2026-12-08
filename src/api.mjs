@@ -191,7 +191,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
-  const isPaused = () => (configFile ? settings(configFile).paused : false);
+  // Why starts wait, or false: the config pause, else the capacity pause (every account exhausted) the controller keeps in meta.
+  const capacityUntil = () => { const t = Number(db.meta('capacity_until') ?? 0); return t > db.now() ? t : null; };
+  const isPaused = () => (configFile && settings(configFile).paused) || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : false);
   const laneView = () => {
     const used = usage(db, L);
     return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
@@ -550,6 +552,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       stages,
       lanes: [...L.lanes, ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, slots: l.slots })),
       slots: { used: running.length, total: L.total },
+      capacity_until: capacityUntil(), // the time every account is exhausted until, or null
+      guard: db.meta('guard_reason') ?? null, // why new runs wait: busy (CPU or memory) or low disk, or null
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       // Each stopped ticket with its stop: the kind, the owner's class and the error of its last finding.
       stopped: db.raw.prepare(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(({ id }) => {
@@ -629,6 +633,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // A socket or parse error from one client must not reach the process: the API shares it with the controller.
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   // A config reload hands over new lanes and pools.
+  server.changed = () => watcher.config(); // the controller's pause or guard reason changed (it is a meta write: no row sends a frame)
   server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
