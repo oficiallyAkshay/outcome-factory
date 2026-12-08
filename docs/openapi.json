@@ -1525,7 +1525,7 @@
                           "used": {
                             "type": "integer"
                           },
-                          "max": {
+                          "slots": {
                             "type": [
                               "integer",
                               "null"

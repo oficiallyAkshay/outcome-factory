@@ -101,7 +101,7 @@ test('stats give stage counts, slots per lane, and claim-to-done times', async (
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], pools: [{ id: 'audits', jobs: ['audit'], slots: 1 }] });
   const s = await (await fetch(`${base}/api/stats`)).json();
   assert.deepEqual(s.stages, { done: 2, running: 1 }); // C has a live run, so it is running
-  assert.deepEqual(s.lanes, [{ id: 'main', used: 1, max: 2 }, { id: 'audits', used: 0, max: 1 }]);
+  assert.deepEqual(s.lanes, [{ id: 'main', used: 1, slots: 2 }, { id: 'audits', used: 0, slots: 1 }]);
   assert.deepEqual(s.slots, { used: 1, total: 3 });
   assert.deepEqual(s.claim_to_done.last5.ms, [100, 90, 80, 70, 60]);
   assert.equal(s.claim_to_done.last5.avg_ms, 80);
@@ -498,4 +498,20 @@ test('a ticket reads the same in the list, the detail and the stream: lane is th
     assert.equal(list.run_lane, 'stamp');
     for (const k of ['lane', 'run_lane', 'order', 'explain']) assert.deepEqual(one[k], list[k], k);
   } finally { srv.close(); }
+});
+
+test('stats and lanes count a run that only re-checks a wait as using no slot, as the planner does', async () => {
+  const db = open(':memory:');
+  for (const id of ['A', 'B']) {
+    db.upsertTicket({ id, source: 't' });
+    db.startRun({ id: `r${id}`, ticket: id, job: 'build', lane: 'main' });
+  }
+  db.raw.prepare(`INSERT INTO steps (run, id, state, at) VALUES ('rA', 'wait', 'waiting', 1)`).run();
+  const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }] });
+  const s = await (await fetch(`${base}/api/stats`)).json();
+  const l = await (await fetch(`${base}/api/lanes`)).json();
+  assert.equal(s.lanes[0].used, 1);
+  assert.equal(s.slots.used, 1);
+  assert.equal(l.lanes[0].used, 1);
+  srv.close();
 });
