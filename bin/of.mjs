@@ -13,7 +13,7 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { plan } from '../src/router.mjs';
 import { setLaneMode, watchConfig, modeOf } from '../src/lanes.mjs';
-import { serial, pullAndTick, trackerHealth } from '../src/intake.mjs';
+import { serial, periodic, pullAndTick, trackerHealth } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -157,13 +157,16 @@ const commands = {
       if (r.state === 'installed') return restart(r.version);
       if (r.state !== 'current') console.log(new Date().toISOString(), `update ${r.state}${r.version ? ` ${r.version}` : ''}${r.error ? `: ${r.error}` : ''}`);
     });
-    const hours = Number(b.cfg.update.everyHours ?? 6);
-    setTimeout(check, 60_000).unref();
-    const checker = setInterval(check, hours * 3600_000);
-    // The learning pass, on a slow timer of its own (off unless "learn": { "everyHours": n }), never inside the tick.
-    const learnHours = Number(b.cfg.learn.everyHours ?? 0);
-    if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent)), learnHours * 3600_000).unref();
-    // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
+    // Update checks and the learning pass (off unless "learn": { "everyHours": n }) are named periodic work on one timer, never inside the tick.
+    // Each due-time reads the live config, so a changed interval takes effect at once; while "paused" is on, none of it runs.
+    const learnOne = serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent));
+    const due = periodic({
+      update: { hours: () => b.cfg.update.everyHours ?? 6, first: 60_000, run: check },
+      learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: learnOne },
+    }, { paused: () => b.cfg.paused });
+    const checker = setInterval(serial(e => console.error(e.message))(due), 30_000);
+    checker.unref();
+    // Hot reload: lanes, slots, runbooks, paused and the update and learn intervals take effect on the next tick; port and db need a restart.
     watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
   },
   async update() {
