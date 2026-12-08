@@ -3,14 +3,14 @@
 export const PRESETS = {
   'claude-code': {
     cmd: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose'], output: 'stream-json',
-    maxTurns: '--max-turns', permissionMode: '--permission-mode', // default | acceptEdits | plan | bypassPermissions
+    model: '--model', maxTurns: '--max-turns', permissionMode: '--permission-mode', // default | acceptEdits | plan | bypassPermissions
   },
   codex: {
     cmd: 'codex', args: ['exec', '-'], output: 'text',
-    maxTurns: null, permissionMode: '--sandbox', // read-only | workspace-write | danger-full-access
+    model: '--model', maxTurns: null, permissionMode: '--sandbox', // read-only | workspace-write | danger-full-access
   },
   'gemini-cli': {
     cmd: 'gemini', args: [], output: 'text',
-    maxTurns: null, permissionMode: '--approval-mode', // default | auto_edit | yolo
+    model: '--model', maxTurns: null, permissionMode: '--approval-mode', // default | auto_edit | yolo
   },
 };
