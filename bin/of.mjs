@@ -52,6 +52,7 @@ async function boot() {
   // Each job runs in its own process, built from the same config.
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
   const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, policy: cfg.policy, process: proc,
+    onGate: () => b?.gate?.(), // the pause or a guard reason changed: the API tells its stream
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
@@ -144,6 +145,7 @@ const commands = {
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob,
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover, limits: b.cfg.apiLimits });
+    b.gate = () => api.changed();
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
     api.listen(port, '127.0.0.1', () => {
       try {
@@ -159,14 +161,14 @@ const commands = {
     const work = tracker(); // the periodic chains below: a stop or a restart waits for them (bounded) before the database closes
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
-    // reports; the --every beat is only the safety net (and the intake pull).
+    // reports, never sooner than 1 s so no condition can spin the loop; the --every beat is only the safety net (and the intake pull).
     let dueTimer = null;
     sched.own({ close: () => clearTimeout(dueTimer) });
     const arm = () => {
       clearTimeout(dueTimer); dueTimer = null;
       if (sched.closed) return;
       const ms = b.ctl.nextDue?.();
-      if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(ms + 5, 2 ** 31 - 1)); dueTimer.unref?.(); }
+      if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(Math.max(ms + 5, 1000), 2 ** 31 - 1)); dueTimer.unref?.(); }
     };
     const loop = one(async () => { try { platform.rotateLog(); await pullAndTick(b); } finally { arm(); } });
     const wake = one(async () => { try { await pullAndTick(b, { pull: false }); } finally { arm(); } }); // tick, then push at once; a paused tick is cheap and holds the sessions at once
@@ -279,7 +281,9 @@ const commands = {
   // Fill the lesson store from a folder of markdown lesson files; a lesson already there is not added again.
   lessons([sub, dir]) {
     if (sub !== 'import' || !dir) return console.log('usage: lessons import <folder> [--scope all|repo:<name>|board:<name>]');
-    const db = open(loadConfig(o.config).db);
+    const cfg = loadConfig(o.config);
+    const db = open(cfg.db);
+    db.setLessonRules({ privateWords: () => privateWords(cfg.screen?.wordsFile) }); // the same rule buildEngine sets
     try {
       const r = importLessons(db, resolve(dir), { scope: o.scope });
       console.log(`${r.found} lessons found, ${r.added} new`);

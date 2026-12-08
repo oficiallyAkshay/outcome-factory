@@ -277,6 +277,23 @@ test('a typed Stop at the round cap writes no more work', async () => {
   assert.equal(tracker.made.length, 1);
 });
 
+test('a typed Stop at the round cap ends the review: no new review run starts on later ticks', async () => {
+  const db = open(':memory:');
+  const tracker = fakeTracker();
+  const agent = { run: async ({ step }) => (step.id === 'make' ? { status: 'done', result: 'built' }
+    : { status: 'done', result: 'more', verdict: 'more', tickets: [{ title: 'Again' }] }) };
+  const c = engine(db, { agent, tracker }, { review: capped(1), build: BUILD });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  await drive(c, db, 'G', t => t.stage === 'waiting', 20);
+  await takeNote(db, 'G', { id: 'n1', text: 'Stop, that is enough' });
+  for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
+  const runs = () => db.raw.prepare("SELECT COUNT(*) n FROM runs WHERE ticket='G'").get().n;
+  const before = runs();
+  for (let i = 0; i < 12; i++) { await c.tick(); await c.settle(); }
+  assert.equal(runs(), before);
+  assert.notEqual(db.ticket('G').stage, 'ready');
+});
+
 test('the configured parent job names the outcome job on every path: app head, typed goal, filed child', async () => {
   const db = open(':memory:');
   const tracker = { ...fakeTracker(), parentJob: 'verify', defaultJob: 'make' };

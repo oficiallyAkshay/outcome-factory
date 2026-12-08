@@ -229,6 +229,21 @@ test('a proposed lesson is sent on the stream as a lesson message', async () => 
   } finally { await new Promise(r => srv.close(r)); }
 });
 
+test('a lesson frame has the same shape as the lessons list entry, without history', async () => {
+  const db = open();
+  const { srv, base } = await serve(db);
+  try {
+    const text = await readStream(base, {}, t => t.includes('event: lesson'), { act: () => db.keepLesson({ text: 'Scope the lesson to a repo.', scope: 'repo:web', source: 'learn' }) });
+    const frame = JSON.parse(text.match(/event: lesson\ndata: (.*)/)[1]);
+    const listed = (await (await fetch(`${base}/api/lessons`)).json())[0];
+    const { history, ...rest } = listed;
+    assert.deepEqual(frame, rest);
+    assert.equal(frame.scope, 'repo');
+    assert.equal(frame.repo, 'web');
+    assert.ok(Array.isArray(frame.sources) && frame.level);
+  } finally { await new Promise(r => srv.close(r)); }
+});
+
 test('the stream caps its clients and closes a client whose buffer passes the bound', async () => {
   const db = open();
   const { srv, base } = await serve(db, { stream: { maxClients: 1, maxBuffered: -1 } });
@@ -1210,5 +1225,22 @@ test('a bad PUT /api/lanes body answers 400 with its code and the problem list i
     const j = await r.json();
     assert.equal(j.code, 'bad_request');
     assert.ok(Array.isArray(j.details) && j.details.length > 0);
+  } finally { srv.close(); }
+});
+
+test('a capacity pause shows in stats, why and next; a guard reason shows in stats', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', stage: 'ready' });
+  const { srv, base } = await serve(db, { slots: 1, lanes: [{ id: 'rest', catchAll: true, slots: 1 }] });
+  const get = async p => (await fetch(`${base}${p}`)).json();
+  try {
+    assert.match((await get('/api/tickets/ABC-1/why')).why, /starts next/);
+    db.meta('capacity_until', db.now() + 3_600_000);
+    assert.deepEqual(await get('/api/next'), []);
+    assert.match((await get('/api/tickets/ABC-1/why')).why, /capacity/);
+    assert.ok((await get('/api/stats')).capacity_until > db.now());
+    db.meta('guard_reason', 'low disk: 1.0 GB free');
+    assert.equal((await get('/api/stats')).guard, 'low disk: 1.0 GB free');
+    assert.equal(typeof srv.changed, 'function');
   } finally { srv.close(); }
 });

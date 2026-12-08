@@ -66,3 +66,23 @@ test('a restart drains the periodic work before it closes the database', async (
     release() {}, version: '1', log() {}, err() {}, supervised: '1', drain: async () => { await new Promise(r => setTimeout(r, 10)); order.push('drain'); }, exit() {} });
   assert.deepEqual(order, ['drain', 'close']);
 });
+
+test('a lapsed running claim is not due while the disk is short, since tick resumes nothing then', () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, ttl: 60_000, runbooks: {}, disk: () => 0 });
+  db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', intent: 'open' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'b', lane: 'm', ttl: 60_000, owner: 'other' });
+  t += 120_000;
+  assert.equal(ctl.nextDue(), null);
+});
+
+test('a waiting run with no held step that the planner does not pick is not due', () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, ttl: 60_000, runbooks: {}, disk: () => 2 ** 40 });
+  db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', intent: 'cancelled' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'b', lane: 'm', ttl: 60_000, owner: 'other' });
+  db.moveRun('T-1#1', ['running'], 'waiting');
+  assert.equal(ctl.nextDue(), null);
+});
