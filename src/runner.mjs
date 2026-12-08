@@ -4,6 +4,7 @@ import { assertValid } from './schema.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { takeInstructions, raise, classOf } from './questions.mjs';
+import { httpError } from './integrations.mjs';
 import { settleGenerated } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 
@@ -40,10 +41,11 @@ export function capOutput(out, cap = OUTPUT_CAP) {
   const json = JSON.stringify(out);
   if (json === undefined || json.length <= cap) return out ?? null;
   const text = typeof out === 'string' ? out : json;
-  return { truncated: true, bytes: Buffer.byteLength(json), head: text.slice(0, cap) };
+  // keepOpen survives the cut: it says why the run ends open.
+  return { truncated: true, bytes: Buffer.byteLength(json), head: text.slice(0, cap), ...(out?.keepOpen ? { keepOpen: true } : {}) };
 }
 
-export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, cap = OUTPUT_CAP, resumes = RESUMES }) {
+export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? OUTPUT_CAP, resumes = policy.resumes ?? RESUMES }) {
   assertValid('runbook', runbook);
   const outputs = {};
   for (const step of runbook.steps) {
@@ -136,7 +138,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         } else if (step.kind === 'workflow') {
           const child = runbooks[step.workflow];
           if (!child) throw new Error(`no runbook: ${step.workflow}`);
-          const res = await runJob(db, { run, runbook: child, ticket, runbooks, code, waits, adapters, shouldStop, cap, resumes });
+          const res = await runJob(db, { run, runbook: child, ticket, runbooks, code, waits, adapters, shouldStop, policy, cap, resumes });
           if (res.state !== 'done') return res;
           out = res.outputs;
         }
@@ -161,7 +163,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return { state: 'waiting', step: sid, asked: round };
         }
         // A short fault waits and tries again, a bounded number of times in a row; earlier steps stay done.
-        if (kindOf(e) === 'transient' && (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < TRANSIENT_TRIES - 1)
+        if (kindOf(e) === 'transient' && (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? TRANSIENT_TRIES) - 1)
           return holdTransient(db, { run, sid, prior, e });
         if (tries++ < (step.retries ?? 0)) continue;
         // A code step the repository refuses (a push its hooks reject) goes back to the agent with the reason (onFail).
@@ -207,19 +209,21 @@ function redo(db, { run, runbook, ticket, step, sid, to, text, head }) {
 
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction, so no reader
 // sees the run ended with the ticket's stage from before. A run already cancelled keeps that state.
-function finishRun(db, id, state, ticket) {
-  return db.moveRun(id, ['running', 'cancelling'], state);
+function finishRun(db, id, state) {
+  // A review that wrote more work or asked ends with the reason keep_open, written with the move to done.
+  const keepOpen = state === 'done' && db.raw.prepare(`SELECT 1 FROM steps WHERE run=? AND json_valid(output) AND json_extract(output,'$.keepOpen')=1`).get(id);
+  return db.moveRun(id, ['running', 'cancelling'], state, keepOpen ? { reason: 'keep_open' } : {});
 }
 
 // Run one claimed run to its next stop and write the result: done, waiting, failed, cancelled, or interrupted.
 // The heartbeat renews the claim while a step runs, and it sees a cancel asked for from another process.
-export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Math.max(50, Math.floor(ttl / 3)), stopping = () => false, log = () => {} } = {}) {
+export async function executeRun(db, runId, engine, { ttl = engine.policy?.claimTtl ?? CLAIM_TTL, beat = Math.max(50, Math.floor(ttl / 3)), stopping = () => false, log = () => {} } = {}) {
   const run = db.run(runId);
   const ticket = run && db.ticket(run.ticket);
   if (!run || !ticket) return { state: 'failed', error: `no run ${runId}` };
   const runbook = engine.runbooks?.[run.job];
   if (!runbook) {
-    finishRun(db, runId, 'failed', ticket.id); log(`no runbook ${run.job}`);
+    finishRun(db, runId, 'failed'); log(`no runbook ${run.job}`);
     return { state: 'failed', error: `no runbook ${run.job}` };
   }
   let cancelled = false;
@@ -232,7 +236,7 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
   timer.unref?.();
   let res;
   try {
-    res = await runJob(db, { run: runId, runbook, ticket, runbooks: engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, shouldStop: () => cancelled || stopping() });
+    res = await runJob(db, { run: runId, runbook, ticket, runbooks: engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, policy: engine.policy, shouldStop: () => cancelled || stopping() });
   } catch (e) {
     res = { state: 'failed', error: String(e.message ?? e) };
   } finally {
@@ -240,14 +244,14 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
   }
   if (db.run(runId)?.state === 'cancelling') cancelled = true;
   if (cancelled) {
-    finishRun(db, runId, 'cancelled', ticket.id);
+    finishRun(db, runId, 'cancelled');
     res = { state: 'cancelled' };
   } else if (res.state === 'done') {
     // A review that wrote more work or asked keeps its outcome open (a keepOpen step output): it waits for its
     // children or the answer. The derived stage reads that.
-    finishRun(db, runId, 'done', ticket.id);
+    finishRun(db, runId, 'done');
   }
-  else if (res.state === 'waiting') finishRun(db, runId, 'waiting', ticket.id);
+  else if (res.state === 'waiting') finishRun(db, runId, 'waiting');
   else if (res.state === 'interrupted') {
     // Shut down between steps: the run keeps its claim state so the next start resumes it at once.
     db.moveRun(runId, ['running'], 'interrupted');
@@ -268,7 +272,7 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
 // Ask a run to stop. A run with a live job is marked 'cancelling' and its job stops; any other run ends now.
 export function cancelRun(db, id) {
   const run = db.run(id);
-  if (!run) return { ok: false, error: 'no run' };
+  if (!run) throw httpError(404, 'no run');
   if (run.state === 'running') {
     db.moveRun(id, ['running'], 'cancelling');
     return { ok: true, state: 'cancelling' };
@@ -277,5 +281,5 @@ export function cancelRun(db, id) {
     db.moveRun(id, ['waiting', 'interrupted'], 'cancelled');
     return { ok: true, state: 'cancelled' };
   }
-  return { ok: false, state: run.state, error: `run is ${run.state}` };
+  throw httpError(409, `run is ${run.state}`, { details: { state: run.state } });
 }

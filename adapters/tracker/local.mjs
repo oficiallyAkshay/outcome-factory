@@ -47,7 +47,7 @@ export function local({ db, gateTitles = [] }) {
 
 // A typed goal: a parent ticket G-<n> that runs the outcome review. Its first line is the title; the whole text is the body.
 // repos: the config's adapters.repos. With one repo the goal takes it; with several the goal must name one.
-export function addGoal(db, { text, repo = null } = {}, { repos = null, source = 'cli' } = {}) {
+export function addGoal(db, { text, repo = null } = {}, { repos = null, source = 'cli', key = null } = {}) {
   if (typeof text !== 'string' || !text.trim()) throw Object.assign(new Error('text is required: what the goal is and when it is done'), { status: 400 });
   const names = Object.keys(repos ?? {});
   if (repo && names.length && !names.includes(repo)) throw Object.assign(new Error(`no repo ${repo}; known: ${names.join(', ')}`), { status: 400 });
@@ -55,6 +55,6 @@ export function addGoal(db, { text, repo = null } = {}, { repos = null, source =
   const body = text.trim();
   const title = body.split('\n')[0].trim().slice(0, 200);
   const t = createOutcome(db, { id: nextId(db, 'G'), source: 'local', title, body, blockers: [], stage: 'ready', repo: repo ?? names[0] ?? null });
-  db.addEvent({ key: `goal:${t.id}`, source, type: 'goal', ticket: t.id, payload: {} }); // wakes the controller
+  db.addEvent({ key: key ?? `goal:${t.id}`, source, type: 'goal', ticket: t.id, payload: {} }); // wakes the controller
   return t;
 }

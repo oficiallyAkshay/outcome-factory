@@ -133,3 +133,25 @@ test('restart makes a stopped ticket ready and leaves any other ticket as it is'
   assert.equal(db.reopen('T-3'), null, 'a done ticket is not stopped, so restart refuses it');
   assert.equal(db.ticket('T-3').stage, 'done');
 });
+
+test('the reason a run ended is a field of the run, written with its move, and the stage reads it', () => {
+  const db = open(':memory:');
+  db.upsertTicket(ticket('E-1'));
+  // Withdrawn: cancelled with reason withdrawn and no withdrawn entry at all (a crash between the two writes) is ready, not stopped.
+  db.startRun({ id: 'w1', ticket: 'E-1', job: 'build' });
+  db.moveRun('w1', ['running'], 'cancelling', { reason: 'withdrawn' });
+  db.moveRun('w1', ['cancelling'], 'cancelled');
+  assert.equal(db.run('w1').end_reason, 'withdrawn');
+  assert.equal(db.refreshStage('E-1'), 'ready', 'a withdrawn run is no stop, with no separate entry');
+  // Keep open: done with reason keep_open is not done, whatever became of the step output.
+  db.upsertTicket(ticket('E-2'));
+  db.startRun({ id: 'k1', ticket: 'E-2', job: 'build' });
+  db.moveRun('k1', ['running'], 'done', { reason: 'keep_open' });
+  assert.equal(db.refreshStage('E-2'), 'ready', 'done with keep_open is not done');
+  // A plain cancel with no reason is a stop.
+  db.upsertTicket(ticket('E-3'));
+  db.startRun({ id: 'c1', ticket: 'E-3', job: 'build' });
+  db.moveRun('c1', ['running'], 'cancelling');
+  db.moveRun('c1', ['cancelling'], 'cancelled');
+  assert.equal(db.refreshStage('E-3'), 'stopped');
+});

@@ -21,9 +21,8 @@
     "schemas": {
       "Gate": {
         "type": "object",
-        "description": "A lane's cutover gate: the engine's and the incumbent's numbers, and why it is not met.",
+        "description": "A lane's cutover gate: the engine's and the incumbent's numbers, and why it is not met. It sits in details of the Error body.",
         "properties": {
-          "error": { "type": "string" },
           "lane": { "type": "string" },
           "engine": { "$ref": "#/components/schemas/GateSide" },
           "incumbent": { "$ref": "#/components/schemas/GateSide" },
@@ -45,11 +44,19 @@
       "Error": {
         "type": "object",
         "required": [
-          "error"
+          "error",
+          "code"
         ],
         "properties": {
           "error": {
             "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate or internal."
+          },
+          "details": {
+            "description": "Extra fields where a route has them (the cutover gate is a Gate)."
           }
         }
       },
@@ -182,6 +189,20 @@
             "minimum": 0,
             "description": "On an outcome ticket only: its position from 0 inside its lane."
           },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ticket's text from the tracker."
+          },
+          "seen": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tracker's own update time of the ticket; an older update never overwrites a newer one."
+          },
           "explain": {
             "type": "string",
             "description": "In lists: one plain line on why the ticket is not starting, or that it starts next."
@@ -252,6 +273,18 @@
             ],
             "description": "A paused run (no account had room) ends as superseded when a new run starts for its ticket."
           },
+          "end_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "withdrawn",
+              "keep_open",
+              null
+            ],
+            "description": "Why the run ended, when the state alone does not say: withdrawn (cancelled because other work ranks ahead, not stopped) or keep_open (a review that wrote more work or asked)."
+          },
           "claim_until": {
             "type": [
               "integer",
@@ -303,6 +336,27 @@
               "null"
             ],
             "description": "The repository commit the run started from."
+          },
+          "ci_minutes": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Billable minutes of the CI its pull requests used, added once their checks finished (null before)."
+          },
+          "ci_cost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "US dollars the CI its pull requests used, at adapters.github.minuteCost by runner OS (null before)."
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The process that holds the run's claim."
           }
         }
       },
@@ -598,10 +652,9 @@
       },
       "Settings": {
         "type": "object",
-        "required": ["paused", "slots", "companions"],
+        "required": ["paused", "companions"],
         "properties": {
           "paused": { "type": "boolean" },
-          "slots": { "type": "integer" },
           "companions": {
             "type": "object",
             "description": "The helper program chosen for each role; null when none is set.",
@@ -761,6 +814,15 @@
               "minimum": 0
             },
             "description": "Only rows changed after this change number, oldest change first."
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "The same as since: a stable cursor. Send the highest change read so far with a limit to page without skipping a row."
           }
         ],
         "responses": {
@@ -1142,6 +1204,15 @@
               "minimum": 0
             },
             "description": "Only rows changed after this change number, oldest change first."
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "The same as since: a stable cursor. Send the highest change read so far with a limit to page without skipping a row."
           }
         ],
         "responses": {
@@ -1372,7 +1443,7 @@
           "200": { "description": "The lanes and pools, with the new mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lanes" } } } },
           "400": { "description": "Not a mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No lane or pool with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "The engine runs with no config file, or the lane's cutover gate is not met: the body carries both sides' gates.", "content": { "application/json": { "schema": { "oneOf": [{ "$ref": "#/components/schemas/Error" }, { "$ref": "#/components/schemas/Gate" }] } } } }
+          "409": { "description": "The engine runs with no config file, or the lane's cutover gate is not met: details carries both sides' gates (code cutover_gate).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -1575,8 +1646,8 @@
     },
     "/api/stream": {
       "get": {
-        "summary": "Server-Sent Events: ticket, run and step changes.",
-        "description": "Each message has `event:` ticket, run or step and `data:` the changed row as JSON. Only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds.",
+        "summary": "Server-Sent Events: ticket, run, step and entry changes.",
+        "description": "Each message has `event:` ticket, run, step or entry and `data:` the changed row as JSON. Only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds. Each message id is the change number; a connection with a missing, non-numeric or not-current `Last-Event-ID` header gets one `reset` event first, and the client refetches. A client with more than 1 MiB buffered is closed.",
         "responses": {
           "200": {
             "description": "An open event stream.",
@@ -1587,6 +1658,9 @@
                 }
               }
             }
+          }
+          ,"503": {
+            "description": "Too many stream clients."
           }
         }
       }
@@ -1616,6 +1690,10 @@
                   "repo": {
                     "type": "string",
                     "description": "A repo name from adapters.repos. Needed only when the config has more than one."
+                  },
+                  "key": {
+                    "type": "string",
+                    "description": "A client key (or the Idempotency-Key header). A repeat with the same key returns the goal already made."
                   }
                 }
               }
@@ -1623,6 +1701,16 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "A repeat of a keyed request: the goal made by the first one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
           "201": {
             "description": "The goal ticket.",
             "content": {
@@ -1855,6 +1943,12 @@
           },
           "501": {
             "description": "No agent configured."
+          },
+          "504": {
+            "description": "The agent did not answer before the deadline."
+          },
+          "429": {
+            "description": "Too many model or process calls are running."
           }
         }
       }
@@ -1882,9 +1976,22 @@
                 "retired"
               ]
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 0 }
           }
         ],
         "responses": {
+          "400": {
+            "description": "Bad status, limit or offset."
+          },
           "200": {
             "description": "The lessons.",
             "content": {
@@ -2030,7 +2137,7 @@
     },
     "/api/config": {
       "get": {
-        "summary": "The engine's settings from its config file: paused, slots and the companion chosen for each role (null when none).",
+        "summary": "The engine's settings from its config file: paused and the companion chosen for each role (null when none).",
         "responses": {
           "200": {
             "description": "The settings.",
@@ -2048,7 +2155,7 @@
         }
       },
       "post": {
-        "summary": "Change some settings: { paused?, slots?, companions? }. The file is checked against the config schema and written whole; the engine reloads it without a restart.",
+        "summary": "Change some settings: { paused?, companions? }. The file is checked against the config schema and written whole; the engine reloads it without a restart.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2057,7 +2164,6 @@
                 "additionalProperties": false,
                 "properties": {
                   "paused": { "type": "boolean" },
-                  "slots": { "type": "integer", "minimum": 1 },
                   "companions": { "type": "object" }
                 }
               }
@@ -2192,6 +2298,9 @@
           },
           "400": {
             "description": "No ticket given."
+          },
+          "404": {
+            "description": "No such ticket."
           }
         }
       }
