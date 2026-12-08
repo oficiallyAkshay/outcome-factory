@@ -153,6 +153,15 @@ test('docs/openapi.json describes exactly the routes the API serves', () => {
   assert.deepEqual(documented, served);
 });
 
+test('docs/openapi.json lists the webhook routes /hooks/linear and /hooks/github', () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  const served = createApi(open()).routes.map(r => `${r.method} ${r.path}`);
+  for (const p of ['/hooks/linear', '/hooks/github']) {
+    assert.ok(spec.paths[p]?.post, `${p} is documented`);
+    assert.ok(served.includes(`POST ${p}`), `${p} is in the served routes`);
+  }
+});
+
 const LANES = { lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }], pools: [{ id: 'checks', jobs: ['review'], slots: 1 }] };
 const put = (base, path, body) => fetch(`${base}${path}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
