@@ -144,6 +144,58 @@ test('the stream sends ticket, run and step changes as server-sent events', asyn
   await new Promise(r => srv.close(r));
 });
 
+// Read the stream until `done(text)` is true; returns the text read.
+async function readStream(base, headers, done, { act, opts } = {}) {
+  const ac = new AbortController();
+  const r = await fetch(`${base}/api/stream`, { signal: ac.signal, headers });
+  const reader = r.body.getReader();
+  if (act) setTimeout(act, 50);
+  let text = '';
+  while (!done(text)) {
+    const { value, done: end } = await reader.read();
+    if (end) break;
+    text += new TextDecoder().decode(value);
+  }
+  ac.abort();
+  return text;
+}
+
+test('the stream resumes: the event id is the change number and a stale Last-Event-ID gets one reset', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'A', source: 't' });
+  const { srv, base } = await serve(db);
+  const cur = Number(db.raw.prepare("SELECT value FROM meta WHERE key='change'").get().value);
+  // a client that is exactly current gets no reset; its next event carries the new change number as its id
+  const live = await readStream(base, { 'last-event-id': String(cur) }, t => t.includes('event: ticket'), { act: () => db.upsertTicket({ id: 'B', source: 't' }) });
+  assert.ok(!live.includes('event: reset'));
+  const next = Number(db.raw.prepare("SELECT value FROM meta WHERE key='change'").get().value);
+  assert.ok(next > cur);
+  assert.match(live, new RegExp(`id: ${next}\\nevent: ticket`));
+  // a stale, missing or garbled id gets one reset first, with the current change number
+  for (const h of [{ 'last-event-id': String(cur) }, {}, { 'last-event-id': 'x' }]) {
+    const t = await readStream(base, h, t => t.includes('event: reset'));
+    assert.match(t, new RegExp(`id: ${next}\\nevent: reset\\ndata: \\{"change":${next}\\}`));
+  }
+  await new Promise(r => srv.close(r));
+});
+
+test('the stream caps its clients and closes a client whose buffer passes the bound', async () => {
+  const db = open();
+  const { srv, base } = await serve(db, { stream: { maxClients: 1, maxBuffered: -1 } });
+  const ac = new AbortController();
+  const first = await fetch(`${base}/api/stream`, { signal: ac.signal });
+  assert.equal(first.status, 200);
+  assert.equal((await fetch(`${base}/api/stream`)).status, 503);
+  // any write finds the buffer past the bound (-1), so the server closes that client instead of buffering
+  setTimeout(() => db.upsertTicket({ id: 'X', source: 't' }), 50);
+  const reader = first.body.getReader();
+  let ended = false;
+  try { while (true) { const { done } = await reader.read(); if (done) { ended = true; break; } } } catch { ended = true; }
+  assert.ok(ended, 'the slow client is closed');
+  ac.abort();
+  await new Promise(r => srv.close(r));
+});
+
 test('docs/openapi.json describes exactly the routes the API serves', () => {
   const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
   assert.equal(spec.openapi, '3.1.0');
