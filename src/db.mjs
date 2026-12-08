@@ -47,6 +47,8 @@ const MIGRATIONS = [
   // 8: a ticket's kind under its outcome: work, or gate (a closing ticket, a round review). A gate never holds the
   // outcome's review and closes with it. Every ticket from before is work.
   `ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'work';`,
+  // 9: waves are gone. An outcome has only its lane and its order there; it waits on another only through blockers.
+  `ALTER TABLE outcomes DROP COLUMN wave;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -103,20 +105,20 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, stage=excluded.stage,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, updated=excluded.updated`)
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.stage, m.lane, m.job, m.kind ?? 'work', now());
-      // A new outcome takes wave 1 and the next order, so outcomes start in the order they were made.
-      st(`INSERT OR IGNORE INTO outcomes (id,wave,ord,created) SELECT ?,1,coalesce(max(ord),0)+1,? FROM outcomes`)
+      // A new outcome takes the next order, so outcomes start in the order they were made.
+      st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());
       return api.ticket(t.id);
     },
     ticket: id => row(st('SELECT * FROM tickets WHERE id=?').get(id)),
-    // Outcomes in their order: { id, wave, order, created }.
-    outcome: id => { const o = st('SELECT id, wave, ord, created FROM outcomes WHERE id=?').get(id); return o && { id: o.id, wave: o.wave, order: o.ord, created: o.created }; },
-    outcomes: () => st('SELECT id, wave, ord, created FROM outcomes ORDER BY ord, created, id').all().map(o => ({ id: o.id, wave: o.wave, order: o.ord, created: o.created })),
-    // Set an outcome's wave and order (the page's drag). A missing field keeps its value.
-    placeOutcome(id, { wave, order } = {}) {
+    // Outcomes in their order: { id, order, created }.
+    outcome: id => { const o = st('SELECT id, ord, created FROM outcomes WHERE id=?').get(id); return o && { id: o.id, order: o.ord, created: o.created }; },
+    outcomes: () => st('SELECT id, ord, created FROM outcomes ORDER BY ord, created, id').all().map(o => ({ id: o.id, order: o.ord, created: o.created })),
+    // Set an outcome's order (the page's drag). A missing order keeps its value.
+    placeOutcome(id, { order } = {}) {
       const cur = api.outcome(id);
       if (!cur) return null;
-      st('UPDATE outcomes SET wave=?, ord=? WHERE id=?').run(wave ?? cur.wave, order ?? cur.order, id);
+      st('UPDATE outcomes SET ord=? WHERE id=?').run(order ?? cur.order, id);
       return api.outcome(id);
     },
     tickets: (where = '1=1', ...a) => st(`SELECT * FROM tickets WHERE ${where} ORDER BY rank DESC, id`).all(...a).map(row),

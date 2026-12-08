@@ -53,10 +53,9 @@ the slots of every lane and pool.
 | `mode` | `live` (the default), `plan-only` or `off`. See `outcome-factory lane`. |
 
 An outcome lives in one lane, chosen by its home: the outcome's own `repo` (or `team`), else the most common one
-among its tickets. All its build tickets run in that lane. Inside a lane, outcomes go in waves: each outcome has
-a `wave` (1 by default), and wave 2 starts only when every wave 1 outcome of that lane is done (reached, or all its
-tickets done or stopped). Inside a wave, free slots go to outcomes by their `order` (creation order, until the
-web page moves one). A ticket that waits on a blocker or on your answer holds no slot. Blockers may cross lanes.
+among its tickets. All its build tickets run in that lane. Inside a lane, free slots go to outcomes by their
+`order` (creation order, until the web page moves one). One outcome waits on another only through a blocker
+between their tickets. A ticket that waits on a blocker or on your answer holds no slot. Blockers may cross lanes.
 
 ### A pool
 

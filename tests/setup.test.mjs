@@ -104,7 +104,7 @@ test('the template runs every job in a lane or a pool and has a README that expl
   for (const id of Object.keys(cfg.runbooks)) assert.ok(pooled.has(id) || catchAll, `no lane or pool for job ${id}`);
   const readme = readFileSync(join(root, 'template/README.md'), 'utf8');
   for (const k of Object.keys(JSON.parse(readFileSync(join(root, 'template/outcome-factory.json'), 'utf8')))) assert.match(readme, new RegExp('`' + k + '`'), `README misses ${k}`);
-  for (const k of ['id', 'key', 'values', 'catchAll', 'slots', 'jobs', 'wave', 'order']) assert.match(readme, new RegExp('`' + k + '`'));
+  for (const k of ['id', 'key', 'values', 'catchAll', 'slots', 'jobs', 'order']) assert.match(readme, new RegExp('`' + k + '`'));
   assert.ok(Array.isArray(JSON.parse(readFileSync(join(root, 'template/tools.json'), 'utf8'))));
   for (const from of Object.keys(cfg.dotfiles)) assert.ok(existsSync(join(root, 'template', from)));
 });

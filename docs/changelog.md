@@ -12,7 +12,7 @@
 - When the review says met, the outcome's gates close and the blocks it holds on other tickets are released on the tracker (`unblock`).
 - Review rounds have a cap (3 by default, `with.rounds` on `outcome.apply`). At the cap the outcome asks its owner instead of writing more work.
 - Lanes are rows: a filter by repository or tracker team, and a fixed slot count, plus one catch-all lane. An outcome lives in the lane of its home repository or team, and all its build tickets run there.
-- Waves: inside a lane, wave 2 starts when every wave 1 outcome there is done. Inside a wave, slots go by outcome order. `PUT /api/outcomes/:id/place` sets both.
+- Inside a lane, slots go by outcome order; `PUT /api/outcomes/:id/place` sets it. One outcome waits on another only through a blocker between their tickets. The waves of the first lane rows are gone: schema migration 9 drops the `wave` column, and a place call with a `wave` gets `400`.
 - Pools run some jobs (triage, review) for every lane. The machine total is the sum of all slots.
 - Removed: lane min and max, rank, outcome caps, rank lending and aging. A config with lanes by jobs still loads: review and triage lanes become pools, the rest one catch-all lane.
 - A config with lanes by outcomes still loads and keeps its meaning: each such lane stays a lane with its outcomes, jobs, mode, rank and min, and they share the machine total (`slots`). An outcome no lane lists gets no lane unless there is a catch-all lane.
