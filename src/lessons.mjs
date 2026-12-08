@@ -42,14 +42,9 @@ export function importLessons(db, dir, { scope = 'all' } = {}) {
 
 // Why a proposed lesson is refused, or null: too short or too long, a private word in it (config learn.privateWords,
 // matched as whole words, case aside), or a text the store already holds (case and spaces aside).
-export function checkLesson(db, text, { privateWords = [], min = 12, max = 300 } = {}) {
-  if (text.length < min) return 'too short';
-  if (text.length > max) return 'too long';
-  const word = privateWords.find(w => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text));
-  if (word) return 'private word';
-  const norm = t => t.trim().toLowerCase().replace(/\s+/g, ' ');
-  if (db.lessons().some(l => norm(l.text) === norm(text))) return 'duplicate';
-  return null;
+export function checkLesson(db, text) {
+  const id = db.lessonId(text);
+  return db.lessonRefusal(text) ?? (db.lessons().some(l => l.id === id) ? 'duplicate' : null);
 }
 
 // The learning pass: one agent call over the runs that ended since the last pass (at most `max`), each with its ticket
@@ -57,6 +52,7 @@ export function checkLesson(db, text, { privateWords = [], min = 12, max = 300 }
 // Each lesson is checked first (checkLesson); a refused one is returned with its reason, never stored.
 // The cursor moves only when the call succeeds, so a failed pass reads the same runs again.
 export async function learn(db, agent, { max = 30, privateWords = [] } = {}) {
+  if (privateWords.length) db.setLessonRules({ privateWords });
   // The cursor is `ended:rowid` of the last run read, so two runs that end in the same millisecond are each read once.
   const [since, seen] = String(cursor(db, 'learn') ?? '0').split(':').map(Number);
   const runs = db.raw.prepare(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
@@ -80,7 +76,7 @@ export async function learn(db, agent, { max = 30, privateWords = [] } = {}) {
     for (const l of (Array.isArray(raw) ? raw : []).slice(0, 3)) {
       const text = typeof l?.text === 'string' ? l.text.trim() : '';
       if (!text) continue;
-      const why = checkLesson(db, text, { privateWords });
+      const why = checkLesson(db, text);
       if (why) { refused.push({ text, why }); continue; }
       const from = (Array.isArray(l.runs) ? l.runs : []).filter(r => ids.has(r));
       for (const source of from.length ? from : [null]) db.keepLesson({ text, source });

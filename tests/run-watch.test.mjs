@@ -1,6 +1,7 @@
 // Run watch and hold: silent runs stop as a typed fault, a pause ends running sessions, and host clean-up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { runTree } from '../adapters/agent/proc.mjs';
 import { kindOf } from '../src/runner.mjs';
 import { open } from '../src/db.mjs';
@@ -108,4 +109,62 @@ test('disk-unread-holds-the-claim-and-names-its-reason', async () => {
   assert.equal(unread.started, 0, 'an unread disk holds the claim for this pass');
   assert.match(unread.logs, /the disk could not be read: EIO/);
   assert.doesNotMatch(unread.logs, /0(\.0)? GB/, 'an unread disk is never reported as 0 GB');
+});
+
+test('disk-guard-reads-the-worktree-volume-not-the-cwd', async () => {
+  const { freeBytes } = await import('../src/controller.mjs');
+  const { mkdtempSync, statfsSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'of-disk-'));
+  try {
+    const s = statfsSync(dir);
+    // a root not made yet falls back to its nearest folder that exists, and the cwd does not matter
+    const free = freeBytes(join(dir, 'worktrees.noindex', 'deep'));
+    assert.ok(Math.abs(free - s.bavail * s.bsize) < 2 ** 30);
+    const was = process.cwd();
+    process.chdir('/');
+    try {
+      const c = createController(open(':memory:'), { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {}, code: {}, workDir: join(dir, 'x'), minFreeGb: 1e9, log: () => {} });
+      assert.ok(c, 'the controller takes a workDir');
+    } finally { process.chdir(was); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('pause-disarms-an-ended-run-once-and-finds-an-object-output-pull-request', async () => {
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.setStep('T-1#1', 'build/open', 'done', { url: 'https://example.invalid/o/r/pull/5' });
+  db.setStep('T-1#1', 'build/arm', 'done', 'armed');
+  db.moveRun('T-1#1', ['running'], 'cancelling', { reason: 'withdrawn' });
+  db.moveRun('T-1#1', ['cancelling'], 'cancelled');
+  const disarmed = [];
+  const github = { disarmMerge: async n => disarmed.push(n) };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 3, rank: 1 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true });
+  await c.tick();
+  await c.tick();
+  await c.tick();
+  assert.deepEqual(disarmed, [5], 'an ended run is disarmed once, never again');
+});
+
+test('a-tracker-cancel-of-a-waiting-run-disarms-its-armed-merge', async () => {
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/5');
+  db.setStep('T-1#1', 'build/arm', 'done', 'armed');
+  db.setStep('T-1#1', 'build/merged', 'waiting', { wake: ['pr.merged'] });
+  db.moveRun('T-1#1', ['running'], 'waiting');
+  db.setIntent('T-1', 'cancelled');
+  const disarmed = [];
+  const github = { disarmMerge: async n => disarmed.push(n) };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 3, rank: 1 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github } });
+  await c.tick();
+  await c.settle();
+  assert.equal(db.run('T-1#1').state, 'cancelled');
+  assert.deepEqual(disarmed, [5], 'the cancelled run leaves no armed merge');
+  await c.tick();
+  assert.deepEqual(disarmed, [5], 'it is disarmed once');
 });

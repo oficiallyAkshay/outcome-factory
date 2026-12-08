@@ -37,21 +37,21 @@ test('the lesson store keeps one row per text, adds each new source, and refuses
 test('a run reads the kept lessons of its scope: all, its repository and its board', () => {
   const db = open();
   const keep = (text, scope) => db.setLesson(db.keepLesson({ text, scope }), 'kept');
-  keep('Everywhere', 'all'); keep('In web', 'repo:web'); keep('In api', 'repo:api'); keep('On board A', 'board:A');
-  db.keepLesson({ text: 'Only proposed' });
-  db.setLesson(db.keepLesson({ text: 'Retired one' }), 'retired');
-  assert.deepEqual(db.lessonsFor({ repo: 'web', team: 'A' }).map(l => l.text).sort(), ['Everywhere', 'In web', 'On board A']);
-  assert.deepEqual(db.lessonsFor({ source: 'local' }).map(l => l.text), ['Everywhere']);
+  keep('Everywhere here', 'all'); keep('In web only here', 'repo:web'); keep('In api only here', 'repo:api'); keep('On board A only', 'board:A');
+  db.keepLesson({ text: 'Only proposed one' });
+  db.setLesson(db.keepLesson({ text: 'Retired one here' }), 'retired');
+  assert.deepEqual(db.lessonsFor({ repo: 'web', team: 'A' }).map(l => l.text).sort(), ['Everywhere here', 'In web only here', 'On board A only']);
+  assert.deepEqual(db.lessonsFor({ source: 'local' }).map(l => l.text), ['Everywhere here']);
 });
 
 test('GET /api/lessons lists lessons by scope and status, and POST /api/lessons/:id keeps or retires one', async () => {
   const db = open();
-  const a = db.keepLesson({ text: 'Lesson A', source: 'run-1' });
-  db.keepLesson({ text: 'Lesson B', scope: 'repo:web' });
+  const a = db.keepLesson({ text: 'Lesson text A', source: 'run-1' });
+  db.keepLesson({ text: 'Lesson text B', scope: 'repo:web' });
   const { base, close } = await serve(db);
   try {
-    assert.deepEqual((await (await fetch(`${base}/api/lessons`)).json()).map(l => l.text).sort(), ['Lesson A', 'Lesson B']);
-    assert.deepEqual((await (await fetch(`${base}/api/lessons?scope=repo:web`)).json()).map(l => l.text), ['Lesson B']);
+    assert.deepEqual((await (await fetch(`${base}/api/lessons`)).json()).map(l => l.text).sort(), ['Lesson text A', 'Lesson text B']);
+    assert.deepEqual((await (await fetch(`${base}/api/lessons?scope=repo:web`)).json()).map(l => l.text), ['Lesson text B']);
     const kept = await post(base, `/api/lessons/${a}`, { status: 'kept' });
     assert.equal(kept.status, 200);
     assert.deepEqual((({ id, status, sources }) => ({ id, status, sources }))(await kept.json()), { id: a, status: 'kept', sources: ['run-1'] });
@@ -167,4 +167,23 @@ test('the lesson route answers in the shape the app reads and takes a changed te
     await post(base, `/api/lessons/${id}`, { text: '   ', status: 'kept' });
     assert.deepEqual([db.lessons()[0].text, db.lessons()[0].status], ['Name the repository in the title', 'kept']);
   } finally { await close(); }
+});
+
+test('every lesson writer is held to the one rule in db.keepLesson: length, private words, one definition of the same lesson', async () => {
+  const db = open();
+  db.setLessonRules({ privateWords: ['acme'] });
+  assert.equal(db.keepLesson({ text: 'ok' }), null, 'too short');
+  assert.equal(db.keepLesson({ text: 'Ask Acme before each deploy' }), null, 'private word');
+  assert.equal(db.keepLesson({ text: 'x'.repeat(301) }), null, 'too long');
+  // the agent step path
+  db.upsertTicket({ id: 'L-9', source: 'test', job: 'review' });
+  const agent = { run: async () => ({ status: 'done', result: 'ok', verdict: 'met', lessons: ['ok', 'Ask Acme before each deploy', 'Name the failing test in the error'] }) };
+  await runJob(db, { run: 'L-9#1', runbook: { id: 'review', steps: [{ id: 'review', kind: 'agent', index: 'review.md' }] }, ticket: db.ticket('L-9'), adapters: { agent } });
+  // the planner path
+  const planner = { complete: async () => JSON.stringify({ reply: 'ok', lessons: ['ok', 'Ask Acme before each deploy'] }) };
+  const { base, close } = await serve(db, { agent: planner, jobs: ['build'] });
+  try { await post(base, '/api/planner', { message: 'plan it' }); } finally { await close(); }
+  assert.deepEqual(db.lessons().map(l => l.text), ['Name the failing test in the error']);
+  assert.equal(db.keepLesson({ text: ' name the failing  TEST in the error ', source: 'r2' }), db.lessonId('Name the failing test in the error'));
+  assert.equal(db.lessons().length, 1);
 });

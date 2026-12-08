@@ -15,7 +15,7 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Needed for every /api/ request except GET /api/version when a token is set; serve always sets one."
+        "description": "Needed for every /api/ request except GET /api/version and GET /api/blobs/{hash} when a token is set; serve always sets one. A missing or wrong token answers 401 with the Error body."
       }
     },
     "schemas": {
@@ -610,6 +610,44 @@
           }
         }
       },
+      "OutcomeView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Ticket"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "rounds": {
+                "type": "integer"
+              },
+              "released": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "children": {
+                "type": "object",
+                "properties": {
+                  "total": {
+                    "type": "integer"
+                  },
+                  "done": {
+                    "type": "integer"
+                  },
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
       "RunRecord": {
         "allOf": [
           {
@@ -649,7 +687,7 @@
                     },
                     "role": {
                       "type": "string",
-                      "description": "runbook, rules or brief."
+                      "description": "runbook, rules, brief, lessons, merges or command."
                     },
                     "hash": {
                       "type": "string",
@@ -799,9 +837,11 @@
       }
     }
   },
+  "security": [{ "bearer": [] }],
   "paths": {
     "/api/version": {
       "get": {
+        "security": [],
         "summary": "The engine version and the API version. A page names the lowest API version it needs.",
         "responses": {
           "200": {
@@ -1184,6 +1224,30 @@
         }
       }
     },
+    "/api/questions": {
+      "get": {
+        "summary": "List questions as records, oldest first: one row per ticket and round, with the typed body, answered and the answer.",
+        "parameters": [
+          { "name": "state", "in": "query", "schema": { "type": "string", "enum": ["open", "answered", "all"], "default": "all" } },
+          { "name": "ticket", "in": "query", "schema": { "type": "string" }, "description": "Only this ticket's questions." },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }, "description": "Most items to return (default 100)." },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 }, "description": "Items to skip." }
+        ],
+        "responses": {
+          "200": {
+            "description": "The questions.",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "properties": {
+              "ticket": { "type": "string" }, "round": { "type": "integer" }, "text": { "type": "string" },
+              "choices": { "type": "array", "items": { "type": "object" } }, "class": { "type": "string" },
+              "suggestion": { "type": ["string", "null"] }, "evidence": {}, "attachments": { "type": "array", "items": { "type": "object" } },
+              "at": { "type": "integer" }, "answered": { "type": "boolean" },
+              "answer": { "type": ["object", "null"], "properties": { "choice": { "type": ["string", "null"] }, "text": { "type": "string" }, "at": { "type": "integer" } } } } } } } },
+            "headers": { "x-total-count": { "description": "All items, before paging.", "schema": { "type": "integer" } } }
+          },
+          "400": { "description": "Bad state, limit or offset.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/tickets/{id}/answer": {
       "post": {
         "summary": "Answer an open question: a choice it offers and free text, recorded with no agent in between.",
@@ -1204,6 +1268,7 @@
     },
     "/api/blobs/{hash}": {
       "get": {
+        "security": [],
         "summary": "One stored file (a question attachment) by the SHA-256 of its bytes.",
         "parameters": [{ "name": "hash", "in": "path", "required": true, "schema": { "type": "string" } }],
         "responses": {
@@ -1349,23 +1414,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Cancel taken: 'cancelling' while the job stops, 'cancelled' when the run ended at once.",
+            "description": "Cancel taken: the run, as GET /api/runs/{id} gives it. Its state is 'cancelling' while the job stops, 'cancelled' when the run ended at once.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "ok": {
-                      "type": "boolean"
-                    },
-                    "state": {
-                      "type": "string",
-                      "enum": [
-                        "cancelling",
-                        "cancelled"
-                      ]
-                    }
-                  }
+                  "$ref": "#/components/schemas/RunRecord"
                 }
               }
             }
@@ -1420,7 +1473,7 @@
         }
       },
       "put": {
-        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used.",
+        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. A new or renamed lane or pool id starts plan-only; go live with POST /api/lanes/{id}.",
         "security": [
           {
             "bearer": []
@@ -1604,42 +1657,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "allOf": [
-                      {
-                        "$ref": "#/components/schemas/Ticket"
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "rounds": {
-                            "type": "integer"
-                          },
-                          "released": {
-                            "type": "array",
-                            "items": {
-                              "type": "object"
-                            }
-                          },
-                          "children": {
-                            "type": "object",
-                            "properties": {
-                              "total": {
-                                "type": "integer"
-                              },
-                              "done": {
-                                "type": "integer"
-                              },
-                              "ids": {
-                                "type": "array",
-                                "items": {
-                                  "type": "string"
-                                }
-                              }
-                            }
-                          }
-                        }
-                      }
-                    ]
+                    "$ref": "#/components/schemas/OutcomeView"
                   }
                 }
               }
@@ -1707,11 +1725,11 @@
         },
         "responses": {
           "200": {
-            "description": "The outcome with its lane and order.",
+            "description": "The outcome, the same view GET /api/outcomes/{id} gives.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Ticket"
+                  "$ref": "#/components/schemas/OutcomeView"
                 }
               }
             }
@@ -1773,6 +1791,17 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/alarms": {
+      "get": {
+        "summary": "The open engine alarms, newest first.",
+        "responses": {
+          "200": {
+            "description": "Alarms: key, ticket, text, count, first, last, change.",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } }
           }
         }
       }
@@ -1867,7 +1896,7 @@
     "/api/stream": {
       "get": {
         "summary": "Server-Sent Events: ticket, run, step, entry, outcome and line changes.",
-        "description": "Each message has `event:` ticket, run, step, entry, outcome or line, `id:` the row's change number and `data:` the changed row as JSON (an `outcome` row sends its stored sort key as `sort_key`, never `order`, which is the lane position); a `board` signal follows a ticket, run, outcome or line change (reload the ticket list). A `config` event (`{ change }`, then `board`) follows a settings or lane write or a config reload (pause, lane layout or mode): reload config, lanes and stats; it is not replayed. Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds. A client with more than 1 MiB buffered is closed (it reconnects with `Last-Event-ID`); more than 100 stream clients at once get a 503.",
+        "description": "Each message has `event:` ticket, run, step, entry, outcome or line, `id:` the row's change number and `data:` the changed row as JSON (an `outcome` row sends its stored sort key as `sort_key`, never `order`, which is the lane position); a `board` signal follows a ticket, run, outcome, line or alarm change, or an entry of kind question or answer or keyed alarm:billing: (reload the ticket list); an `alarm` message carries an alarm row (`count` 0: cleared). A `config` event (`{ change }`, then `board`) follows a settings or lane write or a config reload (pause, lane layout or mode): reload config, lanes and stats; it is not replayed. Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds. A client with more than 1 MiB buffered is closed (it reconnects with `Last-Event-ID`); more than 100 stream clients at once get a 503.",
         "parameters": [{ "name": "since", "in": "query", "required": false, "description": "A change number: replay the changes after it, then go live.", "schema": { "type": "integer", "minimum": 0 } }],
         "responses": {
           "200": {
@@ -2376,7 +2405,7 @@
         }
       },
       "post": {
-        "summary": "Change some settings: { paused?, companions? }. The file is checked against the config schema and written whole; the engine reloads it without a restart.",
+        "summary": "Change some settings: { paused?, companions? }. The file is checked against the config schema and written whole; the engine reloads it without a restart (companions reach job processes only; the controller's own agent keeps its boot preset until a restart).",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2528,7 +2557,7 @@
     },
     "/api/events": {
       "post": {
-        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert, note, restart, place or goal, else 400.",
+        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes).",
         "security": [
           {
             "bearer": []
@@ -2546,7 +2575,22 @@
         },
         "responses": {
           "200": {
-            "description": "Result.",
+            "description": "The same key was added before; nothing changed ({ added: false }).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "added": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The event was added ({ added: true }).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2585,6 +2629,7 @@
     },
     "/hooks/linear": {
       "post": {
+        "security": [],
         "summary": "A signed Linear webhook; needs no token. The linear-signature header carries an HMAC SHA-256 of the exact body. See docs/api.md, Webhooks.",
         "security": [],
         "parameters": [{ "name": "linear-signature", "in": "header", "required": true, "schema": { "type": "string" } }],
@@ -2601,6 +2646,7 @@
     },
     "/hooks/github": {
       "post": {
+        "security": [],
         "summary": "A signed GitHub webhook; needs no token. The x-hub-signature-256 header carries an HMAC SHA-256 of the exact body. See docs/api.md, Webhooks.",
         "security": [],
         "parameters": [{ "name": "x-hub-signature-256", "in": "header", "required": true, "schema": { "type": "string" } }],

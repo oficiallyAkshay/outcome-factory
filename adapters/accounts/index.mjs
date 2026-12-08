@@ -55,8 +55,11 @@ export function accountPool({ accounts = [], db: given, now = given?.now ?? Date
       return best;
     },
     reportExhausted() {
-      const next = Math.min(...list.map(a => Math.max(until(a), now() + 1)));
-      capacity('exhausted', { until: Number.isFinite(next) ? next : null });
+      // Only a reset time in the future counts. An account out by measured usage has none: the pause is then null, and
+      // the controller applies its own recheck floor, so the pause is never already over.
+      const future = list.map(until).filter(t => t > now());
+      const next = future.length === list.length ? Math.min(...future) : null;
+      capacity('exhausted', { until: next });
     },
     envFor(name) {
       const a = byName[name];

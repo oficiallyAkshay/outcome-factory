@@ -203,3 +203,13 @@ test('a Linear ticket with no project and no parent is a standalone ticket, not 
   assert.ok(!db.outcome('ENG'));
   assert.deepEqual(db.outcomes().map(o => o.id), ['ENG-12']);
 });
+
+test('an event wake ticks and pushes at once, without pulling', async () => {
+  const db = open(':memory:');
+  const order = [];
+  const ctl = { tick: async () => { order.push('tick'); return 0; } };
+  const tracker = { pull: async () => { order.push('pull'); return []; }, push: async () => { order.push('push'); } };
+  await pullAndTick({ cfg: {}, db, adapters: { tracker }, ctl }, { warn: () => {}, pull: false });
+  assert.deepEqual(order, ['tick', 'push']);
+  db.close();
+});

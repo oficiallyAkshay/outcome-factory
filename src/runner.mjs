@@ -8,6 +8,8 @@ import { takeInstructions, raise, classOf } from './questions.mjs';
 import { httpError } from './integrations.mjs';
 import { settleGenerated } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
+import { isShortFault, isLocalFault } from './error-kind.mjs';
+export { isLocalFault };
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -27,20 +29,7 @@ export function kindOf(e) {
   if (e?.rateLimited || e?.retryAt || e?.timedOut) return 'transient';
   if (e?.conflict) return 'conflict';
   if (e?.checksFailed) return 'checks-failed';
-  return isNetworkFault(e) ? 'transient' : 'fatal';
-}
-
-// A network fault, a timeout or a 5xx answer is short for every adapter, whether or not the adapter set a kind.
-const NET_CODES = /^(ECONN\w*|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ENETUNREACH|EHOSTUNREACH|UND_ERR_\w+)$/;
-function isNetworkFault(e) {
-  for (let x = e, i = 0; x && i < 3; x = x.cause, i++) {
-    if (NET_CODES.test(String(x.code ?? ''))) return true;
-    if (['AbortError', 'TimeoutError'].includes(x.name)) return true;
-  }
-  const status = Number(e?.status ?? e?.statusCode);
-  if (status >= 500 && status <= 599) return true;
-  const m = String(e?.message ?? '');
-  return /fetch failed|network error|socket hang up|\bHTTP 5\d\d\b|\b(ECONN\w+|ETIMEDOUT)\b/i.test(m);
+  return isShortFault(e) ? 'transient' : 'fatal';
 }
 
 // The wait before try n+1 after n short faults in a row: 15 s, doubled each time, at most 15 minutes.
@@ -56,8 +45,19 @@ export function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
   return { truncated: true, bytes: Buffer.byteLength(json), head: text.slice(0, cap), ...(out?.keepOpen ? { keepOpen: true } : {}) };
 }
 
+// A run's runbook with every runbook it reaches through workflow steps copied in (`children`), so a resume after an
+// edit or a delete of a child runbook runs the steps the run started with.
+export function bundleOf(runbooks, job) {
+  const top = runbooks?.[job];
+  if (!top) return top;
+  const children = {};
+  const walk = rb => { for (const s of rb.steps ?? []) if (s.kind === 'workflow' && !children[s.workflow] && runbooks[s.workflow]) { children[s.workflow] = runbooks[s.workflow]; walk(runbooks[s.workflow]); } };
+  walk(top);
+  return Object.keys(children).length ? { ...top, children } : top;
+}
+
 export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '' }) {
-  assertValid('runbook', runbook);
+  assertValid('runbook', (({ children, ...rb }) => rb)(runbook)); // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field
   const outputs = {};
   for (const step of runbook.steps) {
     // A nested run of a runbook is scoped to the step that runs it, so a runbook twice in one run keeps two sets of rows.
@@ -72,6 +72,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       let met;
       try { met = await check(ctx); }
       catch (e) {
+        if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
         // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
         // checks again after a backoff that grows with each fault in a row.
         if (kindOf(e) === 'transient') return holdTransient(db, { run, sid, prior, e, policy });
@@ -168,6 +169,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         outputs[step.id] = out;
         break;
       } catch (e) {
+        if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
         // A rate limit is not a failure: the step waits for the reset, then runs again; earlier steps stay done.
         if (e?.rateLimited || e?.retryAt) {
           db.setStep(run, sid, 'waiting', { retryAt: e.retryAt ?? null, error: String(e.message ?? e) });
@@ -223,8 +225,12 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head 
   const target = runbook.steps.findIndex(s => s.id === to);
   const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
   if (target < 0 || redos >= (step.maxRedo ?? 2)) return null;
-  db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}) } });
-  for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
+  // The instruction and every step reset are one transaction: a cut part-way (a lost claim, SQLITE_BUSY, a crash)
+  // leaves no redo at all, never a reset agent step with the push and pull request steps still done.
+  db.tx(() => {
+    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}) } });
+    for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
+  });
   return { state: 'waiting', step: sid, redo: to };
 }
 
@@ -254,6 +260,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   // (a sleep, a freeze) cannot write over the job that took it. onLost aborts the step in flight.
   db = { ...raw,
     setStep: (r, id, state, output) => raw.setStep(r, id, state, output, epoch),
+    moveRun: (id, from, to, o = {}) => raw.moveRun(id, from, to, { ...o, epoch }), // an end move is fenced too
     addEntry: e => { if (raw.run(runId)?.epoch !== epoch) throw Object.assign(new Error(`run ${runId} was taken over`), { kind: 'fatal', lost: true }); return raw.addEntry(e); } };
   const check = () => {
     if (raw.run(runId)?.state === 'cancelling') cancelled = true;
@@ -264,8 +271,9 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   timer.unref?.();
   let res;
   try {
-    res = await runJob(db, { run: runId, runbook, ticket, runbooks: engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, policy: engine.policy, shouldStop: () => cancelled || lost || stopping() });
+    res = await runJob(db, { run: runId, runbook, ticket, runbooks: runbook.children ?? engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, policy: engine.policy, shouldStop: () => cancelled || lost || stopping() });
   } catch (e) {
+    if (isLocalFault(e)) throw e; // a locked or full database or disk: the claim lapses and the run starts again
     res = { state: 'failed', error: String(e.message ?? e) };
   } finally {
     clearInterval(timer);
@@ -306,7 +314,7 @@ export function cancelRun(db, id) {
   // A repeat of a cancel (a lost response, a retry) is the same success: the run is already going or gone that way.
   if (['cancelling', 'cancelled'].includes(run.state)) return { ok: true, state: run.state };
   const to = run.state === 'running' ? 'cancelling' : ['waiting', 'interrupted'].includes(run.state) ? 'cancelled' : null;
-  if (to && db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to)) return { ok: true, state: to };
+  if (to && db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to)) { db.wake(); return { ok: true, state: to }; } // the job gets its SIGTERM now
   // The run moved between the read and the write (the controller won the race): report where it is now.
   const now = db.run(id).state;
   if (['cancelling', 'cancelled'].includes(now)) return { ok: true, state: now };

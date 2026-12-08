@@ -1,4 +1,4 @@
-// The work database: 10 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status) and account_usage and account_state (the account pool) and a small intake key-value table (read and written only through db.kv, db.kvKeys and db.kvDelete), SQLite in WAL mode.
+// The work database: 13 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status, lines, alarms, meta) and account_usage and account_state (the account pool) and a small intake key-value table (read and written only through db.kv, db.kvKeys and db.kvDelete), SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
@@ -9,6 +9,7 @@ import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, intentOfStage, OPEN_RUN } from './stage.mjs';
 import { doneWhen } from './outcomes.mjs';
+import { DEFAULT_POLICY } from './policy.mjs';
 
 
 // Append only: never edit a shipped migration; add the next number.
@@ -170,6 +171,15 @@ const MIGRATIONS = [
   // 27: a run owns the runbook it started with: the hash of its JSON (the text is a blob), so a resume after a runbook
   // edit runs the same steps. A run from before this has none and reads the live runbook.
   `ALTER TABLE runs ADD COLUMN runbook_hash TEXT;`,
+  // 28: alarms carry the change counter too, so the stream can name an alarm by its change number.
+  `ALTER TABLE alarms ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX IF NOT EXISTS alarms_change ON alarms(change);
+  CREATE TRIGGER IF NOT EXISTS alarms_change_insert AFTER INSERT ON alarms BEGIN
+    UPDATE meta SET value=value+1 WHERE key='change';
+    UPDATE alarms SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;
+  CREATE TRIGGER IF NOT EXISTS alarms_change_update AFTER UPDATE ON alarms WHEN NEW.change IS OLD.change BEGIN
+    UPDATE meta SET value=value+1 WHERE key='change';
+    UPDATE alarms SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -193,6 +203,7 @@ const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the co
 export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
+  let lessonRules = { privateWords: [], min: 12, max: 300 };
   db.exec('PRAGMA busy_timeout=5000'); // first: switching to WAL takes a lock, and two processes opening at once must wait for it
   if (path !== ':memory:') db.exec('PRAGMA journal_mode=WAL');
   migrate(db);
@@ -381,10 +392,16 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // An engine fault: one alarm per key; a repeat counts up and keeps the latest text.
     alarm({ key, ticket = null, text }) {
       st(`INSERT INTO alarms (key,ticket,text,count,first,last) VALUES (?,?,?,1,?,?) ON CONFLICT(key) DO UPDATE
-        SET text=excluded.text, count=alarms.count+1, last=excluded.last`).run(key, ticket, String(text), now(), now());
+        SET text=excluded.text, count=CASE WHEN alarms.count=0 THEN 1 ELSE alarms.count+1 END, last=excluded.last`).run(key, ticket, String(text), now(), now());
+      changed('alarm');
+    },
+    // An alarm whose fault is gone: its count goes to 0 (a change the stream sends); a repeat counts up from 1 again.
+    clearAlarm(key) {
+      const r = st(`UPDATE alarms SET count=0, text='recovered', last=? WHERE key=? AND count>0`).run(now(), key);
+      if (r.changes) changed('alarm');
     },
     // The alarms, newest first; with ticket ids, only those about them.
-    alarms: (...tickets) => st(`SELECT * FROM alarms ${tickets.length ? `WHERE ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
+    alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
     // The entries whose key starts with prefix, oldest first (an alarm keyed by what it holds, not by ticket).
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
@@ -443,7 +460,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
     // Start a run; its ticket's stage is written in the same transaction.
-    startRun({ id, ticket, job, lane, ttl = 15 * 60_000, owner, runbook }) {
+    startRun({ id, ticket, job, lane, ttl = DEFAULT_POLICY.claimTtl, owner, runbook }) {
       return api.tx(() => {
         const rbHash = runbook ? api.putBlob(JSON.stringify(runbook), 'application/json') : null;
         const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner,runbook_hash) VALUES (?,?,?,?,'running',?,?,?,?)`)
@@ -455,7 +472,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     // Take or renew the claim on a running run. Compare-and-set on claim_until and owner: of two processes
     // that read the same expired claim, only the first write matches, so only one wins.
-    claim(id, { owner, ttl = 15 * 60_000 } = {}) {
+    claim(id, { owner, ttl = DEFAULT_POLICY.claimTtl } = {}) {
       const cur = st('SELECT state, claim_until, owner FROM runs WHERE id=?').get(id);
       if (!cur || cur.state !== 'running') return false;
       if (cur.owner !== (owner ?? null) && cur.claim_until != null && cur.claim_until >= now()) return false;
@@ -486,7 +503,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // 'cancelling' touches nothing else, 'interrupted' drops the claim, and any other end state stamps ended too.
     // The ticket's stage is written in the same transaction, so no reader sees a run moved and its ticket's stage
     // not yet (a claim renewal, running to running, changes no stage; keepStage leaves it for a wait check).
-    moveRun(id, from, to, { claimUntil, owner, keepStage = false, reason } = {}) {
+    // A job passes the epoch it holds: the move then applies only while the run is still at that epoch.
+    moveRun(id, from, to, { claimUntil, owner, keepStage = false, reason, epoch } = {}) {
       return api.tx(() => {
       const take = to === 'running' && !from.every(f => f === 'running');
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)', ...(take ? ['epoch=epoch+1'] : [])] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
@@ -494,8 +512,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
       // The reason the run ends (end_reason) is written by the same statement as the move.
       if (reason) { set.push('end_reason=?'); args.push(reason); }
-      const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
-        .run(to, ...args, id, ...from).changes === 1;
+      const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
+        .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
       if (moved && !['running', 'interrupted', 'cancelling', 'waiting'].includes(to)) st('DELETE FROM meta WHERE key=?').run(`startfails:${id}`);
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;
@@ -519,14 +537,28 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // statement, so a job that lost its run cannot overwrite the new holder's step.
     setStep(run, id, state, output, epoch) {
       const r = st(`INSERT INTO steps (run,id,state,attempts,output,at) SELECT ?,?,?,?,?,? WHERE ?7 IS NULL OR (SELECT epoch FROM runs WHERE id=?1)=?7
-        ON CONFLICT(run,id) DO UPDATE SET state=excluded.state, attempts=steps.attempts+(excluded.state='running'),
+        ON CONFLICT(run,id) DO UPDATE SET state=excluded.state, attempts=CASE WHEN steps.state='running' AND excluded.state='running' THEN steps.attempts+1 WHEN excluded.state='running' THEN 1 ELSE steps.attempts END,
         output=excluded.output, at=excluded.at`).run(run, id, state, state === 'running' ? 1 : 0, output === undefined ? null : JSON.stringify(output), now(), epoch ?? null);
       if (!r.changes) throw Object.assign(new Error(`run ${run} was taken over: step ${id} not written`), { kind: 'fatal', lost: true });
       changed('step');
     },
-    // Keep a lesson: a new text is proposed; a text seen before only gains the source. Returns its id.
+    // The one rule for a lesson text, kept in the kernel for every writer (learning pass, agent step, planner, import).
+    // setLessonRules({ privateWords, min, max }) sets it from policy. lessonId(text) is the one definition of "same lesson".
+    setLessonRules(r = {}) { lessonRules = { privateWords: [], min: 12, max: 300, ...r }; },
+    lessonId: text => createHash('sha256').update(String(text).trim().toLowerCase().replace(/\s+/g, ' ')).digest('hex').slice(0, 12),
+    // Why a text is refused, or null: too short, too long, or a private word (whole word, case aside).
+    lessonRefusal(text) {
+      const t = String(text ?? '').trim(), { privateWords, min, max } = lessonRules;
+      if (t.length < min) return 'too short';
+      if (t.length > max) return 'too long';
+      if (privateWords.some(w => new RegExp(`\\b${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(t))) return 'private word';
+      return null;
+    },
+    // Keep a lesson: a new text is proposed; a text seen before only gains the source. Returns its id, or null when the
+    // text is refused (lessonRefusal): a refused text is never stored.
     keepLesson({ text, scope = 'all', status = 'proposed', source = null }) {
-      const id = createHash('sha256').update(text.trim().toLowerCase().replace(/\s+/g, ' ')).digest('hex').slice(0, 12);
+      if (api.lessonRefusal(text)) return null;
+      const id = api.lessonId(text);
       st(`INSERT INTO lessons (id,text,scope,status,runs,at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
         runs=CASE WHEN ? IS NULL OR EXISTS (SELECT 1 FROM json_each(lessons.runs) WHERE value=?) THEN lessons.runs ELSE json_insert(lessons.runs,'$[#]',?) END`)
         .run(id, text.trim(), scope, status, JSON.stringify(source ? [source] : []), now(), source, source, source);
@@ -561,6 +593,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (value === null) st('DELETE FROM meta WHERE key=?').run(name);
       else st('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
+    },
+    // The next number of the one change counter (the triggers take the same counter for rows); returns it.
+    bumpChange() {
+      st(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
+      return Number(st(`SELECT value FROM meta WHERE key='change'`).get().value);
     },
     // The step a waiting run holds: { output (parsed), at }, or undefined.
     waitingStep(run) {

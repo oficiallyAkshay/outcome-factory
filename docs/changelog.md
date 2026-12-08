@@ -27,7 +27,7 @@
 - Builds: each run's worktree starts from a fresh fetch of the remote's default branch (`adapters.agent.base` to name another), not the local checkout.
 - One branch per ticket, `of/<ticket>` (`adapters.agent.branchPrefix` sets the prefix), instead of one per run: a retry or a redo updates the same pull request.
 - The push reads the remote branch first and pushes with that value as its lease, or plainly when the remote branch is behind; a push the remote turns away says so (`refused`).
-- Errors carry a kind (`transient`, `conflict`, `checks-failed`, `refused`, `fatal`). A short GitHub fault in a wait step waits and checks again with a backoff instead of failing the run; a code step waits out up to six in a row.
+- Errors carry a kind (`transient`, `conflict`, `checks-failed`, `billing`, `refused`, `silent`, `fatal`). A short GitHub fault in a wait step waits and checks again with a backoff instead of failing the run; a code step waits out up to six in a row.
 - A run's worktree is removed whenever the run ends (done, failed, cancelled, paused). A paused run ends as `superseded` when a new run starts for its ticket.
 - Outcome readiness: an outcome's children are work or gate (`kind`, schema migration 8; old rows are work). A gate (a closing ticket, a round review) never runs and never holds the review; the review starts once every work child is done or stopped. Gates come from a tracker rule (`gateTitles`, Linear `gateLabels`, none by default) or `kind: "gate"` on the ticket.
 - Every outcome is reviewable: the Linear `parentJob` is `review` by default, a webhook keeps a known parent on its review job, and a head from the app (`source: ui`, no job or a job with no runbook) gets the review job through the same create verb as a typed goal.

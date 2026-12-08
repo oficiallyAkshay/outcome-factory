@@ -1,0 +1,31 @@
+// One list of the faults that are short, shared by the runner and every adapter. A short fault is one a later try
+// usually clears: a network fault, a timeout, a 5xx answer, a GraphQL fault on the server's side, a rate limit.
+// A local resource fault (a locked or full database, a full disk, too many open files) is also short, and the
+// run must not fail for it: the runner rethrows it so the claim lapses and the controller starts the run again.
+const NET_CODES = /^(ECONN\w*|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ENETUNREACH|EHOSTUNREACH|UND_ERR_\w+)$/;
+const LOCAL_CODES = /^(ENOSPC|EMFILE|ENFILE|ENOMEM|SQLITE_(BUSY|LOCKED|FULL|IOERR)\w*)$/;
+const LOCAL_TEXT = /\bSQLITE_(BUSY|LOCKED|FULL|IOERR)\w*|database (table )?is locked|database or disk is full|disk I\/O error|\b(ENOSPC|EMFILE|ENFILE|ENOMEM)\b|no space left on device|too many open files/i;
+
+// GitHub's and git's words for a fault on the way to the remote, or on the server's side.
+export const SERVER_TEXT = /something went wrong while executing your query|HTTP 50[0234]|50[234] (bad gateway|service unavailable|gateway time-?out)|connection reset|i\/o timeout|TLS handshake timeout|unexpected EOF/i;
+export const NETWORK_TEXT = /error connecting to|could not resolve host|dial tcp|connection (refused|timed out)|network is unreachable|unable to access|remote end hung up|early EOF|fetch failed|network error|socket hang up|temporary failure|HTTP 5\d\d|\b(ECONN\w+|ETIMEDOUT)\b/i;
+const RATE_TEXT = /rate limit/i;
+
+const msg = e => String(e?.message ?? e);
+const chain = e => { const out = []; for (let x = e, i = 0; x && typeof x === 'object' && i < 3; x = x.cause, i++) out.push(x); return out; };
+
+export const isLocalFault = e => chain(e).some(x => LOCAL_CODES.test(String(x.code ?? '')) || LOCAL_CODES.test(String(x.errstr ?? '')) || LOCAL_TEXT.test(msg(x)));
+export function isNetworkFault(e) {
+  for (const x of chain(e)) {
+    if (NET_CODES.test(String(x.code ?? ''))) return true;
+    if (['AbortError', 'TimeoutError'].includes(x.name)) return true;
+  }
+  const status = Number(e?.status ?? e?.statusCode);
+  if (status >= 500 && status <= 599) return true;
+  return NETWORK_TEXT.test(msg(e));
+}
+// A GraphQL error (GitHub's or Linear's) is the server's own fault unless it names a thing that is not there.
+const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !/could not resolve to|not found|not exist|forbidden|unauthori[sz]ed|permission|invalid|validation/i.test(msg(e));
+
+// True when the error text or code names a short fault, with no flag read.
+export const isShortFault = e => !!e && (!!e.timedOut || RATE_TEXT.test(msg(e)) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e));

@@ -6,8 +6,8 @@
 // Lane modes, for moving work from another worker one lane at a time.
 // live: the engine starts work. plan-only: it plans and records what it would start, and starts nothing. off: neither.
 // A lane (or pool) without a mode is live. Going back is one setting: of lane <id> <mode>.
-import { readFileSync, watchFile, unwatchFile } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, statSync, readdirSync } from 'node:fs';
+import { resolve, dirname, join } from 'node:path';
 import { loadConfig, writeConfig } from './config.mjs';
 import { assertValid, SCHEMAS } from './schema.mjs';
 
@@ -95,7 +95,7 @@ export function setLaneMode(file, id, mode) {
 }
 
 // Save lanes and pools to the config file (the page's lane editor). body: { key, lanes: [{ id, values, slots, catchAll? }],
-// pools: [{ id, jobs, slots }] }. A lane or pool keeps its mode, description and abilities. Checked before it is written; written whole.
+// pools: [{ id, jobs, slots }] }. A lane or pool keeps its mode, description and abilities; a new id starts plan-only. Checked before it is written; written whole.
 export function saveLanes(file, body) {
   const bad = m => { throw Object.assign(new Error(m), { status: 400 }); };
   if (!body || typeof body !== 'object') bad('body must be an object');
@@ -106,7 +106,11 @@ export function saveLanes(file, body) {
   const path = file ? resolve(file) : null;
   const raw = path ? JSON.parse(readFileSync(path, 'utf8')) : {};
   const old = Object.fromEntries([...(raw.lanes ?? []), ...(raw.pools ?? [])].map(x => [x.id, x]));
-  const keep = id => Object.fromEntries(['mode', 'description', 'abilities'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
+  // A lane or pool id the file does not hold yet (a new row or a rename) starts plan-only, so this door cannot skip the cutover
+  // gate; going live is POST /api/lanes/:id. A file with no lanes yet (first setup) has nothing to gate.
+  const fresh = id => !old[id] && Object.keys(old).length > 0;
+  const keep = id => ({ ...Object.fromEntries(['description', 'abilities'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]])),
+    ...(old[id]?.mode !== undefined ? { mode: old[id].mode } : fresh(id) ? { mode: 'plan-only' } : {}) });
   const lanes = body.lanes.map(l => {
     if (!l || typeof l.id !== 'string' || !l.id) bad('each lane needs an id');
     if (l.catchAll) return { id: l.id, catchAll: true, slots: l.slots, ...keep(l.id) };
@@ -135,14 +139,29 @@ export function saveLanes(file, body) {
 // The file is polled by its stat, so a file that an editor or setLaneMode replaces is still seen.
 // The schema marks each top-level key x-reload: live (takes effect on the next tick), job (only job processes,
 // which re-read the file, see it) or boot (needs a restart). restartKeys lists the changed keys that need more than a reload.
-export function restartKeys(before, after) {
+export function restartKeys(before, after, levels = ['job', 'boot']) {
   const props = SCHEMAS.config.properties;
   const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
   // Compare the config file as written: a loaded config renames limits to policy and holds the runbook and workflow
   // folders as parsed objects, so its own keys do not match the schema's.
   const raw = c => { try { return JSON.parse(c.text); } catch { return c; } };
   before = raw(before); after = raw(after);
-  return Object.keys(props).filter(k => props[k]['x-reload'] && props[k]['x-reload'] !== 'live' && !same(before?.[k], after?.[k]));
+  return Object.keys(props).filter(k => levels.includes(props[k]['x-reload']) && !same(before?.[k], after?.[k]));
+}
+
+// What the watcher compares: the stat of the config file and of every runbook and workflow file with the folder itself,
+// so an edit to a runbook alone is seen too. A missing path counts as empty.
+function signature(path) {
+  const st = p => { try { const s = statSync(p); return `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { return '-'; } };
+  const parts = [st(path)];
+  let cfg = {};
+  try { cfg = JSON.parse(readFileSync(path, 'utf8')); } catch {}
+  for (const [key, dflt] of [['runbooks', 'runbooks'], ['workflows', 'workflows']]) {
+    const dir = resolve(dirname(path), typeof cfg[key] === 'string' ? cfg[key] : dflt);
+    parts.push(st(dir));
+    try { for (const f of readdirSync(dir).filter(f => f.endsWith('.json')).sort()) parts.push(f + st(join(dir, f))); } catch {}
+  }
+  return parts.join('|');
 }
 
 export function watchConfig(file, onChange, log = () => {}, { interval = 1000, debounce = 200 } = {}) {
@@ -150,6 +169,7 @@ export function watchConfig(file, onChange, log = () => {}, { interval = 1000, d
   let timer = null;
   let last = null;
   try { last = loadConfig(path); } catch {}
+  let seen = signature(path);
   const reload = () => {
     timer = null;
     try {
@@ -162,11 +182,12 @@ export function watchConfig(file, onChange, log = () => {}, { interval = 1000, d
     }
     catch (e) { log(`config not reloaded, old config kept: ${e.message}`); }
   };
-  const onStat = (cur, prev) => {
-    if (cur.mtimeMs === prev.mtimeMs && cur.size === prev.size && cur.ino === prev.ino) return;
+  const poll = setInterval(() => {
+    const cur = signature(path);
+    if (cur === seen) return;
+    seen = cur;
     clearTimeout(timer);
     timer = setTimeout(reload, debounce);
-  };
-  watchFile(path, { interval, persistent: true }, onStat);
-  return { close() { clearTimeout(timer); unwatchFile(path, onStat); } };
+  }, interval);
+  return { close() { clearTimeout(timer); clearInterval(poll); } };
 }
