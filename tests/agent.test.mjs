@@ -240,3 +240,13 @@ test('the run package carries the ticket labels', async () => {
   await cliAgent({ preset: 'codex', run }).run({ ticket: { ...ticket, labels: ['ui', 'small'] } });
   assert.match(prompt, /Labels: ui, small/);
 });
+
+test("a lane ability catalog goes into the run package's prompt", async () => {
+  let prompt;
+  const run = async (cmd, args, { input }) => { prompt = input; return 'RESULT: {"status":"done","result":"ok"}'; };
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'web' });
+  await cliAgent({ preset: 'codex', run, abilities: { web: ['can open a browser', 'can deploy a preview'] } }).run({ db, run: 'T-1#1', ticket });
+  assert.match(prompt, /What this lane can do:\n- can open a browser\n- can deploy a preview\n/);
+});
