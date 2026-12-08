@@ -24,6 +24,7 @@ export function createController(db, cfg) {
   // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
   const proc = cfg.process ?? null;
   const live = new Map(); // run id -> { done: Promise, child? }
+  const chores = new Map(); // event key -> the note being read
   const owner = cfg.owner ?? `controller:${process.pid}:${randomUUID().slice(0, 8)}`;
   let seq = 0;
   let stopping = false;
@@ -148,18 +149,25 @@ export function createController(db, cfg) {
   }
 
   async function tick() {
+    // One event that throws (an agent that is down, a payload the schema refuses) must not stop the tick,
+    // or it is retried first on every tick and nothing else ever runs. It is recorded and marked handled.
+    const failed = (ev, e) => {
+      log(`event ${ev.key} failed: ${e.message ?? e}`);
+      const p = ev.payload ?? {};
+      if (ev.ticket && db.ticket(ev.ticket))
+        db.addEntry(ev.type === 'note'
+          ? { ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` }
+          : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
+    };
     for (const ev of db.pendingEvents()) {
-      // One event that throws (an agent that is down, a payload the schema refuses) must not stop the tick,
-      // or it is retried first on every tick and nothing else ever runs. It is recorded and marked handled.
-      try { await handle(ev); } catch (e) {
-        log(`event ${ev.key} failed: ${e.message ?? e}`);
-        const p = ev.payload ?? {};
-        if (ev.ticket && db.ticket(ev.ticket))
-          db.addEntry(ev.type === 'note'
-            ? { ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` }
-            : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
-      }
-      db.markHandled(ev.key);
+      if (chores.has(ev.key)) continue;
+      let reading;
+      try { reading = handle(ev); } catch (e) { failed(ev, e); }
+      if (!reading) { db.markHandled(ev.key); continue; }
+      // Reading a note (and writing a reply) calls an agent: it runs beside the tick, and the note is handled once
+      // it is read; then the controller wakes, as an answer may resume a run. An engine that stops first reads it
+      // again on its next start.
+      chores.set(ev.key, reading.catch(e => failed(ev, e)).finally(() => { db.markHandled(ev.key); chores.delete(ev.key); db.wake(); }));
     }
     holdAdopted();
     // Heal every ticket whose stored stage differs from its derived stage (a stage an older engine left, a run
@@ -229,9 +237,9 @@ export function createController(db, cfg) {
     return started;
   }
 
-  // Wait until every job started so far has ended.
+  // Wait until every job started so far, and every note being read, has ended.
   async function settle() {
-    while (live.size) await Promise.all([...live.values()].map(h => h.done));
+    while (live.size || chores.size) await Promise.all([...live.values()].map(h => h.done).concat([...chores.values()]));
   }
 
   // Start no new job. Running steps get `grace` ms to finish; the run then stops before its next step and

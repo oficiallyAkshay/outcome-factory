@@ -133,3 +133,24 @@ test('a write from another process wakes the engine at once', async () => {
   engine.close(); cli.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('reading a note runs beside the tick, not inside it', async () => {
+  const db = open(':memory:', { now: clock() });
+  let release;
+  const reading = new Promise(r => (release = r));
+  const interpret = async () => { await reading; return { kind: 'note', text: 'seen' }; };
+  const c = createController(db, { adapters: { agent: { interpret } }, runbooks: {} });
+  db.upsertTicket(T('A-1'));
+  db.addEvent({ key: 'n1', source: 'chat', type: 'note', ticket: 'A-1', payload: { text: 'how is it going?' } });
+  const ticked = await Promise.race([c.tick().then(() => 'ticked'), new Promise(r => setTimeout(() => r('stuck'), 500))]);
+  assert.equal(ticked, 'ticked', 'the tick does not wait for the agent');
+  await c.tick();
+  assert.equal(db.pendingEvents().length, 1, 'the note is handled once it is read, and read only once');
+  let woke = 0;
+  db.on('event', () => woke++);
+  release();
+  await c.settle();
+  assert.equal(woke, 1, 'a read note wakes the controller');
+  assert.equal(db.pendingEvents().length, 0);
+  assert.equal(db.entries('A-1', 'note').length, 1);
+});

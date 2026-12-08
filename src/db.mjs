@@ -141,6 +141,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     raw: db,
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
+    wake: () => bus.emit('event'), // wake the controller with no new event (work done beside the tick)
     now,
     // One transaction; a tx inside a tx joins the outer one.
     tx(fn) {

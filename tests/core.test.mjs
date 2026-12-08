@@ -109,6 +109,7 @@ test('a job waiting on a question resumes after the answer', async () => {
   assert.equal(went, 0);
   db.addEvent({ key: 'e2', source: 'chat', type: 'note', ticket: 'a', payload: { text: 'yes' } });
   await c.tick(); await c.settle();
+  await c.tick(); await c.settle(); // the note is read beside the tick; the answer wakes the next one
   assert.equal(went, 1);
   assert.equal(db.ticket('a').stage, 'done');
 });
