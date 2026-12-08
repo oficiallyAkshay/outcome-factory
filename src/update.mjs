@@ -1,8 +1,8 @@
 // Updates: find a newer release on GitHub, install it with npm, and restart the engine without stopping work.
 // The restart hands running jobs over (controller.handoff): they keep running, and the new engine leaves them
 // alone while they hold their claim. Nothing waits for work to finish, and no finished step runs again.
-import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync, mkdirSync, rmSync, renameSync, symlinkSync, existsSync, writeFileSync } from 'node:fs';
+import { spawnSync, spawn } from 'node:child_process';
+import { readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, renameSync, symlinkSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,9 +45,39 @@ export function globalInstall({ root = ROOT, exec = spawnSync } = {}) {
   try { return realpathSync(root).startsWith(realpathSync(r.stdout.trim()) + sep); } catch { return false; }
 }
 
+// Whether the code in `dir` runs: it makes a scratch config with its own `init`, serves it on a spare port with a
+// scratch home (so it meets no claim, database or log of the running engine), and must answer /api/version with
+// `version`. Resolves to null when healthy, else the reason.
+export async function probe(dir, version, { timeout = 30_000 } = {}) {
+  const tmp = mkdtempSync(join(tmpdir(), 'of-probe-')), bin = join(dir, 'bin', 'of.mjs');
+  const why = t => { const ls = String(t ?? '').trim().split('\n'); return ls.find(l => /Error\b/.test(l)) ?? ls.pop(); }; // a crash's last line is node's version
+  const env = { ...process.env, HOME: tmp, OF_HOME: join(tmp, 'home') };
+  for (const k of ['OF_PORT', 'OF_SUPERVISED', 'OF_REPLACES_PID', 'OF_ENGINE_HOME', 'LINEAR_API_KEY']) delete env[k];
+  const config = join(tmp, 'cfg', 'outcome-factory.json');
+  try {
+    const init = spawnSync(process.execPath, [bin, 'init', dirname(config)], { env, encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (init.status !== 0) return `init exited ${init.status ?? init.error?.message}: ${why(init.stderr)}`;
+    const child = spawn(process.execPath, [bin, 'serve', '--port', '0', '--config', config], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    try {
+      let out = '';
+      const url = await new Promise(ok => {
+        const t = setTimeout(() => ok(null), timeout);
+        const read = d => { out += d; const m = out.match(/api on (http:\/\/127\.0\.0\.1:\d+)/); if (m) { clearTimeout(t); ok(m[1]); } };
+        child.stdout.on('data', read); child.stderr.on('data', d => { out += d; });
+        child.once('exit', () => { clearTimeout(t); ok(null); });
+      });
+      if (!url) return `serve did not answer: ${why(out)}`;
+      const got = await fetch(`${url}/api/version`, { signal: AbortSignal.timeout(5000) }).then(r => r.json()).catch(e => ({ error: e.message }));
+      return got.version === version ? null : `/api/version answered ${JSON.stringify(got)}`;
+    } finally { child.kill('SIGKILL'); }
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
 // An app-managed engine (the Mac app sets OF_ENGINE_HOME): each version unpacks into <home>/<version>, and the
 // <home>/current link points at the one to run. The engine has no dependencies, so unpacking is the whole install.
-export async function installManaged(home, { version, tarball, fetchImpl = fetch, exec = spawnSync } = {}) {
+// The new version must pass `check` (the probe) before the link moves; when it does not, it is removed and the link
+// stays on the old version.
+export async function installManaged(home, { version, tarball, fetchImpl = fetch, exec = spawnSync, check = probe } = {}) {
   const dir = join(home, version), tmp = join(home, `.${version}.part`), file = join(tmpdir(), `outcome-factory-${version}-${process.pid}.tgz`);
   if (!existsSync(join(dir, 'package.json'))) {
     const res = await fetchImpl(tarball, { headers: { 'user-agent': 'outcome-factory' } });
@@ -60,6 +90,8 @@ export async function installManaged(home, { version, tarball, fetchImpl = fetch
     if (JSON.parse(readFileSync(join(tmp, 'package.json'), 'utf8')).version !== version) throw new Error('the package is not the version it claims');
     rmSync(dir, { recursive: true, force: true }); renameSync(tmp, dir);
   }
+  const bad = await check(dir, version);
+  if (bad) { rmSync(dir, { recursive: true, force: true }); throw Object.assign(new Error(bad), { check: true }); }
   const link = join(home, 'current'), next = join(home, '.current.next');
   rmSync(next, { force: true }); symlinkSync(version, next); renameSync(next, link); // the switch is one rename
   return dir;
@@ -72,7 +104,7 @@ export async function update({ current = VERSION, install = true, managed = proc
   if (!rel || compare(rel.version, current) <= 0) return { state: 'current', version: current };
   if (install && managed) {
     try { await installManaged(managed, { ...rel, fetchImpl, exec }); return { state: 'installed', version: rel.version }; }
-    catch (e) { return { state: 'failed', version: rel.version, error: `install: ${e.message ?? e}` }; }
+    catch (e) { return { state: 'failed', version: rel.version, error: `${e.check ? 'check' : 'install'}: ${e.message ?? e}` }; }
   }
   if (!install || !isGlobal()) return { state: 'available', version: rel.version };
   const r = exec('npm', ['install', '--global', '--no-fund', '--no-audit', rel.tarball], { encoding: 'utf8', timeout: NPM_TIMEOUT });
