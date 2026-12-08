@@ -1,4 +1,4 @@
-// The work database: 8 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs) and a small intake key-value table, SQLite in WAL mode.
+// The work database: 9 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons) and a small intake key-value table, SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
@@ -110,6 +110,10 @@ const MIGRATIONS = [
   ALTER TABLE runs ADD COLUMN repo_commit TEXT;
   CREATE TABLE IF NOT EXISTS run_inputs (run TEXT NOT NULL, step TEXT NOT NULL, role TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS run_inputs_run ON run_inputs(run);`,
+  // 16: lessons. One row per lesson text (its id is a hash of the text); scope is all, repo:<name> or board:<name>;
+  // the kernel refuses any status but proposed, kept and retired. runs: the runs (or files) it came from.
+  `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, text TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'all',
+    status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','kept','retired')), runs TEXT NOT NULL DEFAULT '[]', at INTEGER NOT NULL);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -352,6 +356,24 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         ON CONFLICT(run,id) DO UPDATE SET state=excluded.state, attempts=steps.attempts+(excluded.state='running'),
         output=excluded.output, at=excluded.at`).run(run, id, state, state === 'running' ? 1 : 0, output === undefined ? null : JSON.stringify(output), now());
     },
+    // Keep a lesson: a new text is proposed; a text seen before only gains the source. Returns its id.
+    keepLesson({ text, scope = 'all', status = 'proposed', source = null }) {
+      const id = createHash('sha256').update(text.trim().toLowerCase().replace(/\s+/g, ' ')).digest('hex').slice(0, 12);
+      st(`INSERT INTO lessons (id,text,scope,status,runs,at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        runs=CASE WHEN ? IS NULL OR EXISTS (SELECT 1 FROM json_each(lessons.runs) WHERE value=?) THEN lessons.runs ELSE json_insert(lessons.runs,'$[#]',?) END`)
+        .run(id, text.trim(), scope, status, JSON.stringify(source ? [source] : []), now(), source, source, source);
+      return id;
+    },
+    lessons: ({ scope, status } = {}) => st('SELECT * FROM lessons WHERE (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR status=?2) ORDER BY at DESC, id')
+      .all(scope ?? null, status ?? null).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
+    // Keep or retire a lesson; null when there is none.
+    setLesson(id, status) {
+      st('UPDATE lessons SET status=? WHERE id=?').run(status, id);
+      return api.lessons().find(l => l.id === id) ?? null;
+    },
+    // The kept lessons a ticket's run reads: those for all, its repository and its board (its team, else its source).
+    lessonsFor: t => st(`SELECT * FROM lessons WHERE status='kept' AND scope IN ('all', ?, ?) ORDER BY at, id`)
+      .all(`repo:${t.repo ?? ''}`, `board:${t.team ?? t.source ?? ''}`).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
     version: () => Number(st(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0),
     // A consistent copy of the live database, safe while other processes write. Refuses to overwrite.
     backup(to) {

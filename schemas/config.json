@@ -14,6 +14,7 @@
  "dotfiles":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":1000}},
  "tools":{"type":"string","minLength":1,"maxLength":1000},
  "update":{"type":"object","additionalProperties":false,"properties":{"auto":{"type":"boolean"},"everyHours":{"type":"number","exclusiveMinimum":0}}},
+ "learn":{"type":"object","additionalProperties":false,"properties":{"everyHours":{"type":"number","exclusiveMinimum":0}}},
  "cors":{"type":"array","items":{"type":"string","minLength":1,"maxLength":1000},"maxItems":100},
  "guard":{"type":"object","additionalProperties":false,"properties":{"maxLoad":{"type":"number","minimum":0},"minFree":{"type":"number","minimum":0,"maximum":1}}},
  "adapters":{"type":"object","additionalProperties":{"type":"object"},"properties":{
