@@ -2,6 +2,11 @@
 
 ## Next
 
+- Builds: each run's worktree starts from a fresh fetch of the remote's default branch (`adapters.agent.base` to name another), not the local checkout.
+- One branch per ticket, `of/<ticket>` (`adapters.agent.branchPrefix` sets the prefix), instead of one per run: a retry or a redo updates the same pull request.
+- The push reads the remote branch first and pushes with that value as its lease, or plainly when the remote branch is behind; a push the remote turns away says so (`refused`).
+- Errors carry a kind (`transient`, `conflict`, `checks-failed`, `refused`, `fatal`). A short GitHub fault in a wait step waits and checks again with a backoff instead of failing the run; a code step waits out up to six in a row.
+- A run's worktree is removed whenever the run ends (done, failed, cancelled, paused). A paused run ends as `superseded` when a new run starts for its ticket.
 - Lanes are rows: a filter by repository or tracker team, and a fixed slot count, plus one catch-all lane. An outcome lives in the lane of its home repository or team, and all its build tickets run there.
 - Waves: inside a lane, wave 2 starts when every wave 1 outcome there is done. Inside a wave, slots go by outcome order. `PUT /api/outcomes/:id/place` sets both.
 - Pools run some jobs (triage, review) for every lane. The machine total is the sum of all slots.

@@ -38,6 +38,17 @@ GET requests need no token: the server listens on 127.0.0.1 only.
 Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a plain array;
 the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 500 and runs 200.
 
+## Runs
+
+A run's `state` is `running`, `waiting`, `interrupted`, `cancelling`, `cancelled`, `paused`, `superseded`, `done` or `failed`.
+A `paused` run (no account had room) never resumes: it ends as `superseded` when a new run starts for its ticket.
+A run's worktree is removed whenever the run ends; its ticket branch (`of/<ticket>` by default) stays while its pull request is open,
+and the next run of the ticket pushes to the same branch, so it updates the same pull request.
+
+A failed step's output, and the `finding` entry of a failed run, carry `kind`: `transient`, `conflict`, `checks-failed`,
+`refused` (a push the remote turned away) or `fatal`. A `transient` error (network, a GitHub 5xx or GraphQL error, a rate limit)
+does not fail a wait step: the step stays `waiting` with `{ retryAt, tries, kind, error }` and is checked again after a backoff.
+
 ## Notes
 
 ```

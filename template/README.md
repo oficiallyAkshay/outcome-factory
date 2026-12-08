@@ -99,6 +99,9 @@ A child ticket can itself be an outcome: a goal of goals is the same review, one
 | `repos` | `{ "<name>": { "path": "<local clone>", "github": "owner/name" } }`. `init --repo <path>` writes it. A goal's `--repo` names one. |
 | `agent.preset` | The agent CLI. Now: `claude-code`. |
 | `agent.cmd` | Any other agent CLI: the command to run. |
+| `agent.branchPrefix` | The prefix of each ticket's branch. Default `of/`: ticket `ABC-12` builds on `of/ABC-12`. |
+| `agent.base` | The branch each run starts from, fetched fresh. Default: the remote's default branch. `HEAD` keeps the local checkout. |
+| `agent.remote` | The remote to fetch from. Default `origin`. |
 | `chat.webhook` | A webhook that gets one line per event. Or set `OF_CHAT_WEBHOOK`. |
 
 ## A runbook
