@@ -21,7 +21,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/lanes` | `{ key, lanes: [{ id, values, slots, used, mode, catchAll? }], pools: [{ id, jobs, slots, used, mode }] }`. `key` is `repo` or `team`. `mode` is `live`, `plan-only` or `off`. |
 | PUT | `/api/lanes` | Save lanes and pools to the config file. The body is the GET answer without `used`. `400` with a reason on a value in two lanes, mixed key kinds or two catch-all lanes; `409` when the engine has no config file. |
 | POST | `/api/lanes/:id` | Set one lane's or pool's mode: `{ mode, force? }`, written to the config file. `400` on another word, `404` on no such lane or pool, `409` when the engine has no config file. Going `live` from another mode always needs the lane's cutover gate met (see `outcome-factory compare`; with no incumbent file nothing is measured, so the gate is not met). Each decision is recorded as a `cutover` entry under ticket `lane:<id>` with the measured numbers, and `force: true` is recorded as `forced`. A lane the config file turns live on a hot reload goes through the same gate and stays in its old mode when it is not met. Otherwise `409` with code `cutover_gate` and `details` `{ lane, engine, incumbent, minDone, ok, why }`, unless `force: true`. |
-| GET | `/api/outcomes` | Every outcome (a head ticket) as the ticket shape plus `lane`, `order`, `lines`, `rounds` (review rounds since the owner last said go on), `released` (the release entries) and `children` (`{ total, done, ids }`). |
+| GET | `/api/outcomes` | Every outcome (a head ticket), paged (`limit` default 100, `offset`, total in `x-total-count`), as the ticket shape plus `lane`, `order`, `lines`, `rounds` (review rounds since the owner last said go on), `released` (the release entries) and `children` (`{ total, done, ids }`). |
 | GET | `/api/outcomes/:id` | One outcome in the same shape. `404` when the id is not an outcome head. |
 | PUT | `/api/outcomes/:id/place` | Place an outcome: `{ order }`, the position from 0 inside its lane; renumber the lane after a move. Answers the outcome with its `lane` and `order`. `400` when `order` is missing, not a whole number or outside 0 to 9999, or when the body has a `wave` (waves are removed). |
 | GET | `/api/next` | What the router would start next. |
@@ -39,7 +39,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/metrics?ticket=<id>` | The measured values of a ticket's done-when lines: `[{ line, text, value, at }]`, the newest value of each line that has one, in line order; `[]` when none is measured. 400 with no ticket; 404 when there is no such ticket. |
 | GET | `/api/integrations` | The companion tools this machine can use, the role each fills, and whether each is installed. |
 | POST | `/api/integrations/:id/install` | Install one tool with its fixed command. Refused from another origin. |
-| POST | `/api/events` | Add an event. The source is always set to `ui`; the type must be `ticket.upsert`, `note`, `restart`, `place` or `goal` (else 400), so this door cannot send `ticket.done` or `capacity`. The same key twice adds it once. A `ticket.upsert` with source `ui` or `cli`, no `parent` and no `job` (or a job no runbook names) is an outcome: it gets the `review` job, like a typed goal. A ticket may carry `kind`: `work` (the default) or `gate`. |
+| POST | `/api/events` | Add an event. The source is always set to `ui`; the type must be `ticket.upsert`, `note`, `restart`, `place` or `goal` (else 400), so this door cannot send `ticket.done` or `capacity`. The key is stored as `ui:<key>` (so it cannot collide with a tracker key), and the same key twice adds it once. A missing key, a `ticket.upsert` payload with no `id` or with a field outside `id`, `title`, `body`, `repo`, `job`, `parent`, `blockers`, `rank`, `kind`, a `note` with no text or ticket, and a `place` with no integer `order` get 400. A `ticket.upsert` with source `ui` or `cli`, no `parent` and no `job` (or a job no runbook names) is an outcome: it gets the `review` job, like a typed goal. A ticket may carry `kind`: `work` (the default) or `gate`. |
 
 Routes that call a model or start a process (`/api/planner`, `/api/planner/stream`, `/api/integrations`, `/api/integrations/:id/install`, `/api/roles`) have a deadline and an in-flight limit. They answer `504` when the deadline passes and `429` (with `retry-after`) when four are already running. The work stops when the client leaves or the deadline passes. `/api/planner/stream` sends its `200` only once the answer is ready.
 
@@ -68,7 +68,7 @@ a closed or cancelled ticket to an open state, or a restart lifts a stop, the ru
 makes the ticket `done` or `stopped`.
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
-Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `cutover_gate`, `busy`, `internal`, `error`); `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a `503` or `504` carries `internal` with its own message. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
+Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `cutover_gate`, `busy`, `unavailable`, `internal`, `error`); `unavailable` is the `503` answer of a hook that has no secret; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a `503` or `504` carries `internal` with its own message. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
 
 ## Token
 
@@ -229,14 +229,19 @@ event: entry
 data: {"key":"...","ticket":"T-1","kind":"stage","body":{"stage":"running"},...}
 
 event: outcome
-data: {"id":"T-1","order":2,"created":...}
+data: {"id":"T-1","sort_key":2,"created":...}
 
 event: line
 data: {"outcome":"T-1","line":1,"state":"met",...}
 
+event: config
+data: {"change":43}
+
 event: board
 data: {"change":42}
 ```
+
+An `outcome` message carries the stored sort key as `sort_key`, not `order`: `order` on the API is the position from 0 inside the lane, and the stream does not send it. Re-read the outcome for its lane position.
 
 Tickets, runs, steps, entries, outcomes and Done-when lines share one change counter. Each message's `id:` is its row's `change`
 number (the row carries it too), and messages come oldest change first. To catch up after a gap, reconnect with the
@@ -245,9 +250,12 @@ that number, then goes live. Without either, it starts at the newest change. A n
 `reset` event (the database changed; reload everything). A value that is not a whole number is a 400. The counter is stored in
 the database, so it survives a restart. A row changed twice while the client was away is sent once, as it is now.
 
-The explain, lane and order that the ticket list adds depend on other tickets, so a ticket, outcome or line message is
+The explain, lane and order that the ticket list adds depend on other tickets, so a ticket, run, outcome or line message is
 followed by a `board` signal: reload the ticket list on it. A line that a re-read removed sends no message; the `board`
 signal covers it.
+Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
+config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
+`/api/config`, `/api/lanes` and `/api/stats` on `config`. It is not replayed after a gap; a client that reconnects reloads them.
 Each committed change is pushed as it happens: the engine publishes every write to tickets, runs, steps and
 entries, and a write from another process (a job, the command line) reaches it through the wake file
 (see Events). A write that rolled back is never sent. The server does not poll the database,
@@ -284,7 +292,7 @@ environment (`OF_LINEAR_WEBHOOK_SECRET`, `OF_GITHUB_WEBHOOK_SECRET`) is used whe
 With webhooks registered, the tracker pull is a slow fallback: once per `webhooks.fallbackMinutes` (default 10),
 reading only what changed since the last pull. A pull request or check on a branch named `<branchPrefix><ticket>`
 is matched to that ticket.
-A failed tracker pull backs off: the next pull waits `pullBackoffSeconds` (default 30) times 2 per failure in a row, at most 15 minutes; a good pull resets it.
+A failed tracker pull backs off: the next pull waits `pullBackoffSeconds` (default 30) times 2 per failure in a row, at most `pullBackoffMaxMinutes` (default 15); a good pull resets it.
 A hook with no secret set answers `503`; a bad signature, or a Linear `webhookTimestamp` more than 60 seconds off, answers `401`.
 
 | From | Becomes | Key |

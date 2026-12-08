@@ -1,5 +1,5 @@
 // A small JSON Schema checker, zero dependencies. Keywords: type, enum, const, required, properties,
-// additionalProperties, items, minItems, maxItems, minimum, maximum, minLength, maxLength, pattern, oneOf, $ref, $defs.
+// additionalProperties, items, minItems, maxItems, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, pattern, oneOf, anyOf, $ref, $defs.
 // $ref takes another schema's $id ("lane"), a local pointer ("#/$defs/name") or both ("runbook#/$defs/name").
 // Errors are { path, message }; path is "$" for the root, then ".field" and "[index]".
 import { readFileSync, readdirSync } from 'node:fs';
@@ -13,6 +13,11 @@ export const SCHEMAS = Object.fromEntries(
     return [s.$id, s];
   }),
 );
+
+// Keywords the walker implements, and annotations it ignores on purpose; a test refuses any other keyword in a schema.
+export const KEYWORDS = new Set(['type', 'enum', 'const', 'required', 'properties', 'additionalProperties', 'items', 'minItems', 'maxItems',
+  'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'minLength', 'maxLength', 'pattern', 'oneOf', 'anyOf', '$ref', '$defs']);
+export const ANNOTATIONS = new Set(['$id', 'version', 'default', 'x-reload']);
 
 const typeOf = v => (v === null ? 'null' : Array.isArray(v) ? 'array' : Number.isInteger(v) ? 'integer' : typeof v);
 const fits = (v, t) => (t === 'number' ? typeof v === 'number' : t === typeOf(v));
@@ -42,6 +47,8 @@ function walk(schema, value, path, root) {
   if (typeof value === 'number') {
     if (schema.minimum !== undefined && value < schema.minimum) add(`below ${schema.minimum}`);
     if (schema.maximum !== undefined && value > schema.maximum) add(`above ${schema.maximum}`);
+    if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) add(`not above ${schema.exclusiveMinimum}`);
+    if (schema.exclusiveMaximum !== undefined && value >= schema.exclusiveMaximum) add(`not below ${schema.exclusiveMaximum}`);
   }
   if (typeof value === 'string') {
     if (schema.minLength !== undefined && value.length < schema.minLength) add(`shorter than ${schema.minLength}`);
@@ -64,6 +71,10 @@ function walk(schema, value, path, root) {
     }
   }
   if (schema.oneOf) errors.push(...oneOf(schema.oneOf, value, path, root));
+  if (schema.anyOf) {
+    const results = schema.anyOf.map(c => walk(c, value, path, root));
+    if (!results.some(r => r.length === 0)) errors.push(...results.reduce((a, b) => (b.length < a.length ? b : a)));
+  }
   return errors;
 }
 

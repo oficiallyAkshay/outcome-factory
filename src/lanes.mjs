@@ -138,6 +138,10 @@ export function saveLanes(file, body) {
 export function restartKeys(before, after) {
   const props = SCHEMAS.config.properties;
   const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  // Compare the config file as written: a loaded config renames limits to policy and holds the runbook and workflow
+  // folders as parsed objects, so its own keys do not match the schema's.
+  const raw = c => { try { return JSON.parse(c.text); } catch { return c; } };
+  before = raw(before); after = raw(after);
   return Object.keys(props).filter(k => props[k]['x-reload'] && props[k]['x-reload'] !== 'live' && !same(before?.[k], after?.[k]));
 }
 

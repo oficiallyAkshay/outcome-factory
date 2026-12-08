@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, cpSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, cpSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -251,4 +251,37 @@ test('a reload logs "restart needed" for a changed key that is not live, and not
     assert.ok(logs.some(m => /restart needed: cutover/.test(m)), 'cutover is named');
     assert.ok(!logs.some(m => /restart needed: (lanes|guard)/.test(m)), 'live keys are not named');
   } finally { w.close(); }
+});
+
+test('a limits edit logs "restart needed: limits", and a runbook file edit does not log runbooks', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-'));
+  const f = join(dir, 'c.json');
+  mkdirSync(join(dir, 'runbooks'));
+  const rb = n => writeFileSync(join(dir, 'runbooks', 'a.json'), JSON.stringify({ id: 'a', steps: [{ id: 's', kind: 'code', run: 'x', with: { n } }] }));
+  rb(1);
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')], limits: { resumes: 3 } }));
+  const logs = [];
+  const w = watchConfig(f, () => {}, m => logs.push(m), { interval: 30, debounce: 20 });
+  try {
+    await new Promise(r => setTimeout(r, 100));
+    rb(2);
+    writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')], limits: { resumes: 9 } }));
+    assert.ok(await until(() => logs.some(m => /restart needed: limits/.test(m))), 'limits is named');
+    assert.ok(!logs.some(m => /restart needed: runbooks/.test(m)), 'a runbook file edit is live');
+  } finally { w.close(); }
+});
+
+test('periodic settings are live: update, learn, strays and the pull backoff need no restart', async () => {
+  const { restartKeys } = await import('../src/lanes.mjs');
+  const keys = restartKeys({}, { update: { everyHours: 1 }, learn: { everyHours: 1 }, strays: { everyHours: 1 }, pullBackoffSeconds: 5, pullBackoffMaxMinutes: 2 });
+  assert.deepEqual(keys, []);
+});
+
+test('the stray sweep interval and the pull backoff cap load from the config', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-per-'));
+  const f = join(dir, 'c.json');
+  writeFileSync(f, JSON.stringify({ strays: { everyHours: 0.1 }, pullBackoffMaxMinutes: 2 }));
+  const cfg = loadConfig(f);
+  assert.equal(cfg.strays.everyHours, 0.1);
+  assert.equal(cfg.pullBackoffMaxMinutes, 2);
 });

@@ -601,6 +601,25 @@ test('a ticket reads the same in the list, the detail and the stream: lane is th
   } finally { srv.close(); }
 });
 
+test('the restart and goal replies read as the same ticket view: lane computed, run_lane the stamp, with explain and lines', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'S-9', source: 't', job: 'build', repo: 'web-app', team: 'ABC', lane: 'stamp' });
+  db.startRun({ id: 'S-9#1', ticket: 'S-9', job: 'build' });
+  db.moveRun('S-9#1', ['running', 'waiting'], 'failed'); db.refreshStage('S-9');
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const r = await (await fetch(`${base}/api/tickets/S-9/restart`, { method: 'POST' })).json();
+    const g = await (await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text: 'Add a dark mode' }) })).json();
+    const list = await (await fetch(`${base}/api/tickets`)).json();
+    for (const [name, got] of [['restart', r], ['goal', g]]) {
+      const ref = list.find(t => t.id === got.id);
+      for (const k of ['lane', 'run_lane', 'order', 'explain', 'lines']) assert.ok(k in got, `${name} has ${k}`);
+      for (const k of ['lane', 'run_lane', 'order', 'explain']) assert.deepEqual(got[k], ref[k], `${name} ${k}`);
+    }
+    assert.equal(r.run_lane, 'stamp');
+  } finally { srv.close(); }
+});
+
 test('stats and lanes count a run that only re-checks a wait as using no slot, as the planner does', async () => {
   const db = open(':memory:');
   for (const id of ['A', 'B']) {
@@ -634,6 +653,21 @@ test('GET /api/outcomes lists the heads with state, lines, rounds and children; 
     assert.deepEqual((await (await fetch(`${base}/api/outcomes/ABC-1`)).json()).children.ids, ['ABC-2']);
     assert.equal((await fetch(`${base}/api/outcomes/ABC-2`)).status, 404);
     assert.equal((await fetch(`${base}/api/outcomes/NOPE-1`)).status, 404);
+  } finally { srv.close(); }
+});
+
+test('GET /api/outcomes is paged like every list: limit, offset and x-total-count', async () => {
+  const db = open();
+  for (const n of [1, 2, 3]) db.upsertTicket({ id: `PG-${n}`, source: 't', job: 'review', repo: 'web-app' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const all = await fetch(`${base}/api/outcomes`);
+    assert.equal(all.headers.get('x-total-count'), '3');
+    const ids = (await all.json()).map(o => o.id);
+    const r = await fetch(`${base}/api/outcomes?limit=1&offset=1`);
+    assert.equal(r.headers.get('x-total-count'), '3');
+    assert.deepEqual((await r.json()).map(o => o.id), [ids[1]]);
+    assert.equal((await fetch(`${base}/api/outcomes?limit=0`)).status, 400);
   } finally { srv.close(); }
 });
 
@@ -813,6 +847,96 @@ test('the shape check names a field that differs from its schema', () => {
   assert.match(violations(spec, { $ref: '#/components/schemas/Ticket' }, { ...ticket, renamed: 1 })[0], /renamed: not in the schema/);
   const { blockers, ...lacking } = ticket;
   assert.deepEqual(violations(spec, { $ref: '#/components/schemas/Ticket' }, lacking), ['$.blockers: missing']);
+});
+
+test('a reconnect replay stops and closes a client whose buffer passes the bound', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'R1', source: 't' });
+  const { srv, base } = await serve(db, { stream: { maxBuffered: -1 } });
+  let text = '';
+  try { text = await (await fetch(`${base}/api/stream`, { headers: { 'last-event-id': '0' } })).text(); } catch { /* closed before any data */ }
+  assert.ok(!text.includes('event: ticket'), 'no replay frame is buffered for a client past the bound');
+  await new Promise(r => srv.close(r));
+});
+
+test('a replay and the outcomes list build the board view once per batch, not once per row', async () => {
+  const db = open();
+  for (let i = 0; i < 30; i++) db.upsertTicket({ id: `B-${i}`, source: 't', job: 'review', repo: 'web-app' });
+  const prepare = db.raw.prepare.bind(db.raw);
+  let builds = 0; // the head test reads the parents once each time it is built
+  db.raw.prepare = sql => { if (sql.includes('SELECT DISTINCT parent FROM tickets')) builds++; return prepare(sql); };
+  const { srv, base } = await serve(db, LANES);
+  try {
+    builds = 0;
+    const replay = await readStream(base, { 'last-event-id': '0' }, t => (t.match(/event: ticket/g) ?? []).length >= 30);
+    assert.equal((replay.match(/event: ticket/g) ?? []).length, 30);
+    assert.equal(builds, 1, 'one head test for the whole replay');
+    builds = 0;
+    const outs = await (await fetch(`${base}/api/outcomes`)).json();
+    assert.equal(outs.length, 30);
+    assert.equal(builds, 1, 'one head test for the whole outcomes list');
+
+  } finally { srv.close(); }
+});
+
+test('the stream sends a config event then board after a pause, a lane edit or a lane mode change, and board when a run changes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-cfgstream-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }] }));
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't' });
+  const { srv, base } = await serve(db, { ...LANES, configFile: file });
+  try {
+    const post = (path, body, method = 'POST') => fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const count = (text, ev) => text.split(`event: ${ev}\n`).length - 1;
+    const both = t => count(t, 'config') >= 1 && count(t, 'board') >= 1;
+    const pause = await readStream(base, {}, both, { act: () => post('/api/config', { paused: true }) });
+    assert.match(pause, /id: (\d+)\nevent: config\ndata: \{"change":\1\}\n\nid: \1\nevent: board/);
+    const mode = await readStream(base, {}, both, { act: () => post('/api/lanes/web', { mode: 'off' }) });
+    assert.match(mode, /event: config\n/);
+    const lanes = await readStream(base, {}, both, { act: () => post('/api/lanes', { key: 'repo', lanes: [{ id: 'web', values: ['web-app'], slots: 1 }, { id: 'rest', values: [], slots: 1, catchAll: true }] }, 'PUT') });
+    assert.match(lanes, /event: config\n/);
+    const run = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' }) });
+    assert.match(run, /event: run\n/);
+    assert.match(run, /event: board\n/);
+  } finally { srv.close(); }
+});
+
+test('the events door namespaces its key and refuses a ticket.upsert that sets tracker truth or a payload of the wrong shape', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 'linear', job: 'build' });
+  const { srv, base } = await serve(db, { token: undefined });
+  const post = ev => fetch(`${base}/api/events`, { method: 'POST', body: JSON.stringify(ev) });
+  assert.equal((await post({ key: 'x', type: 'ticket.upsert', payload: { id: 'ABC-1', stage: 'done' } })).status, 400);
+  assert.equal((await post({ key: 'x', type: 'ticket.upsert', payload: { id: 'ABC-1', source: 'ui' } })).status, 400);
+  assert.equal((await post({ key: 'x', type: 'ticket.upsert', payload: { title: 'no id' } })).status, 400);
+  assert.equal((await post({ key: 'x', type: 'note', payload: {} })).status, 400);
+  assert.equal((await post({ key: 'x', type: 'place', ticket: 'ABC-1', payload: { order: 'a' } })).status, 400);
+  assert.equal(db.pendingEvents().length, 0);
+  assert.equal((await post({ key: 'linear:ABC-1:5', type: 'note', ticket: 'ABC-1', payload: { text: 'hi' } })).status, 200);
+  assert.equal(db.pendingEvents()[0].key, 'ui:linear:ABC-1:5');
+  assert.equal(db.addEvent({ key: 'linear:ABC-1:5', source: 'linear', type: 'ticket.upsert', payload: { id: 'ABC-1' } }), true);
+  srv.close();
+});
+
+test('a stream read that fails keeps its marks: the rows it missed go out with the next change', async () => {
+  const db = open();
+  const real = db.raw;
+  let fail = false;
+  db.raw = new Proxy(real, { get: (t, p) => p !== 'prepare' ? (typeof t[p] === 'function' ? t[p].bind(t) : t[p]) : sql => {
+    const st = t.prepare(sql);
+    if (/FROM tickets WHERE change/.test(sql)) { const all = st.all.bind(st); st.all = (...a) => { if (fail) { fail = false; throw new Error('SQLITE_BUSY'); } return all(...a); }; }
+    return st;
+  } });
+  const logged = [];
+  const { srv, base } = await serve(db, { log: m => logged.push(m) });
+  const text = await readStream(base, {}, t => t.includes('"id":"B"'), { act: () => {
+    fail = true; db.upsertTicket({ id: 'A', source: 't' });
+    setTimeout(() => db.upsertTicket({ id: 'B', source: 't' }), 100);
+  } });
+  assert.match(text, /"id":"A"/);
+  assert.ok(logged.some(m => /SQLITE_BUSY/.test(m)));
+  await new Promise(r => srv.close(r));
 });
 
 test('POST /api/runs/:id/cancel is idempotent: a repeat on a cancelling or cancelled run answers 200 with its state', async () => {

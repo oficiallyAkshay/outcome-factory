@@ -8,7 +8,8 @@ import { statfsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, openQuestion } from './router.mjs';
-import { executeRun, CLAIM_TTL } from './runner.mjs';
+import { executeRun } from './runner.mjs';
+import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead } from './outcomes.mjs';
@@ -16,7 +17,6 @@ import { intentOfStage } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 
 // A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
-export const RECHECK = 10 * 60_000;
 // A job that dies before any step writes is resumed with a growing wait, and fails the run after this many tries.
 export const START_FAILS = 5;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
@@ -26,7 +26,7 @@ export const TICK_CALL_MS = 120_000;
 const bounded = (p, ms = TICK_CALL_MS) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`timed out after ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
 
 export function createController(db, cfg) {
-  let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? CLAIM_TTL, guard, awake, recheck = policy.recheck ?? RECHECK,
+  let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
     minFreeGb = 5, disk = () => { const s = statfsSync('.'); return s.bavail * s.bsize; } } = cfg;
   // Hot reload: swap lanes, pools, slots, paused and runbooks between ticks; a running job keeps what it started with.
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); }; // a reload (a cleared pause) wakes the tick
@@ -96,6 +96,7 @@ export function createController(db, cfg) {
       return;
     }
     const args = ['--disable-warning=ExperimentalWarning', JOB_PROCESS, '--db', proc.db, '--run', runId, '--engine', proc.engine, '--ttl', String(ttl)];
+    if (policy.jobKill != null) args.push('--kill-grace', String(policy.jobKill));
     if (proc.config) args.push('--config', proc.config);
     // Its own process group, so a cancel also stops what the step started (an agent, a shell).
     const child = spawn(proc.node ?? process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
@@ -130,7 +131,7 @@ export function createController(db, cfg) {
       const progressed = db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
       const n = progressed ? 0 : Number(db.meta(key) ?? 0) + 1;
       db.meta(key, n || null);
-      if (n >= START_FAILS) {
+      if (n >= (policy.startFails ?? START_FAILS)) {
         const error = `job ${runId} died ${n} times before any step wrote (${signal ?? code})`;
         if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
         log(error);
@@ -234,7 +235,7 @@ export function createController(db, cfg) {
       // also kills its agents); one that has not stopped after 15 s is killed.
       if (h?.child) {
         if (!h.cancelAt) { h.cancelAt = Date.now(); signal(h.child, 'SIGTERM', false); }
-        else if (Date.now() - h.cancelAt > 15_000) signal(h.child, 'SIGKILL', true);
+        else if (Date.now() - h.cancelAt > (policy.cancelKill ?? 15_000)) signal(h.child, 'SIGKILL', true);
       }
       else if (!h && (r.claim_until ?? 0) < db.now()) settleCancel(r);
     }
@@ -248,7 +249,7 @@ export function createController(db, cfg) {
     const failed = (ev, e) => {
       log(`event ${ev.key} failed: ${e.message ?? e}`);
       try {
-        if (!db.failEvent(ev.key)) return;
+        if (!db.failEvent(ev.key, policy.eventTries ?? 5, policy.eventRetry)) return;
         const p = ev.payload ?? {};
         if (ev.ticket && db.ticket(ev.ticket))
           db.addEntry(ev.type === 'note'
@@ -302,7 +303,7 @@ export function createController(db, cfg) {
     // A waiting run resumes only when what it waits for came: its retry time, an answer on its ticket, or an
     // event its wait names (a merged pull request, a finished check) on its ticket since it last checked. A wait no
     // event woke is checked again after `recheck`. Its finished steps are skipped.
-    for (const r of db.runs(`state='waiting'`)) {
+    for (const r of paused ? [] : db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
       const held = db.waitingStep(r.id);
       const out = held?.output ?? {};
@@ -352,7 +353,7 @@ export function createController(db, cfg) {
     const now = db.now();
     const at = [];
     const held = pausedUntil();
-    if (held > now && held !== Infinity) at.push(held);
+    if (!paused && held > now && held !== Infinity) at.push(held); // a paused tick settles neither a capacity pause nor a wait
     const retry = db.nextEventRetry(); // a failed note or answer: its retry, not the next slow poll
     if (retry != null) at.push(retry);
     for (const r of db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until);
@@ -361,7 +362,7 @@ export function createController(db, cfg) {
       if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + 15_001 - Date.now()) : 0));
       else if (!h) at.push(r.claim_until ?? 0);
     }
-    for (const r of db.runs(`state='waiting'`)) {
+    for (const r of paused ? [] : db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
       const held = db.waitingStep(r.id);
       const out = held?.output ?? {};
@@ -406,5 +407,5 @@ export function createController(db, cfg) {
     return { handed: ids };
   }
 
-  return { tick, nextDue, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
+  return { tick, nextDue, isPaused: () => paused, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
 }

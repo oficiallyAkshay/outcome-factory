@@ -17,6 +17,7 @@ import { reviewRounds } from './outcomes.mjs';
 import { integrations, httpError, roles, choose } from './integrations.mjs';
 import { VERSION } from './update.mjs';
 import { settings, saveSettings } from './config.mjs';
+import { assertValid } from './schema.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -29,6 +30,7 @@ const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !runs.length || runs.includes('planner') ? 'you' : 'review';
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
+const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note', 'restart', 'place', 'goal'];
 export const API_VERSION = '0.5.0';
 
@@ -57,29 +59,36 @@ function since(url, order) {
 // process, or from another one through the wake file) reads the rows changed after the last change number read and
 // pushes them, oldest change first. Every message's id: is its row's change number, from the one counter all those
 // rows share, so a client that reconnects with Last-Event-ID (or ?since=) gets what it missed. Nothing reads the
-// database while nothing changes. A ticket, outcome or line message also sends a `board` signal: the explain, lane and
+// database while nothing changes. A ticket, run, outcome or line message also sends a `board` signal: the explain, lane and
 // order of other tickets depend on it, so a client reloads the lists (their rows carry those) on it.
 // maxBuffered: a client whose buffer passes it is too slow and is closed (it reconnects with its last change number);
 // maxClients: a new stream past it is refused with a 503.
-function createWatcher(db, { view = r => r, maxBuffered = 1 << 20, maxClients = 100 } = {}) {
+function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClients = 100, log = () => {} } = {}) {
   const q = sql => db.raw.prepare(sql);
-  const src = (table, shape) => ({ shape, sql: q(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`),
+  // batch (optional) maps all the shaped rows of one read at once, so a view that builds shared state builds it once per batch.
+  const src = (table, shape, batch = null) => ({ shape, batch, sql: q(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`),
     top: q(`SELECT max(change) m FROM ${table}`) });
   const sources = {
-    ticket: src('tickets', r => view({ ...r, blockers: JSON.parse(r.blockers) })),
+    ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
     run: src('runs', r => r),
     step: src('steps', r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
     entry: src('entries', r => ({ ...r, body: JSON.parse(r.body) })),
-    outcome: src('outcomes', ({ ord, ...r }) => ({ ...r, order: ord })),
+    // The stored sort key is sent as sort_key: `order` elsewhere is the position from 0 inside the lane.
+    outcome: src('outcomes', ({ ord, ...r }) => ({ ...r, sort_key: ord })),
     line: src('lines', r => r),
   };
-  const BOARD = new Set(['ticket', 'outcome', 'line']);
+  const BOARD = new Set(['ticket', 'run', 'outcome', 'line']);
   const clients = new Set();
   const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   // The messages for every row of the given kinds changed after the marks, oldest change first, then one board signal.
   function replay(kinds, from, to = {}) {
     const out = [];
-    for (const k of kinds) for (const r of sources[k].sql.all(from[k] ?? 0)) if (r.change <= (to[k] ?? Infinity)) out.push([r.change, k, sources[k].shape(r)]);
+    for (const k of kinds) {
+      const rows = sources[k].sql.all(from[k] ?? 0).filter(r => r.change <= (to[k] ?? Infinity));
+      const shaped = sources[k].shape ? rows.map(sources[k].shape) : rows;
+      const views = sources[k].batch ? sources[k].batch(shaped) : shaped;
+      rows.forEach((r, i) => out.push([r.change, k, views[i]]));
+    }
     out.sort((x, y) => x[0] - y[0]);
     const text = out.map(([c, k, d]) => frame(c, k, d));
     if (out.some(([, k]) => BOARD.has(k))) text.push(frame(out.at(-1)[0], 'board', { change: out.at(-1)[0] }));
@@ -88,24 +97,49 @@ function createWatcher(db, { view = r => r, maxBuffered = 1 << 20, maxClients = 
   let mark = {};
   const top = () => Object.fromEntries(Object.entries(sources).map(([k, s]) => [k, s.top.get().m ?? 0]));
   const dirty = new Set();
+  // A client whose buffer passes the bound is too slow: close it; it reconnects with its last change number and gets what it missed.
+  // Every write to a client (live frame, reconnect replay, heartbeat) goes through here. It returns false once the client is closed.
+  const send = (c, text) => {
+    if (c.destroyed || c.writableLength > maxBuffered) { c.destroy(); return false; }
+    c.write(text);
+    return true;
+  };
   function read() {
-    const kinds = [...dirty]; dirty.clear();
-    const from = mark;
-    mark = top();
-    for (const text of replay(kinds, from, mark)) for (const c of clients) {
-      // A client whose buffer passes the bound is too slow: close it; it reconnects with its last change number and gets what it missed.
-      if (c.writableLength > maxBuffered) c.destroy(); else c.write(text);
-    }
+    const kinds = [...dirty];
+    const from = mark, now = top();
+    // Only the kinds replayed move their marks, and only once the replay worked: a kind whose notification has not
+    // arrived yet keeps its old mark, and a read that throws leaves its kinds dirty to be tried again.
+    const texts = replay(kinds, from, now);
+    for (const text of texts) for (const c of clients) send(c, text);
+    mark = { ...mark, ...Object.fromEntries(kinds.map(k => [k, now[k]])) };
+    for (const k of kinds) dirty.delete(k);
   }
   // Changes in one turn of the event loop are read once.
-  let catchup = null;
+  let catchup = null, scheduled = false;
+  const schedule = () => {
+    if (scheduled) return;
+    scheduled = true;
+    setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); /* a busy database; the kinds stay dirty and the next change or catchup reads again */ } });
+  };
   const onChange = kind => {
-    if (!dirty.size) setImmediate(() => { try { read(); } catch { dirty.clear(); /* a busy database; the next change reads again */ } });
     for (const k of kind && sources[kind] ? [kind] : Object.keys(sources)) dirty.add(k);
+    schedule();
   };
   return {
     // `from` is a change number (Last-Event-ID or ?since=): replay every change after it before going live; null starts at the newest.
     full: () => clients.size >= maxClients,
+    // State that is no row (pause, lane layout or mode, a config reload) changed: send `config` with a new number from the one
+    // counter, then `board`, so a client reloads the views that depend on it. Rows already waiting go first, so the ids stay in order.
+    config() {
+      if (!clients.size) return;
+      try {
+        if (dirty.size) read();
+        db.raw.prepare(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
+        const change = Number(db.raw.prepare(`SELECT value FROM meta WHERE key='change'`).get().value);
+        const text = frame(change, 'config', { change }) + frame(change, 'board', { change });
+        for (const c of clients) send(c, text);
+      } catch { /* a busy database: the client's next poll or the next change covers it */ }
+    },
     add(res, from = null) {
       if (!clients.size) {
         mark = top(); db.on('change', onChange);
@@ -113,10 +147,10 @@ function createWatcher(db, { view = r => r, maxBuffered = 1 << 20, maxClients = 
         catchup = setInterval(() => onChange(), 10_000); catchup.unref();
       }
       const latest = Math.max(...Object.values(mark));
-      if (from !== null && from > latest) res.write(frame(latest, 'reset', { change: latest })); // a counter from another database: reload everything
-      else if (from !== null) for (const text of replay(Object.keys(sources), Object.fromEntries(Object.keys(sources).map(k => [k, from])), mark)) res.write(text);
+      if (from !== null && from > latest) send(res, frame(latest, 'reset', { change: latest })); // a counter from another database: reload everything
+      else if (from !== null) for (const text of replay(Object.keys(sources), Object.fromEntries(Object.keys(sources).map(k => [k, from])), mark)) if (!send(res, text)) break; // a client past the bound is closed and gets no more of the replay
       clients.add(res);
-      const beat = setInterval(() => res.write(': beat\n\n'), 15_000);
+      const beat = setInterval(() => send(res, ': beat\n\n'), 15_000);
       res.on('close', () => {
         clearInterval(beat);
         clients.delete(res);
@@ -135,7 +169,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
-  const fail = (res, e, headers = {}) => json(res, e.status, { error: e.message, code: e.code, ...(e.details === undefined ? {} : { details: e.details }) }, headers);
+  const fail = (res, e, headers = {}) => json(res, e.status, { error: e.message, code: e.code, ...(e.details === undefined ? {} : { details: e.details }) }, e.close ? { connection: 'close', ...headers } : headers);
   // The body is a plain JSON object, at most 1 MiB; anything else is a 400 (413 when too large).
   const decodeParam = v => { try { return decodeURIComponent(v); } catch { throw httpError(400, 'bad path encoding'); } };
   const body = async req => {
@@ -146,7 +180,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
     return v;
   };
-  const watcher = createWatcher(db, { ...stream, view: t => placed([db.ticket(t.id) ?? t])[0] }); // the stream sends the same ticket view as the list
+  const watcher = createWatcher(db, { ...stream, log, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)) }); // the stream sends the same ticket view as the list
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
@@ -164,9 +198,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // The one ticket read shape (list, detail, place reply, stream). lane is always the computed lane (null when none
   // takes it); the stamp stored from the last run start is run_lane. explain is the waiting reason. An outcome
   // ticket (a goal: its own outcome, or a parent with no parent) also carries its order: its position from 0 inside its lane.
-  const placed = (tickets, B = board(db, L)) => {
-    const isHead = headTest();
-    const why = explainer(db, L, { paused: isPaused() });
+  // The shared state of a batch: the board, the head test and the explainer, built once and passed to every row.
+  const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }) });
+  const placed = (tickets, { B, isHead, why } = placeCtx()) => {
     return tickets.map(t => {
       const { lane: run_lane, ...rest } = t;
       const p = B.place.get(outcomeKey(t));
@@ -176,9 +210,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     });
   };
   // An outcome as the app reads it: its head ticket with lane, order, done-when lines, review rounds, releases and children.
-  const outcomeView = (t, B) => {
+  const outcomeView = (t, ctx) => {
     const kids = db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE outcome=? AND id<>?').all(t.id, t.id);
-    return { ...placed([t], B)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
+    return { ...placed([t], ctx)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
       children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
   };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
@@ -206,7 +240,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const b = await body(req);
       if (typeof b.text !== 'string' || !b.text.trim()) throw httpError(400, 'text is required');
-      const key = typeof b.key === 'string' && b.key ? b.key : `ui:note:${randomUUID()}`;
+      const key = `ui:${typeof b.key === 'string' && b.key ? b.key : `note:${randomUUID()}`}`;
       const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
     } },
@@ -215,7 +249,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       // A repeat of a restart that worked (the ticket is already open) answers the ticket again.
       if (!['ready', 'running', 'waiting'].includes(db.ticket(params.id).stage) && !db.reopen(params.id, 'ui')) throw httpError(409, 'the ticket is not stopped');
-      json(res, 200, db.ticket(params.id));
+      json(res, 200, placed([db.ticket(params.id)])[0]);
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -252,6 +286,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       L = saveLanes(configFile, await body(req));
+      watcher.config();
       json(res, 200, laneView());
     } },
     // Set one lane's or pool's mode (live, plan-only, off) in the config file. Body: { mode, force? }.
@@ -265,18 +300,21 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const d = decideLaneMode(db, lane, mode, { cutover, force: force === true, by: 'api' });
       if (!d.ok) throw httpError(409, `lane ${lane.id} has not met its cutover gate: ${d.gate.why.join('; ')}`, { code: 'cutover_gate', details: d.gate });
       lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
+      watcher.config();
       json(res, 200, laneView());
     } },
     // Every outcome (a head ticket) with its state, in lane order. Read one with GET /api/outcomes/:id.
-    { method: 'GET', path: '/api/outcomes', handler: ({ res }) => {
-      const B = board(db, L), isHead = headTest();
-      const heads = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id').all().map(r => db.ticket(r.id)).filter(isHead);
-      json(res, 200, heads.map(t => outcomeView(t, B)));
+    // Paged like every list (?limit=&offset=, default 100; x-total-count). The head test and the explainer are built once per request.
+    { method: 'GET', path: '/api/outcomes', handler: ({ url, res }) => {
+      const { limit, offset } = page(url, 100);
+      const ctx = placeCtx();
+      const heads = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id').all().map(r => db.ticket(r.id)).filter(ctx.isHead);
+      json(res, 200, heads.slice(offset, offset + limit).map(t => outcomeView(t, ctx)), { 'x-total-count': heads.length });
     } },
     { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t || !headTest()(t)) throw httpError(404, 'no outcome');
-      json(res, 200, outcomeView(t, board(db, L)));
+      json(res, 200, outcomeView(t, placeCtx()));
     } },
     // Place an outcome in its lane: its order there. Body: { order }. Waves are gone: a body with wave is refused.
     { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {
@@ -309,9 +347,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const ck = typeof b.key === 'string' && b.key ? b.key : typeof hk === 'string' && hk ? hk : null;
       const evKey = ck ? `goal:key:${ck}` : null;
       const seen = evKey ? db.raw.prepare('SELECT ticket FROM events WHERE key=?').get(evKey) : null;
-      if (seen?.ticket && db.ticket(seen.ticket)) return json(res, 200, db.ticket(seen.ticket));
+      if (seen?.ticket && db.ticket(seen.ticket)) return json(res, 200, placed([db.ticket(seen.ticket)])[0]);
       const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos, source: 'ui', key: evKey });
-      json(res, 201, t);
+      json(res, 201, placed([db.ticket(t.id) ?? t])[0]);
     } },
     // The planner behind the New outcome page: one model call per message. Body: { outcome, message, history }.
     { method: 'POST', path: '/api/planner', handler: async ({ req, res, signal }) => {
@@ -369,7 +407,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // Change some of them ({ paused?, companions? }); the engine reloads the file without a restart.
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      json(res, 200, saveSettings(configFile, await body(req)));
+      const saved = saveSettings(configFile, await body(req));
+      watcher.config();
+      json(res, 200, saved);
     } },
     // The companion roles: each one's question, the tools that fill it and the one chosen; a POST records a choice.
     { method: 'GET', path: '/api/roles', handler: async ({ res, signal }) => {
@@ -393,7 +433,19 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => {
       const ev = await body(req);
       if (!UI_EVENT_TYPES.includes(ev?.type)) throw httpError(400, `type must be one of: ${UI_EVENT_TYPES.join(', ')}`);
-      json(res, 200, { added: db.addEvent({ ...ev, source: 'ui' }) });
+      // Its key is namespaced, so it cannot collide with a tracker event's key (linear:ID:ts) and swallow it, and its
+      // payload is checked per type, so a bad one is refused here, not dead-lettered by the controller later.
+      if (typeof ev.key !== 'string' || !ev.key) throw httpError(400, 'key is required');
+      const p = ev.payload;
+      if (ev.type === 'ticket.upsert') {
+        if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.id !== 'string' || !p.id) throw httpError(400, 'payload.id is required');
+        const bad = Object.keys(p).filter(k => !UI_TICKET_FIELDS.includes(k));
+        if (bad.length) throw httpError(400, `payload may not set: ${bad.join(', ')}`);
+        try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message); }
+      }
+      if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
+      if (ev.type === 'place' && !Number.isInteger(p?.order)) throw httpError(400, 'place needs an integer order');
+      json(res, 200, { added: db.addEvent({ ...ev, key: `ui:${ev.key}`, source: 'ui' }) });
     } },
   ];
   // The routes that call a model or start a process: each has a deadline (504 when it passes), an abort signal that
@@ -508,7 +560,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // A socket or parse error from one client must not reach the process: the API shares it with the controller.
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   // A config reload hands over new lanes and pools.
-  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); };
+  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
   server.close = cb => { watcher.close(); return close(cb); };

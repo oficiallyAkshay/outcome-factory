@@ -26,21 +26,23 @@ import { importLessons, learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { settleStrays } from '../src/strays.mjs';
+import { restartEngine } from '../src/restart.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
-import { compareLane, formatCompare, guardReload } from '../src/compare.mjs';
+import { compareLane, formatCompare, guardReload, guardBoot, decideLaneMode } from '../src/compare.mjs';
 import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, lane: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, lane: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, force: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 async function boot() {
-  const cfg = loadConfig(o.config);
-  mkdirSync(dirname(cfg.db), { recursive: true });
-  const db = open(cfg.db);
+  const cfg0 = loadConfig(o.config);
+  mkdirSync(dirname(cfg0.db), { recursive: true });
+  const db = open(cfg0.db);
+  const cfg = guardBoot(db, cfg0); // a lane the file turns live against a held cutover decision stays held
   let b;
   const { adapters, code, waits } = await buildEngine(cfg, { db });
   // Each job runs in its own process, built from the same config.
@@ -54,7 +56,7 @@ async function boot() {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | webhooks register | compare [--lane <id>] [--since <date>] [--json] | screen history <repo> | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> [--force] | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | webhooks register | compare [--lane <id>] [--since <date>] [--json] | screen history <repo> | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -131,7 +133,7 @@ const commands = {
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks),
-      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover });
+      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, ...b.hooks }, cutover: b.cfg.cutover, limits: b.cfg.apiLimits });
     api.listen(port, '127.0.0.1', () => {
       const bound = api.address().port;
       claim({ port: bound, version: VERSION, token });
@@ -154,7 +156,7 @@ const commands = {
       if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(ms + 5, 2 ** 31 - 1)); dueTimer.unref?.(); }
     };
     const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); arm(); });
-    const wake = one(async () => { if (!b.cfg.paused) await b.ctl.tick(); arm(); });
+    const wake = one(async () => { await b.ctl.tick(); arm(); }); // a paused tick is cheap and holds the sessions at once
     sched.listen(b.db, 'event', wake); // a new event wakes the controller at once
     loop();
     sched.interval(loop, Number(o.every) * 1000);
@@ -165,18 +167,9 @@ const commands = {
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
     // are handed over, not stopped and not waited for. Off with "update": { "auto": false } in the config.
     const auto = () => b.cfg.update.auto !== false;
-    const restart = async version => {
-      sched.close();
-      await new Promise(ok => api.close(ok));
-      const { handed } = await b.ctl.handoff();
-      b.db.close();
-      release(); // the new engine must not find this one's claim
-      console.log(new Date().toISOString(), `updated to ${version}; restarting, ${handed.length} running job(s) keep running`);
-      // A supervisor (the service, the Mac app) starts the new version; on its own, the engine starts it itself.
-      if (process.env.OF_SUPERVISED) process.exit(75);
-      spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true, env: { ...process.env, OF_REPLACES_PID: String(process.pid) } }).unref();
-      process.exit(0);
-    };
+    const restart = version => restartEngine({ sched, api, ctl: b.ctl, db: b.db, release, version, supervised: process.env.OF_SUPERVISED,
+      spawnNew: () => spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true, env: { ...process.env, OF_REPLACES_PID: String(process.pid) } }).unref(),
+      exit: code => process.exit(code) });
     const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick
       if (!auto()) return;
       const r = await update();
@@ -187,12 +180,12 @@ const commands = {
     // Each due-time reads the live config, so a changed interval takes effect at once; while "paused" is on, none of it runs.
     const learnOne = serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent, b.cfg.learn));
     // Stray pull requests (an open one on the engine's branches with no live run): closed with a comment, or adopted
-    // with "github": { "strays": "adopt" }; once an hour, never inside the tick.
+    // with "github": { "strays": "adopt" }; once an hour ("strays": { "everyHours": n } changes it), never inside the tick.
     const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix }));
     const due = periodic({
       update: { hours: () => b.cfg.update.everyHours ?? 6, first: 60_000, run: check },
       learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: learnOne },
-      strays: { hours: () => 1, run: straysOne },
+      strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: straysOne },
     }, { paused: () => b.cfg.paused });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
@@ -306,8 +299,16 @@ const commands = {
   },
   lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|plan-only|off>');
+    const cfg = loadConfig(o.config), lane = [...cfg.lanes, ...cfg.pools].find(l => l.id === id);
+    if (!lane) throw new Error(`no lane or pool ${id}`);
+    // Going live goes through the same cutover gate as the API: a decision is recorded; --force overrides it.
+    const db = open(cfg.db);
+    let d;
+    try { d = decideLaneMode(db, lane, mode, { cutover: cfg.cutover, force: o.force === true, by: 'cli' }); } finally { db.close(); }
+    if (d.gate) console.log(formatCompare(d.gate));
+    if (!d.ok) { console.log(`lane ${id} stays ${lane.mode ?? 'live'}: the cutover gate is not met (use --force to override)`); process.exitCode = 1; return; }
     setLaneMode(o.config, id, mode);
-    console.log(`lane ${id} is ${mode}`);
+    console.log(`lane ${id} is ${mode}${d.forced ? ' (forced)' : ''}`);
   },
 };
 
