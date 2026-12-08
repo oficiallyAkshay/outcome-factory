@@ -192,6 +192,36 @@ const MIGRATIONS = [
   // 30: the job process that holds a run: its pid and its start time, so a takeover can stop the old job's group.
   `ALTER TABLE runs ADD COLUMN job_pid INTEGER;
   ALTER TABLE runs ADD COLUMN job_started TEXT;`,
+  // 31: the kernel refuses a state, an intent or an entry kind it does not know (a typo no longer escapes every list),
+  // and a question or an answer, the typed decision record, is never changed or deleted once written.
+  `CREATE TRIGGER IF NOT EXISTS runs_state_known BEFORE INSERT ON runs
+    WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded','paused')
+    BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS runs_state_known_update BEFORE UPDATE OF state ON runs
+    WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded','paused')
+    BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS steps_state_known BEFORE INSERT ON steps
+    WHEN NEW.state NOT IN ('running','waiting','done','failed','redo','interrupted')
+    BEGIN SELECT RAISE(ABORT, 'a step state is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS steps_state_known_update BEFORE UPDATE OF state ON steps
+    WHEN NEW.state NOT IN ('running','waiting','done','failed','redo','interrupted')
+    BEGIN SELECT RAISE(ABORT, 'a step state is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS tickets_intent_known BEFORE INSERT ON tickets
+    WHEN NEW.intent NOT IN ('open','held','closed','cancelled')
+    BEGIN SELECT RAISE(ABORT, 'a ticket intent is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS tickets_intent_known_update BEFORE UPDATE OF intent ON tickets
+    WHEN NEW.intent NOT IN ('open','held','closed','cancelled')
+    BEGIN SELECT RAISE(ABORT, 'a ticket intent is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS entries_kind_known BEFORE INSERT ON entries
+    WHEN NEW.kind NOT IN ('question','answer','finding','proof','stage','note','instruction','reply','plan','made','withdrawn','released','ticked','cutover','ci')
+    BEGIN SELECT RAISE(ABORT, 'an entry kind is not known'); END;
+  CREATE TRIGGER IF NOT EXISTS entries_decision_kept BEFORE UPDATE ON entries
+    WHEN OLD.kind IN ('question','answer') AND (NEW.key IS NOT OLD.key OR NEW.ticket IS NOT OLD.ticket OR NEW.kind IS NOT OLD.kind
+      OR NEW.round IS NOT OLD.round OR NEW.body IS NOT OLD.body OR NEW.at IS NOT OLD.at)
+    BEGIN SELECT RAISE(ABORT, 'a question and an answer are never changed'); END;
+  CREATE TRIGGER IF NOT EXISTS entries_decision_never_deleted BEFORE DELETE ON entries
+    WHEN OLD.kind IN ('question','answer')
+    BEGIN SELECT RAISE(ABORT, 'a question and an answer are never deleted'); END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 

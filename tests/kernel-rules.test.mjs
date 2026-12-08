@@ -123,3 +123,25 @@ test('a done step is final and an ended run takes no step writes', () => {
   assert.throws(() => db.setStep('K-9#1', 'new', 'running'), /run is open/);
   assert.equal(db.endRun, undefined);
 });
+
+test('the kernel refuses a run state, a step state, a ticket intent and an entry kind it does not know', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('K-10'));
+  db.startRun({ id: 'K-10#1', ticket: 'K-10', job: 'build' });
+  assert.throws(() => db.moveRun('K-10#1', ['running'], 'canceled'), /run state is not known/);
+  assert.equal(db.run('K-10#1').state, 'running');
+  assert.throws(() => db.setStep('K-10#1', 's', 'finished', null), /step state is not known/);
+  assert.throws(() => db.raw.prepare("UPDATE tickets SET intent='archived' WHERE id='K-10'").run(), /intent is not known/);
+  assert.throws(() => db.raw.prepare("INSERT INTO entries (key,ticket,kind,body,at) VALUES ('x','K-10','qustion','{}',1)").run(), /entry kind is not known/);
+});
+
+test('a question and an answer are never changed or deleted', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('K-11'));
+  db.addEntry({ ticket: 'K-11', kind: 'question', round: 1, key: 'q:K-11:1', body: { text: 'Which?', choices: [], class: 'other', suggestion: 'A', evidence: 'e' } });
+  db.addEntry({ ticket: 'K-11', kind: 'answer', round: 1, key: 'a:K-11:1', body: { choice: 'A', text: 'A' } });
+  for (const key of ['q:K-11:1', 'a:K-11:1']) {
+    assert.throws(() => db.raw.prepare("UPDATE entries SET body='{}' WHERE key=?").run(key), /never changed/);
+    assert.throws(() => db.raw.prepare('DELETE FROM entries WHERE key=?').run(key), /never deleted/);
+  }
+});
