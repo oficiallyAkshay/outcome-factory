@@ -438,16 +438,20 @@ export function createController(db, cfg) {
     // window skips expired running claims the same way, so they are due when it ends.
     const idle = paused || stopping || now < held;
     const graced = t => (now < graceUntil ? Math.max(t, graceUntil + 1) : t);
-    for (const r of idle ? [] : db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(graced(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until));
+    // tick resumes nothing while the disk is short, so a lapsed claim is not due then (it would arm a 0 ms timer).
+    const noRoom = !idle && roomOnDisk();
+    for (const r of idle || noRoom ? [] : db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(graced(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until));
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
       if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + pol('cancelKill') + 1 - Date.now()) : 0));
       else if (!h) at.push(r.claim_until ?? 0);
     }
+    let wanted;
     for (const r of paused || idle ? [] : db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
       const held = db.waitingStep(r.id);
-      const out = held?.output ?? {};
+      // A run with no step left to wait on resumes only when the planner picks its ticket (as tick does).
+      if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) continue;
       at.push(waitAt(held));
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;
