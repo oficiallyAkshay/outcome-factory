@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
 import { plan, explain } from './router.mjs';
 import { cancelRun } from './runner.mjs';
-import { createHooks } from './intake.mjs';
+import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { integrations } from './integrations.mjs';
@@ -160,6 +160,7 @@ export function createApi(db, { lanes = [], slots = 1, web = null, token = proce
       lanes: lanes.map(l => ({ id: l.id, used: running.filter(r => r.lane === l.id).length, max: l.max ?? null })),
       slots: { used: running.length, total: slots },
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
+      ...(trackerHealth(db) && { tracker: trackerHealth(db) }),
     };
   }
 
