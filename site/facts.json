@@ -1,6 +1,6 @@
 {
  "date": "2026-12-08",
- "lines": 7077,
+ "lines": 7214,
  "files": 50,
  "dependencies": 0,
  "node": "22.13",
@@ -8,23 +8,23 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 694
+   "lines": 721
   },
   {
    "file": "src/api.mjs",
-   "lines": 635
+   "lines": 660
   },
   {
    "file": "src/controller.mjs",
-   "lines": 487
+   "lines": 512
   },
   {
    "file": "src/runner.mjs",
-   "lines": 348
+   "lines": 356
   },
   {
    "file": "bin/of.mjs",
-   "lines": 331
+   "lines": 336
   },
   {
    "file": "adapters/tracker/linear.mjs",
@@ -36,11 +36,11 @@
   },
   {
    "file": "src/router.mjs",
-   "lines": 277
+   "lines": 284
   },
   {
    "file": "src/lanes.mjs",
-   "lines": 209
+   "lines": 225
   },
   {
    "file": "src/workflows.mjs",
@@ -64,7 +64,7 @@
   },
   {
    "file": "adapters/agent/worktree.mjs",
-   "lines": 168
+   "lines": 173
   },
   {
    "file": "src/planner.mjs",
@@ -72,7 +72,7 @@
   },
   {
    "file": "adapters/agent/cli.mjs",
-   "lines": 145
+   "lines": 149
   },
   {
    "file": "src/setup.mjs",
@@ -83,6 +83,10 @@
    "lines": 131
   },
   {
+   "file": "src/config.mjs",
+   "lines": 120
+  },
+  {
    "file": "src/update.mjs",
    "lines": 120
   },
@@ -91,16 +95,12 @@
    "lines": 119
   },
   {
-   "file": "src/config.mjs",
-   "lines": 116
-  },
-  {
    "file": "src/outcomes.mjs",
-   "lines": 112
+   "lines": 114
   },
   {
    "file": "src/engine.mjs",
-   "lines": 104
+   "lines": 105
   },
   {
    "file": "adapters/accounts/index.mjs",
@@ -111,28 +111,28 @@
    "lines": 97
   },
   {
-   "file": "src/job-process.mjs",
+   "file": "src/lessons.mjs",
    "lines": 88
   },
   {
-   "file": "src/lessons.mjs",
-   "lines": 88
+   "file": "src/job-process.mjs",
+   "lines": 83
   },
   {
    "file": "src/integrations.mjs",
    "lines": 78
   },
   {
-   "file": "src/stage.mjs",
+   "file": "adapters/tracker/local.mjs",
    "lines": 75
   },
   {
-   "file": "adapters/tracker/local.mjs",
-   "lines": 72
+   "file": "src/claim.mjs",
+   "lines": 75
   },
   {
-   "file": "src/claim.mjs",
-   "lines": 65
+   "file": "src/stage.mjs",
+   "lines": 75
   },
   {
    "file": "src/restart.mjs",
