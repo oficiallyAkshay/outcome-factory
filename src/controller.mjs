@@ -110,6 +110,8 @@ export function createController(db, cfg) {
         ? db.raw.prepare(`UPDATE runs SET state='running', claim_until=?, owner=? WHERE id=? AND state='interrupted'`).run(db.now() + ttl, owner, r.id).changes === 1
         : db.claim(r.id, { owner, ttl });
       if (!took) continue;
+      // A shutdown stopped this run on purpose (a restart, an update): its cut-off step is not counted as a crash.
+      if (r.state === 'interrupted') db.raw.prepare(`UPDATE steps SET state='interrupted' WHERE run=? AND state='running'`).run(r.id);
       db.setStage(r.ticket, 'running');
       launch(r.id); started++;
     }
