@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { planDecisions, setLaneMode, watchConfig } from '../src/lanes.mjs';
+import { setLaneMode, watchConfig } from '../src/lanes.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const clock = () => { let t = 1000; return () => ++t; };
@@ -16,6 +16,8 @@ const T = (id, repo, o = {}) => ({ id, source: 'test', job: 'build', outcome: `o
 const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'ok' }] } };
 const code = { ok: async () => ({ ok: true }) };
 const lane = (id, mode, o = {}) => ({ id, key: 'repo', values: [id], slots: 5, ...(mode ? { mode } : {}), ...o });
+// The plan-only decisions, oldest first.
+const plans = db => db.raw.prepare(`SELECT ticket, json_extract(body,'$.lane') lane FROM entries WHERE kind='plan' ORDER BY at, rowid`).all();
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 25)); } return false; };
 
 test('a plan-only lane records what it would start and starts nothing', async () => {
@@ -25,9 +27,9 @@ test('a plan-only lane records what it would start and starts nothing', async ()
   assert.equal(await ctl.tick(), 0);
   assert.equal(db.runs().length, 0);
   assert.equal(db.ticket('s1').stage, 'ready');
-  assert.deepEqual(planDecisions(db).map(d => [d.ticket, d.lane]), [['s1', 'sh'], ['s2', 'sh']]);
+  assert.deepEqual(plans(db).map(d => [d.ticket, d.lane]), [['s1', 'sh'], ['s2', 'sh']]);
   await ctl.tick(); // a second tick records the same decision once
-  assert.equal(planDecisions(db).length, 2);
+  assert.equal(plans(db).length, 2);
 });
 
 test('a plan-only lane takes no slot from a live lane', async () => {
@@ -45,7 +47,7 @@ test('an off lane neither starts nor records work; going back is one setting', a
   db.upsertTicket(T('o1', 'x'));
   const ctl = createController(db, { lanes: [lane('x', 'off')], slots: 1, runbooks, code });
   assert.equal(await ctl.tick(), 0);
-  assert.equal(planDecisions(db).length, 0);
+  assert.equal(plans(db).length, 0);
   ctl.configure({ lanes: [lane('x', 'live')] });
   assert.equal(await ctl.tick(), 1);
   await ctl.settle();
@@ -101,7 +103,7 @@ test('a catch-all plan-only lane does not take tickets of another lane', async (
   const all = { id: 'all', catchAll: true, slots: 5, mode: 'plan-only' };
   const ctl = createController(db, { lanes: [all, lane('li', 'off')], slots: 1, runbooks, code });
   await ctl.tick();
-  assert.equal(planDecisions(db).length, 0);
+  assert.equal(plans(db).length, 0);
 });
 
 test('a running build whose lane goes off stops at once and is ready again when the lane is live', async () => {
@@ -220,7 +222,7 @@ test('a live install with lanes by outcomes still loads and keeps each lane, its
   O('c1-0', 'TA-2036'); O('c5-0', 'TB-678'); O('x-0', 'XYZ-1');
   const ctl = () => createController(db, { ...loadConfig(f), runbooks, code });
   assert.equal(await ctl().tick(), 0, 'every lane is off: nothing starts');
-  assert.equal(planDecisions(db).length, 0);
+  assert.equal(plans(db).length, 0);
   // Going live is one lane at a time; a plan-only lane records its picks in its own lane.
   setLaneMode(f, 'column-5', 'plan-only');
   setLaneMode(f, 'column-4', 'live');
@@ -231,7 +233,7 @@ test('a live install with lanes by outcomes still loads and keeps each lane, its
   for (const r of db.runs()) picks.push([r.ticket, r.lane]);
   assert.deepEqual(picks[0], ['c1-0', 'column-1'], 'the higher-ranked lane goes first');
   assert.ok(picks.slice(1).every(([t, l]) => t.startsWith('c4-') && l === 'column-4'), JSON.stringify(picks));
-  assert.deepEqual(planDecisions(db).map(d => [d.ticket, d.lane]), [['c5-0', 'column-5']]);
+  assert.deepEqual(plans(db).map(d => [d.ticket, d.lane]), [['c5-0', 'column-5']]);
   assert.equal(db.ticket('x-0').stage, 'ready', 'an outcome no lane lists gets no lane');
   await c.settle();
 });

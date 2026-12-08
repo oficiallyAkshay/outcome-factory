@@ -227,3 +227,24 @@ test('a prompt of 4 MB reaches the agent intact by stdin and the argument list s
   assert.equal(await agent.complete(prompt), createHash('sha256').update(prompt).digest('hex'));
   assert.ok(seen.join(' ').length < 1000);
 });
+
+test('a prompt budget trims the largest inputs first and records what it cut', async () => {
+  let prompt;
+  const run = async (cmd, args, { input }) => { prompt = input; return 'RESULT: {"status":"done","result":"ok"}'; };
+  const agent = cliAgent({ preset: 'codex', run, promptBudget: 3000 });
+  const out = await agent.run({ ticket: { ...ticket, body: 'b'.repeat(5000) }, instructions: ['keep this whole'], outputs: { prior: 'o'.repeat(2000) } });
+  assert.match(prompt, /keep this whole/, 'the small input stays whole');
+  assert.ok(prompt.includes('b'.repeat(1400)) && !prompt.includes('b'.repeat(1600)), 'the brief is cut most');
+  assert.ok(out.cut.brief > 3500 && out.cut.outputs > 500, JSON.stringify(out.cut));
+  assert.equal(out.cut.told, undefined);
+});
+
+test("a lane ability catalog goes into the run package's prompt", async () => {
+  let prompt;
+  const run = async (cmd, args, { input }) => { prompt = input; return 'RESULT: {"status":"done","result":"ok"}'; };
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'web' });
+  await cliAgent({ preset: 'codex', run, abilities: { web: ['can open a browser', 'can deploy a preview'] } }).run({ db, run: 'T-1#1', ticket });
+  assert.match(prompt, /What this lane can do:\n- can open a browser\n- can deploy a preview\n/);
+});

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { ask, raise, deliverQuestions, answer, takeNote, replyJob, takeInstructions, questionThread } from '../src/questions.mjs';
+import { ask, raise, answer, takeNote, replyJob, takeInstructions, questionThread } from '../src/questions.mjs';
 import { runJob } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -37,21 +37,21 @@ test('one open question per ticket: a second ask returns the open round and post
   const db = fresh();
   db.upsertTicket(T('a'));
   const f = fakes();
-  assert.equal(await raise(db, 'a', { text: 'Which name?', choices: ['x', 'y'] }, f), 1);
-  assert.equal(await raise(db, 'a', { text: 'Another thing?' }, f), 1);
-  assert.equal(ask(db, 'a', { text: 'And a third?' }), 1);
+  assert.equal(await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Which name?', choices: ['x', 'y'] }, f), 1);
+  assert.equal(await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Another thing?' }, f), 1);
+  assert.equal(ask(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'And a third?' }), 1);
   assert.equal(db.entries('a', 'question').length, 1);
   assert.equal(f.comments.length, 1);
   assert.equal(f.posts.length, 1);
   await takeNote(db, 'a', { id: 'n1', text: 'x' }, { interpret: f.agent.interpret });
-  assert.equal(await raise(db, 'a', { text: 'Next?' }, f), 2);
+  assert.equal(await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Next?' }, f), 2);
 });
 
 test('a question is posted to the tracker as a comment and to chat', async () => {
   const db = fresh();
   db.upsertTicket(T('a'));
   const f = fakes();
-  await raise(db, 'a', { text: 'Which name?', choices: ['x', 'y'], suggestion: 'x' }, f);
+  await raise(db, 'a', { text: 'Which name?', choices: ['x', 'y'], suggestion: 'x', evidence: 'a test' }, f);
   assert.equal(f.comments[0].id, 'a');
   assert.match(f.comments[0].body, /Which name\?/);
   assert.match(f.comments[0].body, /x \/ y/);
@@ -64,7 +64,7 @@ test('a question still posts to chat when the tracker fails', async () => {
   db.upsertTicket(T('a'));
   const f = fakes();
   f.tracker.comment = async () => { throw new Error('down'); };
-  await raise(db, 'a', { text: 'ok?' }, f);
+  await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'ok?' }, f);
   assert.equal(f.posts.length, 1);
 });
 
@@ -72,7 +72,7 @@ test('the reply job answers a note that is a question and posts where the note c
   const db = fresh();
   db.upsertTicket(T('a'));
   const f = fakes();
-  await raise(db, 'a', { text: 'Which name?', choices: ['x', 'y'] }, f);
+  await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Which name?', choices: ['x', 'y'] }, f);
   const thread = questionThread(db, 'a', 1);
   // From chat, in the question's thread: the reply goes to that thread.
   const r1 = await takeNote(db, 'a', { id: 'n1', text: 'what does x mean?', source: 'chat', thread }, { interpret: f.agent.interpret, reply: f });
@@ -106,7 +106,7 @@ test('an instruction note is recorded and does not answer the open question', as
   const db = fresh();
   db.upsertTicket(T('a'));
   const f = fakes();
-  await raise(db, 'a', { text: 'ok?' }, f);
+  await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'ok?' }, f);
   const r = await takeNote(db, 'a', { id: 'n1', text: 'please skip the tests' }, { interpret: f.agent.interpret });
   assert.equal(r.kind, 'instruction');
   assert.deepEqual(db.entries('a', 'instruction').map(e => e.body.text), ['skip the tests']);
@@ -143,7 +143,7 @@ test('the question.ask step posts the question', async () => {
   db.upsertTicket(T('a'));
   const f = fakes();
   const { code } = builtins(f);
-  const out = await code['question.ask']({ db, ticket: db.ticket('a'), step: { text: 'Go?' } });
+  const out = await code['question.ask']({ db, ticket: db.ticket('a'), step: { text: "Go?", suggestion: "yes", evidence: "a test" } });
   assert.equal(out, 1);
   assert.equal(f.comments.length, 1);
   assert.equal(f.posts.length, 1);
@@ -189,7 +189,7 @@ test('a note that fails to read does not stop the tick: later events apply, work
   const c = createController(db, { lanes: [{ id: 'm', min: 0, max: 2, rank: 1 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'x' }] } }, code: { x: () => 1 },
     adapters: { agent: { interpret: async () => { throw new Error('capacity: every account is exhausted'); } } } });
   db.upsertTicket({ id: 'A', source: 't', job: 'build' });
-  ask(db, 'A', { text: 'q' });
+  ask(db, 'A', { suggestion: 'yes', evidence: 'a test', text: 'q' });
   db.addEvent({ key: 'n', source: 'linear', type: 'note', ticket: 'A', payload: { text: 'yes' } });
   db.addEvent({ key: 't', source: 't', type: 'ticket.upsert', payload: { id: 'B', job: 'build' } });
   await c.tick(); await c.settle();
@@ -204,7 +204,7 @@ test('a blocked build agent asks its question, the run waits, and the answer rea
   const db = open();
   const seen = [];
   let calls = 0;
-  const run = async () => (++calls === 1 ? 'RESULT: {"status":"blocked","result":"Is the look a yes?","choices":["Yes","Fix it"],"suggestion":"Fix it"}' : 'RESULT: {"status":"done","result":"ok"}');
+  const run = async () => (++calls === 1 ? 'RESULT: {"status":"blocked","result":"Is the look a yes?","suggestion":"Yes","evidence":"a test","choices":["Yes","Fix it"],"suggestion":"Fix it"}' : 'RESULT: {"status":"done","result":"ok"}');
   const base = cliAgent({ preset: 'codex', run });
   const agent = { run: async ctx => { seen.push(ctx.instructions ?? []); return base.run(ctx); } };
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md', retries: 1 }] };
@@ -229,7 +229,7 @@ test('an answer is never lost when the note reader fails: with a question open, 
   // Live 2026-12-08: a look review question carried 10 pictures; reading the owner's answer failed (spawn E2BIG) and it was kept as a plain note.
   const db = open();
   db.upsertTicket({ id: 'P-1', source: 't', job: 'build' });
-  ask(db, 'P-1', { text: 'Does it look right?', choices: ['Yes', 'Fix it'], images: ['data:image/jpeg;base64,' + 'A'.repeat(1000)] });
+  ask(db, 'P-1', { suggestion: 'yes', evidence: 'a test', text: 'Does it look right?', choices: ['Yes', 'Fix it'], images: ['data:image/jpeg;base64,' + 'A'.repeat(1000)] });
   const r = await takeNote(db, 'P-1', { id: 'n1', text: 'B: Fix it' }, { interpret: async () => { throw new Error('spawn E2BIG'); } });
   assert.equal(r.kind, 'answer');
   assert.equal(db.entries('P-1', 'answer')[0].body.text, 'B: Fix it');
@@ -249,7 +249,7 @@ test('a question is a typed record: choices by label, attachments as blob links,
   db.upsertTicket(T('a'));
   const f = fakes();
   const hash = db.putBlob(Buffer.from('picture bytes'), 'image/png');
-  await raise(db, 'a', { text: 'Which logo?', choices: ['Round', { label: 'Square', description: 'sharp corners' }],
+  await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Which logo?', choices: ['Round', { label: 'Square', description: 'sharp corners' }],
     attachments: [{ hash, name: 'logo.png', type: 'image/png' }] }, { ...f, base: 'http://engine.test' });
   const q = db.entries('a', 'question')[0].body;
   assert.deepEqual(q.choices, [{ label: 'Round' }, { label: 'Square', description: 'sharp corners' }]);
@@ -265,7 +265,7 @@ test('a question is a typed record: choices by label, attachments as blob links,
 test('a blocked agent asks the way a review does: its question reaches the tracker and chat once', async () => {
   const db = open();
   const f = fakes();
-  const run = async () => 'RESULT: {"status":"blocked","result":"Which colour?","choices":["Blue","Green"]}';
+  const run = async () => 'RESULT: {"status":"blocked","result":"Which colour?","suggestion":"Yes","evidence":"a test","choices":["Blue","Green"]}';
   const agent = cliAgent({ preset: 'codex', run });
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
   const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, chat: f.chat } });
@@ -283,7 +283,7 @@ test('a typed answer reaches the blocked agent as its choice and text when the r
   const db = open();
   const seen = [];
   let calls = 0;
-  const run = async () => (++calls === 1 ? 'RESULT: {"status":"blocked","result":"Which colour?","choices":["Blue","Green"]}' : 'RESULT: {"status":"done","result":"ok"}');
+  const run = async () => (++calls === 1 ? 'RESULT: {"status":"blocked","result":"Which colour?","suggestion":"Yes","evidence":"a test","choices":["Blue","Green"]}' : 'RESULT: {"status":"done","result":"ok"}');
   const base = cliAgent({ preset: 'codex', run });
   const agent = { run: async ctx => { seen.push(ctx.instructions ?? []); return base.run(ctx); } };
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
@@ -302,7 +302,7 @@ test('a blocked agent result carries attachments as worktree file paths, and the
   writeFileSync(join(dir, 'shot.png'), 'png bytes');
   const db = open();
   const f = fakes();
-  const run = async () => 'RESULT: {"status":"blocked","result":"Does it look right?","choices":["Yes","Fix it"],"attachments":["shot.png","../outside.txt"]}';
+  const run = async () => 'RESULT: {"status":"blocked","result":"Does it look right?","suggestion":"Yes","evidence":"a test","choices":["Yes","Fix it"],"attachments":["shot.png","../outside.txt"]}';
   const agent = cliAgent({ preset: 'codex', run, cwd: dir });
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
   const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, base: 'http://engine.test' } });
@@ -318,7 +318,7 @@ test('a question posted to the tracker carries a stable key, so a retried write 
   const db = fresh();
   db.upsertTicket(T('k'));
   const keys = [];
-  await raise(db, 'k', { text: 'Which size?', choices: ['S', 'M'] }, { tracker: { comment: async (id, body, key) => { keys.push(key); } } });
+  await raise(db, 'k', { suggestion: 'yes', evidence: 'a test', text: 'Which size?', choices: ['S', 'M'] }, { tracker: { comment: async (id, body, key) => { keys.push(key); } } });
   assert.deepEqual(keys, [db.entries('k', 'question')[0].key]);
 });
 
@@ -328,31 +328,6 @@ test('a reply posted to the tracker carries a stable key, so a retried write pos
   const keys = [];
   await replyJob(db, 'r', { id: 'n1', text: 'Why?' }, { agent: { reply: async () => 'Because.' }, tracker: { comment: async (id, body, key) => { keys.push(key); } } });
   assert.deepEqual(keys, ['r:r:n1']);
-});
-
-test('a question whose posts failed is delivered again, and a delivered one is not posted twice', async () => {
-  const db = fresh();
-  db.upsertTicket(T('a'));
-  const f = fakes();
-  const down = { tracker: { comment: async () => { throw new Error('down'); } }, chat: { post: async () => { throw new Error('down'); } } };
-  assert.equal(await raise(db, 'a', { text: 'Which name?' }, down), 1);
-  assert.equal(f.comments.length + f.posts.length, 0);
-  await deliverQuestions(db, f);
-  assert.equal(f.comments.length, 1);
-  assert.equal(f.posts.length, 1);
-  assert.equal(questionThread(db, 'a', 1), 't1');
-  await deliverQuestions(db, f);
-  assert.equal(f.comments.length + f.posts.length, 2);
-});
-
-test('only the failed channel is sent again', async () => {
-  const db = fresh();
-  db.upsertTicket(T('a'));
-  const f = fakes();
-  await raise(db, 'a', { text: 'Which?' }, { tracker: f.tracker, chat: { post: async () => { throw new Error('down'); } } });
-  await deliverQuestions(db, f);
-  assert.equal(f.comments.length, 1);
-  assert.equal(f.posts.length, 1);
 });
 
 test('a chat note read while a typed answer lands leaves one answer for the round', async () => {
@@ -368,4 +343,43 @@ test('a chat note read while a typed answer lands leaves one answer for the roun
   assert.equal(answers[0].key, 'a:a:1');
   assert.equal(r.kind, 'note');
   assert.equal(db.entries('a', 'note').length, 1);
+});
+
+test('a question whose tracker post fails is recorded and posted again under its stable key', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  const keys = [];
+  let down = true;
+  const tracker = { comment: async (id, body, key) => { if (down) throw new Error('tracker down'); keys.push(key); } };
+  const c = createController(db, { adapters: { tracker } });
+  await raise(db, 'a', { text: 'Which one?', suggestion: 'The first', evidence: 'it is the smaller change' }, { tracker });
+  assert.equal(db.entries('a', 'note').find(e => e.key === 'qf:a:1')?.body.error, 'tracker down');
+  await c.tick();
+  assert.deepEqual(keys, []);
+  down = false;
+  await c.tick();
+  await c.tick();
+  assert.deepEqual(keys, ['q:a:1']);
+});
+
+test('a-bare-ask-is-refused', () => {
+  const db = open();
+  db.upsertTicket({ id: 'b', source: 'local' });
+  assert.throws(() => ask(db, 'b', { text: 'Which name?' }), /recommendation and its evidence/);
+  assert.throws(() => ask(db, 'b', { text: 'Which name?', suggestion: 'x' }), /recommendation and its evidence/);
+  assert.throws(() => ask(db, 'b', { text: 'Which name?', evidence: 'x is taken' }), /recommendation and its evidence/);
+  assert.equal(db.entries('b', 'question').length, 0);
+});
+
+test('a-question-carries-class-recommendation-and-evidence', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'c', source: 'local' });
+  db.upsertTicket({ id: 'd', source: 'local' });
+  const posted = [];
+  await raise(db, 'c', { text: 'Raise the plan price?', class: 'money', suggestion: 'Yes', evidence: ['costs rose 20%'] }, { tracker: { comment: async (id, text) => posted.push(text) } });
+  ask(db, 'd', { text: 'Which font?', class: 'fonts', suggestion: 'Serif', evidence: 'the logo is serif' });
+  const body = db.entries('c', 'question')[0].body;
+  assert.deepEqual([body.class, body.suggestion, body.evidence], ['money', 'Yes', ['costs rose 20%']]);
+  assert.equal(db.entries('d', 'question')[0].body.class, 'other'); // a class outside the list
+  assert.match(posted[0], /Class: money\n[\s\S]*Suggested: Yes\nEvidence: costs rose 20%/);
 });

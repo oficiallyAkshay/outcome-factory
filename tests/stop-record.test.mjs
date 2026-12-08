@@ -1,0 +1,73 @@
+// One record for each stop that needs the owner: its kind and the owner's class.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { executeRun } from '../src/runner.mjs';
+import { linear } from '../adapters/tracker/linear.mjs';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { createApi } from '../src/api.mjs';
+
+const failing = (err, adapters = {}) => ({
+  runbooks: { bad: { id: 'bad', steps: [{ id: 'a', kind: 'code', run: 'boom' }] } },
+  code: { boom: () => { throw err; } }, waits: {}, adapters,
+});
+async function stop(db, id, engine) {
+  if (!db.ticket(id)) db.upsertTicket({ id, source: 'test', job: 'bad' });
+  const run = `${id}#${db.runs(`ticket='${id}'`).length + 1}`;
+  db.startRun({ id: run, ticket: id, job: 'bad' });
+  await executeRun(db, run, engine);
+}
+
+test('a stop has a typed kind and the owner\'s class from the config list', async () => {
+  const db = open(':memory:');
+  await stop(db, 'T-1', failing(Object.assign(new Error('a push the remote refused'), { kind: 'refused', class: 'security' })));
+  await stop(db, 'T-2', failing(Object.assign(new Error('odd'), { class: 'weather' })));
+  await stop(db, 'T-3', failing(Object.assign(new Error('spend'), { class: 'cost' }), { classes: ['cost', 'other'] }));
+  const last = id => db.entries(id, 'finding').at(-1).body;
+  assert.deepEqual([last('T-1').kind, last('T-1').class], ['refused', 'security']);
+  assert.deepEqual([last('T-2').kind, last('T-2').class], ['fatal', 'other'], 'a class outside the list is other');
+  assert.equal(last('T-3').class, 'cost', 'an install gives its own list');
+});
+
+test('one alert per ticket and kind: a repeat stop updates its comment, never duplicates it', async () => {
+  const comments = new Map(); // id -> body
+  const fetchImpl = async (url, init) => {
+    const b = JSON.parse(init.body), v = b.variables, headers = new Headers({ 'x-ratelimit-requests-remaining': '1000' });
+    let data;
+    if (/commentCreate/.test(b.query)) {
+      if (comments.has(v.id)) return new Response(JSON.stringify({ errors: [{ message: 'duplicate key' }] }), { status: 200, headers });
+      comments.set(v.id, v.b); data = { commentCreate: { success: true } };
+    } else if (/commentUpdate/.test(b.query)) { comments.set(v.id, v.b); data = { commentUpdate: { success: true } }; }
+    else if (/comment\(id/.test(b.query)) data = { comment: comments.has(v.id) ? { id: v.id } : null };
+    else data = { workflowStates: { nodes: [] } };
+    return new Response(JSON.stringify({ data }), { status: 200, headers });
+  };
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'bad' });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { stopped: null } }, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const stopWith = async (n, kind, error) => {
+    db.addEntry({ ticket: 'T-1', kind: 'finding', body: { kind, class: 'other', error } });
+    db.addEntry({ ticket: 'T-1', kind: 'stage', body: { stage: 'stopped' }, key: `stage:T-1:stopped:${n}` });
+    await t.push(db);
+  };
+  await stopWith(1, 'fatal', 'first');
+  await stopWith(2, 'fatal', 'second');
+  assert.equal(comments.size, 1, 'the same kind on the same ticket is one alert');
+  assert.match([...comments.values()][0], /second/, 'the repeat updates the alert');
+  await stopWith(3, 'refused', 'third');
+  assert.equal(comments.size, 2, 'another kind is its own alert');
+});
+
+test('the stats list the stopped tickets with their stop kind and class', async () => {
+  const db = open(':memory:');
+  await stop(db, 'T-1', failing(Object.assign(new Error('no'), { kind: 'refused', class: 'release' })));
+  db.upsertTicket({ id: 'T-2', source: 'test', job: 'bad' });
+  const srv = createApi(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }] }).listen(0);
+  await once(srv, 'listening');
+  const s = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/stats`)).json();
+  srv.close();
+  assert.deepEqual(s.stopped, [{ id: 'T-1', kind: 'refused', class: 'release', error: 'no' }]);
+});

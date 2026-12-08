@@ -16,7 +16,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | POST | `/api/tickets/:id/answer` | Answer an open question: `{ round, choice, text }`. Recorded as it is, with no agent reading it. See [Questions](#questions). |
 | GET | `/api/blobs/:hash` | One stored file, such as a picture on a question, by the SHA-256 of its bytes. Served with its content type; the bytes never change. 404 when there is none. |
 | GET | `/api/runs` | Runs, newest first. Paged. |
-| GET | `/api/runs/:id` | One run's record: the run with `steps` (each step: `run`, `id`, `state`, `attempts`, `output`, `at`; a reader that connects late reads them here instead of the stream), `model`, `account`, `cost` (US dollars), `tokens` and `repo_commit` (the commit it started from); `inputs`, the content hash each step used last for each input (`runbook`, `rules`, `brief`, `lessons`, `merges`: the pull requests merged in the last 14 days on the paths the ticket names; `command`: a code step's supplied command); and `changed`, each input whose hash changed when the run resumed (`{ step, role, from, to, at }`). 404 for an unknown run. |
+| GET | `/api/runs/:id` | One run's record: the run with `steps` (each step: `run`, `id`, `state`, `attempts`, `output`, `at`; a reader that connects late reads them here instead of the stream), `model`, `account`, `cost` (US dollars), `tokens`, `repo_commit` (the commit it started from), and `ci_minutes` and `ci_cost` (US dollars): the CI its pull requests used, added once their checks finished (null before); `inputs`, the content hash each step used last for each input (`runbook`, `rules`, `brief`, `lessons`, `merges`: the pull requests merged in the last 14 days on the paths the ticket names; `command`: a code step's supplied command); and `changed`, each input whose hash changed when the run resumed (`{ step, role, from, to, at }`). 404 for an unknown run. |
 | POST | `/api/runs/:id/cancel` | Cancel a run: a running job stops and the run ends `cancelled`. 409 when it already ended. |
 | GET | `/api/lanes` | `{ key, lanes: [{ id, values, slots, used, mode, catchAll? }], pools: [{ id, jobs, slots, used, mode }] }`. `key` is `repo` or `team`. `mode` is `live`, `plan-only` or `off`. |
 | PUT | `/api/lanes` | Save lanes and pools to the config file. The body is the GET answer without `used`. `400` with a reason on a value in two lanes, mixed key kinds or two catch-all lanes. |
@@ -25,7 +25,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/outcomes/:id` | One outcome in the same shape. `404` when the id is not an outcome head. |
 | PUT | `/api/outcomes/:id/place` | Place an outcome: `{ order }`, the position from 0 inside its lane; renumber the lane after a move. Answers the outcome with its `lane` and `order`. `400` when `order` is missing or not a whole number, or when the body has a `wave` (waves are removed). |
 | GET | `/api/next` | What the router would start next. |
-| GET | `/api/stats` | Counts by stage, slots used per lane and pool, claim-to-done times, and `tracker` (last success, last error and failures in a row for the tracker pull and push). |
+| GET | `/api/stats` | Counts by stage, slots used per lane and pool, claim-to-done times, `stopped` (each stopped ticket, newest first: `{ id, kind, class, error }`, its stop's error kind, the owner's class and error), and `tracker` (last success, last error and failures in a row for the tracker pull and push). |
 | GET | `/api/stream` | Live changes as Server-Sent Events. |
 | POST | `/api/goals` | Type a goal (`{ text, repo? }`). It becomes a ticket `G-<n>` that runs the outcome review. |
 | POST | `/api/planner` | Plan an outcome in chat (`{ outcome, message, history }`). One agent call answers with a reply, follow-up questions, new done-when lines, a plan and lessons. The lessons are kept as proposed lessons (source `planner`). 501 with no agent; 502 when the agent fails. |
@@ -61,7 +61,7 @@ own rank, and takes a free slot of its lane before any lane's minimum; a build t
 it. Its open blockers rank as Urgent too. It needs no outcome: a scoped install still reads it. A pause still stops it.
 
 A `ticket.upsert` event may state intent by a stage name: `done` is closed, `stopped` is cancelled, any other is
-open. Each tick heals a stored stage that differs from the derived one. A reopen is a restart: when the tracker moves
+open. The engine heals a stored stage that differs from the derived one when it starts. A reopen is a restart: when the tracker moves
 a closed or cancelled ticket to an open state, or a restart lifts a stop, the run that ended before it no longer
 makes the ticket `done` or `stopped`.
 
@@ -93,8 +93,16 @@ A run's worktree is removed whenever the run ends; its ticket branch (`of/<ticke
 and the next run of the ticket pushes to the same branch, so it updates the same pull request.
 
 A failed step's output, and the `finding` entry of a failed run, carry `kind`: `transient`, `conflict`, `checks-failed`,
-`refused` (a push the remote turned away) or `fatal`. A `transient` error (network, a GitHub 5xx or GraphQL error, a rate limit)
+`billing`, `refused` (a push the remote turned away), `silent` (an agent alive with no output for `adapters.agent.silent` seconds,
+default 1200, 0 = off: its process tree is stopped as hung) or `fatal`. A `transient` error (network, a GitHub 5xx or GraphQL error, a rate limit)
 does not fail a wait step: the step stays `waiting` with `{ retryAt, tries, kind, error }` and is checked again after a backoff.
+`billing` is a failed check whose annotations say GitHub would not run it for the account's billing (payments failed, or the
+spending limit). The run stops with no fix round. The first one in a repository asks a question on its ticket (choice
+`Billing fixed`) and adds a `finding` entry keyed `alarm:billing:<repo>:<n>`; no ticket of that repository is claimed until
+the question is answered.
+A fix round after failed checks that leaves the pull request's head commit unchanged takes no new agent round: the engine
+re-runs the failed jobs once (`gh run rerun --failed`) and adds a `finding` entry `{ rerun, before, after }` with the pull
+request number and the head before and after the round. The same head failing again takes a fix round.
 
 ## Outcomes
 
@@ -134,7 +142,7 @@ an answer to an open question, a new question, or an instruction.
 A question entry's `body` is a typed record:
 
 ```
-{ "text": "Which logo?", "suggestion": "Round",
+{ "text": "Which logo?", "class": "brand", "suggestion": "Round", "evidence": ["the mark is round"],
   "choices": [{ "label": "Round" }, { "label": "Square", "description": "sharp corners" }],
   "attachments": [{ "hash": "<sha-256>", "name": "logo.png", "type": "image/png" }] }
 ```
@@ -150,10 +158,16 @@ ones; a changed line asks again. `Refuse` ends the step as `refused` with the re
 unreadable refuses). `outcome-factory screen history <repo>` names each commit of a repository whose message,
 added lines or file names hold a private word, before the repository goes public.
 
-Older questions may hold choices as plain strings; read a string as its label. An attachment is a blob:
-show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`.
+`class` is the owner's class of the question: `money`, `client data`, `brand`, `security`, `release` or `other` (a
+config may give its own list; any other value is `other`). `suggestion` is the recommendation and `evidence` a line
+or a list of lines that back it. A question without both is refused, so a bare ask never reaches the owner; older
+questions may lack them. Older questions may hold choices as plain strings; read a string as its label. An attachment is a blob:
+show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`. The tracker comment and chat post of a
+question link each attachment at `webhooks.publicUrl` when it is set, else at the engine's local address.
 An agent that ends blocked names its attachments as file paths in its worktree (`"attachments": ["shot.png"]` in
 its RESULT); the engine stores each as a blob. A path outside the worktree is dropped.
+A tracker comment that fails leaves a `note` entry on the ticket (`{ "unposted": "tracker", "error": "..." }`); each
+tick posts it again under the key `q:<ticket>:<round>` while the question is open, so it lands once.
 
 Answer with a choice, free text, or both:
 

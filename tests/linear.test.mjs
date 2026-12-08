@@ -126,7 +126,7 @@ test('stage changes go back to Linear: mapped stages move the state, and a quest
   // Running is a run, not a stage anyone sets.
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1');
   db.startRun({ id: 'X-1#1', ticket: 'X-1', job: 'build' }); db.refreshStage('X-1');
-  ask(db, 'T-1', { text: 'Which database?', choices: ['a', 'b'] });
+  ask(db, 'T-1', { suggestion: 'yes', evidence: 'a test', text: 'Which database?', choices: ['a', 'b'] });
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, states: { out: { running: 'In Progress', done: 'Done' } }, pushFrom: 'start' });
   assert.equal(await t.push(db), 1); // a question asked while the run works adds no stage: the run, not the ask, makes it
   const muts = f.calls.filter(c => /mutation/.test(c.query));
@@ -194,6 +194,17 @@ test('a push entry that keeps failing is skipped with a finding, and the entries
   assert.equal(await t.push(db), 2);
   assert.match(db.entries('T-1', 'finding').at(-1).body.error, /no workflow state named In Progress/);
   assert.ok(f.calls.some(c => /issueUpdate/.test(c.query) && c.variables.i === 'T-2'));
+});
+
+test('the push failure count lives in entries, so a restart does not reset it', async () => {
+  const f = fakeLinear({ states: [{ id: 's1', name: 'Done', type: 'completed' }] });
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
+  const engine = () => linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1'); // the team has no "In Progress" state
+  await assert.rejects(engine().push(db)); await assert.rejects(engine().push(db));
+  assert.equal(await engine().push(db), 1);
+  assert.match(db.entries('T-1', 'finding').at(-1).body.error, /no workflow state named In Progress/);
 });
 
 test('the push cursor lives in the work database, so a copied database keeps its place', async () => {
@@ -281,44 +292,11 @@ test('a question raised on a Linear ticket is posted once: the push never posts 
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
-  await raise(db, 'T-1', { text: 'Which database?', choices: ['a', 'b'] }, { tracker: t });
+  await raise(db, 'T-1', { suggestion: 'yes', evidence: 'a test', text: 'Which database?', choices: ['a', 'b'] }, { tracker: t });
   await t.push(db);
   const asked = f.calls.filter(c => /commentCreate/.test(c.query) && /Which database\?/.test(c.variables.b));
   assert.equal(asked.length, 1);
   assert.match(asked[0].variables.b, /Choices: a \/ b/);
-});
-
-test('a retried tracker create makes the child once: it carries a stable id and adds only the blockers it lacks', async () => {
-  const issues = new Map(); // uuid -> { id, identifier, rels: [blocker identifiers] }
-  let failRelation = true;
-  const calls = [];
-  const fetchImpl = async (url, init) => {
-    const b = JSON.parse(init.body); calls.push(b);
-    const headers = new Headers({ 'x-ratelimit-requests-remaining': '1000' });
-    let data;
-    if (/issueCreate/.test(b.query)) {
-      const i = { id: b.variables.input.id ?? `auto-${issues.size}`, identifier: `T-${issues.size + 10}`, rels: [] };
-      issues.set(i.id, i); data = { issueCreate: { issue: { id: i.id, identifier: i.identifier } } };
-    } else if (/issueRelationCreate/.test(b.query)) {
-      if (failRelation) return new Response(JSON.stringify({ errors: [{ message: 'boom' }] }), { status: 200, headers });
-      issues.get(b.variables.b).rels.push(b.variables.a.replace('uuid-', '')); data = { issueRelationCreate: { success: true } };
-    } else if (/inverseRelations/.test(b.query) && !/title/.test(b.query)) {
-      const i = issues.get(b.variables.id);
-      data = { issue: i ? { id: i.id, identifier: i.identifier, inverseRelations: { nodes: i.rels.map(r => ({ type: 'blocks', issue: { identifier: r } })) } } : null };
-    } else if (/teams\(/.test(b.query)) data = { teams: { nodes: [{ id: 'team-1' }] } };
-    else if (/issue\(id:\$id\)\{id\}/.test(b.query)) data = { issue: { id: `uuid-${b.variables.id}` } };
-    else if (/issue\(id:\$id\)/.test(b.query)) { const i = [...issues.values()].find(x => x.identifier === b.variables.id); data = { issue: { ...issue(i.identifier), id: i.id } }; }
-    return new Response(JSON.stringify({ data }), { status: 200, headers });
-  };
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl });
-  const args = { title: 'child', parent: 'T-1', blockers: ['T-2', 'T-3'], key: 'made:run1:0' };
-  await assert.rejects(t.create(args), /boom/);
-  failRelation = false;
-  const made = await t.create(args);
-  assert.equal(issues.size, 1, 'the retry makes no second issue');
-  assert.equal(calls.filter(c => /issueCreate/.test(c.query)).length, 1);
-  assert.deepEqual([...issues.values()][0].rels.sort(), ['T-2', 'T-3']);
-  assert.equal(made.id, 'T-10');
 });
 
 test('a Linear call and the update check carry an abort deadline, so a half-open connection cannot stall the loop', async () => {
@@ -370,4 +348,46 @@ test('a ticket already in its derived state is not moved by the level check', as
   await t.push(db); // given up; the level check sees Linear already at In Progress
   assert.ok(!f.calls.some(c => /issueUpdate/.test(c.query)), 'no move when the states agree');
   assert.equal(db.raw.prepare(`SELECT count(*) c FROM intake WHERE name LIKE 'linear:owed:%'`).get().c, 0, 'the debt is cleared');
+});
+
+test('a ticket with two repo labels is refused: it is never built and the refusal is a finding', async () => {
+  const f = fakeLinear({ issues: [issue('A-1', { labels: { nodes: [{ name: 'repo:web' }, { name: 'repo:api' }] } })] });
+  const t = linear({ apiKey: 'k', team: 'A', teamRepos: { A: 'web' }, fetchImpl: f.fetchImpl });
+  const [ev] = await t.pull();
+  assert.equal(ev.payload.job, null);
+  assert.equal(ev.payload.repo, undefined);
+  assert.match(ev.payload.refused, /two repo labels: web, api/);
+  const db = open(join(mkdtempSync(join(tmpdir(), 'of-')), 'w.db'));
+  const { createController } = await import('../src/controller.mjs');
+  db.addEvent(ev);
+  await createController(db, {}).tick();
+  assert.equal(db.ticket('A-1').job, null);
+  assert.match(db.entries('A-1', 'finding').at(-1).body.error, /two repo labels/);
+});
+
+test('a tracker create retried with the same key files one issue and one link', async () => {
+  // A fake Linear that keeps what it made by id and refuses a second write with the same id, as Linear does.
+  const made = new Map(), links = new Map();
+  let lost = true; // the first create's answer is lost on the way back, so the caller retries
+  const fetchImpl = async (url, init) => {
+    const { query, variables: v } = JSON.parse(init.body);
+    let data, errors;
+    if (/teams\(/.test(query)) data = { teams: { nodes: [{ id: 'team-uuid' }] } };
+    else if (/issueCreate/.test(query)) {
+      if (made.has(v.input.id)) errors = [{ message: 'duplicate id' }];
+      else { made.set(v.input.id, { ...issue(`T-${made.size + 2}`), id: v.input.id }); if (lost) { lost = false; errors = [{ message: 'socket hang up' }]; } else data = { issueCreate: { issue: made.get(v.input.id) } }; }
+    } else if (/issueRelationCreate/.test(query)) {
+      if (links.has(v.id)) errors = [{ message: 'duplicate id' }]; else { links.set(v.id, v); data = { issueRelationCreate: { success: true } }; }
+    } else if (/issueRelation\(/.test(query)) data = { issueRelation: links.has(v.id) ? { id: v.id } : null };
+    else if (/issue\(id:\$id\)/.test(query)) data = { issue: [...made.values()].find(i => i.id === v.id || i.identifier === v.id) ?? issue(v.id) };
+    return new Response(JSON.stringify(errors ? { errors } : { data }), { status: 200 });
+  };
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl });
+  const ask = { title: 'Child', parent: 'T-1', blockers: ['T-9'], key: 'made:run-1:0' };
+  const a = await t.create(ask); // the lost answer: the lookup by its id finds the issue it made
+  await t.create(ask);
+  const b = await t.create(ask);
+  assert.equal(made.size, 1, 'one issue for one key');
+  assert.equal(links.size, 1, 'one link for one key');
+  assert.equal(a.id, b.id);
 });

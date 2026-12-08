@@ -178,3 +178,20 @@ test('the restart command makes a stopped ticket ready and refuses one that is n
   db.close();
   assert.throws(of, /not stopped/);
 });
+
+test('a restart and a goal each add their own wake event, once', () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'local', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.moveRun('T-1#1', ['running'], 'failed'); db.refreshStage('T-1');
+  assert.equal(db.reopen('T-1', 'cli'), 'ready');
+  const g = addGoal(db, { text: 'A goal' }, { source: 'ui' });
+  const evs = db.raw.prepare(`SELECT type, source, ticket FROM events WHERE type IN ('restart','goal') ORDER BY rowid`).all();
+  assert.deepEqual(evs.map(e => ({ ...e })), [{ type: 'restart', source: 'cli', ticket: 'T-1' }, { type: 'goal', source: 'ui', ticket: g.id }]);
+});
+
+test('attachment links use the public address when one is set, else the local one', async () => {
+  const db = open();
+  assert.equal((await buildEngine({ ...cfgOf(), webhooks: { publicUrl: 'https://engine.example/' } }, { db })).adapters.base, 'https://engine.example');
+  assert.equal((await buildEngine({ ...cfgOf(), port: 7999 }, { db })).adapters.base, 'http://127.0.0.1:7999');
+});

@@ -1,4 +1,4 @@
-// The work database: migrations, indexes, the atomic claim, event retention, backup, and plan() speed.
+// The work database: migrations, indexes, the atomic claim, event retention, and plan() speed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -12,13 +12,13 @@ import { plan } from '../src/router.mjs';
 
 const DAY = 86_400_000;
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-db-'));
+const version = db => Number(db.raw.prepare(`SELECT value FROM meta WHERE key='version'`).get().value);
 const T = (id, o = {}) => ({ id, source: 'test', job: 'build', outcome: 'a', ...o });
 
 test('a new database records the latest schema version in meta', () => {
   const db = open();
   assert.ok(SCHEMA_VERSION >= 2);
-  assert.equal(db.version(), SCHEMA_VERSION);
-  assert.equal(db.raw.prepare(`SELECT value FROM meta WHERE key='version'`).get().value, String(SCHEMA_VERSION));
+  assert.equal(version(db), SCHEMA_VERSION);
 });
 
 test('a v0.1 database without meta migrates up and keeps its rows', () => {
@@ -35,13 +35,13 @@ test('a v0.1 database without meta migrates up and keeps its rows', () => {
       INSERT INTO runs (id,ticket,job,state,started) VALUES ('r1','kept','build','running',1);`);
     old.close();
     const db = open(path);
-    assert.equal(db.version(), SCHEMA_VERSION);
+    assert.equal(version(db), SCHEMA_VERSION);
     assert.equal(db.ticket('kept').source, 'test');
     assert.equal(db.run('r1').owner, null);
     db.close();
     // Opening again runs nothing twice.
     const again = open(path);
-    assert.equal(again.version(), SCHEMA_VERSION);
+    assert.equal(version(again), SCHEMA_VERSION);
     again.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -125,26 +125,6 @@ test('events are append only: no delete, no change but the handled flag', () => 
   assert.throws(() => db.raw.prepare("DELETE FROM events WHERE key='e1'").run(), /append only/);
   assert.throws(() => db.raw.prepare("UPDATE events SET payload='{}' WHERE key='e1'").run(), /append only/);
   assert.throws(() => db.raw.prepare("UPDATE events SET at=1 WHERE key='e1'").run(), /append only/);
-});
-
-test('backup writes a consistent copy that opens on its own', () => {
-  const dir = tmp();
-  try {
-    const db = open(join(dir, 'live.db'));
-    db.upsertTicket(T('a'));
-    db.addEvent({ key: 'e', source: 's', type: 'x' });
-    const to = join(dir, 'copies', 'snap.db');
-    db.backup(to);
-    db.upsertTicket(T('b'));
-    assert.ok(existsSync(to));
-    const copy = open(to);
-    assert.deepEqual(copy.tickets().map(t => t.id), ['a']);
-    assert.equal(copy.pendingEvents().length, 1);
-    assert.equal(copy.version(), SCHEMA_VERSION);
-    copy.close();
-    assert.throws(() => db.backup(to), /exists/);
-    db.close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('plan() over 10,000 tickets with blockers does not read the database once per ticket', () => {

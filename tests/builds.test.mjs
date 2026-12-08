@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { runJob, executeRun, kindOf, backoff, TRANSIENT_TRIES } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
+import { isReady } from '../src/router.mjs';
 import { worktrees, branchFor } from '../adapters/agent/worktree.mjs';
 import { github, errorKind, rateGuard } from '../adapters/github.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -280,4 +281,51 @@ test('the controller names the next deadline, so a retry, a lapsed claim and a p
   t = res.retryAt + 1;
   db.moveRun('r1', ['waiting'], 'cancelled');
   assert.equal(ctl.nextDue(), db.run('r2').claim_until - t);
+});
+
+test('a billing refusal stops new claims for its repository and tells once, with no agent round', async () => {
+  const db = open(':memory:');
+  const posted = [];
+  const adapters = { tracker: { comment: async (id, text) => posted.push(id) }, agent: { run: async () => { throw new Error('no agent round for a billing refusal'); } } };
+  const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'build' }] };
+  const waits = { c: () => { throw Object.assign(new Error('checks refused: recent account payments have failed'), { kind: 'billing' }); } };
+  for (const id of ['T-1', 'T-2', 'T-3']) db.upsertTicket({ id, title: id, source: 'local', job: 'build', stage: 'ready', repo: id === 'T-3' ? 'other' : 'app' });
+  for (const [run, id] of [['r1', 'T-1'], ['r2', 'T-2']]) {
+    db.setStep(run, 'b/build', 'done', 'built');
+    const res = await runJob(db, { run, runbook, ticket: db.ticket(id), waits, adapters });
+    assert.equal(res.state, 'failed');
+    assert.equal(res.kind, 'billing');
+  }
+  assert.deepEqual(posted, ['T-1'], 'told once for the repository');
+  assert.equal(isReady(db, db.ticket('T-2')), false, 'no new claim in the refused repository');
+  assert.equal(isReady(db, db.ticket('T-3')), true, 'another repository goes on');
+  // The owner answers (the billing is fixed): the repository takes work again.
+  db.addEntry({ ticket: 'T-1', kind: 'answer', round: 1, body: { choice: 'Billing fixed' } });
+  assert.equal(isReady(db, db.ticket('T-2')), true);
+});
+
+test('a fix round that leaves the head unchanged re-runs the failed jobs once instead of a new agent round', async () => {
+  const db = open(':memory:');
+  let rounds = 0, head = 'aaa';
+  const reruns = [];
+  const adapters = { agent: { run: async () => { rounds++; return 'built'; } }, github: { rerunFailed: async n => reruns.push(n) } };
+  const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'build', maxRedo: 5 }] };
+  const waits = { c: () => { throw Object.assign(new Error('checks failed on pull request 4: gate'), { checksFailed: true, kind: 'checks-failed', pr: 4, head }); } };
+  const go = () => runJob(db, { run: 'r', runbook, ticket: { id: 'T-1' }, waits, adapters });
+  assert.equal((await go()).redo, 'build', 'the first failure takes a fix round');
+  assert.equal(rounds, 1);
+  // The fix round ends and the head did not change: the failed jobs run again, with no new agent round.
+  const second = await go();
+  assert.equal(rounds, 2);
+  assert.equal(second.state, 'waiting');
+  assert.equal(second.redo, undefined);
+  assert.deepEqual(reruns, [4]);
+  assert.deepEqual(db.entries('T-1', 'finding').map(f => f.body), [{ rerun: 4, before: 'aaa', after: 'aaa' }]);
+  // Once only: the same head failing again takes a fix round.
+  assert.equal((await go()).redo, 'build');
+  assert.deepEqual(reruns, [4]);
+  // A round that changes the head is an ordinary fix round.
+  head = 'bbb';
+  assert.equal((await go()).redo, 'build');
+  assert.deepEqual(reruns, [4]);
 });

@@ -4,7 +4,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { mkdirSync, existsSync, writeFileSync, watch } from 'node:fs';
+import { mkdirSync, writeFileSync, watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, intentOfStage, OPEN_RUN } from './stage.mjs';
@@ -125,7 +125,15 @@ const MIGRATIONS = [
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, NEW.at); END;
   CREATE TRIGGER IF NOT EXISTS lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`,
-  // 19: the one change counter (14) also numbers steps, entries, outcomes and Done-when lines, so the live stream
+  // 19: the CI a run's pull requests used: minutes of their finished workflow runs, and the spend. Old runs keep none.
+  `ALTER TABLE runs ADD COLUMN ci_minutes REAL;
+  ALTER TABLE runs ADD COLUMN ci_cost REAL;`,
+  // 20: alarms. Each engine fault is one row by its key: the ticket it is about (or none), its latest text, how many
+  // times it came, and when it came first and last. A repeat counts up and writes no new row.
+  `CREATE TABLE IF NOT EXISTS alarms (key TEXT PRIMARY KEY, ticket TEXT, text TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1,
+    first INTEGER NOT NULL, last INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS alarms_ticket ON alarms(ticket);`,
+  // 22: the one change counter (14) also numbers steps, entries, outcomes and Done-when lines, so the live stream
   // can name every event by its change number and replay from one. Rows from before keep 0.
   `${['steps', 'entries', 'outcomes', 'lines'].map(t => `ALTER TABLE ${t} ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
   CREATE INDEX IF NOT EXISTS ${t}_change ON ${t}(change);`).join('\n  ')}
@@ -133,13 +141,13 @@ const MIGRATIONS = [
     `CREATE TRIGGER IF NOT EXISTS ${t}_change_${n} AFTER ${on} ON ${t} ${when} BEGIN
       UPDATE meta SET value=value+1 WHERE key='change';
       UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`)).join('\n  ')}`,
-  // 20: a run's claim epoch. Each takeover (a claim, or a move to running from another state) adds one; a job renews its
+  // 23: a run's claim epoch. Each takeover (a claim, or a move to running from another state) adds one; a job renews its
   // claim only at the epoch it started under, so a job that lost its run finds out and stops.
   `ALTER TABLE runs ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0;`,
-  // 21: an event that fails is tried again later, not dropped: how many tries it has had, and when the next is due.
+  // 24: an event that fails is tried again later, not dropped: how many tries it has had, and when the next is due.
   `ALTER TABLE events ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE events ADD COLUMN retry_at INTEGER;`,
-  // 22: a step is written only while its run is open, and a done step is final (it may only be written done again,
+  // 25: a step is written only while its run is open, and a done step is final (it may only be written done again,
   // or sent back to redo by a redo). A stale writer cannot run a finished step again or write into an ended run.
   `CREATE TRIGGER IF NOT EXISTS steps_run_open BEFORE INSERT ON steps
     WHEN EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN ('done','failed','cancelled','superseded'))
@@ -150,7 +158,7 @@ const MIGRATIONS = [
   CREATE TRIGGER IF NOT EXISTS steps_run_open_update BEFORE UPDATE ON steps
     WHEN EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN ('done','failed','cancelled','superseded'))
     BEGIN SELECT RAISE(ABORT, 'a step is written only while its run is open'); END;`,
-  // 23: the account pool's two tables, which the accounts adapter used to create itself.
+  // 26: the account pool's two tables, which the accounts adapter used to create itself.
   `CREATE TABLE IF NOT EXISTS account_usage (key TEXT PRIMARY KEY, account TEXT NOT NULL, amount REAL NOT NULL, at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS account_state (account TEXT PRIMARY KEY, exhausted_until INTEGER);`,
 ];
@@ -295,11 +303,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       return api.ticket(id)?.stage ?? null;
     },
     // Restart a stopped ticket: a ticket the tracker cancelled is open again, and a run that stopped before now no
-    // longer stops it. Returns the new stage, or null when the ticket is not stopped.
-    reopen(id) {
+    // longer stops it. A restart event wakes the controller. Returns the new stage, or null when the ticket is not stopped.
+    reopen(id, source = 'cli') {
       return api.tx(() => {
         if (api.ticket(id)?.stage !== 'stopped') return null;
         st(`UPDATE tickets SET intent=CASE intent WHEN 'cancelled' THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(now(), id);
+        api.addEvent({ key: `restart:${id}:${now()}`, source, type: 'restart', ticket: id, payload: {} });
         return api.refreshStage(id);
       });
     },
@@ -339,6 +348,16 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (r.changes === 1) changed('entry');
       return r.changes === 1;
     },
+    // An engine fault: one alarm per key; a repeat counts up and keeps the latest text.
+    alarm({ key, ticket = null, text }) {
+      st(`INSERT INTO alarms (key,ticket,text,count,first,last) VALUES (?,?,?,1,?,?) ON CONFLICT(key) DO UPDATE
+        SET text=excluded.text, count=alarms.count+1, last=excluded.last`).run(key, ticket, String(text), now(), now());
+    },
+    // The alarms, newest first; with ticket ids, only those about them.
+    alarms: (...tickets) => st(`SELECT * FROM alarms ${tickets.length ? `WHERE ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
+    // The entries whose key starts with prefix, oldest first (an alarm keyed by what it holds, not by ticket).
+    keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
+      .map(r => ({ ...r, body: JSON.parse(r.body) })),
     entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
       .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: JSON.parse(r.body) })),
     // Store a file once by its content hash; returns the hash. The same bytes again change nothing.
@@ -442,9 +461,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     // What an agent call of a run used: the latest model and account, its cost and tokens added up, and the repository
     // commit the run started from (the first one kept).
-    noteRun(id, { model, account, cost, tokens, commit } = {}) {
+    noteRun(id, { model, account, cost, tokens, commit, ciMinutes, ciCost } = {}) {
       st(`UPDATE runs SET model=coalesce(?,model), account=coalesce(?,account), cost=coalesce(cost,0)+?, tokens=coalesce(tokens,0)+?,
-        repo_commit=coalesce(repo_commit,?) WHERE id=?`).run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, id);
+        repo_commit=coalesce(repo_commit,?), ci_minutes=CASE WHEN ? IS NULL THEN ci_minutes ELSE coalesce(ci_minutes,0)+? END,
+        ci_cost=CASE WHEN ? IS NULL THEN ci_cost ELSE coalesce(ci_cost,0)+? END WHERE id=?`)
+        .run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, ciMinutes ?? null, ciMinutes ?? null, ciCost ?? null, ciCost ?? null, id);
     },
     step: (run, id) => {
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);
@@ -484,14 +505,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (value === undefined) return st('SELECT value FROM intake WHERE name=?').get(name)?.value ?? null;
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
-    },
-    version: () => Number(st(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0),
-    // A consistent copy of the live database, safe while other processes write. Refuses to overwrite.
-    backup(to) {
-      if (existsSync(to)) throw new Error(`backup target exists: ${to}`);
-      mkdirSync(dirname(to), { recursive: true });
-      st('VACUUM INTO ?').run(to);
-      return to;
     },
     close: () => { watcher?.close(); cache.clear(); db.close(); },
   };

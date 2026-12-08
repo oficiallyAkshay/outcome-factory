@@ -24,6 +24,7 @@ import { running, claim, release, readClaim, newToken } from '../src/claim.mjs';
 import { importLessons, learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
+import { settleStrays } from '../src/strays.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
 import { compareLane, formatCompare, guardReload } from '../src/compare.mjs';
 import { spawn } from 'node:child_process';
@@ -43,7 +44,7 @@ async function boot() {
   const { adapters, code, waits } = await buildEngine(cfg, { db });
   // Each job runs in its own process, built from the same config.
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
-  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
+  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, runbooks: cfg.runbooks, code, waits, adapters, process: proc,
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
@@ -179,7 +180,11 @@ const commands = {
     const checker = setInterval(check, hours * 3600_000);
     // The learning pass, on a slow timer of its own (off unless "learn": { "everyHours": n }), never inside the tick.
     const learnHours = Number(b.cfg.learn.everyHours ?? 0);
-    if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent)), learnHours * 3600_000).unref();
+    if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent, b.cfg.learn)), learnHours * 3600_000).unref();
+    // Stray pull requests (an open one on the engine's branches with no live run): closed with a comment, or adopted
+    // with "github": { "strays": "adopt" }; once an hour, never inside the tick.
+    const strays = () => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix });
+    setInterval(serial(e => console.error(`strays: ${e.message}`))(strays), 3600_000).unref();
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
     // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
     watchConfig(o.config, cfg => { cfg = guardReload(b.db, b.cfg, cfg); b.cfg = cfg; b.proc.config = pinConfig(o.config, cfg.text).path; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
@@ -263,10 +268,10 @@ const commands = {
   },
   // One learning pass now: read the runs finished since the last pass and propose lessons through the agent.
   async learn() {
-    const { db, adapters } = await boot();
+    const { cfg, db, adapters } = await boot();
     if (!adapters.agent?.complete) { console.error('no agent configured'); process.exitCode = 1; return; }
-    const r = await learn(db, adapters.agent);
-    console.log(`${r.runs} runs read, ${r.proposed} lessons proposed`);
+    const r = await learn(db, adapters.agent, cfg.learn);
+    console.log(`${r.runs} runs read, ${r.proposed} lessons proposed, ${r.refused.length} refused`);
   },
   // Before a repository goes public: name each commit whose message, added lines or file names hold a private word
   // (never the word). Exit 1 on a hit; with no word list it refuses.
