@@ -272,7 +272,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     }
   });
   // A config reload hands over new lanes and pools.
-  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); S = settingsOf(next.raw ?? next); };
+  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); S = settingsOf(next); };
   server.routes = routes.map(({ method, path }) => ({ method, path }));
   const close = server.close.bind(server);
   server.close = cb => { watcher.close(); return close(cb); };
