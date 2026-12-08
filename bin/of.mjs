@@ -207,6 +207,7 @@ const commands = {
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
     }, { paused: () => b.cfg.paused });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
+    sched.interval(() => { try { b.db.snapshot(); } catch (e) { console.error(`snapshot failed: ${e.message}`); } }, 3_600_000).unref(); // an hourly copy of the work database
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
     // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
     sched.own(watchConfig(o.config, cfg => { cfg = bootView(b.pinned, guardReload(b.db, b.cfg, cfg, b.pinned.cutover)); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
