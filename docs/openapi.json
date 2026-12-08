@@ -542,9 +542,25 @@
             "type": "object",
             "required": [
               "inputs",
-              "changed"
+              "changed",
+              "steps"
             ],
             "properties": {
+              "steps": {
+                "type": "array",
+                "description": "Every step of the run, oldest first.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "run": { "type": "string" },
+                    "id": { "type": "string" },
+                    "state": { "type": "string" },
+                    "attempts": { "type": "integer" },
+                    "output": {},
+                    "at": { "type": "integer" }
+                  }
+                }
+              },
               "inputs": {
                 "type": "array",
                 "items": {
