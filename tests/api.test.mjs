@@ -812,3 +812,13 @@ test('the shape check names a field that differs from its schema', () => {
   const { blockers, ...lacking } = ticket;
   assert.deepEqual(violations(spec, { $ref: '#/components/schemas/Ticket' }, lacking), ['$.blockers: missing']);
 });
+
+test('a reconnect replay stops and closes a client whose buffer passes the bound', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'R1', source: 't' });
+  const { srv, base } = await serve(db, { stream: { maxBuffered: -1 } });
+  let text = '';
+  try { text = await (await fetch(`${base}/api/stream`, { headers: { 'last-event-id': '0' } })).text(); } catch { /* closed before any data */ }
+  assert.ok(!text.includes('event: ticket'), 'no replay frame is buffered for a client past the bound');
+  await new Promise(r => srv.close(r));
+});
