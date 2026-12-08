@@ -54,21 +54,21 @@ export function tickLine(body, line, text) {
 }
 
 // Project the met lines to the tracker: each is ticked once per run that judged it (a stable key), and a tick that
-// fails is recorded as a finding and tried again after the next review, never fails the review.
+// fails is recorded as an alarm and tried again after the next review, never fails the review.
 export async function tickMet(db, outcome, { tracker } = {}) {
   if (!tracker?.tick) return;
   for (const l of db.lines(outcome.id).filter(l => l.state === 'met')) {
     const key = `ticked:${outcome.id}:${l.line}:${l.run}`;
     if (db.entries(outcome.id, 'ticked').some(e => e.key === key)) continue;
     try { await tracker.tick(outcome.id, l.line, l.text); }
-    catch (e) { db.addEntry({ ticket: outcome.id, kind: 'finding', body: { error: `could not tick line ${l.line}: ${e.message ?? e}` } }); continue; }
+    catch (e) { db.alarm(outcome.id, `tick:${outcome.id}:${l.line}`, `could not tick line ${l.line}: ${e.message ?? e}`); continue; }
     db.addEntry({ ticket: outcome.id, kind: 'ticked', key, body: { line: l.line } });
   }
 }
 
 // Close an outcome's gates and release the blocks it (or one of its gates) holds on tickets outside it.
 // Each release is recorded on the outcome, so a retry sends it once. The tracker's release is a projection:
-// one that fails is recorded as a finding and is tried again on the next close, never fails the review.
+// one that fails is recorded as an alarm and is tried again on the next close, never fails the review.
 export async function closeOutcome(db, outcome, { tracker } = {}) {
   const gates = db.tickets('parent=?', outcome.id).filter(isGate);
   for (const g of gates) if (!settled(g)) db.setIntent(g.id, 'closed');
@@ -80,7 +80,7 @@ export async function closeOutcome(db, outcome, { tracker } = {}) {
       const key = `released:${b}:${t.id}`;
       if (db.entries(outcome.id, 'released').some(e => e.key === key)) continue;
       try { await tracker?.unblock?.(b, t.id); }
-      catch (e) { db.addEntry({ ticket: outcome.id, kind: 'finding', body: { error: `could not release ${t.id} from ${b}: ${e.message ?? e}` } }); continue; }
+      catch (e) { db.alarm(outcome.id, `release:${b}:${t.id}`, `could not release ${t.id} from ${b}: ${e.message ?? e}`); continue; }
       db.addEntry({ ticket: outcome.id, kind: 'released', key, body: { blocker: b, ticket: t.id } });
       released.push([b, t.id]);
     }

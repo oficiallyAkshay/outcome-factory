@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { createApi } from '../src/api.mjs';
 import { builtins } from '../src/steps.mjs';
+import { closeOutcome } from '../src/outcomes.mjs';
 
 const failing = (err, adapters = {}) => ({
   runbooks: { bad: { id: 'bad', steps: [{ id: 'a', kind: 'code', run: 'boom' }] } },
@@ -104,4 +105,20 @@ test('every tracker write carries a stable key: a retried comment step or a retr
   const b = await t.create({ title: 'x', parent: 'T-1', key: 'made:T-1#1:0' });
   assert.equal(made.size, 1, 'one issue');
   assert.equal(a.id, b.id, 'the retry returns the issue the first write made');
+});
+
+test('each engine fault is one keyed alarm record, and the outcome review reads it', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'O-1', source: 'test', job: 'review' });
+  db.upsertTicket({ id: 'O-1-1', source: 'test', job: 'build', parent: 'O-1' });
+  db.upsertTicket({ id: 'X-1', source: 'test', job: 'build', blockers: ['O-1'] });
+  const tracker = { unblock: async () => { throw new Error('tracker down'); } };
+  await closeOutcome(db, db.ticket('O-1'), { tracker });
+  await closeOutcome(db, db.ticket('O-1'), { tracker });
+  const alarms = db.entries('O-1', 'finding').filter(e => e.body.alarm);
+  assert.equal(alarms.length, 1, 'the same fault twice is one record');
+  assert.match(alarms[0].body.error, /tracker down/);
+  db.alarm('O-1-1', 'event:k1', 'event ticket.upsert failed: bad payload');
+  const read = builtins({}).code['outcome.children']({ db, ticket: db.ticket('O-1') });
+  assert.deepEqual(read.find(c => c.id === 'O-1-1').alarms, ['event ticket.upsert failed: bad payload']);
 });

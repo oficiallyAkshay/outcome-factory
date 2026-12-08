@@ -263,7 +263,7 @@ export function linear({
           // An entry that keeps failing (a state the team lacks, a deleted issue) must not block every later one:
           // after a few tries it is skipped and recorded on its ticket.
           if ((failures.set(e.seq, (failures.get(e.seq) ?? 0) + 1).get(e.seq)) < PUSH_TRIES) throw err;
-          db.addEntry({ ticket: e.ticket, kind: 'finding', key: `push:${e.seq}`, body: { error: `linear: could not write ${e.kind} back: ${err.message ?? err}` } });
+          db.alarm(e.ticket, `push:${e.seq}`, `linear: could not write ${e.kind} back: ${err.message ?? err}`);
           failures.delete(e.seq);
         }
         keep(e.seq); // saved per entry, so a failure part way resends nothing already sent

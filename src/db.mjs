@@ -295,6 +295,9 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (r.changes === 1) changed('entry');
       return r.changes === 1;
     },
+    // An engine fault (a tracker write, an event or a job that failed) is one alarm record per key on its ticket: the
+    // same fault again adds nothing. The outcome review reads them.
+    alarm: (ticket, key, error) => api.addEntry({ ticket, kind: 'finding', key: `alarm:${key}`, body: { alarm: key, error: String(error) } }),
     entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
       .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: JSON.parse(r.body) })),
     // Store a file once by its content hash; returns the hash. The same bytes again change nothing.

@@ -29,7 +29,8 @@ export function builtins(adapters) {
     'github.pr.conflicts': async ({ ticket, outputs }) => ({ conflicting: await hub(ticket).conflicts(prNumber(outputs)) }),
     // The outcome review. children: what the review reads. apply: act on its verdict (met, more or ask).
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome).
-    'outcome.children': ({ db, ticket }) => db.tickets('parent=?', ticket.id).map(t => ({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, blockers: t.blockers })),
+    'outcome.children': ({ db, ticket }) => db.tickets('parent=?', ticket.id).map(t => ({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, blockers: t.blockers,
+      alarms: db.entries(t.id, 'finding').filter(e => e.body.alarm).map(e => e.body.error) })),
     // with.rounds: the review rounds that may write work before the outcome asks its owner (default 3).
     'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, { rounds: step.rounds ?? REVIEW_ROUNDS }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),

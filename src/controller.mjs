@@ -154,10 +154,10 @@ export function createController(db, cfg) {
     const failed = (ev, e) => {
       log(`event ${ev.key} failed: ${e.message ?? e}`);
       const p = ev.payload ?? {};
-      if (ev.ticket && db.ticket(ev.ticket))
-        db.addEntry(ev.type === 'note'
-          ? { ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` }
-          : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
+      if (ev.ticket && db.ticket(ev.ticket)) {
+        if (ev.type === 'note') db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` });
+        else db.alarm(ev.ticket, `ev:${ev.key}`, `event ${ev.type} failed: ${e.message ?? e}`);
+      }
     };
     for (const ev of db.pendingEvents()) {
       if (chores.has(ev.key)) continue;
