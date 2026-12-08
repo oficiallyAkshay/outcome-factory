@@ -28,7 +28,10 @@ export function createController(db, cfg) {
   const owner = cfg.owner ?? `controller:${process.pid}:${randomUUID().slice(0, 8)}`;
   let seq = 0;
   let stopping = false;
-  let pausedUntil = 0; // a capacity event: every account is exhausted, so no new job starts until then
+  // A capacity event: every account is exhausted, so no new job starts until then. The time is kept in the database
+  // (meta), so a restart does not forget it. An event with no time pauses for one recheck, never for ever.
+  const pausedUntil = () => Number(db.raw.prepare(`SELECT value FROM meta WHERE key='capacity_until'`).get()?.value ?? 0);
+  const setPause = t => db.raw.prepare(`INSERT INTO meta (key,value) VALUES ('capacity_until',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(t));
   let swept = null; // runs that ended after this time still get their worktree removed (see sweep)
 
   function handle(ev) {
@@ -50,7 +53,7 @@ export function createController(db, cfg) {
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id);
     }
     if (ev.type === 'ticket.done' && ev.ticket) db.setIntent(ev.ticket, 'closed');
-    if (ev.type === 'capacity') pausedUntil = p.state === 'exhausted' ? (p.until ?? Infinity) : 0;
+    if (ev.type === 'capacity') setPause(p.state === 'exhausted' ? (p.until ?? db.now() + recheck) : 0);
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own);
     // any other note is kept as it is. Reading every comment on a busy board costs one agent call each.
     const worked = t => openQuestion(db, t) || db.runs('ticket=?', t).length > 0;
@@ -187,7 +190,7 @@ export function createController(db, cfg) {
       if (h?.child) { h.cancelAt ??= Date.now(); if (Date.now() - h.cancelAt > 15_000) signal(h.child, 'SIGKILL', true); }
       else if (!h && (r.claim_until ?? 0) < db.now()) settleCancel(r);
     }
-    if (stopping || db.now() < pausedUntil) return 0;
+    if (stopping || db.now() < pausedUntil()) return 0;
     let started = 0;
     // A run whose job died, or that a shutdown stopped between steps, resumes under the same id.
     // The claim is compare-and-set, so of two controllers only one takes a run.
