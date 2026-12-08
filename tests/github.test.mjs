@@ -117,15 +117,13 @@ test('the rate guard reads the limit sparingly', async () => {
   assert.equal(f.calls.filter(c => c.includes('rate_limit')).length, 3);
 });
 
-test('the rate guard waits for the reset when the limit is low and the reset is near', async () => {
-  let t = 1_000_000, slept = 0, reads = 0;
-  const run = async () => JSON.stringify(reads++ === 0
-    ? { resources: { core: { remaining: 10, reset: (t + 30_000) / 1000 }, graphql: { remaining: 4000, reset: 9e9 } } }
-    : { resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-  const guard = rateGuard({ floor: 50, now: () => t, sleep: async ms => { slept += ms; t += ms; } });
-  await guard.before(run);
-  assert.equal(slept, 30_000);
-  assert.equal(reads, 2);
+test('the rate guard never sleeps: a low limit with a near reset throws RateLimited carrying the reset time', async () => {
+  const t = 1_000_000;
+  const run = async () => JSON.stringify({ resources: { core: { remaining: 10, reset: (t + 30_000) / 1000 }, graphql: { remaining: 4000, reset: 9e9 } } });
+  const guard = rateGuard({ floor: 50, now: () => t });
+  const t0 = Date.now();
+  await assert.rejects(guard.before(run), e => e instanceof RateLimited && e.retryAt === t + 30_000);
+  assert.ok(Date.now() - t0 < 1000, 'it returns at once instead of waiting');
 });
 
 test('the rate guard refuses a call when the reset is far off', async () => {
@@ -224,18 +222,17 @@ test('a squash merge writes only the title and number as its commit message, so 
   assert.ok(m.includes('--body '), m);
 });
 
-test('a GitHub server error is tried again and the call goes on; any other error fails at once', async () => {
+test('a GitHub server error leaves at once as a transient error and the call never sleeps; any other error is fatal', async () => {
   // Live 2026-12-08: one "Something went wrong while executing your query" reply failed a whole build.
   let n = 0;
-  const flaky = () => { if (++n < 3) throw new Error('gh exited 1: GraphQL: Something went wrong while executing your query on 2026-12-08T06:10:03Z.'); return JSON.stringify([{ number: 7, url: 'https://github.com/o/r/pull/7' }]); };
-  const waits = [];
-  const { g } = gh([['pr list', flaky]], { sleep: async ms => { waits.push(ms); } });
-  assert.equal(await g.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), 'https://github.com/o/r/pull/7');
-  assert.equal(n, 3, 'two server errors, then the answer');
-  assert.equal(waits.length, 2, 'it waits before each new try');
-  const bad = gh([['pr list', new Error('gh exited 1: no such repository')]], { sleep: async () => {} });
-  await assert.rejects(() => bad.g.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), /no such repository/);
-  assert.equal(bad.calls.filter(c => c.includes('pr list')).length, 1, 'an error that is not a server fault is not tried again');
+  const flaky = () => { n++; throw new Error('gh exited 1: GraphQL: Something went wrong while executing your query on 2026-12-08T06:10:03Z.'); };
+  const { g } = gh([['pr list', flaky]]);
+  const t0 = Date.now();
+  await assert.rejects(() => g.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), e => e.kind === 'transient');
+  assert.equal(n, 1, 'one call, no inline retry');
+  assert.ok(Date.now() - t0 < 1000, 'no inline sleep');
+  const bad = gh([['pr list', new Error('gh exited 1: no such repository')]]);
+  await assert.rejects(() => bad.g.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), e => /no such repository/.test(e.message) && e.kind === 'fatal');
 });
 
 test('a merge is pinned to the head the engine pushed and refuses a fork or a moved head', async () => {
