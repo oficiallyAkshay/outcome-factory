@@ -56,3 +56,20 @@ test('a bad body is a 400 with the code bad_request', async () => {
   assert.match(b.error, /mode must be one of/);
   srv.close(); srv.closeAllConnections?.();
 });
+
+test('a 2 MiB body gets a delivered 413 with the error shape, on the API and on a hook', async () => {
+  const { srv, base } = await serve({ hooks: { github: 's3' } });
+  const big = 'x'.repeat(2 << 20);
+  await shape(await fetch(`${base}/api/lanes/x`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: big }), 413, 'payload_too_large');
+  await shape(await fetch(`${base}/hooks/github`, { method: 'POST', body: big }), 413, 'payload_too_large');
+  srv.close(); srv.closeAllConnections?.();
+});
+
+test('a signed hook body that breaks the converter answers 400 in the error shape, not 500', async () => {
+  const { createHmac } = await import('node:crypto');
+  const { srv, base } = await serve({ hooks: { linear: 's3' } });
+  const raw = 'null';
+  const sig = createHmac('sha256', 's3').update(raw).digest('hex');
+  await shape(await fetch(`${base}/hooks/linear`, { method: 'POST', headers: { 'linear-signature': sig }, body: raw }), 400, 'bad_request');
+  srv.close(); srv.closeAllConnections?.();
+});

@@ -68,7 +68,8 @@ export function fromGithub(event, body, { prefix = 'of/', ticketFor = ticketIn(p
 
 export const readRaw = req => new Promise((ok, no) => {
   const parts = []; let n = 0;
-  req.on('data', d => { n += d.length; if (n > LIMIT) { no(Object.assign(new Error('too large'), { status: 413 })); req.destroy(); } else parts.push(d); });
+  // Over the limit: keep the socket and drain the rest unstored, so the 413 reaches the client; the reply closes the connection.
+  req.on('data', d => { n += d.length; if (n > LIMIT) { parts.length = 0; no(Object.assign(new Error('too large'), { status: 413, code: 'payload_too_large', close: true })); } else if (n <= LIMIT) parts.push(d); });
   req.on('end', () => ok(Buffer.concat(parts).toString('utf8')));
   req.on('error', no); req.on('aborted', () => no(Object.assign(new Error('aborted'), { status: 400 })));
 });
@@ -76,7 +77,7 @@ export const readRaw = req => new Promise((ok, no) => {
 // The /hooks/<source> handler. Secrets come from the environment; a hook with no secret takes nothing.
 export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_WEBHOOK_SECRET, github: githubSecret = process.env.OF_GITHUB_WEBHOOK_SECRET,
   now = () => Date.now(), maxSkew = 60_000, tracker, prefix, ticketFor } = {}) {
-  const reply = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+  const reply = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const sources = {
     linear: { secret: linearSecret, sig: h => h['linear-signature'],
       toEvent: (body) => {
@@ -89,15 +90,16 @@ export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_W
   // names: the sources served at /hooks/<name>.
   return Object.assign(async (req, res, name) => {
     const s = sources[name];
-    if (!s) return reply(res, 404, { error: 'no hook' });
-    if (!s.secret) return reply(res, 503, { error: 'hook has no secret' });
+    if (!s) return reply(res, 404, { error: 'no hook', code: 'not_found' });
+    if (!s.secret) return reply(res, 503, { error: 'hook has no secret', code: 'unavailable' });
     let raw;
-    try { raw = await readRaw(req); } catch (e) { return reply(res, e.status ?? 400, { error: e.message }); }
-    if (!verify(s.secret, raw, s.sig(req.headers))) return reply(res, 401, { error: 'signature' });
+    try { raw = await readRaw(req); } catch (e) { return reply(res, e.status ?? 400, { error: e.message, code: e.code ?? 'bad_request' }, e.close ? { connection: 'close' } : {}); }
+    if (!verify(s.secret, raw, s.sig(req.headers))) return reply(res, 401, { error: 'signature', code: 'unauthorized' });
     let body;
-    try { body = JSON.parse(raw); } catch { return reply(res, 400, { error: 'json' }); }
-    const ev = s.toEvent(body, req.headers);
-    if (ev?.refuse) return reply(res, 401, { error: ev.refuse });
+    try { body = JSON.parse(raw); } catch { return reply(res, 400, { error: 'json', code: 'bad_request' }); }
+    let ev;
+    try { ev = s.toEvent(body, req.headers); } catch { return reply(res, 400, { error: 'bad hook body', code: 'bad_request' }); }
+    if (ev?.refuse) return reply(res, 401, { error: ev.refuse, code: 'unauthorized' });
     if (!ev) return reply(res, 202, { ignored: true });
     return reply(res, 200, { added: db.addEvent(ev), key: ev.key });
   }, { names: Object.keys(sources) });
