@@ -179,7 +179,8 @@ test('the CLI agent passes instructions in its prompt and has a reply method', a
   assert.equal(await a.reply({ ticket: { id: 'a' }, text: 'why?', question: null }), 'RESULT: done');
 });
 
-test('a note that fails to read does not stop the tick: later events apply, work starts, and the note is kept unread', async () => {
+test('a note that fails to read does not stop the tick: later events apply, work starts, and with a question open the note is taken as the answer', async () => {
+  // Changed 2026-12-08: a failed read used to keep the note unread, which lost the owner's answer to an open question.
   const db = open();
   const c = createController(db, { lanes: [{ id: 'm', min: 0, max: 2, rank: 1 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'x' }] } }, code: { x: () => 1 },
     adapters: { agent: { interpret: async () => { throw new Error('capacity: every account is exhausted'); } } } });
@@ -190,7 +191,7 @@ test('a note that fails to read does not stop the tick: later events apply, work
   await c.tick(); await c.settle();
   assert.ok(db.ticket('B'), 'the later event was applied');
   assert.equal(db.pendingEvents().length, 0, 'the failed event is handled, not retried forever');
-  assert.deepEqual(db.entries('A', 'note').map(e => e.body.read), [null]);
+  assert.deepEqual(db.entries('A', 'answer').map(e => e.body.text), ['yes'], 'the answer is kept as written');
   assert.ok(db.runs().length > 0, 'ready work started');
 });
 
@@ -218,4 +219,23 @@ test('a blocked build agent asks its question, the run waits, and the answer rea
   assert.equal(calls, 2);
   assert.match(seen[1].join('\n'), /The owner answered: Fix it/);
   assert.equal(db.ticket('L-1').stage, 'done');
+});
+
+test('an answer is never lost when the note reader fails: with a question open, the note is the answer', async () => {
+  // Live 2026-12-08: a look review question carried 10 pictures; reading the owner's answer failed (spawn E2BIG) and it was kept as a plain note.
+  const db = open();
+  db.upsertTicket({ id: 'P-1', source: 't', job: 'build' });
+  ask(db, 'P-1', { text: 'Does it look right?', choices: ['Yes', 'Fix it'], images: ['data:image/jpeg;base64,' + 'A'.repeat(1000)] });
+  const r = await takeNote(db, 'P-1', { id: 'n1', text: 'B: Fix it' }, { interpret: async () => { throw new Error('spawn E2BIG'); } });
+  assert.equal(r.kind, 'answer');
+  assert.equal(db.entries('P-1', 'answer')[0].body.text, 'B: Fix it');
+  assert.equal(db.ticket('P-1').stage, 'ready');
+});
+
+test('the note reader sends the agent only the words of the question, never its pictures', async () => {
+  let prompt = '';
+  const agent = cliAgent({ preset: 'codex', run: async (...a) => { prompt = JSON.stringify(a); return '{"kind":"answer","text":"yes"}'; } });
+  await agent.interpret({ text: 'yes' }, { text: 'Q?', choices: ['Yes'], images: ['data:image/jpeg;base64,SECRETPIXELS'] });
+  assert.ok(!prompt.includes('SECRETPIXELS'));
+  assert.match(prompt, /Q\?/);
 });
