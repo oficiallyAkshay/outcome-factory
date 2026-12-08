@@ -4,7 +4,7 @@
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { statfsSync } from 'node:fs';
+import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, openQuestion } from './router.mjs';
@@ -25,9 +25,17 @@ export const TICK_CALL_MS = 120_000;
 const bounded = (p, ms = TICK_CALL_MS) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`timed out after ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
 
 export const START_FAILS = DEFAULT_POLICY.startFails;
+// Free bytes on the volume that holds a path (the nearest folder that exists, so a worktree root not made yet counts).
+export function freeBytes(path) {
+  let p = path;
+  while (!existsSync(p) && dirname(p) !== p) p = dirname(p);
+  const s = statfsSync(p);
+  return s.bavail * s.bsize;
+}
+
 export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
-    minFreeGb = 5, disk = () => { const s = statfsSync('.'); return s.bavail * s.bsize; } } = cfg;
+    minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir) } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   // Hot reload: swap lanes, pools, slots, paused and runbooks between ticks; a running job keeps what it started with.
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); }; // a reload (a cleared pause) wakes the tick
