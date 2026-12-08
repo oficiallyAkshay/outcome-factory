@@ -507,3 +507,26 @@ test('a run waiting on a merge does not flip its ticket to running and back on e
   assert.equal(db.ticket('W-2').stage, 'waiting');
   assert.equal(db.entries('W-2', 'stage').length, before);
 });
+
+test('a waiting run whose ticket the tracker closed resumes, finishes its steps and leaves the ticket done', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  let merged = false, reported = 0;
+  const stages = [];
+  const runbooks = { build: { id: 'build', steps: [
+    { id: 'merged', kind: 'wait', until: 'merged' },
+    { id: 'report', kind: 'code', run: 'report' }] } };
+  const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks,
+    waits: { merged: () => merged }, code: { report: () => { reported++; return 'ok'; } } });
+  db.upsertTicket({ id: 'D-1', source: 's', job: 'build', stage: 'ready' });
+  await c.tick(); await c.settle();
+  assert.equal(db.ticket('D-1').stage, 'waiting');
+  // The pull request merges and its closing word moves the ticket to Done in the tracker.
+  merged = true;
+  db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'D-1', payload: { ...db.ticket('D-1'), stage: 'done' } });
+  await c.tick(); await c.settle();
+  assert.equal(reported, 1);
+  assert.equal(db.runs(`ticket='D-1'`)[0].state, 'done');
+  assert.deepEqual(db.entries('D-1', 'stage').map(e => e.body.stage).slice(-1), ['done']);
+  assert.ok(!db.entries('D-1', 'stage').slice(2).some(e => e.body.stage === 'running'));
+});
