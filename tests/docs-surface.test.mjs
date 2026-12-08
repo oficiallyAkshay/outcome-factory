@@ -36,3 +36,12 @@ test('the README states auto-update is on by default and keeps outcome lanes in 
   assert.ok(!/\| `rank`, `min`, `outcomeMax`, `aging`, `outcomes` \| Dropped/.test(readme), 'README drops rank, min and outcomes for outcome lanes');
   assert.ok(/lists `outcomes`[^\n]*`rank` and `min`/.test(readme), 'README migration table does not keep rank and min for outcome lanes');
 });
+
+test('the docs state the kernel rules of claims, event retries, step guards and end reasons', () => {
+  const api = read('docs/api.md'), log = read('docs/changelog.md');
+  assert.ok(/5 s, 30 s, 2 min and 10 min/.test(api), 'api.md has no event retry schedule');
+  assert.ok(/marked handled/.test(api) && /`finding` entry/.test(api), 'api.md does not say a dead event is marked handled and recorded');
+  assert.ok(/`epoch`/.test(api) && /`end_reason`/.test(api) && /`keep_open`/.test(api) && /`withdrawn`/.test(api), 'api.md misses epoch or end_reason');
+  assert.ok(/steps_run_open/.test(log) && /dead-letter/.test(log) && /epoch/.test(log) && /end_reason/.test(log), 'the changelog misses a kernel rule');
+  assert.ok(!/a failed event is logged and the tick carries on/.test(log), 'the 0.3.0 line on failed events is stale');
+});
