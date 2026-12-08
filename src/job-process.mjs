@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { open } from './db.mjs';
+import { killAgentGroups } from '../adapters/exec.mjs';
 import { executeRun, CLAIM_TTL } from './runner.mjs';
 
 const { values: o } = parseArgs({ options: {
@@ -27,7 +28,7 @@ const watch = setInterval(() => {
   try {
     if (db.run(o.run)?.state !== 'cancelling') return;
     // The agents first: each runs in a process group of its own, which a kill of this group does not reach.
-    for (const pid of globalThis[Symbol.for('outcome-factory.agent-groups')] ?? []) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
+    killAgentGroups();
     process.kill(-process.pid, 'SIGKILL');
   } catch {}
 }, 1000);

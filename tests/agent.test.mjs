@@ -9,7 +9,7 @@ import { open } from '../src/db.mjs';
 import { cliAgent, PRESETS } from '../adapters/agent/cli.mjs';
 import { parseStream } from '../adapters/agent/stream.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
-import { runTree } from '../adapters/agent/proc.mjs';
+import { exec as runTree } from '../adapters/exec.mjs';
 import { worktrees } from '../adapters/agent/worktree.mjs';
 
 const sample = readFileSync(new URL('./fixtures/claude-stream.jsonl', import.meta.url), 'utf8');
@@ -221,4 +221,15 @@ test('a prompt of 4 MB reaches the agent intact by stdin and the argument list s
   const agent = cliAgent({ preset: 'codex', cmd: process.execPath, args: ['-e', echo], run });
   assert.equal(await agent.complete(prompt), createHash('sha256').update(prompt).digest('hex'));
   assert.ok(seen.join(' ').length < 1000);
+});
+
+test('a command run through exec has its process group registered, so a cancel reaches it', async () => {
+  const { exec, agentGroups, killAgentGroups } = await import('../adapters/exec.mjs');
+  let pid;
+  const done = exec('sh', ['-c', 'echo $$; exec sleep 30'], { onStdout: d => (pid ??= Number(String(d).trim())) });
+  await new Promise(r => setTimeout(r, 300));
+  assert.ok(pid > 0 && agentGroups.has(pid), 'the group is registered while it runs');
+  killAgentGroups();
+  await assert.rejects(done);
+  assert.ok(!agentGroups.has(pid), 'the group is removed when it ends');
 });
