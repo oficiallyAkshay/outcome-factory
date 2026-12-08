@@ -1,6 +1,6 @@
 // One git worktree per run, on one branch per ticket (<prefix><ticket>). Open makes the worktree from a fresh fetch of
 // the remote's default branch, or reuses it when the run resumes; close removes the worktree and keeps the branch,
-// which holds the work while its pull request is open. A retry or a redo is a new run on the same branch, so it
+// which holds the work while its pull request is open (an unfinished run's dirty edits are committed as WIP first). A retry or a redo is a new run on the same branch, so it
 // updates the same pull request instead of opening a second one.
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
@@ -76,10 +76,18 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       // No checkout hooks: a repository's install-on-checkout can hang or be paused, and the agent installs what it needs.
       const add = (...a) => git('-c', 'core.hooksPath=/dev/null', 'worktree', 'add', ...a);
       await release(b, path);
-      // The same run (its worktree was removed under it) keeps its commits; a new run starts the branch again from
-      // fresh main. The branch's earlier work stays on the remote until the new run pushes over it.
+      // The same run (its worktree was removed under it) keeps its commits.
       if (await has(b) && await owner(b) === String(id)) { await add(path, b); return path; }
       const start = await fresh();
+      // A new run for a ticket whose branch holds work the base lacks (a run that was paused, withdrawn or cut off; its
+      // dirty edits were committed as WIP on close) carries on from that tip and takes in fresh main; it does not
+      // start again from main, which would throw that work away. A conflict with main is left for the agent.
+      if (await has(b) && Number(String(await git('rev-list', '--count', `${start}..refs/heads/${b}`).catch(() => '0')).trim()) > 0) {
+        await add(path, b);
+        await git('config', `branch.${b}.of-run`, String(id));
+        await run('git', ['-C', path, 'merge', '--no-edit', '-q', start]).catch(() => run('git', ['-C', path, 'merge', '--abort']).catch(() => {}));
+        return path;
+      }
       await add('--no-track', '-B', b, path, start);
       await git('config', `branch.${b}.of-run`, String(id));
       return path;
@@ -91,6 +99,13 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       let b = null;
       if (existsSync(path)) {
         b = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim() || null;
+        // An unfinished run keeps its uncommitted edits: they become a WIP commit on the ticket branch.
+        if (!done && b) {
+          const wip = (...a) => run('git', ['-C', path, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', ...a]);
+          if (String(await wip('status', '--porcelain').catch(() => '')).trim()) {
+            await wip('add', '-A').then(() => wip('commit', '-q', '--no-verify', '-m', 'WIP: work of a run that ended before it finished')).catch(() => {});
+          }
+        }
         await git('worktree', 'remove', '--force', path);
         await git('worktree', 'prune');
       }

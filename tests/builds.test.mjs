@@ -50,7 +50,7 @@ test('one branch per ticket: named from the ticket id with the configured prefix
   assert.equal(branchFor('.hidden.'), 'of/hidden');
 });
 
-test('a retry run of a ticket reuses its branch from fresh main, and a resumed run keeps its own commits', async () => {
+test('a retry run of a ticket reuses its branch, keeps the earlier run\'s commits and takes in fresh main; a resumed run keeps its own commits', async () => {
   const { repo } = remoteAndClone();
   const dir = tmp('of-builds-wt-');
   const wt = worktrees({ repo, dir, prefix: 'work/' });
@@ -61,10 +61,12 @@ test('a retry run of a ticket reuses its branch from fresh main, and a resumed r
   git(repo, 'worktree', 'remove', '--force', p1);
   const again = await wt.open('T-2#1-1', 'T-2');
   assert.equal(git(again, 'log', '-1', '--format=%s'), 'first try');
-  // A new run of the ticket (the first one left its worktree behind) gets the same branch, started from fresh main.
+  // A new run of the ticket (the first one left its worktree behind) gets the same branch, which keeps the first try and takes in fresh main.
   const p2 = await wt.open('T-2#2-1', 'T-2');
   assert.equal(git(p2, 'branch', '--show-current'), 'work/T-2');
-  assert.equal(git(p2, 'log', '-1', '--format=%s'), 'two');
+  const subjects = git(p2, 'log', '--format=%s');
+  assert.match(subjects, /two/);
+  assert.match(subjects, /first try/);
   assert.ok(!existsSync(again), 'the old run no longer holds the branch');
 });
 
