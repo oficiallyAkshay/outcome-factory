@@ -38,3 +38,9 @@ test('the default load guard lets a normally busy machine start work', async () 
   const p = createPlatform({ os: 'linux', home: mkdtempSync(join(tmpdir(), 'of-p-')), env: {}, run: async () => '', sys: { loadavg: () => [1.5, 1, 1], cpus: () => [{}], freemem: () => 8e9, totalmem: () => 16e9 } });
   assert.equal((await p.busy()).busy, false);
 });
+
+test('the build agent runs only the tests it touched, never a whole suite, and leaves the push to the engine', () => {
+  const text = readFileSync(join(root, 'template', 'index', 'build.md'), 'utf8');
+  assert.match(text, /never run a whole suite/i);
+  assert.match(text, /do not push/i);
+});
