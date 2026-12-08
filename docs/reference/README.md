@@ -1,0 +1,21 @@
+# Commands
+
+One page per command of the `outcome-factory` CLI.
+
+| Command | What it does |
+| --- | --- |
+| [init](init.md) | Writes a starting config folder: the config file, runbooks, a workflow and index files, copied from `template/`. |
+| [install](install.md) | Sets up a config repository you already have: clones it (or uses the folder), checks each link and tool it needs, writes the service file, then runs `doctor`. |
+| [doctor](doctor.md) | Checks the config, the links and the tools, one line each. |
+| [tick](tick.md) | Pulls the tracker once, starts the work that is ready, and waits for it to settle. |
+| [serve](serve.md) | Starts the API on 127.0.0.1 (port from the config, 7420 by default) and the controller loop. |
+| [status](status.md) | Prints the ticket count by stage and what would start next. |
+| [event](event.md) | Adds one event to the work database. |
+| [service](service.md) | Manages the background service: launchd on macOS, systemd on Linux. |
+| [schema](schema.md) | Checks each file against the JSON schemas in `schemas/`. |
+| [runbook](runbook.md) | Checks that every named step, wait, runbook and filed blocker exists and that there are no cycles. |
+| [workflow](workflow.md) | A dry run of a workflow: prints its tree and the tickets it would file, with the parameters filled in. |
+| [lanes](lanes.md) | Lists the lanes with their mode, minimum, maximum and rank. |
+| [lane](lane.md) | Sets one lane's mode in the config. |
+
+Back to the [README](../../README.md)
