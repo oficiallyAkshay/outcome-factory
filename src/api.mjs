@@ -5,16 +5,20 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
 import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
-import { layoutOf, saveLanes } from './lanes.mjs';
+import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
 import { cancelRun } from './runner.mjs';
 import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { integrations, httpError } from './integrations.mjs';
+import { VERSION } from './update.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
 const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+// The API version: raise it when a route is added or changes, with info.version in docs/openapi.json. A page names
+// the lowest API it needs, and the app reads this from the engine that answers.
+export const API_VERSION = '0.4.0';
 
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
@@ -86,8 +90,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   let L = layoutOf(lanes, slots, pools);
   const laneView = () => {
     const used = usage(db, L);
-    return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, ...(l.catchAll ? { catchAll: true } : {}) })),
-      pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0 })) };
+    return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
+      pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0, mode: modeOf(p) })) };
   };
   // Every ticket carries explain, its waiting reason. An outcome ticket (a goal: its own outcome, or a parent with
   // no parent) also carries its lane and order: its position from 0 inside its lane.
@@ -105,6 +109,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
 
   // The route table. Add a route here and in docs/openapi.json.
   const routes = [
+    { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 500);
       const ids = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id LIMIT ? OFFSET ?').all(limit, offset).map(r => r.id);
@@ -147,6 +152,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // Save the lanes and pools: the body is GET /api/lanes without used. A value in two lanes or mixed key kinds is a 400.
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
       L = saveLanes(configFile, await body(req));
+      json(res, 200, laneView());
+    } },
+    // Set one lane's or pool's mode (live, plan-only, off) in the config file. Body: { mode }.
+    { method: 'POST', path: '/api/lanes/:id', handler: async ({ params, req, res }) => {
+      const { mode } = await body(req);
+      if (!MODES.includes(mode)) throw httpError(400, `mode must be one of ${MODES.join(', ')}`);
+      const lane = [...L.lanes, ...L.pools].find(l => l.id === params.id);
+      if (!lane) throw httpError(404, 'no lane or pool');
+      if (!configFile) throw httpError(409, 'no config file');
+      lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       json(res, 200, laneView());
     } },
     // Place an outcome in its lane: its order there. Body: { order }. Waves are gone: a body with wave is refused.

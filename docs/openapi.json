@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -344,6 +344,9 @@
                 "used": {
                   "type": "integer"
                 },
+                "mode": {
+                  "$ref": "#/components/schemas/Mode"
+                },
                 "catchAll": {
                   "type": "boolean"
                 }
@@ -376,11 +379,19 @@
                 },
                 "used": {
                   "type": "integer"
+                },
+                "mode": {
+                  "$ref": "#/components/schemas/Mode"
                 }
               }
             }
           }
         }
+      },
+      "Mode": {
+        "type": "string",
+        "enum": ["live", "plan-only", "off"],
+        "description": "live: the engine starts work. plan-only: it records what it would start and starts nothing. off: neither."
       },
       "LanesInput": {
         "type": "object",
@@ -455,6 +466,28 @@
     }
   },
   "paths": {
+    "/api/version": {
+      "get": {
+        "summary": "The engine version and the API version. A page names the lowest API version it needs.",
+        "responses": {
+          "200": {
+            "description": "Versions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["version", "api"],
+                  "properties": {
+                    "version": { "type": "string", "description": "The engine package version." },
+                    "api": { "type": "string", "description": "The API version: info.version of this file." }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tickets": {
       "get": {
         "summary": "List tickets, highest rank first.",
@@ -998,6 +1031,23 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/lanes/{id}": {
+      "post": {
+        "summary": "Set one lane's or pool's mode in the config file. Body: { mode }.",
+        "security": [{ "bearer": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["mode"], "properties": { "mode": { "$ref": "#/components/schemas/Mode" } } } } }
+        },
+        "responses": {
+          "200": { "description": "The lanes and pools, with the new mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lanes" } } } },
+          "400": { "description": "Not a mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No lane or pool with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The engine runs with no config file.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

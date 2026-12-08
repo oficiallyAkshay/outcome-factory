@@ -161,8 +161,8 @@ test('GET /api/lanes gives the key, each lane and pool, its slots and how many r
   const { srv, base } = await serve(db, LANES);
   try {
     assert.deepEqual(await (await fetch(`${base}/api/lanes`)).json(), { key: 'repo',
-      lanes: [{ id: 'web', values: ['web-app'], slots: 2, used: 1 }, { id: 'rest', values: [], slots: 1, used: 0, catchAll: true }],
-      pools: [{ id: 'checks', jobs: ['review'], slots: 1, used: 0 }] });
+      lanes: [{ id: 'web', values: ['web-app'], slots: 2, used: 1, mode: 'live' }, { id: 'rest', values: [], slots: 1, used: 0, mode: 'live', catchAll: true }],
+      pools: [{ id: 'checks', jobs: ['review'], slots: 1, used: 0, mode: 'live' }] });
   } finally { srv.close(); }
 });
 
@@ -245,4 +245,39 @@ test('POST /api/tickets/:id/restart makes a stopped ticket ready; 409 when it is
   assert.equal((await post('S-1')).status, 409);
   assert.equal((await post('NO')).status, 404);
   srv.close();
+});
+
+test('the version route reports the engine version and the API version that openapi.json describes', async () => {
+  const { srv, base } = await serve(open());
+  try {
+    const v = await (await fetch(`${base}/api/version`)).json();
+    assert.equal(v.version, JSON.parse(readFileSync(`${root}package.json`, 'utf8')).version);
+    assert.equal(v.api, JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8')).info.version);
+  } finally { srv.close(); }
+});
+
+test('the app sets a lane mode: POST /api/lanes/:id writes it to the config file and GET /api/lanes shows it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-mode-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify(LANES));
+  const { srv, base } = await serve(open(), { ...JSON.parse(JSON.stringify(LANES)), configFile: file });
+  const post = (id, body) => fetch(`${base}/api/lanes/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await post('web', { mode: 'off' })).status, 200);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).lanes[0].mode, 'off');
+    const view = await (await fetch(`${base}/api/lanes`)).json();
+    assert.deepEqual([...view.lanes, ...view.pools].map(l => `${l.id}:${l.mode}`), ['web:off', 'rest:live', 'checks:live']);
+    assert.equal((await post('web', { mode: 'sometimes' })).status, 400);
+    assert.equal((await post('nowhere', { mode: 'off' })).status, 404);
+  } finally { srv.close(); }
+});
+
+// The page's calls come from the app repository: its scripts/api-routes.mjs writes tests/fixtures/app-routes.json.
+test('every route the app calls is in docs/openapi.json, unless the app marks it pending', () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  const shape = p => p.replace(/\{\w+\}/g, '{}');
+  const documented = new Set(Object.entries(spec.paths).flatMap(([p, ops]) => Object.keys(ops).map(m => `${m.toUpperCase()} ${shape(p)}`)));
+  const { routes } = JSON.parse(readFileSync(`${root}tests/fixtures/app-routes.json`, 'utf8'));
+  assert.ok(routes.length > 10);
+  assert.deepEqual(routes.filter(r => !r.pending && !documented.has(`${r.method} ${shape(r.path)}`)).map(r => `${r.method} ${r.path}`), []);
 });
