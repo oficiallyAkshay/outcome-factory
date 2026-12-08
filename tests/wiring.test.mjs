@@ -31,10 +31,10 @@ test('the Linear adapter turns issues and comments into events', async () => {
 
 test('the agent adapter starts from the index file and reads the result line', async () => {
   let seen;
-  const run = async (cmd, args) => { seen = { cmd, args }; return 'work\nRESULT: branch-x\n'; };
+  const run = async (cmd, args, opts) => { seen = { cmd, input: opts.input }; return 'work\nRESULT: branch-x\n'; };
   const out = await cliAgent({ run, output: 'text' }).run({ index: 'index/build.md', ticket: { id: 'T-1' }, outputs: {} });
   assert.equal(seen.cmd, 'claude');
-  assert.match(seen.args[1], /index\/build\.md/);
+  assert.match(seen.input, /index\/build\.md/);
   assert.equal(out.result, 'branch-x');
 });
 
