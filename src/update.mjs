@@ -98,16 +98,23 @@ export async function installManaged(home, { version, tarball, fetchImpl = fetch
 }
 
 // Check, and install when newer. Returns { state: 'current' | 'available' | 'installed' | 'failed', version?, error? }.
-export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, exec = spawnSync, fetchImpl = fetch, repo = REPO, isGlobal = () => globalInstall({ exec }) } = {}) {
+// Either way the new code passes `check` before it replaces the running copy: a failed check changes nothing.
+export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, exec = spawnSync, fetchImpl = fetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe } = {}) {
   let rel;
   try { rel = await latest({ repo, fetchImpl }); } catch (e) { return { state: 'failed', error: `check: ${e.message ?? e}` }; }
   if (!rel || compare(rel.version, current) <= 0) return { state: 'current', version: current };
   if (install && managed) {
-    try { await installManaged(managed, { ...rel, fetchImpl, exec }); return { state: 'installed', version: rel.version }; }
+    try { await installManaged(managed, { ...rel, fetchImpl, exec, check }); return { state: 'installed', version: rel.version }; }
     catch (e) { return { state: 'failed', version: rel.version, error: `${e.check ? 'check' : 'install'}: ${e.message ?? e}` }; }
   }
   if (!install || !isGlobal()) return { state: 'available', version: rel.version };
-  const r = exec('npm', ['install', '--global', '--no-fund', '--no-audit', rel.tarball], { encoding: 'utf8', timeout: NPM_TIMEOUT });
-  if (r.status !== 0) return { state: 'failed', version: rel.version, error: r.error?.message ?? String(r.stderr ?? '').trim().split('\n').slice(-3).join(' ') };
-  return { state: 'installed', version: rel.version };
+  const npm = args => { const r = exec('npm', ['install', ...args, '--no-fund', '--no-audit', rel.tarball], { encoding: 'utf8', timeout: NPM_TIMEOUT });
+    return r.status === 0 ? null : r.error?.message ?? String(r.stderr ?? '').trim().split('\n').slice(-3).join(' '); };
+  const stage = mkdtempSync(join(tmpdir(), 'of-stage-'));
+  try {
+    const bad = npm(['--prefix', stage]) ?? await check(join(stage, 'node_modules', 'outcome-factory'), rel.version).then(e => e && `check: ${e}`);
+    if (bad) return { state: 'failed', version: rel.version, error: bad };
+  } finally { rmSync(stage, { recursive: true, force: true }); }
+  const err = npm(['--global']);
+  return err ? { state: 'failed', version: rel.version, error: err } : { state: 'installed', version: rel.version };
 }

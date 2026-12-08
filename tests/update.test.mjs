@@ -23,9 +23,10 @@ test('a newer release installs from its tarball; a current one or a git copy doe
   assert.equal((await update({ current: '0.2.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec, isGlobal: () => true })).state, 'current');
   assert.equal((await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec, isGlobal: () => false })).state, 'available');
   assert.deepEqual(calls, []);
-  const r = await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec, isGlobal: () => true });
+  const r = await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec, isGlobal: () => true, check: async () => null });
   assert.deepEqual(r, { state: 'installed', version: '0.2.0' });
-  assert.deepEqual(calls, ['npm install --global --no-fund --no-audit https://x/outcome-factory-0.2.0.tgz']);
+  assert.equal(calls.length, 2); // staged and checked first, then installed globally
+  assert.equal(calls[1], 'npm install --global --no-fund --no-audit https://x/outcome-factory-0.2.0.tgz');
   const bad = await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec: () => ({ status: 1, stderr: 'EACCES' }), isGlobal: () => true });
   assert.equal(bad.state, 'failed');
 });
@@ -89,4 +90,17 @@ test('an update whose new code fails its health probe leaves the current link on
   assert.match(r.error, /check: init exited 1: .*broken release/);
   assert.equal(readlinkSync(join(home, 'current')), '0.1.0');
   assert.equal(existsSync(join(home, '0.2.0')), false);
+});
+
+test('a global update stages the new version and installs nothing globally when it fails its health probe', async () => {
+  const calls = [];
+  const exec = (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { status: 0, stdout: '', stderr: '' }; };
+  const checked = [];
+  const check = async (dir, version) => { checked.push([dir, version]); return 'serve did not answer: SyntaxError'; };
+  const r = await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec, isGlobal: () => true, check });
+  assert.deepEqual(r, { state: 'failed', version: '0.2.0', error: 'check: serve did not answer: SyntaxError' });
+  assert.match(checked[0][0], /node_modules[/\\]outcome-factory$/);
+  assert.equal(checked[0][1], '0.2.0');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /^npm install --prefix \S+ --no-fund --no-audit https:\/\/x\/outcome-factory-0\.2\.0\.tgz$/);
 });
