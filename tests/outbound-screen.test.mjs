@@ -1,0 +1,194 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { builtins } from '../src/steps.mjs';
+import { runJob } from '../src/runner.mjs';
+import { answer } from '../src/questions.mjs';
+import { open } from '../src/db.mjs';
+import { github } from '../adapters/github.mjs';
+import { exec } from '../adapters/exec.mjs';
+
+const dir = () => mkdtempSync(join(tmpdir(), 'of-screen-'));
+const wordsFile = (...w) => { const f = join(dir(), 'words.txt'); writeFileSync(f, ['# private words', ...w].join('\n')); return f; };
+const diffOf = (path, lines) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, '@@ -1 +1 @@', ...lines].join('\n');
+// A hub whose branch holds the given diff; pushes are recorded.
+const hubWith = (diff, known = []) => {
+  const pushed = [];
+  return { pushed, diff: async () => diff, named: async h => known.includes(h), push: async a => { pushed.push(a.branch); return a.branch; }, openPr: async () => 'https://github.com/o/r/pull/1' };
+};
+const push = async (hub, screen = {}, { db = open(':memory:'), branch = 'of/T-1' } = {}) => {
+  const { code } = builtins({ github: hub, screen });
+  return code['github.push']({ db, ticket: { id: 'T-1' }, outputs: {}, step: { branch } });
+};
+const stopOf = async p => { try { await p; } catch (e) { return e; } assert.fail('the screen let it through'); };
+
+test('outbound-screen-protected-path-stops-the-push', async () => {
+  const hub = hubWith(diffOf('deploy/keys.conf', ['+a = 1']));
+  const e = await stopOf(push(hub, { protected: ['deploy/**'] }));
+  assert.equal(e.blocked, true);
+  assert.match(e.question.text, /protected/);
+  assert.match(e.question.text, /deploy\/keys\.conf \+a = 1/);
+  assert.deepEqual(e.question.choices, ['Approve', 'Refuse']);
+  assert.deepEqual(hub.pushed, []);
+  // The generic default protects nothing.
+  await push(hub);
+  assert.deepEqual(hub.pushed, ['of/T-1']);
+});
+
+test('outbound-screen-deletion-cap-stops-the-push', async () => {
+  const removed = Array.from({ length: 151 }, (_, i) => `-line ${i}`);
+  const e = await stopOf(push(hubWith(diffOf('a.js', removed))));
+  assert.match(e.question.text, /deletions \(151 lines\)/);
+  assert.match(e.question.text, /151 removed lines/);
+  // At the cap, or under a raised cap, it goes.
+  const ok = hubWith(diffOf('a.js', removed.slice(1)));
+  await push(ok);
+  await push(hubWith(diffOf('a.js', removed)), { maxDeletions: 200 });
+  assert.deepEqual(ok.pushed, ['of/T-1']);
+});
+
+test('outbound-screen-new-host-stops-the-push', async () => {
+  const diff = diffOf('a.js', ['-fetch("https://old.example.org/x")', '+fetch("https://old.example.org/y")', '+fetch("https://new.example.net/z")', '+see https://docs.example.com/a']);
+  const e = await stopOf(push(hubWith(diff, ['docs.example.com'])));
+  assert.match(e.question.text, /new-host \(1 line\)/);
+  assert.match(e.question.text, /new\.example\.net/);
+  assert.doesNotMatch(e.question.text, /old\.example\.org|docs\.example\.com/);
+  // A host the install lists is not new.
+  const listed = hubWith(diff, ['docs.example.com']);
+  await push(listed, { hosts: ['new.example.net'] });
+  assert.deepEqual(listed.pushed, ['of/T-1']);
+});
+
+test('outbound-screen-private-word-in-diff-file-name-or-branch-stops-the-push', async () => {
+  const words = wordsFile('secret[- ]?project', 'ACME-\\d+');
+  for (const [diff, branch] of [[diffOf('a.md', ['+about Secret Project']), 'of/T-1'], [diffOf('notes/acme-12.md', ['+plain']), 'of/T-1'], [diffOf('a.md', ['+plain']), 'of/ACME-7']]) {
+    const hub = hubWith(diff);
+    const e = await stopOf(push(hub, { wordsFile: words }, { branch }));
+    assert.match(e.question.text, /private-words/);
+    // The question names the place, never the word.
+    assert.doesNotMatch(e.question.text, /secret project|acme-\d/i);
+    assert.deepEqual(hub.pushed, []);
+  }
+  // A removed line with the word is not a leak.
+  const hub = hubWith(diffOf('a.md', ['-about secret project', '+about it']));
+  await push(hub, { wordsFile: words });
+  assert.deepEqual(hub.pushed, ['of/T-1']);
+});
+
+test('outbound-screen-private-word-in-public-text-stops-the-write', async () => {
+  const words = wordsFile('secret project');
+  const posted = [], made = [];
+  const tracker = { comment: async (id, t) => posted.push(t), create: async t => { made.push(t); return { id: `N-${made.length}` }; } };
+  const opened = [];
+  const hub = { openPr: async a => { opened.push(a); return 'https://github.com/o/r/pull/1'; } };
+  const { code } = builtins({ github: hub, tracker, screen: { wordsFile: words } });
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
+  const ctx = x => ({ db, run: 'r1', ticket: { id: 'T-1', title: 'Fix the page' }, outputs: {}, step: {}, ...x });
+  for (const step of [{ title: 'The secret project page' }, { body: 'For the Secret Project.' }]) {
+    const e = await stopOf(code['github.pr.open'](ctx({ step })));
+    assert.match(e.question.text, /private-words/);
+  }
+  assert.equal((await stopOf(code['tracker.comment'](ctx({ outputs: { make: { result: 'did the secret project' } } })))).blocked, true);
+  const review = { verdict: 'more', tickets: [{ title: 'Next part of the secret project' }] };
+  assert.equal((await stopOf(code['outcome.apply'](ctx({ outputs: { review } })))).blocked, true);
+  assert.deepEqual([opened, posted, made], [[], [], []]);
+  // Clean text goes out.
+  await code['github.pr.open'](ctx());
+  await code['tracker.comment'](ctx({ outputs: { make: { result: 'fixed the page' } } }));
+  assert.equal(opened.length, 1);
+  assert.equal(posted.length, 1);
+});
+
+test('outbound-screen-refuses-when-the-word-list-cannot-be-read', async () => {
+  const hub = hubWith(diffOf('a.md', ['+plain']));
+  const e = await stopOf(push(hub, { wordsFile: join(dir(), 'missing.txt') }));
+  assert.equal(e.kind, 'refused');
+  assert.match(e.message, /private word list cannot be read/);
+  const bad = { ...hubWith(''), diff: async () => { throw new Error('unknown revision'); } };
+  const e2 = await stopOf(push(bad));
+  assert.equal(e2.kind, 'refused');
+  assert.match(e2.message, /diff cannot be read/);
+  assert.deepEqual(hub.pushed, []);
+});
+
+test('outbound-screen-approval-is-bound-to-the-changed-lines', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
+  let diff = diffOf('deploy/a.conf', ['+a = 1']);
+  const hub = { ...hubWith(''), diff: async () => diff };
+  const { code } = builtins({ github: hub, screen: { protected: ['deploy/**'] } });
+  const runbook = { id: 'ship', steps: [{ id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-1' } }] };
+  const go = run => runJob(db, { run, runbook, ticket: { id: 'T-1' }, code });
+  // The stop is a typed question that carries the key of its lines.
+  const r1 = await go('r1');
+  assert.equal(r1.state, 'waiting');
+  const q1 = db.entries('T-1', 'question').at(-1);
+  assert.match(q1.body.screen, /^[0-9a-f]{64}$/);
+  answer(db, 'T-1', { round: q1.round, choice: 'Approve' });
+  assert.equal((await go('r1')).state, 'done');
+  assert.deepEqual(hub.pushed, ['of/T-1']);
+  // The same lines on a later run need no new approval; a changed line does.
+  assert.equal((await go('r2')).state, 'done');
+  diff = diffOf('deploy/a.conf', ['+a = 2']);
+  assert.equal((await go('r3')).state, 'waiting');
+  const q2 = db.entries('T-1', 'question').at(-1);
+  assert.notEqual(q2.body.screen, q1.body.screen);
+  // Refuse ends the push with a refusal and its reason.
+  answer(db, 'T-1', { round: q2.round, choice: 'Refuse' });
+  const r3 = await go('r3');
+  assert.equal(r3.state, 'failed');
+  assert.equal(r3.kind, 'refused');
+  assert.match(r3.error, /protected \(1 line\); the owner refused/);
+  assert.equal(hub.pushed.length, 2);
+});
+
+test('outbound-screen-github-adapter-reads-the-diff-and-known-hosts', async () => {
+  const root = dir(), remote = join(root, 'remote.git'), repo = join(root, 'repo');
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'init.defaultBranch=main', ...a], { stdio: 'pipe' });
+  g('init', '-q', '--bare', remote);
+  g('clone', '-q', remote, repo);
+  writeFileSync(join(repo, 'a.js'), 'fetch("https://old.example.org")\n');
+  g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'base'); g('-C', repo, 'push', '-q', 'origin', 'HEAD:main');
+  g('-C', repo, 'remote', 'set-head', 'origin', 'main');
+  g('-C', repo, 'checkout', '-qb', 'of/T-1');
+  writeFileSync(join(repo, 'b.js'), 'fetch("https://new.example.net")\n');
+  g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'work');
+  const hub = github({ cwd: repo, run: exec, guard: { before: async () => {}, exhausted() {} } });
+  const diff = await hub.diff({ branch: 'of/T-1' });
+  assert.match(diff, /\+\+\+ b\/b\.js\n@@ .* @@\n\+fetch\("https:\/\/new\.example\.net"\)/);
+  assert.equal(await hub.named('old.example.org', {}), true);
+  assert.equal(await hub.named('new.example.net', {}), false);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('outbound-screen-history-names-each-commit-with-a-private-word', () => {
+  const root = dir(), repo = join(root, 'repo');
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-C', repo, ...a], { stdio: 'pipe' }).toString().trim();
+  execFileSync('git', ['init', '-q', repo]);
+  const commit = (file, text, msg) => { writeFileSync(join(repo, file), text); g('add', '.'); g('commit', '-qm', msg); return g('rev-parse', 'HEAD'); };
+  const clean = commit('a.md', 'plain\n', 'start');
+  const inLine = commit('a.md', 'plain\nthe secret project\n', 'more');
+  const inMsg = commit('b.md', 'x\n', 'for the Secret Project');
+  const inName = commit('secret-project.md', 'x\n', 'notes');
+  writeFileSync(join(root, 'outcome-factory.json'), JSON.stringify({ screen: { wordsFile: 'words.txt' } }));
+  writeFileSync(join(root, 'words.txt'), 'secret.?project\n');
+  const cli = () => { try { return { code: 0, out: execFileSync('node', [join(import.meta.dirname, '../bin/of.mjs'), 'screen', 'history', repo, '--config', join(root, 'outcome-factory.json')]).toString() }; }
+    catch (e) { return { code: e.status, out: `${e.stdout}${e.stderr}` }; } };
+  const r = cli();
+  assert.equal(r.code, 1);
+  assert.match(r.out, new RegExp(`${inLine}: a private word in the added lines`));
+  assert.match(r.out, new RegExp(`${inMsg}: a private word in the message`));
+  assert.match(r.out, new RegExp(`${inName}: a private word in the file names`));
+  assert.doesNotMatch(r.out, new RegExp(clean));
+  assert.doesNotMatch(r.out, /secret.?project/i);
+  // No word list: it refuses rather than call the history clean.
+  writeFileSync(join(root, 'outcome-factory.json'), '{}');
+  const none = cli();
+  assert.notEqual(none.code, 0);
+  assert.match(none.out, /no private word list/);
+  rmSync(root, { recursive: true, force: true });
+});

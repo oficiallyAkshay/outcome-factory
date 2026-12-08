@@ -257,9 +257,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // Restart a stopped ticket: a ticket the tracker cancelled is open again, and a run that stopped before now no
     // longer stops it. Returns the new stage, or null when the ticket is not stopped.
     reopen(id) {
-      if (api.ticket(id)?.stage !== 'stopped') return null;
-      st(`UPDATE tickets SET intent=CASE intent WHEN 'cancelled' THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(now(), id);
-      return api.refreshStage(id);
+      return api.tx(() => {
+        if (api.ticket(id)?.stage !== 'stopped') return null;
+        st(`UPDATE tickets SET intent=CASE intent WHEN 'cancelled' THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(now(), id);
+        return api.refreshStage(id);
+      });
     },
     // A ticket stated by a stage name (done, stopped, or open), then its stage refreshed. lane: the lane it runs in.
     setStage(id, stage, extra = {}) {
@@ -339,11 +341,15 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     pendingEvents: () => st('SELECT * FROM events WHERE handled=0 ORDER BY at, rowid').all()
       .map(r => ({ ...r, payload: JSON.parse(r.payload) })),
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
+    // Start a run; its ticket's stage is written in the same transaction.
     startRun({ id, ticket, job, lane, ttl = 15 * 60_000, owner }) {
-      const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner) VALUES (?,?,?,?,'running',?,?,?)`)
-        .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null);
-      if (r.changes === 1) changed('run');
-      return r.changes === 1;
+      return api.tx(() => {
+        const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner) VALUES (?,?,?,?,'running',?,?,?)`)
+          .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null);
+        if (r.changes !== 1) return false;
+        changed('run'); api.refreshStage(ticket);
+        return true;
+      });
     },
     // Take or renew the claim on a running run. Compare-and-set on claim_until and owner: of two processes
     // that read the same expired claim, only the first write matches, so only one wins.
@@ -359,14 +365,18 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // Every run transition goes through here: compare-and-set on the state, true when this call moved it.
     // Moving to 'running' sets the claim (claimUntil, and owner when given; running to running only moves the claim),
     // 'cancelling' touches nothing else, 'interrupted' drops the claim, and any other end state stamps ended too.
-    moveRun(id, from, to, { claimUntil, owner } = {}) {
+    // The ticket's stage is written in the same transaction, so no reader sees a run moved and its ticket's stage
+    // not yet (a claim renewal, running to running, changes no stage; keepStage leaves it for a wait check).
+    moveRun(id, from, to, { claimUntil, owner, keepStage = false } = {}) {
+      return api.tx(() => {
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)'] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
         .run(to, ...args, id, ...from).changes === 1;
-      if (moved) changed('run');
+      if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;
+      });
     },
     // What an agent call of a run used: the latest model and account, its cost and tokens added up, and the repository
     // commit the run started from (the first one kept).
