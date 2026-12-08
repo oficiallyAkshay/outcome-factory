@@ -33,7 +33,7 @@ export function createController(db, cfg) {
     if (ev.type === 'ticket.upsert') {
       // The tracker states intent only: open, held (a state the config does not map), closed or cancelled. A stage
       // name stands for its intent; 'running' and 'waiting' are only open, since a run, not the tracker, makes them.
-      // The stage is derived from the intent and the runs, so a finished ticket stays done when the tracker reopens it.
+      // The stage is derived from the intent and the runs; a reopen (closed or cancelled, then open) is a restart.
       // A payload that carries both (a whole ticket row) states its intent by a stage that differs from the stored one.
       const { stage, ...rest } = p;
       const before = db.ticket(p.id)?.stage;
