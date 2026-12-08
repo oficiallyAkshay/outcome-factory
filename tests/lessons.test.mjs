@@ -187,3 +187,21 @@ test('every lesson writer is held to the one rule in db.keepLesson: length, priv
   assert.equal(db.keepLesson({ text: ' name the failing  TEST in the error ', source: 'r2' }), db.lessonId('Name the failing test in the error'));
   assert.equal(db.lessons().length, 1);
 });
+
+test('the lesson private-word rule is the screen word file, and learn.max is a valid config key', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-lw-'));
+  try {
+    const words = join(dir, 'words.txt');
+    writeFileSync(words, '# private\nacme\\s+corp\n');
+    writeFileSync(join(dir, 'c.json'), JSON.stringify({ version: 1, screen: { wordsFile: 'words.txt' }, learn: { max: 5 } }));
+    const cfg = loadConfig(join(dir, 'c.json'));
+    assert.equal(cfg.learn.max, 5);
+    const { buildEngine } = await import('../src/engine.mjs');
+    const db = open();
+    await buildEngine(cfg, { db });
+    assert.equal(db.keepLesson({ text: 'Ask Acme  Corp before each deploy' }), null, 'a line of the screen word file refuses the lesson');
+    assert.ok(db.keepLesson({ text: 'Name the failing test in the error' }));
+    writeFileSync(words, 'deploy\n'); // read at each check
+    assert.equal(db.keepLesson({ text: 'Ask the team before each deploy' }), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

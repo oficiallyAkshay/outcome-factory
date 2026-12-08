@@ -543,7 +543,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       changed('step');
     },
     // The one rule for a lesson text, kept in the kernel for every writer (learning pass, agent step, planner, import).
-    // setLessonRules({ privateWords, min, max }) sets it from policy. lessonId(text) is the one definition of "same lesson".
+    // setLessonRules({ privateWords, min, max }) sets it from policy; privateWords is a list (strings are whole words, regexes as they are) or a function read at each check. lessonId(text) is the one definition of "same lesson".
     setLessonRules(r = {}) { lessonRules = { privateWords: [], min: 12, max: 300, ...r }; },
     lessonId: text => createHash('sha256').update(String(text).trim().toLowerCase().replace(/\s+/g, ' ')).digest('hex').slice(0, 12),
     // Why a text is refused, or null: too short, too long, or a private word (whole word, case aside).
@@ -551,7 +551,9 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const t = String(text ?? '').trim(), { privateWords, min, max } = lessonRules;
       if (t.length < min) return 'too short';
       if (t.length > max) return 'too long';
-      if (privateWords.some(w => new RegExp(`\\b${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(t))) return 'private word';
+      let words;
+      try { words = typeof privateWords === 'function' ? privateWords() : privateWords; } catch { return 'private word list unreadable'; }
+      if ((words ?? []).some(w => w instanceof RegExp ? w.test(t) : new RegExp(`\\b${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(t))) return 'private word';
       return null;
     },
     // Keep a lesson: a new text is proposed; a text seen before only gains the source. Returns its id, or null when the
