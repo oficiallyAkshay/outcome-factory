@@ -139,8 +139,9 @@ export function createController(db, cfg) {
     for (const r of db.runs(`state IN ('running','interrupted')`)) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || t.stage === 'done' || keep.has(t.id)) continue;
-      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling')) continue;
       const byTracker = t.intent === 'cancelled';
+      // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
+      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn' })) continue;
       if (!byTracker) db.addEntry({ ticket: t.id, kind: 'withdrawn', body: { run: r.id }, key: `withdrawn:${r.id}` });
       log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : 'other work ranks ahead of it now'}`);
     }
