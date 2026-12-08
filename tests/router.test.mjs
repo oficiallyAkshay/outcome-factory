@@ -60,34 +60,30 @@ test('config refuses a value in two lanes, mixed key kinds, and two catch-alls',
   assert.equal(L().total, 5); // the machine total is the sum of lane and pool slots
 });
 
-test('wave 2 of a lane waits until every wave 1 outcome there is done', () => {
+test('an outcome never waits on another outcome in its lane except through a blocker', () => {
   const db = fresh();
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1');
-  goal(db, 'ABC-3', { repo: 'web-app' }); kid(db, 'ABC-4', 'ABC-3');
+  goal(db, 'ABC-3', { repo: 'web-app' }); kid(db, 'ABC-4', 'ABC-3', { blockers: ['ABC-2'] });
   goal(db, 'ABC-5', { repo: 'web-app' }); kid(db, 'ABC-6', 'ABC-5');
   goal(db, 'XYZ-1', { repo: 'api-svc' }); kid(db, 'XYZ-2', 'XYZ-1');
-  db.placeOutcome('ABC-5', { wave: 2 });
-  db.placeOutcome('XYZ-1', { wave: 2 }); // alone in its lane: nothing holds it back
-  assert.deepEqual(ids(plan(db, L())), ['ABC-2@web', 'ABC-4@web', 'XYZ-2@api']);
-  assert.equal(explain(db, 'ABC-6', L()), 'Wave 2 in web: waits on ABC-1, ABC-3');
-  assert.equal(explain(db, 'ABC-5', L()), 'waits for 1 open child ticket');
+  db.placeOutcome('ABC-5', { wave: 2 }); // a wave from an old caller is ignored
+  // No wave holds ABC-6 back: it starts beside ABC-2 while ABC-1 and ABC-3 are still open.
+  assert.deepEqual(ids(plan(db, L())), ['ABC-2@web', 'ABC-6@web', 'XYZ-2@api']);
+  assert.equal(explain(db, 'ABC-4', L()), 'Blocked by ABC-2');
   db.setStage('ABC-2', 'done');
-  assert.equal(explain(db, 'ABC-6', L()), 'Wave 2 in web: waits on ABC-3');
-  db.setStage('ABC-4', 'stopped'); // every ticket done or stopped: the outcome is done
-  assert.ok(ids(plan(db, L())).includes('ABC-6@web'));
+  assert.ok(ids(plan(db, L())).includes('ABC-4@web'));
 });
 
 test('a reached outcome is done even with tickets still open', () => {
   const db = fresh();
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1');
   goal(db, 'ABC-3', { repo: 'web-app' }); kid(db, 'ABC-4', 'ABC-3');
-  db.placeOutcome('ABC-3', { wave: 2 });
   db.setStage('ABC-1', 'done');
   assert.ok(board(db, L()).place.get('ABC-1').done);
   assert.ok(ids(plan(db, L())).includes('ABC-4@web'));
 });
 
-test('inside a wave, free slots go by outcome order, then by ticket rank', () => {
+test('inside a lane, free slots go by outcome order, then by ticket rank', () => {
   const db = fresh();
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1', { rank: 1 }); kid(db, 'ABC-3', 'ABC-1', { rank: 5 });
   goal(db, 'XYZ-1', { repo: 'web-app' }); kid(db, 'XYZ-2', 'XYZ-1');
@@ -197,7 +193,7 @@ test('GET /api/tickets/:id/why returns the plain reason', async () => {
   } finally { srv.close(); }
 });
 
-// Property test: random outcomes, lanes, pools, waves and runs; the plan keeps every invariant.
+// Property test: random outcomes, lanes, pools and runs; the plan keeps every invariant.
 const rng = seed => () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
 test('random boards keep the router invariants', () => {
   for (let seed = 1; seed <= 300; seed++) {
@@ -210,7 +206,7 @@ test('random boards keep the router invariants', () => {
     const pools = r() < 0.6 ? [{ id: 'P', jobs: ['review'], slots: Math.floor(r() * 2) }] : [];
     const lay = layoutOf(lanes, 0, pools);
     const goals = Array.from({ length: 1 + Math.floor(r() * 4) }, (_, i) => `G-${i}`);
-    for (const g of goals) { goal(db, g, { repo: pick(repos), stage: pick(['new', 'ready', 'done']) }); db.placeOutcome(g, { wave: 1 + Math.floor(r() * 3), order: Math.floor(r() * 5) }); }
+    for (const g of goals) { goal(db, g, { repo: pick(repos), stage: pick(['new', 'ready', 'done']) }); db.placeOutcome(g, { order: Math.floor(r() * 5) }); }
     const kids = Array.from({ length: 2 + Math.floor(r() * 10) }, (_, i) => `K-${i}`);
     for (const k of kids) kid(db, k, pick(goals), { rank: Math.floor(r() * 4), job: pick(['build', 'build', 'review', null]), stage: pick(['new', 'ready', 'ready', 'done', 'stopped', 'waiting']),
       blockers: kids.filter(o => o !== k && r() < 0.1) });
@@ -228,18 +224,17 @@ test('random boards keep the router invariants', () => {
     for (const p of picks) {
       assert.ok(isReady(db, db.ticket(p.ticket.id)), ctx);
       assert.equal(B.route(p.ticket), p.lane, ctx);
-      assert.deepEqual(B.gate(outcomeKey(p.ticket)), [], `${ctx}: ${p.ticket.id} started before its wave opened`);
       used[p.lane] = (used[p.lane] ?? 0) + 1;
     }
     for (const x of [...lay.lanes, ...lay.pools]) if (used[x.id] > (runningBefore[x.id] ?? 0)) assert.ok(used[x.id] <= x.slots, `${ctx}: ${x.id} over its slots`);
-    // Work conserving: a ready ticket with an open wave that is not picked sits in a full lane or pool.
+    // Work conserving: a ready ticket that is not picked sits in a full lane or pool.
     const picked = new Set(picks.map(p => p.ticket.id));
     for (const id of [...goals, ...kids]) {
       const t = db.ticket(id);
       const why = explain(db, id, lay);
       assert.ok(typeof why === 'string' && why.length > 0, ctx);
       if (picked.has(id)) assert.match(why, /^starts next in /, ctx);
-      else if (isReady(db, t) && B.route(t) && !B.gate(outcomeKey(t)).length) {
+      else if (isReady(db, t) && B.route(t)) {
         assert.ok((used[B.route(t)] ?? 0) >= lay[lay.lanes.some(l => l.id === B.route(t)) ? 'lanes' : 'pools'].find(x => x.id === B.route(t)).slots, `${ctx}: ${id} left out of a free slot`);
         assert.match(why, /^\d+(st|nd|rd|th) in \w+, \d+ slots?$/, `${ctx}: ${id} ${why}`);
       }

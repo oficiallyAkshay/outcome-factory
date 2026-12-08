@@ -224,7 +224,7 @@ test('a new database has the intake table, and the cursor reads and writes it', 
   assert.equal(cursor(db, 'x'), 'y');
 });
 
-test('migration 6 gives every outcome a wave and an order, in the order its tickets came', () => {
+test('migrations give every outcome an order, in the order its tickets came, and no wave', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-mig6-'));
   const file = join(dir, 'w.db');
   const raw = new DatabaseSync(file);
@@ -241,9 +241,10 @@ test('migration 6 gives every outcome a wave and an order, in the order its tick
   raw.close();
   const db = open(file);
   try {
-    assert.deepEqual(db.outcomes().map(o => [o.id, o.wave, o.order]), [['XYZ-1', 1, 1], ['ABC-1', 1, 2]]);
+    assert.deepEqual(db.outcomes().map(o => [o.id, o.order]), [['XYZ-1', 1], ['ABC-1', 2]]);
+    assert.ok(!db.raw.prepare('PRAGMA table_info(outcomes)').all().some(c => c.name === 'wave'));
     db.upsertTicket({ id: 'ABC-9', source: 't' });
-    assert.deepEqual(db.outcome('ABC-9'), { id: 'ABC-9', wave: 1, order: 3, created: db.outcome('ABC-9').created });
+    assert.deepEqual(db.outcome('ABC-9'), { id: 'ABC-9', order: 3, created: db.outcome('ABC-9').created });
     assert.equal(db.ticket('ABC-1').team, null);
   } finally { db.close(); }
 });
