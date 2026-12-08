@@ -451,3 +451,13 @@ test('a redo is all or nothing: a cut part-way leaves no instruction and no rese
   assert.equal(db.entries('R-1', 'instruction').length, 0, 'no redo instruction was kept');
   assert.notEqual(db.step('r4', 'build/make')?.state, 'redo', 'the agent step was not reset alone');
 });
+
+test('a wait check that never answers ends at the step timeout and the step waits to try again', async () => {
+  const db = open(':memory:');
+  const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'hang' }] };
+  const res = await runJob(db, { run: 'r', runbook, ticket: T('a', 'b'), waits: { hang: () => new Promise(() => {}) }, policy: { stepTimeout: 50 } });
+  assert.equal(res.state, 'waiting');
+  assert.equal(res.kind, 'transient');
+  assert.match(db.step('r', 'b/w').output.error, /did not finish within/);
+  db.close();
+});

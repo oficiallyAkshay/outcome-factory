@@ -56,6 +56,18 @@ export function bundleOf(runbooks, job) {
   return Object.keys(children).length ? { ...top, children } : top;
 }
 
+// A call that never settles must not hold its lane slot for ever (the heartbeat keeps its claim alive): past `limit` ms
+// it fails with a transient error, so the step waits and tries again. No limit (0 or none) leaves the call as it is.
+async function withDeadline(call, limit, what) {
+  if (!(limit > 0)) return call();
+  let stuck;
+  try {
+    return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind: 'transient' })), limit); })]);
+  } finally { clearTimeout(stuck); }
+}
+// An agent adapter has its own timeouts (the CLI agent's 30 minutes); this cap is the step's time plus that, a last bound.
+const AGENT_EXTRA_MS = 35 * 60_000;
+
 export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '' }) {
   assertValid('runbook', (({ children, ...rb }) => rb)(runbook)); // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field
   const outputs = {};
@@ -70,7 +82,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (step.kind === 'wait') {
       const check = waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); });
       let met;
-      try { met = await check(ctx); }
+      try { met = await withDeadline(() => check(ctx), step.timeout ? step.timeout * 1000 : policy.stepTimeout, `wait ${step.until}`); }
       catch (e) {
         if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
         // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
@@ -154,7 +166,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // names (a failed read leaves them out; the run goes on); lessons the agent returns are proposed for its repository.
           const hub = adapters.githubFor?.(ticket) ?? adapters.github;
           const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${ticket.title ?? ''}\n${ticket.body ?? ''}`))).catch(() => []) ?? [];
-          out = await adapters.agent.run({ db, runbook, step, index: step.index, ticket, run, outputs, instructions, lessons: db.lessonsFor(ticket).map(l => l.text), merges });
+          const agentLimit = step.timeout ? step.timeout * 1000 : policy.stepTimeout;
+          out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket, run, outputs, instructions, lessons: db.lessonsFor(ticket).map(l => l.text), merges }), agentLimit > 0 ? agentLimit + AGENT_EXTRA_MS : 0, `agent step ${step.id}`);
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
             db.keepLesson({ text: text.slice(0, 300), scope: ticket.repo ? `repo:${ticket.repo}` : 'all', source: run });
         } else if (step.kind === 'workflow') {
