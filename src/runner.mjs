@@ -299,7 +299,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   timer.unref?.();
   let res;
   try {
-    res = await runJob(db, { run: runId, runbook, ticket, runbooks: runbook.children ?? engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, policy: engine.policy, shouldStop: () => cancelled || lost || stopping() });
+    res = await runJob(db, { run: runId, runbook, ticket, runbooks: runbook.children ?? engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters?.tracker?.forDb ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb(db) } : engine.adapters, policy: engine.policy, shouldStop: () => cancelled || lost || stopping() });
   } catch (e) {
     if (isLocalFault(e)) {
       // The cut-off step is marked interrupted, as a planned stop does, so the fault does not use up its resume budget.
