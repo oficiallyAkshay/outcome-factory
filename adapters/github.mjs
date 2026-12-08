@@ -274,6 +274,8 @@ export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, s
       }
       throw last;
     },
+    // Turns auto-merge off again (a pause): the pull request stays open and unmerged.
+    async disarmMerge(number) { await gh('pr', 'merge', String(number), '--disable-auto'); },
     // Merges main into a branch that is behind it (a repository that wants branches up to date).
     async updateBranch(number) { await gh('pr', 'update-branch', String(number)); },
     async merged(number) { return (await this.pr(number)).state === 'MERGED'; },

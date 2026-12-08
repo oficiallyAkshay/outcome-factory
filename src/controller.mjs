@@ -12,15 +12,16 @@ import { takeNote, repost } from './questions.mjs';
 import { modeOf, layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead } from './outcomes.mjs';
 import { intentOfStage } from './stage.mjs';
+import { MERGE_LATER } from '../adapters/github.mjs';
 
 // A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
 export const RECHECK = 10 * 60_000;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
 export function createController(db, cfg) {
-  let { lanes = [], slots = 1, pools = [], runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake, recheck = RECHECK } = cfg;
-  // Hot reload: swap lanes, pools, slots and runbooks between ticks; a running job keeps what it started with.
-  const configure = next => ({ lanes = lanes, slots = slots, pools = pools, runbooks = runbooks } = next);
+  let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake, recheck = RECHECK } = cfg;
+  // Hot reload: swap lanes, pools, slots, paused and runbooks between ticks; a running job keeps what it started with.
+  const configure = next => ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next);
   // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
   const proc = cfg.process ?? null;
   const live = new Map(); // run id -> { done: Promise, child? }
@@ -149,7 +150,39 @@ export function createController(db, cfg) {
     // A withdrawn build is ready again as soon as its run has ended: the derived stage counts a withdrawn run as no stop.
   }
 
+  // Paused (config paused): every running session ends, its ticket ready again once the pause lifts (a withdrawn run
+  // is no stop), and every armed merge is disarmed so nothing lands. The arm step then reads MERGE_LATER, so the
+  // merged wait arms it again when the run resumes.
+  async function hold() {
+    for (const r of db.runs(`state IN ('running','interrupted')`)) {
+      if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling')) continue;
+      db.addEntry({ ticket: r.ticket, kind: 'withdrawn', body: { run: r.id, paused: true }, key: `withdrawn:${r.id}` });
+      log(`${r.ticket} withdrawn: paused`);
+    }
+    const armed = db.raw.prepare(`SELECT s.run, s.id FROM steps s JOIN runs r ON r.id=s.run WHERE r.state='waiting' AND s.output='"armed"'`).all();
+    for (const { run, id } of armed) {
+      const ticket = db.ticket(db.run(run).ticket);
+      const pr = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND output LIKE '%/pull/%'`).all(run).map(x => JSON.parse(x.output)).join(' ').match(/\/pull\/(\d+)/);
+      try {
+        if (pr) await (adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(Number(pr[1]));
+        db.setStep(run, id, 'done', MERGE_LATER);
+        log(`${ticket.id} merge disarmed: paused`);
+      } catch (e) { log(`${ticket.id} merge not disarmed: ${e.message ?? e}`); }
+    }
+  }
+
+  // Cancels: stop the job if it runs here; end the run if no job holds it any more.
+  function endCancels() {
+    for (const r of db.runs(`state='cancelling'`)) {
+      const h = live.get(r.id);
+      // A job stops itself within a second, agents included; one that has not after 15 s is killed.
+      if (h?.child) { h.cancelAt ??= Date.now(); if (Date.now() - h.cancelAt > 15_000) signal(h.child, 'SIGKILL', true); }
+      else if (!h && (r.claim_until ?? 0) < db.now()) settleCancel(r);
+    }
+  }
+
   async function tick() {
+    if (paused) { await hold(); endCancels(); await sweep(); return 0; }
     // One event that throws (an agent that is down, a payload the schema refuses) must not stop the tick,
     // or it is retried first on every tick and nothing else ever runs. It is recorded and marked handled.
     const failed = (ev, e) => {
@@ -182,13 +215,7 @@ export function createController(db, cfg) {
       if (!['cancelled', 'closed'].includes(t?.intent) || !db.moveRun(r.id, ['waiting'], 'cancelled')) continue;
       log(`${r.ticket} waiting run ${r.id} cancelled: the tracker ${t.intent === 'closed' ? 'closed' : 'stopped'} the ticket`);
     }
-    // Cancels: stop the job if it runs here; end the run if no job holds it any more.
-    for (const r of db.runs(`state='cancelling'`)) {
-      const h = live.get(r.id);
-      // A job stops itself within a second, agents included; one that has not after 15 s is killed.
-      if (h?.child) { h.cancelAt ??= Date.now(); if (Date.now() - h.cancelAt > 15_000) signal(h.child, 'SIGKILL', true); }
-      else if (!h && (r.claim_until ?? 0) < db.now()) settleCancel(r);
-    }
+    endCancels();
     // A question whose tracker post failed is posted again, paused or not: the owner still has to see it.
     await repost(db, adapters);
     if (stopping || db.now() < pausedUntil) return 0;

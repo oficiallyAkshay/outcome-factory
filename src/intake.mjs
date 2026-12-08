@@ -140,7 +140,7 @@ export function trackerHealth(db) {
 // /api/events still become tickets and jobs.
 // With webhooks registered (hooked), the pull is a slow fallback: once per webhooks.fallbackMinutes (default 10).
 export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m) } = {}) {
-  if (cfg.paused) return 0; // paused: read and serve only, start no job
+  if (cfg.paused) return ctl.tick(); // paused: read and serve only; the tick ends running sessions and starts no job
   const due = !hooked || Date.now() - (trackerHealth(db)?.pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? 10) * 60_000;
   if (adapters.tracker && due) {
     try { const evs = await adapters.tracker.pull(); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
