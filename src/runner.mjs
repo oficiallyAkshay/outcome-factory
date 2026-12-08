@@ -54,6 +54,7 @@ export function bundleOf(runbooks, job) {
 // it fails with a transient error, so the step waits and tries again. No limit (0 or none) leaves the call as it is.
 async function withDeadline(call, limit, what, onLate) {
   if (!(limit > 0)) return call();
+  limit = Math.min(limit, 2 ** 31 - 1); // a larger timer delay fires after 1 ms
   let stuck;
   try {
     return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => { onLate?.(); no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind: 'transient' })); }, limit); })]);
