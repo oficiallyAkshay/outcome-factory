@@ -1,6 +1,6 @@
 // Load an install's config: settings, lanes, and the runbook slots (runbooks/*.json from the config repository).
 // The engine ships no runbooks of its own.
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync } from 'node:fs';
 import { join, dirname, resolve, isAbsolute } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { layoutOf } from './lanes.mjs';
@@ -33,4 +33,32 @@ export function loadConfig(file) {
   // Lanes by jobs (min, max, rank) are migrated to rows and pools here; a value in two lanes or mixed key kinds refuse the file.
   const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? 2, cfg.pools ?? []);
   return { base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: cfg.port ?? 7420, web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, adapters: cfg.adapters ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows };
+}
+
+// The settings the app's page reads and writes: paused, slots and the companions (the helper program chosen for each
+// role; null when none is set).
+export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
+export function settings(file) {
+  const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
+  return { paused: raw.paused === true, slots: raw.slots ?? 2, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
+}
+
+// Change paused, slots or companions in the config file: checked against the config schema first, then written whole
+// through a rename, so the engine's reload never reads half a file. Any other key is refused (status 400).
+export function saveSettings(file, change) {
+  const bad = m => { throw Object.assign(new Error(m), { status: 400 }); };
+  if (!change || typeof change !== 'object' || Array.isArray(change)) bad('body must be an object');
+  const other = Object.keys(change).filter(k => !['paused', 'slots', 'companions'].includes(k));
+  if (other.length) bad(`unknown key: ${other.join(', ')}`);
+  const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
+  const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }) };
+  try { assertValid('config', next); } catch (e) { bad(e.message); }
+  writeConfig(file, next);
+  return settings(file);
+}
+
+export function writeConfig(file, raw) {
+  const tmp = `${resolve(file)}.tmp`;
+  writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n');
+  renameSync(tmp, resolve(file));
 }

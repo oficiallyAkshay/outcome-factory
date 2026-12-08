@@ -90,10 +90,10 @@ export function linear({
 
   // With a cursor the pull asks only for issues updated at or after it (the overlap is harmless:
   // event keys carry updatedAt, so a repeat is ignored). Canceled issues come too, to map their stage.
-  const FIELDS = `id identifier title description sortOrder updatedAt state{name type} parent{identifier} project{name}
+  const FIELDS = `id identifier title description sortOrder priority updatedAt state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}}`;
   const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter){
-    pageInfo{hasNextPage endCursor} nodes{id identifier title description sortOrder updatedAt state{name type} parent{identifier} project{name}
+    pageInfo{hasNextPage endCursor} nodes{id identifier title description sortOrder priority updatedAt state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}} comments(last:20){nodes{id body createdAt}}}}}`;
 
   function pickJob(i) {
@@ -141,7 +141,7 @@ export function linear({
       const repo = i.labels?.nodes?.map(l => l.name).find(n => n.startsWith(repoPrefix))?.slice(repoPrefix.length) ?? teamRepos[teamOfId(i.identifier)];
       // The kind is the tracker's to say: with a gate rule set, every child carries it, so a ticket that stops matching is work again.
       const gate = !i.children?.nodes?.length && !!i.parent && isGate(i);
-      return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder,
+      return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, rank: -i.sortOrder, priority: i.priority ?? 0,
         outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
         ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}) };
     },
@@ -156,7 +156,8 @@ export function linear({
           // On the first full pull, a canceled issue is not news: skip it unless the engine already knows it.
           if (!since && ['canceled', 'duplicate'].includes(i.state?.type)) continue;
           // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work.
-          if (outcomes && !(await inScope(i.identifier, i.parent?.identifier))) continue;
+          // An Urgent issue (priority 1) needs no outcome: it always comes in.
+          if (outcomes && i.priority !== 1 && !(await inScope(i.identifier, i.parent?.identifier))) continue;
           events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
             if (c.body?.includes(MARKER)) continue; // the engine's own comment, never a note
