@@ -139,6 +139,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const { limit, offset } = page(url, 200);
       json(res, 200, db.runs('1=1 ORDER BY started DESC, id LIMIT ? OFFSET ?', limit, offset), { 'x-total-count': count('runs') });
     } },
+    { method: 'GET', path: '/api/runs/:id', handler: ({ params, res }) => {
+      const r = db.runRecord(params.id);
+      if (!r) throw httpError(404, 'no run');
+      json(res, 200, r);
+    } },
     { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
       const r = cancelRun(db, params.id);
       json(res, r.ok ? 200 : r.error === 'no run' ? 404 : 409, r);

@@ -68,3 +68,20 @@ test('resume-records-changed-inputs: a resumed run whose inputs changed records 
   assert.equal(rec.inputs.find(i => i.role === 'rules').hash, sha('Build the change, with tests.'));
   assert.equal(rec.inputs.length, 3);
 });
+
+test('GET /api/runs/:id returns the run record, and 404 for an unknown run', async () => {
+  const { db, go } = setup();
+  await go();
+  const srv = createApi(db).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const rec = await (await fetch(`${base}/api/runs/${encodeURIComponent('T-1#1')}`)).json();
+    assert.equal(rec.id, 'T-1#1');
+    assert.equal(rec.model, 'claude-sonnet-5-5');
+    assert.equal(rec.tokens, 48917);
+    assert.deepEqual(rec.inputs.map(i => i.role), ['runbook', 'rules', 'brief']);
+    assert.deepEqual(rec.changed, []);
+    assert.equal((await fetch(`${base}/api/runs/nothing`)).status, 404);
+  } finally { srv.close(); }
+});
