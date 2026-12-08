@@ -152,7 +152,7 @@ export function createController(db, cfg) {
   // A waiting run is left alone: it holds no slot and its pull request may still merge.
   function withdraw() {
     const keep = new Set(ideal(db, inMode('live')).map(p => p.ticket.id));
-    const checking = new Set(db.raw.prepare(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run));
+    const checking = db.checkingRuns();
     for (const r of db.runs(`state IN ('running','interrupted')`)) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || t.stage === 'done' || keep.has(t.id)) continue;
@@ -223,7 +223,7 @@ export function createController(db, cfg) {
         : db.claim(r.id, { owner, ttl });
       if (!took) continue;
       // A shutdown stopped this run on purpose (a restart, an update): its cut-off step is not counted as a crash.
-      if (r.state === 'interrupted') db.raw.prepare(`UPDATE steps SET state='interrupted' WHERE run=? AND state='running'`).run(r.id);
+      if (r.state === 'interrupted') db.interruptSteps(r.id);
       db.refreshStage(r.ticket);
       launch(r.id); started++;
     }

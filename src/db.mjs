@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, existsSync, writeFileSync, watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
-import { stageOf, stageFacts, intentOfStage } from './stage.mjs';
+import { stageOf, stageFacts, intentOfStage, OPEN_RUN } from './stage.mjs';
 import { doneWhen } from './outcomes.mjs';
 
 
@@ -412,6 +412,14 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     renewClaim: (id, epoch, ttl) => st(`UPDATE runs SET claim_until=? WHERE id=? AND state='running' AND epoch=?`).run(now() + ttl, id, epoch).changes === 1,
     run: id => st('SELECT * FROM runs WHERE id=?').get(id),
     runs: (where = '1=1', ...a) => st(`SELECT * FROM runs WHERE ${where}`).all(...a),
+    // The runs that are still open (OPEN_RUN), one place for the list.
+    openRuns: () => st(`SELECT * FROM runs WHERE state IN (${OPEN_RUN.map(() => '?').join(',')})`).all(...OPEN_RUN),
+    // The ids of runs whose job only re-checks a wait: a waiting step. Such a run does no work and holds no slot.
+    checkingRuns: () => new Set(st(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run)),
+    // A shutdown stopped this run on purpose: its cut-off step is marked interrupted, which is not a crash.
+    interruptSteps(run) {
+      if (st(`UPDATE steps SET state='interrupted' WHERE run=? AND state='running'`).run(run).changes) changed('step');
+    },
     // Every run transition goes through here: compare-and-set on the state, true when this call moved it.
     // Moving to 'running' sets the claim (claimUntil, and owner when given; running to running only moves the claim),
     // 'cancelling' touches nothing else, 'interrupted' drops the claim, and any other end state stamps ended too.
