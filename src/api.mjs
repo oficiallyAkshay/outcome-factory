@@ -380,7 +380,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       res.end(data);
     } catch (e) {
       if (res.headersSent || res.writableEnded) return res.end();
-      json(res, e.status ?? (e.code === 'ENOENT' ? 404 : e.errors ? 400 : 500), { error: String(e.message ?? e) });
+      json(res, e.status ?? (e instanceof URIError ? 400 : e.code === 'ENOENT' ? 404 : e.errors ? 400 : 500), { error: String(e.message ?? e) });
     }
   });
   // A socket or parse error from one client must not reach the process: the API shares it with the controller.

@@ -392,7 +392,7 @@ test('the API answers a request target that is not a valid URL with 400 and does
     s.on('close', () => resolve(buf));
     s.on('error', () => resolve(buf));
   });
-  for (const t of ['//', '/\\', '/api/tickets/%E0%A4%A']) assert.match(await raw(t), /^HTTP\/1\.1 (400|404) /, t);
+  for (const t of ['//', '/\\', '/api/tickets/%E0%A4%A']) assert.match(await raw(t), /^HTTP\/1\.1 400 /, t);
   await new Promise(r => setTimeout(r, 50));
   process.off('unhandledRejection', onRej);
   srv.close();
