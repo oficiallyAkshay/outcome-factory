@@ -389,6 +389,17 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (r.changes === 1) changed('entry');
       return r.changes === 1;
     },
+    // Replace the body of a stored entry and publish the change; false when no entry has the key.
+    setEntryBody(key, body) {
+      const r = st('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), key);
+      if (r.changes === 1) changed('entry');
+      return r.changes === 1;
+    },
+    // Questions whose tracker post is recorded as unposted and has no landed post (qt:).
+    unpostedQuestions() {
+      return st(`SELECT ticket, round FROM entries f WHERE kind='note' AND key LIKE 'qf:%'
+        AND NOT EXISTS (SELECT 1 FROM entries WHERE key = 'qt:' || substr(f.key, 4))`).all();
+    },
     // An engine fault: one alarm per key; a repeat counts up and keeps the latest text.
     alarm({ key, ticket = null, text }) {
       st(`INSERT INTO alarms (key,ticket,text,count,first,last) VALUES (?,?,?,1,?,?) ON CONFLICT(key) DO UPDATE

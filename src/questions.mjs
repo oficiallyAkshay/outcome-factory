@@ -61,14 +61,13 @@ async function toTracker(db, ticket, round, { tracker, base = '' }) {
     const body = { unposted: 'tracker', error: String(e.message ?? e) };
     // The write-ahead entry holds the key already: a failure adds the error to it.
     if (!db.addEntry({ ticket, kind: 'note', round, body, key: `qf:${ticket}:${round}` }))
-      db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), `qf:${ticket}:${round}`);
+      db.setEntryBody(`qf:${ticket}:${round}`, body);
   }
 }
 
 // Post again each open question whose tracker post failed.
 export async function repost(db, adapters) {
-  const failed = db.raw.prepare(`SELECT ticket, round FROM entries f WHERE kind='note' AND key LIKE 'qf:%'
-    AND NOT EXISTS (SELECT 1 FROM entries WHERE key = 'qt:' || substr(f.key, 4))`).all();
+  const failed = db.unpostedQuestions();
   for (const { ticket, round } of failed)
     if (openQuestion(db, ticket)?.round === round) await toTracker(db, ticket, round, adapters);
 }
