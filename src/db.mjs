@@ -167,6 +167,9 @@ const MIGRATIONS = [
   // 26: the account pool's two tables, which the accounts adapter used to create itself.
   `CREATE TABLE IF NOT EXISTS account_usage (key TEXT PRIMARY KEY, account TEXT NOT NULL, amount REAL NOT NULL, at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS account_state (account TEXT PRIMARY KEY, exhausted_until INTEGER);`,
+  // 27: a run owns the runbook it started with: the hash of its JSON (the text is a blob), so a resume after a runbook
+  // edit runs the same steps. A run from before this has none and reads the live runbook.
+  `ALTER TABLE runs ADD COLUMN runbook_hash TEXT;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -438,10 +441,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
     // Start a run; its ticket's stage is written in the same transaction.
-    startRun({ id, ticket, job, lane, ttl = 15 * 60_000, owner }) {
+    startRun({ id, ticket, job, lane, ttl = 15 * 60_000, owner, runbook }) {
       return api.tx(() => {
-        const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner) VALUES (?,?,?,?,'running',?,?,?)`)
-          .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null);
+        const rbHash = runbook ? api.putBlob(JSON.stringify(runbook), 'application/json') : null;
+        const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner,runbook_hash) VALUES (?,?,?,?,'running',?,?,?,?)`)
+          .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null, rbHash);
         if (r.changes !== 1) return false;
         changed('run'); api.refreshStage(ticket);
         return true;
@@ -460,6 +464,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // run was taken over (or ended) and the job must stop.
     renewClaim: (id, epoch, ttl) => st(`UPDATE runs SET claim_until=? WHERE id=? AND state='running' AND epoch=?`).run(now() + ttl, id, epoch).changes === 1,
     run: id => st('SELECT * FROM runs WHERE id=?').get(id),
+    // The runbook a run started with (parsed), or null for a run that stored none.
+    runbookOf(id) {
+      const h = st('SELECT runbook_hash h FROM runs WHERE id=?').get(id)?.h;
+      const b = h && api.blob(h);
+      return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
+    },
     runs: (where = '1=1', ...a) => st(`SELECT * FROM runs WHERE ${where}`).all(...a),
     // The runs that are still open (OPEN_RUN), one place for the list.
     openRuns: () => st(`SELECT * FROM runs WHERE state IN (${OPEN_RUN.map(() => '?').join(',')})`).all(...OPEN_RUN),

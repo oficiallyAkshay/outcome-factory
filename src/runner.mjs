@@ -234,7 +234,7 @@ export async function executeRun(db, runId, engine, { ttl = engine.policy?.claim
   const run = db.run(runId);
   const ticket = run && db.ticket(run.ticket);
   if (!run || !ticket) return { state: 'failed', error: `no run ${runId}` };
-  const runbook = engine.runbooks?.[run.job];
+  const runbook = db.runbookOf(runId) ?? engine.runbooks?.[run.job]; // the run's own copy first; a run from before it stored one reads the live runbook
   if (!runbook) {
     finishRun(db, runId, 'failed'); log(`no runbook ${run.job}`);
     return { state: 'failed', error: `no runbook ${run.job}` };
