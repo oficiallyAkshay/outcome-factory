@@ -4,6 +4,10 @@
   <b>Turns your goals into finished work, and asks you only what only you can decide.</b>
 </p>
 
+<p align="center"><img alt="Alpha" src="https://img.shields.io/badge/status-alpha%20(research%20preview)-c2410c"></p>
+
+> **Alpha (research preview).** Outcome Factory is early software. Expect rough edges and breaking changes between versions. Try it on a repository you can afford to experiment in.
+
 <p align="center"><img alt="A finished run in Outcome Factory: one goal broken into six pieces of work, each with what done means checked off, and a count of how often it came back to you" src="assets/readme/hero.png" width="900"></p>
 
 <p align="center">
