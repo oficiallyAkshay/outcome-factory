@@ -108,7 +108,7 @@ test('the stream sends ticket, run and step changes as server-sent events', asyn
   let t = 1000;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'OLD', source: 't' });
-  const { srv, base } = await serve(db, { streamEvery: 20 });
+  const { srv, base } = await serve(db);
   const ac = new AbortController();
   const r = await fetch(`${base}/api/stream`, { signal: ac.signal });
   assert.equal(r.status, 200);

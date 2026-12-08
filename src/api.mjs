@@ -26,62 +26,72 @@ function page(url, max) {
   return { limit, offset };
 }
 
-// Watch the database for changed tickets, runs and steps; the tick may write from another process, so read, do not hook.
-function createWatcher(db, every) {
+// The stream: each committed change the bus publishes (a ticket, run, step or entry; from this process, or from
+// another one through the wake file) reads the rows of that kind changed since the last read and pushes them.
+// Nothing reads the database while nothing changes.
+function createWatcher(db) {
   const q = sql => db.raw.prepare(sql);
-  const sources = [
-    { event: 'ticket', at: 'updated', key: r => `${r.id}`, sql: q('SELECT * FROM tickets WHERE updated >= ? ORDER BY updated'),
+  const sources = {
+    ticket: { at: 'updated', key: r => `${r.id}`, sql: q('SELECT * FROM tickets WHERE updated >= ? ORDER BY updated'),
       top: q('SELECT max(updated) m FROM tickets'), shape: r => ({ ...r, blockers: JSON.parse(r.blockers) }) },
-    { event: 'run', at: 'changed', key: r => `${r.id}:${r.state}`, sql: q('SELECT *, max(started, coalesce(ended, 0)) changed FROM runs WHERE max(started, coalesce(ended, 0)) >= ? ORDER BY changed'),
+    run: { at: 'changed', key: r => `${r.id}:${r.state}`, sql: q('SELECT *, max(started, coalesce(ended, 0)) changed FROM runs WHERE max(started, coalesce(ended, 0)) >= ? ORDER BY changed'),
       top: q('SELECT max(max(started, coalesce(ended, 0))) m FROM runs'), shape: ({ changed, ...r }) => r },
-    { event: 'step', at: 'at', key: r => `${r.run}/${r.id}:${r.state}:${r.attempts}`, sql: q('SELECT * FROM steps WHERE at >= ? ORDER BY at'),
+    step: { at: 'at', key: r => `${r.run}/${r.id}:${r.state}:${r.attempts}`, sql: q('SELECT * FROM steps WHERE at >= ? ORDER BY at'),
       top: q('SELECT max(at) m FROM steps'), shape: r => ({ ...r, output: r.output ? JSON.parse(r.output) : null }) },
-  ];
+    entry: { at: 'at', key: r => r.key, sql: q('SELECT * FROM entries WHERE at >= ? ORDER BY at, rowid'),
+      top: q('SELECT max(at) m FROM entries'), shape: r => ({ ...r, body: JSON.parse(r.body) }) },
+  };
   const clients = new Set();
-  let timer = null;
   let n = 0;
   const send = (res, event, data) => res.write(`id: ${++n}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-
-  function poll() {
-    for (const s of sources) {
+  const dirty = new Set();
+  function read() {
+    for (const event of dirty) {
+      const s = sources[event];
       const rows = s.sql.all(s.mark);
       const seen = new Set();
       for (const r of rows) {
         const sig = `${s.key(r)}@${r[s.at]}`;
         seen.add(sig);
         if (s.last.has(sig)) continue; // same millisecond as the mark, sent last time
-        for (const c of clients) send(c, s.event, s.shape(r));
+        for (const c of clients) send(c, event, s.shape(r));
       }
       if (rows.length) { s.mark = rows.at(-1)[s.at]; s.last = new Set([...seen].filter(x => x.endsWith(`@${s.mark}`))); }
     }
+    dirty.clear();
   }
+  // Changes in one turn of the event loop are read once.
+  const onChange = kind => {
+    if (!dirty.size) setImmediate(() => { try { read(); } catch { dirty.clear(); /* a busy database; the next change reads again */ } });
+    for (const k of kind && sources[kind] ? [kind] : Object.keys(sources)) dirty.add(k);
+  };
   return {
     add(res) {
-      if (!timer) {
+      if (!clients.size) {
         // start at the newest row so nothing old is replayed
-        for (const s of sources) {
+        for (const s of Object.values(sources)) {
           s.mark = s.top.get().m ?? 0;
           s.last = new Set(s.sql.all(s.mark).map(r => `${s.key(r)}@${r[s.at]}`));
         }
-        timer = setInterval(() => { try { poll(); } catch { /* a busy database; try again next time */ } }, every);
+        db.on('change', onChange);
       }
       clients.add(res);
       const beat = setInterval(() => res.write(': beat\n\n'), 15_000);
       res.on('close', () => {
         clearInterval(beat);
         clients.delete(res);
-        if (!clients.size) { clearInterval(timer); timer = null; }
+        if (!clients.size) db.off('change', onChange);
       });
     },
     close() { for (const c of clients) c.end(); },
   };
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000, hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations() } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations() } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
-  const watcher = createWatcher(db, streamEvery);
+  const watcher = createWatcher(db);
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
   const laneView = () => {

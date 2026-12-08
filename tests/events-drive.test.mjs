@@ -4,6 +4,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { fromGithub } from '../src/intake.mjs';
+import { createApi } from '../src/api.mjs';
 
 const clock = () => { let t = 1000; const f = () => ++t; f.jump = ms => (t += ms); return f; };
 const T = (id, o = {}) => ({ id, source: 'test', job: 'ship', outcome: id, ...o });
@@ -62,4 +63,48 @@ test('a GitHub event finds its ticket in a branch named by ticket', () => {
   assert.equal(fromGithub('pull_request', pr('work/ENG-12'), { prefix: 'work/' }).ticket, 'ENG-12');
   assert.equal(fromGithub('pull_request', pr('of/run-171', 'no id here'), { prefix: 'of/' }).ticket, 'run-171');
   assert.equal(fromGithub('pull_request', pr('eng-12-fix-login')).ticket, 'ENG-12');
+});
+
+// Read server-sent events until `enough` says so; gives [{ event, data }].
+async function readStream(base, act, enough) {
+  const ac = new AbortController();
+  const r = await fetch(`${base}/api/stream`, { signal: ac.signal });
+  const reader = r.body.getReader();
+  const seen = [];
+  let buf = '';
+  setTimeout(act, 20);
+  while (!enough(seen)) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += new TextDecoder().decode(value);
+    const parts = buf.split('\n\n'); buf = parts.pop();
+    for (const p of parts) {
+      const ev = /^event: (.+)$/m.exec(p)?.[1];
+      if (ev) seen.push({ event: ev, data: JSON.parse(/^data: (.+)$/m.exec(p)[1]) });
+    }
+  }
+  ac.abort();
+  return seen;
+}
+
+test('the stream pushes each committed change, entries included, and nothing that rolled back', async () => {
+  const db = open(':memory:', { now: clock() });
+  const srv = createApi(db).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  // No timer reads the database: with no change, the stream's queries never run.
+  const prepare = db.raw.prepare.bind(db.raw);
+  let reads = 0;
+  db.raw.prepare = sql => { if (/^SELECT \* FROM (tickets|steps|entries) WHERE (updated|at) >=/.test(sql)) reads++; return prepare(sql); };
+  const seen = await readStream(`http://127.0.0.1:${srv.address().port}`, () => {
+    try { db.tx(() => { db.upsertTicket(T('GONE')); throw new Error('roll back'); }); } catch {}
+    db.upsertTicket(T('A-1'));
+    db.addEntry({ ticket: 'A-1', kind: 'note', body: { text: 'hello' }, key: 'n1' });
+  }, s => s.some(e => e.event === 'entry'));
+  assert.ok(seen.some(e => e.event === 'ticket' && e.data.id === 'A-1'));
+  assert.deepEqual(seen.find(e => e.event === 'entry').data.body, { text: 'hello' });
+  assert.ok(!seen.some(e => e.data.id === 'GONE' || e.data.ticket === 'GONE'));
+  const before = reads;
+  await new Promise(r => setTimeout(r, 1200));
+  assert.equal(reads, before, 'an idle stream reads nothing');
+  srv.close();
 });
