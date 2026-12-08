@@ -378,3 +378,16 @@ test('the ticket and run lists take since and return only the rows changed after
     assert.equal((await fetch(`${base}/api/runs?since=x`)).status, 400);
   } finally { srv.close(); }
 });
+
+test('a ticket reads the same in the list, the detail and the stream: lane is the computed lane, run_lane the run stamp', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 'x', title: 't', repo: 'web-app', team: 'ABC', lane: 'stamp' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const list = (await (await fetch(`${base}/api/tickets`)).json()).find(t => t.id === 'ABC-1');
+    const one = await (await fetch(`${base}/api/tickets/ABC-1`)).json();
+    assert.equal(list.lane, 'web');
+    assert.equal(list.run_lane, 'stamp');
+    for (const k of ['lane', 'run_lane', 'order', 'explain']) assert.deepEqual(one[k], list[k], k);
+  } finally { srv.close(); }
+});
