@@ -2,9 +2,9 @@
 // app needs no server of its own.
 // Routes live in one table (method, path, handler); docs/openapi.json describes the same table, and a test keeps them equal.
 import { createServer } from 'node:http';
-import { readFile, realpath } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { join, extname, normalize } from 'node:path';
+import { join, extname, normalize, relative, isAbsolute, sep } from 'node:path';
 import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
 import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
 import { compareLane } from './compare.mjs';
@@ -424,9 +424,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       }
       if (!web) return fail(res, httpError(404, 'no web'));
       if (p === '/' || !root) root = await realpath(web);
-      const file = normalize(join(root, p === '/' ? 'index.html' : p));
-      if (!file.startsWith(root)) return fail(res, httpError(403, 'path outside the web folder'));
-      const data = await readFile(file).catch(e => { throw e.code === 'ENOENT' ? httpError(404, 'no such file') : e; });
+      const inside = f => { const rel = relative(root, f); return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel); };
+      const want = normalize(join(root, p === '/' ? 'index.html' : p));
+      if (!inside(want)) return fail(res, httpError(403, 'path outside the web folder'));
+      // The real path, so a symlink inside the web folder cannot reach outside it; a folder is not a file.
+      const file = await realpath(want).catch(e => { throw e.code === 'ENOENT' ? httpError(404, 'no such file') : e; });
+      if (!inside(file)) return fail(res, httpError(403, 'path outside the web folder'));
+      if (!(await stat(file)).isFile()) return fail(res, httpError(404, 'no such file'));
+      const data = await readFile(file);
       res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
       res.end(data);
     } catch (e) {
