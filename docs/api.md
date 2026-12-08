@@ -127,7 +127,8 @@ A question entry's `body` is a typed record:
 ```
 
 Older questions may hold choices as plain strings; read a string as its label. An attachment is a blob:
-show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`.
+show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`. The tracker comment and chat post of a
+question link each attachment at `webhooks.publicUrl` when it is set, else at the engine's local address.
 An agent that ends blocked names its attachments as file paths in its worktree (`"attachments": ["shot.png"]` in
 its RESULT); the engine stores each as a blob. A path outside the worktree is dropped.
 

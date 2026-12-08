@@ -178,3 +178,9 @@ test('the restart command makes a stopped ticket ready and refuses one that is n
   db.close();
   assert.throws(of, /not stopped/);
 });
+
+test('attachment links use the public address when one is set, else the local one', async () => {
+  const db = open();
+  assert.equal((await buildEngine({ ...cfgOf(), webhooks: { publicUrl: 'https://engine.example/' } }, { db })).adapters.base, 'https://engine.example');
+  assert.equal((await buildEngine({ ...cfgOf(), port: 7999 }, { db })).adapters.base, 'http://127.0.0.1:7999');
+});
