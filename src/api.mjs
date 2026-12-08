@@ -350,8 +350,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // Keep or retire a lesson ({ status }), or change its text ({ text }, trimmed; an empty text is ignored).
     { method: 'POST', path: '/api/lessons/:id', handler: async ({ params, req, res }) => {
       const { status, text } = await body(req);
-      let l;
-      try { l = db.setLesson(params.id, status, typeof text === 'string' ? text.trim() || null : null); } catch { throw httpError(400, 'status must be proposed, kept or retired'); }
+      if (status != null && !['proposed', 'kept', 'retired'].includes(status)) throw httpError(400, 'status must be proposed, kept or retired');
+      const l = db.setLesson(params.id, status, typeof text === 'string' ? text.trim() || null : null);
       if (!l) throw httpError(404, 'no lesson');
       json(res, 200, lessonView(l));
     } },
@@ -465,7 +465,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (req.method === 'OPTIONS') {
           if (origin) {
             res.setHeader('access-control-allow-methods', 'GET, POST, PUT, OPTIONS');
-            res.setHeader('access-control-allow-headers', 'authorization, content-type');
+            res.setHeader('access-control-allow-headers', 'authorization, content-type, idempotency-key, last-event-id');
             res.setHeader('access-control-max-age', '600');
           }
           res.writeHead(204); return res.end();
