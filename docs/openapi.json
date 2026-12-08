@@ -2528,7 +2528,7 @@
     },
     "/api/events": {
       "post": {
-        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert, note, restart, place or goal, else 400.",
+        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes).",
         "security": [
           {
             "bearer": []

@@ -953,3 +953,14 @@ test('POST /api/runs/:id/cancel is idempotent: a repeat on a cancelling or cance
     assert.deepEqual(await r.json(), { ok: true, state: 'cancelled' });
   } finally { srv.close(); }
 });
+
+test('the events door refuses restart, place and goal: it takes only the types the controller acts on', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 'linear', job: 'build' });
+  const { srv, base } = await serve(db, { token: undefined });
+  try {
+    const post = ev => fetch(`${base}/api/events`, { method: 'POST', body: JSON.stringify(ev) });
+    for (const type of ['restart', 'place', 'goal']) assert.equal((await post({ key: type, type, ticket: 'ABC-1', payload: { order: 1 } })).status, 400, type);
+    assert.equal(db.pendingEvents().length, 0);
+  } finally { srv.close(); }
+});
