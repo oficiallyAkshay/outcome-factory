@@ -270,7 +270,7 @@ export function createController(db, cfg) {
     // A waiting run resumes only when what it waits for came: its retry time, an answer on its ticket, or an
     // event its wait names (a merged pull request, a finished check) on its ticket since it last checked. A wait no
     // event woke is checked again after `recheck`. Its finished steps are skipped.
-    for (const r of db.runs(`state='waiting'`)) {
+    for (const r of paused ? [] : db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
       const held = db.raw.prepare(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(r.id);
       const out = held?.output ? JSON.parse(held.output) ?? {} : {};
@@ -317,14 +317,14 @@ export function createController(db, cfg) {
     const now = db.now();
     const at = [];
     const held = pausedUntil();
-    if (held > now && held !== Infinity) at.push(held);
+    if (!paused && held > now && held !== Infinity) at.push(held); // a paused tick settles neither a capacity pause nor a wait
     for (const r of db.runs(`state='running'`)) if (r.claim_until != null && !live.has(r.id)) at.push(r.claim_until);
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
       if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + 15_001 - Date.now()) : 0));
       else if (!h) at.push(r.claim_until ?? 0);
     }
-    for (const r of db.runs(`state='waiting'`)) {
+    for (const r of paused ? [] : db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
       const held = db.raw.prepare(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(r.id);
       const out = held?.output ? JSON.parse(held.output) ?? {} : {};
@@ -369,5 +369,5 @@ export function createController(db, cfg) {
     return { handed: ids };
   }
 
-  return { tick, nextDue, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
+  return { tick, nextDue, isPaused: () => paused, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
 }
