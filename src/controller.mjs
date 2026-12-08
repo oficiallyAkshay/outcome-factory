@@ -20,7 +20,7 @@ const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.m
 export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake, recheck = RECHECK } = cfg;
   // Hot reload: swap lanes, pools, slots and runbooks between ticks; a running job keeps what it started with.
-  const configure = next => ({ lanes = lanes, slots = slots, pools = pools, runbooks = runbooks } = next);
+  const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, runbooks = runbooks } = next); db.wake(); }; // a reload (a cleared pause) wakes the tick
   // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
   const proc = cfg.process ?? null;
   const live = new Map(); // run id -> { done: Promise, child? }
@@ -69,7 +69,7 @@ export function createController(db, cfg) {
     if (!proc) {
       const done = executeRun(db, runId, { runbooks, code, waits, adapters }, { ttl, stopping: () => stopping, log })
         .catch(e => log(`${runId} ${e.message ?? e}`))
-        .finally(() => { live.delete(runId); awake?.release(); });
+        .finally(() => { live.delete(runId); awake?.release(); db.wake(); }); // the slot is free: wake the tick
       live.set(runId, { done });
       return;
     }
@@ -87,6 +87,7 @@ export function createController(db, cfg) {
         db.moveRun(runId, ['running'], 'running', { claimUntil: 0 });
         log(`${runId} job ended (${signal ?? code}); resumes next tick`);
       }
+      db.wake(); // the slot is free and the claim has lapsed: the engine's own writes do not touch the wake file
       ok({ code, signal });
     }));
     live.set(runId, { done, child });
@@ -99,6 +100,7 @@ export function createController(db, cfg) {
   function settleCancel(run) {
     db.moveRun(run.id, ['cancelling'], 'cancelled');
     log(`${run.ticket} cancelled`);
+    db.wake(); // the cancelled run's slot is free
   }
 
   // A run can end outside its job: a cancel of a waiting run, a job that could not load, a paused run superseded.
