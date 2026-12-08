@@ -392,3 +392,21 @@ test('the ticket and run lists take since and return only the rows changed after
     assert.equal((await fetch(`${base}/api/runs?since=x`)).status, 400);
   } finally { srv.close(); }
 });
+
+test('a goal posted twice with the same key makes one goal', async () => {
+  const db = open();
+  const { srv, base } = await serve(db);
+  const post = (body, headers = {}) => fetch(`${base}/api/goals`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const a = await post({ text: 'Ship it', key: 'k1' });
+  const b = await post({ text: 'Ship it', key: 'k1' });
+  assert.equal(a.status, 201);
+  assert.equal(b.status, 200);
+  assert.equal((await b.json()).id, (await a.json()).id);
+  const c = await post({ text: 'Other' }, { 'idempotency-key': 'k2' });
+  const d = await post({ text: 'Other' }, { 'idempotency-key': 'k2' });
+  assert.equal(c.status, 201);
+  assert.equal(d.status, 200);
+  assert.equal((await d.json()).id, (await c.json()).id);
+  assert.equal(db.raw.prepare("SELECT count(*) n FROM tickets WHERE id GLOB 'G-*'").get().n, 2);
+  srv.close();
+});

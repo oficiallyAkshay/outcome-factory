@@ -1603,6 +1603,10 @@
                   "repo": {
                     "type": "string",
                     "description": "A repo name from adapters.repos. Needed only when the config has more than one."
+                  },
+                  "key": {
+                    "type": "string",
+                    "description": "A client key (or the Idempotency-Key header). A repeat with the same key returns the goal already made."
                   }
                 }
               }
@@ -1610,6 +1614,16 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "A repeat of a keyed request: the goal made by the first one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
           "201": {
             "description": "The goal ticket.",
             "content": {
