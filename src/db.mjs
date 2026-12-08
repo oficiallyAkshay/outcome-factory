@@ -193,6 +193,7 @@ const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the co
 export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
+  let lessonRules = { privateWords: [], min: 12, max: 300 };
   db.exec('PRAGMA busy_timeout=5000'); // first: switching to WAL takes a lock, and two processes opening at once must wait for it
   if (path !== ':memory:') db.exec('PRAGMA journal_mode=WAL');
   migrate(db);
@@ -524,9 +525,23 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (!r.changes) throw Object.assign(new Error(`run ${run} was taken over: step ${id} not written`), { kind: 'fatal', lost: true });
       changed('step');
     },
-    // Keep a lesson: a new text is proposed; a text seen before only gains the source. Returns its id.
+    // The one rule for a lesson text, kept in the kernel for every writer (learning pass, agent step, planner, import).
+    // setLessonRules({ privateWords, min, max }) sets it from policy. lessonId(text) is the one definition of "same lesson".
+    setLessonRules(r = {}) { lessonRules = { privateWords: [], min: 12, max: 300, ...r }; },
+    lessonId: text => createHash('sha256').update(String(text).trim().toLowerCase().replace(/\s+/g, ' ')).digest('hex').slice(0, 12),
+    // Why a text is refused, or null: too short, too long, or a private word (whole word, case aside).
+    lessonRefusal(text) {
+      const t = String(text ?? '').trim(), { privateWords, min, max } = lessonRules;
+      if (t.length < min) return 'too short';
+      if (t.length > max) return 'too long';
+      if (privateWords.some(w => new RegExp(`\\b${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(t))) return 'private word';
+      return null;
+    },
+    // Keep a lesson: a new text is proposed; a text seen before only gains the source. Returns its id, or null when the
+    // text is refused (lessonRefusal): a refused text is never stored.
     keepLesson({ text, scope = 'all', status = 'proposed', source = null }) {
-      const id = createHash('sha256').update(text.trim().toLowerCase().replace(/\s+/g, ' ')).digest('hex').slice(0, 12);
+      if (api.lessonRefusal(text)) return null;
+      const id = api.lessonId(text);
       st(`INSERT INTO lessons (id,text,scope,status,runs,at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
         runs=CASE WHEN ? IS NULL OR EXISTS (SELECT 1 FROM json_each(lessons.runs) WHERE value=?) THEN lessons.runs ELSE json_insert(lessons.runs,'$[#]',?) END`)
         .run(id, text.trim(), scope, status, JSON.stringify(source ? [source] : []), now(), source, source, source);

@@ -768,8 +768,8 @@ test('a goal posted twice with the same key makes one goal', async () => {
 
 test('the API refuses bad input at the edge: no config file, unknown ticket, bad status, bad order, paged lessons', async () => {
   const db = open();
-  db.keepLesson({ text: 'one', source: 'planner' });
-  db.keepLesson({ text: 'two', source: 'planner' });
+  db.keepLesson({ text: 'lesson number one', source: 'planner' });
+  db.keepLesson({ text: 'lesson number two', source: 'planner' });
   const { srv, base } = await serve(db);
   const put = (path, b) => fetch(`${base}${path}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
   assert.equal((await put('/api/lanes', { key: 'repo', lanes: [] })).status, 409);
