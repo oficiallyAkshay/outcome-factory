@@ -91,6 +91,7 @@ function createWatcher(db, { maxBuffered = 1 << 20, maxClients = 100 } = {}) {
     dirty.clear();
   }
   // Changes in one turn of the event loop are read once.
+  let catchup = null;
   const onChange = kind => {
     if (!dirty.size) setImmediate(() => { try { read(); } catch { dirty.clear(); /* a busy database; the next change reads again */ } });
     for (const k of kind && sources[kind] ? [kind] : Object.keys(sources)) dirty.add(k);
@@ -109,13 +110,15 @@ function createWatcher(db, { maxBuffered = 1 << 20, maxClients = 100 } = {}) {
           s.last = new Set(s.sql.all(s.mark).map(r => `${s.key(r)}@${r[s.at]}`));
         }
         db.on('change', onChange);
+        // fs.watch can drop a notification; the stream reads again from its stored marks now and then
+        catchup = setInterval(() => onChange(), 10_000); catchup.unref();
       }
       clients.add(res);
       const beat = setInterval(() => res.write(': beat\n\n'), 15_000);
       res.on('close', () => {
         clearInterval(beat);
         clients.delete(res);
-        if (!clients.size) db.off('change', onChange);
+        if (!clients.size) { db.off('change', onChange); clearInterval(catchup); }
       });
     },
     close() { for (const c of clients) c.end(); },
