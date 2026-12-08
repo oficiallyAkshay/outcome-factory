@@ -22,16 +22,18 @@ export function verify(secret, raw, signature) {
 export function fromLinear(body, { db, tracker = linear({}) } = {}) {
   const d = body?.data;
   if (!d) return null;
-  if (body.type === 'Issue' && ['create', 'update'].includes(body.action)) {
+  if (body.type === 'Issue' && ['create', 'update', 'remove'].includes(body.action)) {
+    const removed = body.action === 'remove';
     if (db && d.id && d.identifier) cursor(db, `linear-id:${d.id}`, d.identifier);
     const parent = d.parent?.identifier ?? (db && d.parentId ? cursor(db, `linear-id:${d.parentId}`) : null);
     // A webhook carries no children: a parent the engine knows (it has a child) stays a parent, so it keeps its review job.
     const kids = db && d.identifier ? db.tickets('parent=?', d.identifier).length : 0;
-    const issue = { ...d, project: d.project ?? null, parent: parent ? { identifier: parent } : null,
+    const issue = { ...d, ...(removed ? { removed } : {}), project: d.project ?? null, parent: parent ? { identifier: parent } : null,
       inverseRelations: { nodes: [] }, labels: { nodes: d.labels ?? [] }, children: { nodes: kids ? [{ id: 'known' }] : [] } };
     const { blockers, parent: _, ...t } = tracker.toTicket(issue);
     const payload = { ...t, ...(parent ? { parent } : {}) };
-    return { key: `linear:${d.identifier}:${d.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: d.identifier, payload };
+    // A removal keeps its own key: the last update of the same issue shares its updatedAt.
+    return { key: `linear:${d.identifier}:${d.updatedAt}${removed ? ':removed' : ''}`, source: 'linear', type: 'ticket.upsert', ticket: d.identifier, payload };
   }
   if (body.type === 'Comment' && body.action === 'create') {
     if (d.body?.includes(MARKER)) return null; // the engine's own comment, never a note
