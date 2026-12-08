@@ -261,3 +261,18 @@ test('an answer to the round cap question lets the review write the next rounds'
   assert.equal(tracker.made.length, 2);
   assert.equal(db.entries('G', 'question').length, 2);
 });
+
+test('a typed Stop at the round cap writes no more work', async () => {
+  const db = open(':memory:');
+  const tracker = fakeTracker();
+  const agent = { run: async ({ step }) => (step.id === 'make' ? { status: 'done', result: 'built' }
+    : { status: 'done', result: 'more', verdict: 'more', tickets: [{ title: 'Again' }] }) };
+  const c = engine(db, { agent, tracker }, { review: capped(1), build: BUILD });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  await drive(c, db, 'G', t => t.stage === 'waiting', 20);
+  assert.equal(tracker.made.length, 1);
+  await takeNote(db, 'G', { id: 'n1', text: 'Stop, that is enough' });
+  assert.equal(db.entries('G', 'answer').at(-1).body.choice, 'Stop');
+  for (let i = 0; i < 12; i++) { await c.tick(); await c.settle(); }
+  assert.equal(tracker.made.length, 1);
+});
