@@ -4,8 +4,9 @@
 //           it says so (kind 'gate') or its title matches one of gateTitles (regular expressions, none by default).
 //   comment keeps the engine's report on the ticket as a finding entry.
 //   unblock takes a blocker off a ticket (a closed outcome releases the tickets it held).
+//   tick    ticks a met Done-when line in the ticket's text.
 //   pull    has nothing to bring in: a person adds work with addGoal (the goal command or POST /api/goals).
-import { createOutcome } from '../../src/outcomes.mjs';
+import { createOutcome, tickLine } from '../../src/outcomes.mjs';
 
 // The next free id of the form <prefix>-<n>, counting the tickets already under that prefix.
 export function nextId(db, prefix, taken = () => false) {
@@ -35,6 +36,11 @@ export function local({ db, gateTitles = [] }) {
     async unblock(blocker, id) {
       const t = db.ticket(id);
       if (t?.blockers.includes(blocker)) db.upsertTicket({ ...t, blockers: t.blockers.filter(b => b !== blocker) });
+    },
+    async tick(id, line, text) {
+      const t = db.ticket(id);
+      const body = tickLine(t?.body, line, text);
+      if (body !== null) db.upsertTicket({ ...t, body });
     },
   };
 }

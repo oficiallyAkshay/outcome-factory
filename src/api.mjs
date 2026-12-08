@@ -1,20 +1,28 @@
-// The API process: read the work database and take events. It also serves the web front end when one is set.
+// The API process: read the work database and take events. It also serves the app's pages from the web folder, so the
+// app needs no server of its own.
 // Routes live in one table (method, path, handler); docs/openapi.json describes the same table, and a test keeps them equal.
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
 import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
-import { layoutOf, saveLanes } from './lanes.mjs';
+import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
 import { cancelRun } from './runner.mjs';
 import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { integrations, httpError } from './integrations.mjs';
+import { VERSION } from './update.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
 const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+// The API version: raise it when a route is added or changes, with info.version in docs/openapi.json. A page names
+// the lowest API it needs, and the app reads this from the engine that answers.
+// A lesson as the app reads it: 'repo:web' becomes scope 'repo' and repo 'web'; runs become sources.
+const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs }; };
+
+export const API_VERSION = '0.4.0';
 
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
@@ -24,6 +32,15 @@ function page(url, max) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw httpError(400, 'limit must be 1 to 1000');
   if (!Number.isInteger(offset) || offset < 0) throw httpError(400, 'offset must be 0 or more');
   return { limit, offset };
+}
+
+// ?since=<change>: only the rows changed after that change number (each row carries its own as change), oldest first.
+// Returns [where, order, args]; with no since, the list's own order.
+function since(url, order) {
+  if (!url.searchParams.has('since')) return ['1=1', order, []];
+  const n = Number(url.searchParams.get('since'));
+  if (!Number.isInteger(n) || n < 0) throw httpError(400, 'since must be a change number, 0 or more');
+  return ['change > ?', 'change', [n]];
 }
 
 // Watch the database for changed tickets, runs and steps; the tick may write from another process, so read, do not hook.
@@ -82,12 +99,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
   const watcher = createWatcher(db, streamEvery);
+  let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
   const laneView = () => {
     const used = usage(db, L);
-    return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, ...(l.catchAll ? { catchAll: true } : {}) })),
-      pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0 })) };
+    return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
+      pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0, mode: modeOf(p) })) };
   };
   // Every ticket carries explain, its waiting reason. An outcome ticket (a goal: its own outcome, or a parent with
   // no parent) also carries its lane and order: its position from 0 inside its lane.
@@ -95,7 +113,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const parents = new Set(db.raw.prepare('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent));
     const why = explainer(db, L);
     return tickets.map(t => {
-      const out = { ...t, explain: why(t) };
+      const out = { ...t, explain: why(t), lines: db.lines(t.id) };
       if (outcomeKey(t) !== t.id && !(parents.has(t.id) && !t.parent)) return out;
       const p = B.place.get(outcomeKey(t));
       return p ? { ...out, lane: p.lane, order: p.pos } : out;
@@ -105,15 +123,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
 
   // The route table. Add a route here and in docs/openapi.json.
   const routes = [
+    { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 500);
-      const ids = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id LIMIT ? OFFSET ?').all(limit, offset).map(r => r.id);
-      json(res, 200, placed(ids.map(db.ticket)), { 'x-total-count': count('tickets') });
+      const [where, order, args] = since(url, 'rank DESC, id');
+      const ids = db.raw.prepare(`SELECT id FROM tickets WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset).map(r => r.id);
+      json(res, 200, placed(ids.map(db.ticket)), { 'x-total-count': count('tickets', where, ...args) });
     } },
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      json(res, 200, { ...t, entries: db.entries(params.id), runs: db.runs('ticket=?', params.id) });
+      json(res, 200, { ...t, lines: db.lines(params.id), entries: db.entries(params.id), runs: db.runs('ticket=?', params.id) });
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -137,7 +157,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
-      json(res, 200, db.runs('1=1 ORDER BY started DESC, id LIMIT ? OFFSET ?', limit, offset), { 'x-total-count': count('runs') });
+      const [where, order, args] = since(url, 'started DESC, id');
+      json(res, 200, db.runs(`${where} ORDER BY ${order} LIMIT ? OFFSET ?`, ...args, limit, offset), { 'x-total-count': count('runs', where, ...args) });
+    } },
+    { method: 'GET', path: '/api/runs/:id', handler: ({ params, res }) => {
+      const r = db.runRecord(params.id);
+      if (!r) throw httpError(404, 'no run');
+      json(res, 200, r);
     } },
     { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
       const r = cancelRun(db, params.id);
@@ -147,6 +173,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // Save the lanes and pools: the body is GET /api/lanes without used. A value in two lanes or mixed key kinds is a 400.
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
       L = saveLanes(configFile, await body(req));
+      json(res, 200, laneView());
+    } },
+    // Set one lane's or pool's mode (live, plan-only, off) in the config file. Body: { mode }.
+    { method: 'POST', path: '/api/lanes/:id', handler: async ({ params, req, res }) => {
+      const { mode } = await body(req);
+      if (!MODES.includes(mode)) throw httpError(400, `mode must be one of ${MODES.join(', ')}`);
+      const lane = [...L.lanes, ...L.pools].find(l => l.id === params.id);
+      if (!lane) throw httpError(404, 'no lane or pool');
+      if (!configFile) throw httpError(409, 'no config file');
+      lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       json(res, 200, laneView());
     } },
     // Place an outcome in its lane: its order there. Body: { order }. Waves are gone: a body with wave is refused.
@@ -180,7 +216,23 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const b = await body(req);
       if (typeof b.message !== 'string' || !b.message.trim()) throw httpError(400, 'message is required');
       const r = await planOutcome(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, message: b.message, history: b.history }, { jobs });
+      for (const text of r.body.lessons ?? []) db.keepLesson({ text, source: 'planner' }); // proposed, for the owner to keep or retire
       json(res, r.status, r.body);
+    } },
+    // Lessons, newest first, in the app's shape: scope is all, repo or board, with the repo or board name beside it;
+    // sources are the runs (or files) it came from. ?scope= takes a kind (repo) or a kind and name (repo:web); ?status= filters.
+    { method: 'GET', path: '/api/lessons', handler: ({ url, res }) => {
+      const scope = url.searchParams.get('scope');
+      json(res, 200, db.lessons({ status: url.searchParams.get('status') })
+        .filter(l => !scope || l.scope === scope || l.scope.split(':')[0] === scope).map(lessonView));
+    } },
+    // Keep or retire a lesson ({ status }), or change its text ({ text }, trimmed; an empty text is ignored).
+    { method: 'POST', path: '/api/lessons/:id', handler: async ({ params, req, res }) => {
+      const { status, text } = await body(req);
+      let l;
+      try { l = db.setLesson(params.id, status, typeof text === 'string' ? text.trim() || null : null); } catch { throw httpError(400, 'status must be proposed, kept or retired'); }
+      if (!l) throw httpError(404, 'no lesson');
+      json(res, 200, lessonView(l));
     } },
     // The companion tools this machine can use, and a button that installs one (a fixed command per tool).
     { method: 'GET', path: '/api/integrations', handler: async ({ res }) => json(res, 200, await tools.list()) },
@@ -242,10 +294,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         return await hit.r.handler({ req, res, url, params });
       }
       if (!web) return json(res, 404, { error: 'no web' });
-      const file = normalize(join(web, p === '/' ? 'index.html' : p));
-      if (!file.startsWith(web)) return json(res, 403, { error: 'path' });
+      if (p === '/' || !root) root = await realpath(web);
+      const file = normalize(join(root, p === '/' ? 'index.html' : p));
+      if (!file.startsWith(root)) return json(res, 403, { error: 'path' });
       const data = await readFile(file);
-      res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
+      res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
       res.end(data);
     } catch (e) {
       if (res.headersSent) return res.end();
