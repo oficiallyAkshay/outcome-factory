@@ -84,7 +84,6 @@ const commands = {
     const db = open(cfg.db);
     try {
       const t = addGoal(db, { text, repo: o.repo?.[0] ?? null }, { repos: cfg.adapters.repos });
-      db.addEvent({ key: `goal:${t.id}`, source: 'cli', type: 'goal', ticket: t.id, payload: {} });
       console.log(`goal ${t.id} added: ${t.title}${t.repo ? ` (repo ${t.repo})` : ''}. outcome-factory serve runs it.`);
     } catch (e) { console.error(e.message); process.exitCode = 1; } finally { db.close(); }
   },
@@ -224,7 +223,6 @@ const commands = {
     const db = open(loadConfig(o.config).db);
     if (!db.ticket(id)) { console.error(`no ticket ${id}`); process.exit(1); }
     if (!db.reopen(id)) { console.error(`${id} is ${db.ticket(id).stage}, not stopped`); process.exit(1); }
-    db.addEvent({ key: `restart:${id}:${db.now()}`, source: 'cli', type: 'restart', ticket: id, payload: {} }); // wakes the controller
     console.log(`${id} is ready`);
   },
   lanes() {
