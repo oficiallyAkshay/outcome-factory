@@ -56,12 +56,12 @@ function since(url, order) {
 // rows share, so a client that reconnects with Last-Event-ID (or ?since=) gets what it missed. Nothing reads the
 // database while nothing changes. A ticket, outcome or line message also sends a `board` signal: the explain, lane and
 // order of other tickets depend on it, so a client reloads the lists (their rows carry those) on it.
-function createWatcher(db) {
+function createWatcher(db, view = r => r) {
   const q = sql => db.raw.prepare(sql);
   const src = (table, shape) => ({ shape, sql: q(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`),
     top: q(`SELECT max(change) m FROM ${table}`) });
   const sources = {
-    ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) })),
+    ticket: src('tickets', r => view({ ...r, blockers: JSON.parse(r.blockers) })),
     run: src('runs', r => r),
     step: src('steps', r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
     entry: src('entries', r => ({ ...r, body: JSON.parse(r.body) })),
@@ -130,7 +130,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
     return v;
   };
-  const watcher = createWatcher(db);
+  const watcher = createWatcher(db, t => placed([db.ticket(t.id) ?? t])[0]); // the stream sends the same ticket view as the list
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
@@ -140,16 +140,18 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
       pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0, mode: modeOf(p) })) };
   };
-  // Every ticket carries explain, its waiting reason. An outcome ticket (a goal: its own outcome, or a parent with
-  // no parent) also carries its lane and order: its position from 0 inside its lane.
+  // The one ticket read shape (list, detail, place reply, stream). lane is always the computed lane (null when none
+  // takes it); the stamp stored from the last run start is run_lane. explain is the waiting reason. An outcome
+  // ticket (a goal: its own outcome, or a parent with no parent) also carries its order: its position from 0 inside its lane.
   const placed = (tickets, B = board(db, L)) => {
     const parents = new Set(db.raw.prepare('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent));
     const why = explainer(db, L, { paused: isPaused() });
     return tickets.map(t => {
-      const out = { ...t, explain: why(t), lines: db.lines(t.id) };
-      if (outcomeKey(t) !== t.id && !(parents.has(t.id) && !t.parent)) return out;
+      const { lane: run_lane, ...rest } = t;
       const p = B.place.get(outcomeKey(t));
-      return p ? { ...out, lane: p.lane, order: p.pos } : out;
+      const out = { ...rest, run_lane, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id) };
+      if (outcomeKey(t) !== t.id && !(parents.has(t.id) && !t.parent)) return out;
+      return p ? { ...out, order: p.pos } : out;
     });
   };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
@@ -166,7 +168,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      json(res, 200, { ...t, lines: db.lines(params.id), entries: db.entries(params.id), runs: db.runs('ticket=?', params.id) });
+      json(res, 200, { ...placed([t])[0], entries: db.entries(params.id), runs: db.runs('ticket=?', params.id) });
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');

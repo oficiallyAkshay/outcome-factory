@@ -145,7 +145,11 @@
               "string",
               "null"
             ],
-            "description": "On an outcome ticket: the lane its outcome lives in (the catch-all lane when no lane names its home). On another ticket: the lane or pool of its last run."
+            "description": "The lane its outcome lives in (the catch-all lane when no lane names its home), computed on every read: list, detail, place reply and stream. Null when no lane takes it."
+          },
+          "run_lane": {
+            "type": ["string", "null"],
+            "description": "The lane or pool stamped by the ticket's last run start."
           },
           "job": {
             "type": [

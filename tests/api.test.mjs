@@ -486,3 +486,16 @@ test('the API answers a non-object body, an oversize body and a bad path escape 
   assert.equal((await fetch(`${base}/api/tickets/%zz`)).status, 400);
   srv.close();
 });
+
+test('a ticket reads the same in the list, the detail and the stream: lane is the computed lane, run_lane the run stamp', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 'x', title: 't', repo: 'web-app', team: 'ABC', lane: 'stamp' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const list = (await (await fetch(`${base}/api/tickets`)).json()).find(t => t.id === 'ABC-1');
+    const one = await (await fetch(`${base}/api/tickets/ABC-1`)).json();
+    assert.equal(list.lane, 'web');
+    assert.equal(list.run_lane, 'stamp');
+    for (const k of ['lane', 'run_lane', 'order', 'explain']) assert.deepEqual(one[k], list[k], k);
+  } finally { srv.close(); }
+});
