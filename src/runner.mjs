@@ -279,7 +279,11 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   try {
     res = await runJob(db, { run: runId, runbook, ticket, runbooks: runbook.children ?? engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, policy: engine.policy, shouldStop: () => cancelled || lost || stopping() });
   } catch (e) {
-    if (isLocalFault(e)) throw e; // a locked or full database or disk: the claim lapses and the run starts again
+    if (isLocalFault(e)) {
+      // The cut-off step is marked interrupted, as a planned stop does, so the fault does not use up its resume budget.
+      try { raw.interruptSteps(runId); } catch {}
+      throw e; // a locked or full database or disk: the claim lapses and the run starts again
+    }
     res = { state: 'failed', error: String(e.message ?? e) };
   } finally {
     clearInterval(timer);
