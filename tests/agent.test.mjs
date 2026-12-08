@@ -30,6 +30,11 @@ test('stream-json with no result line is an error', () => {
   assert.throws(() => parseStream(sample.split('\n').slice(0, 3).join('\n')), /no result/);
 });
 
+test('a RESULT line that starts with { but does not parse throws instead of counting as done', () => {
+  assert.throws(() => parseResult('RESULT: {"status":"blocked","result":"Which logo?","choices":["a","b",]}'), /not valid JSON/);
+  assert.throws(() => parseResult('RESULT: {"status":"failed","result":"x'), /not valid JSON/);
+});
+
 test('the RESULT contract reads JSON, falls back to plain text, and needs the line', () => {
   assert.deepEqual(parseResult('x\nRESULT: {"status":"done","result":"b","branch":"b"}'), { status: 'done', result: 'b', branch: 'b' });
   assert.deepEqual(parseResult('work\nRESULT: branch-x\n'), { status: 'done', result: 'branch-x' });
