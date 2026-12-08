@@ -8,7 +8,7 @@ import { statfsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, openQuestion } from './router.mjs';
-import { executeRun } from './runner.mjs';
+import { executeRun, backoff } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
@@ -18,16 +18,17 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 
 // A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
 // A job that dies before any step writes is resumed with a growing wait, and fails the run after this many tries.
-export const START_FAILS = 5;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
 // A tick call to an adapter ends after this long, so one hung call cannot stall the serial chain.
 export const TICK_CALL_MS = 120_000;
 const bounded = (p, ms = TICK_CALL_MS) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`timed out after ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
 
+export const START_FAILS = DEFAULT_POLICY.startFails;
 export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
     minFreeGb = 5, disk = () => { const s = statfsSync('.'); return s.bavail * s.bsize; } } = cfg;
+  const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   // Hot reload: swap lanes, pools, slots, paused and runbooks between ticks; a running job keeps what it started with.
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); }; // a reload (a cleared pause) wakes the tick
   // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
@@ -131,13 +132,14 @@ export function createController(db, cfg) {
       const progressed = db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
       const n = progressed ? 0 : Number(db.meta(key) ?? 0) + 1;
       db.meta(key, n || null);
-      if (n >= (policy.startFails ?? START_FAILS)) {
+      if (n >= pol('startFails')) {
         const error = `job ${runId} died ${n} times before any step wrote (${signal ?? code})`;
         if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
         log(error);
       } else {
-        db.moveRun(runId, ['running'], 'running', { claimUntil: n ? db.now() + Math.min(2 ** n * 1000, 5 * 60_000) : 0 });
-        log(`${runId} job ended (${signal ?? code}); resumes ${n ? `in ${Math.min(2 ** n, 300)} s` : 'next tick'}`);
+        const wait = backoff(n, pol('stepBackoff'), pol('stepBackoffMax'));
+        db.moveRun(runId, ['running'], 'running', { claimUntil: n ? db.now() + wait : 0 });
+        log(`${runId} job ended (${signal ?? code}); resumes ${n ? `in ${Math.round(wait / 1000)} s` : 'next tick'}`);
       }
     }
   }
@@ -232,10 +234,10 @@ export function createController(db, cfg) {
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
       // The job gets SIGTERM at the first sight of the cancel and stops its step records cleanly (its own poll
-      // also kills its agents); one that has not stopped after 15 s is killed.
+      // also kills its agents); one that has not stopped after the cancel-kill wait is killed.
       if (h?.child) {
         if (!h.cancelAt) { h.cancelAt = Date.now(); signal(h.child, 'SIGTERM', false); }
-        else if (Date.now() - h.cancelAt > (policy.cancelKill ?? 15_000)) signal(h.child, 'SIGKILL', true);
+        else if (Date.now() - h.cancelAt > pol('cancelKill')) signal(h.child, 'SIGKILL', true);
       }
       else if (!h && (r.claim_until ?? 0) < db.now()) settleCancel(r);
     }
@@ -249,7 +251,7 @@ export function createController(db, cfg) {
     const failed = (ev, e) => {
       log(`event ${ev.key} failed: ${e.message ?? e}`);
       try {
-        if (!db.failEvent(ev.key, policy.eventTries ?? 5, policy.eventRetry)) return;
+        if (!db.failEvent(ev.key, pol('eventTries'), pol('eventRetry'))) return;
         const p = ev.payload ?? {};
         if (ev.ticket && db.ticket(ev.ticket))
           db.addEntry(ev.type === 'note'
@@ -359,7 +361,7 @@ export function createController(db, cfg) {
     for (const r of db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until);
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
-      if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + 15_001 - Date.now()) : 0));
+      if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + pol('cancelKill') + 1 - Date.now()) : 0));
       else if (!h) at.push(r.claim_until ?? 0);
     }
     for (const r of paused ? [] : db.runs(`state='waiting'`)) {
@@ -378,7 +380,7 @@ export function createController(db, cfg) {
 
   // Start no new job. Running steps get `grace` ms to finish; the run then stops before its next step and
   // is kept for resume. A job still running after the grace is killed; its run resumes at that step.
-  async function shutdown({ grace = policy.grace ?? 30_000 } = {}) {
+  async function shutdown({ grace = pol('grace') } = {}) {
     stopping = true;
     for (const h of live.values()) if (h.child) signal(h.child, 'SIGTERM', false);
     let timer;
