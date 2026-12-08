@@ -76,6 +76,9 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       const ready = async () => String(await git('config', '--get', `branch.${b}.of-ready`).catch(() => '')).trim() === String(id);
       if (existsSync(path)) {
         if (await ready()) return path;
+        // A worktree made under an older naming sits on its own branch and predates the marker: it stays.
+        const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
+        if (at && at !== b) return path;
         await git('worktree', 'remove', '--force', path).catch(() => rmSync(path, { recursive: true, force: true }));
       }
       mkdirSync(root, { recursive: true });
