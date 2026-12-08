@@ -3,7 +3,7 @@ import { exec } from '../adapters/exec.mjs';
 import { raise } from './questions.mjs';
 import { openQuestion } from './router.mjs';
 import { NO_CHANGE, MERGE_LATER, summarizeChecks } from '../adapters/github.mjs';
-import { childTicket } from '../adapters/tracker/local.mjs';
+import { screenChildren, fileChild } from './child.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { privateWords, screenDiff, screenText, cleared } from './screen.mjs';
@@ -139,19 +139,11 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
       choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
-  cleared(db, ticket.id, screenText(Object.fromEntries(r.tickets.flatMap((t, i) => [[`ticket ${i + 1} title`, t.title], [`ticket ${i + 1} body`, t.body]])), privateWords(adapters.screen?.wordsFile)));
+  screenChildren(db, adapters, ticket.id, r.tickets);
   const ids = [];
   for (const [i, t] of r.tickets.entries()) {
-    const key = `made:${run}:${i}`;
-    const had = db.entries(ticket.id, 'made').find(e => e.key === key);
-    if (had) { ids.push(had.body.id); continue; }
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);
-    const made = adapters.tracker?.create
-      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}), key })
-      : childTicket(db, { title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) });
-    db.upsertTicket({ stage: 'new', ...made, source: adapters.tracker?.name ?? ticket.source });
-    db.addEntry({ ticket: ticket.id, kind: 'made', key, body: { id: made.id } });
-    ids.push(made.id);
+    ids.push(await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}), key: `made:${run}:${i}` }));
   }
   return { verdict: 'more', made: ids, keepOpen: true };
 }
