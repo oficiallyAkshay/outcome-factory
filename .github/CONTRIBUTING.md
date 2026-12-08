@@ -43,7 +43,7 @@ Each one has a guide under [docs/guides](../docs/guides/).
 
 | Workflow | What it does |
 | --- | --- |
-| gate | Tests on Linux and macOS, Node 22 and 24, the leak scan and a pack dry run. One check name for branch rules. |
+| gate | Tests on Linux and macOS, Node 22 and 24, the leak scan and a pack dry run. One check name for branch rules: the `gate` job needs every other job, always reports, and only the GitHub Actions app can satisfy it. A run on main is never cancelled. `tests/ci-gate.test.mjs` locks these rules. |
 | release | On a version bump in package.json, tags the version and makes a GitHub release. Publishing to npm is a hand step. |
 | pages | Deploys the website in `site/` to GitHub Pages, with the repository numbers beside the page. |
 | clonometer | Counts clones every hour into the `badges` branch. Needs the `TRAFFIC_TOKEN` secret. |
