@@ -52,24 +52,28 @@ test('the Linear pull is incremental: it asks only for issues updated since the 
   assert.deepEqual(evs.map(e => e.ticket), ['T-2']);
 });
 
-test('the Linear adapter waits for the reset when the rate limit runs out, and retries a 429', async () => {
-  const slept = [];
-  const now = () => 1_000;
-  const f = fakeLinear({ issues: [issue('T-1')], limits: [{ status: 429, remaining: 0, reset: 6_000 }, { remaining: 0, reset: 9_000 }, { remaining: 50, reset: 0 }] });
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, sleep: async ms => { slept.push(ms); }, now });
-  const evs = await t.pull();
-  assert.equal(evs.length, 1);
-  assert.equal(slept[0], 5_000); // the 429 waits until its reset
-  await t.comment('T-1', 'hi');
-  assert.equal(slept[1], 8_000); // the next call waits: the last answer said no requests are left
+test('a Linear rate limit never sleeps the loop: it records a retry time and returns', async () => {
+  let t0 = 1_000;
+  const f = fakeLinear({ issues: [issue('T-1')], limits: [{ status: 429, remaining: 0, reset: 6_000 }, { remaining: 50, reset: 0 }] });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, now: () => t0 });
+  const e = await t.pull().catch(x => x);
+  assert.match(e.message, /rate limit/);
+  assert.equal(e.retryAt, 6_000); // the reset Linear named
+  assert.equal(t.rateLimit().retryAt, 6_000);
+  await assert.rejects(t.comment('T-1', 'hi'), /rate limit/); // before the retry time: no call at all
+  assert.equal(f.calls.length, 1);
+  t0 = 6_000;
+  assert.equal((await t.pull()).length, 1); // at the retry time the call goes out again
   assert.equal(t.rateLimit().remaining, 50);
 });
 
-test('the Linear adapter gives up after too many rate-limit answers', async () => {
-  const f = fakeLinear({ limits: Array(10).fill({ status: 429, remaining: 0, reset: 0 }) });
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, sleep: async () => {}, retries: 2 });
-  await assert.rejects(t.pull(), /rate limit/);
-  assert.equal(f.calls.length, 3);
+test('a nearly spent Linear budget defers the call to its reset instead of waiting', async () => {
+  const f = fakeLinear({ issues: [issue('T-1')], limits: [{ remaining: 1, reset: 9_000 }] });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, now: () => 1_000 });
+  await t.pull();
+  const e = await t.comment('T-1', 'hi').catch(x => x);
+  assert.equal(e.retryAt, 9_000);
+  assert.equal(f.calls.length, 1);
 });
 
 test('Linear workflow states map to ticket intent by name, then by type', async () => {

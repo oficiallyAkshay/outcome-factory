@@ -57,10 +57,11 @@ everything. Overlap is harmless because event keys are stable.
 
 ### Rate limits
 
-Read the tracker's rate-limit headers on every answer. When the budget is nearly gone, wait until
-the reset before the next call. On a rate-limit answer (HTTP 429 or the tracker's error code),
-wait until the reset (or back off exponentially when no reset is given) and retry, a bounded number
-of times. Take `sleep` and `now` as options so tests run without real waits.
+Read the tracker's rate-limit headers on every answer. Never sleep: a call that would wait fails at
+once with a retry time (`error.retryAt`), and the next tick tries again. When the budget is nearly
+gone, the retry time is the reset. On a rate-limit answer (HTTP 429 or the tracker's error code), it
+is the reset, or a minute when no reset is given. Calls before the retry time fail without going out.
+Take `now` as an option so tests need no real clock.
 
 ### Stage mapping
 

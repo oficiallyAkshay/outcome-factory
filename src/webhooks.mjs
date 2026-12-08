@@ -1,0 +1,29 @@
+// `outcome-factory webhooks register`: makes the Linear and GitHub webhooks that feed /hooks/<source>, each with a
+// secret. The secrets are kept beside the database (owner-only); serve reads them, and with webhooks registered the
+// tracker pull is only a slow fallback. The public address is config (webhooks.publicUrl); how it reaches this
+// machine (a tunnel, a proxy) is install wiring, not the engine's.
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { exec } from '../adapters/exec.mjs';
+
+const file = cfg => join(dirname(cfg.db), 'webhooks.json');
+export function secrets(cfg) { try { return JSON.parse(readFileSync(file(cfg), 'utf8')); } catch { return null; } }
+
+// A second register keeps the secrets it made before, so the webhooks already made still verify.
+export async function register(cfg, { tracker, run = exec, secret = () => randomBytes(32).toString('hex') } = {}) {
+  const base = cfg.webhooks?.publicUrl?.replace(/\/+$/, '');
+  if (!base) throw new Error('set webhooks.publicUrl in the config: the public address that reaches this engine');
+  const s = { ...secrets(cfg) }, made = [];
+  if (tracker?.webhook) { s.linear ??= secret(); await tracker.webhook(`${base}/hooks/linear`, s.linear); made.push('linear'); }
+  for (const { github } of Object.values(cfg.adapters?.repos ?? {})) {
+    if (!github) continue;
+    s.github ??= secret();
+    await run('gh', ['api', `repos/${github}/hooks`, '--method', 'POST', '-f', 'name=web', '-f', `config[url]=${base}/hooks/github`,
+      '-f', 'config[content_type]=json', '-f', `config[secret]=${s.github}`, '-f', 'events[]=pull_request', '-f', 'events[]=check_run']);
+    made.push(github);
+  }
+  mkdirSync(dirname(cfg.db), { recursive: true });
+  writeFileSync(file(cfg), JSON.stringify(s), { mode: 0o600 });
+  return made;
+}
