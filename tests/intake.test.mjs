@@ -206,3 +206,13 @@ test('a failing tracker pull backs off, doubling per failure in a row, and a goo
   assert.equal(pulls, 4, 'success resets: next tick pulls at once');
   db.close();
 });
+
+test('a Linear ticket with no project and no parent is a standalone ticket, not a member of a team-key outcome', () => {
+  const db = open(':memory:', { now: () => NOW });
+  const data = { ...linearIssue().data, parentId: undefined, project: null };
+  const ev = fromLinear(linearIssue({ data }), { db });
+  assert.ok(ev.payload.outcome == null);
+  db.upsertTicket({ id: ev.ticket, source: 'linear', ...ev.payload });
+  assert.ok(!db.outcome('ENG'));
+  assert.deepEqual(db.outcomes().map(o => o.id), ['ENG-12']);
+});
