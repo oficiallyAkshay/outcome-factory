@@ -19,6 +19,29 @@
       }
     },
     "schemas": {
+      "Gate": {
+        "type": "object",
+        "description": "A lane's cutover gate: the engine's and the incumbent's numbers, and why it is not met.",
+        "properties": {
+          "error": { "type": "string" },
+          "lane": { "type": "string" },
+          "engine": { "$ref": "#/components/schemas/GateSide" },
+          "incumbent": { "$ref": "#/components/schemas/GateSide" },
+          "minDone": { "type": "integer" },
+          "ok": { "type": "boolean" },
+          "why": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "GateSide": {
+        "type": "object",
+        "properties": {
+          "done": { "type": "integer" },
+          "stopped": { "type": "integer" },
+          "stopsPer100Done": { "type": ["number", "null"] },
+          "medianMergeMs": { "type": ["number", "null"] },
+          "failures": { "type": "object", "additionalProperties": { "type": "integer" } }
+        }
+      },
       "Error": {
         "type": "object",
         "required": [
@@ -1271,18 +1294,18 @@
     },
     "/api/lanes/{id}": {
       "post": {
-        "summary": "Set one lane's or pool's mode in the config file. Body: { mode }.",
+        "summary": "Set one lane's or pool's mode in the config file. Body: { mode, force? }. With cutover.incumbent in the config, going live needs the lane's cutover gate met, or force: true.",
         "security": [{ "bearer": [] }],
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "required": ["mode"], "properties": { "mode": { "$ref": "#/components/schemas/Mode" } } } } }
+          "content": { "application/json": { "schema": { "type": "object", "required": ["mode"], "properties": { "mode": { "$ref": "#/components/schemas/Mode" }, "force": { "type": "boolean", "description": "Go live even when the cutover gate is not met." } } } } }
         },
         "responses": {
           "200": { "description": "The lanes and pools, with the new mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lanes" } } } },
           "400": { "description": "Not a mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No lane or pool with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "The engine runs with no config file.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "409": { "description": "The engine runs with no config file, or the lane's cutover gate is not met: the body carries both sides' gates.", "content": { "application/json": { "schema": { "oneOf": [{ "$ref": "#/components/schemas/Error" }, { "$ref": "#/components/schemas/Gate" }] } } } }
         }
       }
     },
@@ -1698,6 +1721,60 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/planner/stream": {
+      "post": {
+        "summary": "The intake chat of the New outcome page, answered as an AI SDK UI message stream (protocol v1): a text part, then an askQuestion tool part ({ question, choices }) or a proposeOutcome tool part ({ title, lines, plan }).",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "messages"
+                ],
+                "properties": {
+                  "outcome": {
+                    "type": "object",
+                    "description": "The outcome so far: title and lines."
+                  },
+                  "messages": {
+                    "type": "array",
+                    "description": "The chat so far as AI SDK UI messages ({ id, role, parts }). At least one user message.",
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A UI message stream: server-sent events of JSON chunks (start, text-start, text-delta, text-end, tool-input-available, finish, or error), then data: [DONE].",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No user message."
+          },
+          "501": {
+            "description": "No agent configured."
           }
         }
       }

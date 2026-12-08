@@ -2,9 +2,14 @@
 
 ## Next
 
+<<<<<<< HEAD
 - A cancelled check on a pull request that waits to merge runs again once per run (`gh run rerun --failed`) before it counts as failed.
 - Pause (`"paused": true`, hot reloaded) also ends running sessions, their tickets ready again when it lifts, and disarms armed auto-merges, which are armed again when their runs resume.
 - Run watch: an agent alive with no output for `silent` seconds (agent config or step, default 20 minutes) is stopped with its process tree, and its step fails with kind `silent`.
+=======
+- `POST /api/planner/stream`: the New outcome intake as an AI SDK UI message stream (protocol v1). The planner asks one question at a time, with up to four choices (an `askQuestion` tool part), until the outcome is clear, then proposes its title, done-when lines and plan (a `proposeOutcome` tool part). No new dependency: the engine writes the protocol's chunks itself. `POST /api/planner` stays for older pages.
+- Cutover is measured: `outcome-factory compare [--lane <id>] [--since <date>]` prints each lane's gates (owner stops per 100 done, median time to merge, failures by kind) for the engine's runs and for the incumbent worker's results file (`cutover.incumbent`, JSON lines). A `plan-only` lane is the shadow: it records its picks and writes nothing outside. With an incumbent file set, `POST /api/lanes/:id` with mode `live` answers `409` with both sides' gates until the lane's gate is met over `cutover.minDone` done (20 by default) on each side; `force: true` overrides.
+>>>>>>> origin/main
 - Learning: a lesson store in the kernel (schema migration 18: text, scope `all`, `repo:<name>` or `board:<name>`, status `proposed`, `kept` or `retired`, source runs). `GET /api/lessons` and `POST /api/lessons/:id`. The planner and the review keep the lessons the model returns as proposed; every agent prompt carries the kept lessons of its scope. `outcome-factory lessons import <folder>` fills the store from markdown lesson files; `outcome-factory learn` (and `"learn": { "everyHours": n }`, off by default) proposes lessons from the runs that ended since the last pass.
 - The kernel refuses bad writes (schema migration 11 keeps old rows): one open run per ticket (a second process cannot start a second run; older duplicate open runs end as cancelled), a run that ended never moves again, and events are append only. Handled events are no longer pruned. A stage change and its entry, a ticket update, and a question with its stage are each one transaction.
 - Derived stage: the tracker owns a ticket's intent (`open`, `held`, `closed`, `cancelled`; schema migration 9 keeps old rows), the engine its runs, and one function derives the stage from both. The tracker's "In Progress" never makes a ticket running: running means an open run. Each tick heals any stored stage that differs, so a ticket left at running with no run is ready again.
