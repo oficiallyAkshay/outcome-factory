@@ -68,19 +68,26 @@ export function loadConfig(file, { job = false } = {}) {
 // role; null when none is set).
 // The config text the engine validated, saved under a name of its content hash beside the config file (so the
 // relative paths in it mean the same), and its path. A job loads this copy, never the live file: an edit that is
-// half done, or one the engine has not accepted, then cannot fail or change a job. Older copies go after an hour.
+// half done, or one the engine has not accepted, then cannot fail or change a job. Only the serving engine removes older copies (prunePins), and never the one its jobs still use.
 export function pinConfig(file, text) {
   const base = dirname(resolve(file));
   const hash = createHash('sha256').update(text).digest('hex').slice(0, 16);
   const path = join(base, `.config-${hash}.json`);
   if (!existsSync(path)) { const tmp = `${path}.${process.pid}.tmp`; writeFileSync(tmp, text); renameSync(tmp, path); }
+  return { path, hash };
+}
+
+// Remove pinned copies older than an hour, except the paths in keep: the serving engine passes the copy its jobs
+// still launch with (it stays on an old pin while a boot key differs). A CLI boot never calls this.
+export function prunePins(file, keep) {
+  const base = dirname(resolve(file));
+  const kept = new Set(keep.map(k => resolve(k)));
   try {
     for (const f of readdirSync(base)) {
       const q = join(base, f);
-      if (/^\.config-[0-9a-f]{16}\.json$/.test(f) && q !== path && Date.now() - statSync(q).mtimeMs > 3600_000) unlinkSync(q);
+      if (/^\.config-[0-9a-f]{16}\.json$/.test(f) && !kept.has(q) && Date.now() - statSync(q).mtimeMs > 3600_000) unlinkSync(q);
     }
   } catch {}
-  return { path, hash };
 }
 
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
