@@ -168,3 +168,28 @@ test('a-tracker-cancel-of-a-waiting-run-disarms-its-armed-merge', async () => {
   await c.tick();
   assert.deepEqual(disarmed, [5], 'it is disarmed once');
 });
+
+test('pr-number-ignores-a-pull-request-url-inside-an-agent-result', async () => {
+  const { prNumber } = await import('../src/steps.mjs');
+  assert.equal(prNumber({ make: { result: 'see https://github.com/o/r/pull/123' }, pr: 'https://github.com/o/r/pull/456' }), 456);
+  assert.equal(prNumber({ make: 'merged https://github.com/o/r/pull/123 earlier', pr: 'https://github.com/o/r/pull/456\n' }), 456);
+  assert.throws(() => prNumber({ make: { result: 'https://github.com/o/r/pull/123' } }), /no pull request/);
+});
+
+test('a-disarm-that-keeps-failing-is-given-up-after-five-tries-with-one-alarm', async () => {
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/4');
+  db.setStep('T-1#1', 'build/arm', 'done', 'armed');
+  db.moveRun('T-1#1', ['running'], 'cancelling', { reason: 'withdrawn' });
+  db.moveRun('T-1#1', ['cancelling'], 'cancelled');
+  let calls = 0;
+  const github = { disarmMerge: async () => { calls++; throw new Error('no such repo'); } };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true, log: () => {} });
+  for (let i = 0; i < 9; i++) await c.tick();
+  await c.settle();
+  assert.equal(calls, 5, 'five tries, then the run leaves the scan');
+  assert.equal(db.alarms().filter(a => a.key === 'disarm:T-1#1:build/arm').length, 1);
+});

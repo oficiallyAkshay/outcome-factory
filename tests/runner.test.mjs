@@ -451,3 +451,36 @@ test('a redo is all or nothing: a cut part-way leaves no instruction and no rese
   assert.equal(db.entries('R-1', 'instruction').length, 0, 'no redo instruction was kept');
   assert.notEqual(db.step('r4', 'build/make')?.state, 'redo', 'the agent step was not reset alone');
 });
+
+test('every write a job makes through its handle is refused once its run was taken over', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('z', 'build'));
+  assert.ok(db.startRun({ id: 'rz', ticket: 'z', job: 'build', owner: 'old', ttl: 60_000 }));
+  const h = db.forRun('rz', db.run('rz').epoch);
+  h.noteRun('rz', { cost: 1 }); // the holder writes
+  assert.equal(db.run('rz').cost, 1);
+  db.raw.prepare(`UPDATE runs SET claim_until=1 WHERE id='rz'`).run();
+  assert.ok(db.claim('rz', { owner: 'new', ttl: 60_000 })); // taken over
+  for (const [name, f] of Object.entries({
+    noteRun: () => h.noteRun('rz', { cost: 5 }),
+    recordInputs: () => h.recordInputs('rz', 's', { command: 'x' }),
+    alarm: () => h.alarm({ key: 'k', ticket: 'z', text: 'late' }),
+    setIntent: () => h.setIntent('z', 'closed'),
+    upsertTicket: () => h.upsertTicket({ ...db.ticket('z'), title: 'late' }),
+    addEntry: () => h.addEntry({ ticket: 'z', kind: 'finding', body: { late: 1 } }),
+    tx: () => h.tx(() => db.noteRun('rz', { cost: 7 })),
+  })) assert.throws(f, e => e.lost === true, name);
+  assert.equal(db.run('rz').cost, 1, 'no late write landed');
+  assert.equal(db.alarms('z').length, 0);
+  assert.notEqual(db.ticket('z').title, 'late');
+});
+
+test('a wait check that never answers ends at the step timeout and the step waits to try again', async () => {
+  const db = open(':memory:');
+  const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'hang' }] };
+  const res = await runJob(db, { run: 'r', runbook, ticket: T('a', 'b'), waits: { hang: () => new Promise(() => {}) }, policy: { stepTimeout: 50 } });
+  assert.equal(res.state, 'waiting');
+  assert.equal(res.kind, 'transient');
+  assert.match(db.step('r', 'b/w').output.error, /did not finish within/);
+  db.close();
+});

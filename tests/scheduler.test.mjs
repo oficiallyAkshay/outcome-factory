@@ -36,3 +36,11 @@ test('one failing stop does not keep the others running', () => {
   s.close();
   assert.ok(ok);
 });
+
+import { pullSeconds } from '../src/scheduler.mjs';
+test('the pull cadence is a live config key, and --every must be a positive number', () => {
+  assert.equal(pullSeconds(undefined, {}), 30);
+  assert.equal(pullSeconds(undefined, { pullEverySeconds: 120 }), 120);
+  assert.equal(pullSeconds('5', { pullEverySeconds: 120 }), 5, 'the flag overrides the config');
+  for (const bad of ['abc', '0', '-3', '', 'Infinity']) assert.throws(() => pullSeconds(bad, {}), /--every must be a positive number/, bad);
+});

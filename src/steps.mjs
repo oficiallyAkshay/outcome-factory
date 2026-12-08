@@ -145,7 +145,7 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
   const ids = [];
   for (const [i, t] of r.tickets.entries()) {
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);
-    ids.push(await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}), key: `made:${run}:${i}` }));
+    ids.push(await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), key: `made:${run}:${i}` }));
   }
   return { verdict: 'more', made: ids, keepOpen: true };
 }
@@ -178,9 +178,14 @@ function branchOf(ticket, outputs, step) {
   return branchFor(ticket.id);
 }
 
+// The pull request number comes only from an output that IS a pull request URL: a string that is exactly the URL
+// (what github.pr.open returns), or an object whose url field is exactly one. Free text (an agent's result that
+// mentions another pull request) is never scanned.
+const PR_URL = /^\s*https?:\/\/[^\s]+\/pull\/(\d+)\/?\s*$/;
 export function prNumber(outputs) {
   for (const v of Object.values(outputs)) {
-    const m = v != null && (typeof v === 'string' ? v : JSON.stringify(v)).match(/\/pull\/(\d+)/);
+    const s = typeof v === 'string' ? v : (v && typeof v.url === 'string' ? v.url : null);
+    const m = s !== null && s.match(PR_URL);
     if (m) return Number(m[1]);
   }
   throw new Error('no pull request in earlier outputs');

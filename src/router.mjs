@@ -32,13 +32,7 @@ export function holdReason(db, t, ctx) {
   return null;
 }
 
-export function openQuestion(db, ticketId) {
-  const qs = db.entries(ticketId, 'question');
-  if (!qs.length) return null;
-  const last = qs.at(-1);
-  const answered = db.entries(ticketId, 'answer').some(a => a.round === last.round);
-  return answered ? null : last;
-}
+export const openQuestion = (db, ticketId) => db.openQuestion(ticketId);
 
 // The open billing alarm of a repository: GitHub refused its checks for the account's billing, and the owner has not
 // answered the question it raised yet. While it is open, no ticket of that repository is claimed.
@@ -209,12 +203,15 @@ export function ideal(db, lanes, slots, pools) {
 function planState(db, L, { fresh = false } = {}) {
   const working = workingRuns(db);
   const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done') : working;
-  const inc = new Set(fresh ? [...working, ...db.runs(`state='interrupted'`)].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
+  // A waiting run with no step left to wait on (a redo) is about to resume into agent work: it competes like a running build.
+  const inc = new Set(fresh ? [...working, ...db.runs(`state='interrupted'`), ...db.runs(`state='waiting'`).filter(r => !db.waitingStep(r.id))].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
   // A ticket whose run is still open (a wait re-check, a resume) is never started twice.
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set([...stageFacts(db.raw)].filter(([, f]) => f.asked).map(([id]) => id)) };
-  ctx.billed = new Set([...new Set(db.keyed('alarm:billing:').map(a => a.body.repo ?? ''))].filter(r => billingHold(db, r)));
+  const billedRepos = [...new Set(db.keyed('alarm:billing:').map(a => a.body.repo ?? ''))];
+  ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
+  for (const r of billedRepos) if (!ctx.billed.has(r)) db.clearAlarm(`billing:${r}`); // answered: the alarm clears
   ctx.kids = new Map();
   for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   // An open Urgent ticket's open blockers, and theirs, rank as Urgent too: the hold that keeps it waiting lifts first.

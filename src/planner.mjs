@@ -61,16 +61,16 @@ export function cleanPlan(raw, { outcome = {}, jobs = [] } = {}) {
 
 // agent.complete(prompt) -> text. Returns { status, body } for the route to send.
 export async function plan(agent, input, { jobs = [], signal } = {}) {
-  if (!agent?.complete) return { status: 501, body: { error: 'no agent configured' } };
+  if (!agent?.complete) return { status: 501, body: { error: 'no agent configured', code: 'not_implemented' } };
   let out;
   try {
     const reply = await agent.complete(plannerPrompt(input, jobs), { signal });
     const s = String(reply ?? '');
     out = cleanPlan(JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)), { outcome: input.outcome, jobs });
   } catch (e) {
-    return { status: 502, body: { error: e instanceof SyntaxError ? 'the planner answered in a form that could not be read' : `the planner failed: ${String(e.message ?? e).slice(0, 200)}` } };
+    return { status: 502, body: { error: e instanceof SyntaxError ? 'the planner answered in a form that could not be read' : `the planner failed: ${String(e.message ?? e).slice(0, 200)}`, code: 'bad_gateway' } };
   }
-  return out ? { status: 200, body: out } : { status: 502, body: { error: 'the planner sent an answer with no reply' } };
+  return out ? { status: 200, body: out } : { status: 502, body: { error: 'the planner sent an answer with no reply', code: 'bad_gateway' } };
 }
 
 // ---- Intake: the chat-led New outcome page, over the AI SDK UI message stream (protocol v1) ----------------------

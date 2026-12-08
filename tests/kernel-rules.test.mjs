@@ -76,7 +76,7 @@ test('a database with two open runs of one ticket migrates: the newer stays open
     const db = open(file); db.upsertTicket(T('K-5')); db.close();
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
     const raw = new DatabaseSync(file);
-    raw.exec(`ALTER TABLE runs DROP COLUMN end_reason; DROP TRIGGER runs_end_once; DROP TRIGGER events_append_only; DROP TRIGGER events_never_deleted; DROP INDEX runs_one_open; DROP TRIGGER tickets_change_insert; DROP TRIGGER tickets_change_update; DROP TRIGGER runs_change_insert; DROP TRIGGER runs_change_update; DROP INDEX tickets_change; DROP INDEX runs_change; ALTER TABLE tickets DROP COLUMN change; ALTER TABLE runs DROP COLUMN change; ALTER TABLE tickets DROP COLUMN seen; ALTER TABLE tickets DROP COLUMN priority; DROP TABLE run_inputs; ALTER TABLE runs DROP COLUMN model; ALTER TABLE runs DROP COLUMN account; ALTER TABLE runs DROP COLUMN cost; ALTER TABLE runs DROP COLUMN tokens; ALTER TABLE runs DROP COLUMN ci_minutes; ALTER TABLE runs DROP COLUMN ci_cost; ALTER TABLE runs DROP COLUMN repo_commit; 
+    raw.exec(`ALTER TABLE runs DROP COLUMN end_reason;DROP TRIGGER IF EXISTS runs_state_known; DROP TRIGGER IF EXISTS runs_state_known_update; DROP TRIGGER IF EXISTS steps_state_known; DROP TRIGGER IF EXISTS steps_state_known_update; DROP TRIGGER IF EXISTS tickets_intent_known; DROP TRIGGER IF EXISTS tickets_intent_known_update; DROP TRIGGER IF EXISTS entries_kind_known; DROP TRIGGER IF EXISTS entries_decision_kept; DROP TRIGGER IF EXISTS entries_decision_never_deleted; ALTER TABLE runs DROP COLUMN job_pid; ALTER TABLE runs DROP COLUMN job_started; DROP TRIGGER lessons_change_insert; DROP TRIGGER lessons_change_update; DROP INDEX lessons_change; ALTER TABLE lessons DROP COLUMN change;  DROP TRIGGER runs_end_once; DROP TRIGGER events_append_only; DROP TRIGGER events_never_deleted; DROP INDEX runs_one_open; DROP TRIGGER tickets_change_insert; DROP TRIGGER tickets_change_update; DROP TRIGGER runs_change_insert; DROP TRIGGER runs_change_update; DROP INDEX tickets_change; DROP INDEX runs_change; ALTER TABLE tickets DROP COLUMN change; ALTER TABLE runs DROP COLUMN change; ALTER TABLE tickets DROP COLUMN seen; ALTER TABLE tickets DROP COLUMN priority; DROP TABLE run_inputs; ALTER TABLE runs DROP COLUMN model; ALTER TABLE runs DROP COLUMN account; ALTER TABLE runs DROP COLUMN cost; ALTER TABLE runs DROP COLUMN tokens; ALTER TABLE runs DROP COLUMN ci_minutes; ALTER TABLE runs DROP COLUMN ci_cost; ALTER TABLE runs DROP COLUMN repo_commit; 
       DROP TRIGGER steps_run_open; DROP TRIGGER steps_done_final; DROP TRIGGER steps_run_open_update; DROP TRIGGER steps_change_insert; DROP TRIGGER steps_change_update; DROP INDEX steps_change; ALTER TABLE steps DROP COLUMN change; DROP TRIGGER entries_change_insert; DROP TRIGGER entries_change_update; DROP INDEX entries_change; ALTER TABLE entries DROP COLUMN change; DROP TRIGGER outcomes_change_insert; DROP TRIGGER outcomes_change_update; DROP INDEX outcomes_change; ALTER TABLE outcomes DROP COLUMN change; DROP TRIGGER lines_change_insert; DROP TRIGGER lines_change_update; DROP INDEX lines_change; ALTER TABLE lines DROP COLUMN change; DROP TRIGGER alarms_change_insert; DROP TRIGGER alarms_change_update; DROP INDEX alarms_change; ALTER TABLE alarms DROP COLUMN change; ALTER TABLE runs DROP COLUMN epoch; ALTER TABLE runs DROP COLUMN runbook_hash; ALTER TABLE events DROP COLUMN attempts; ALTER TABLE events DROP COLUMN retry_at; DROP TABLE account_usage; DROP TABLE account_state; UPDATE meta SET value='10' WHERE key='version';
       INSERT INTO runs (id,ticket,job,state,started) VALUES ('K-5#old','K-5','build','waiting',1), ('K-5#new','K-5','build','running',2);`);
     raw.close();
@@ -122,4 +122,26 @@ test('a done step is final and an ended run takes no step writes', () => {
   assert.throws(() => db.setStep('K-9#1', 's', 'done'), /run is open/, 'an ended run takes no step write');
   assert.throws(() => db.setStep('K-9#1', 'new', 'running'), /run is open/);
   assert.equal(db.endRun, undefined);
+});
+
+test('the kernel refuses a run state, a step state, a ticket intent and an entry kind it does not know', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('K-10'));
+  db.startRun({ id: 'K-10#1', ticket: 'K-10', job: 'build' });
+  assert.throws(() => db.moveRun('K-10#1', ['running'], 'canceled'), /run state is not known/);
+  assert.equal(db.run('K-10#1').state, 'running');
+  assert.throws(() => db.setStep('K-10#1', 's', 'finished', null), /step state is not known/);
+  assert.throws(() => db.raw.prepare("UPDATE tickets SET intent='archived' WHERE id='K-10'").run(), /intent is not known/);
+  assert.throws(() => db.raw.prepare("INSERT INTO entries (key,ticket,kind,body,at) VALUES ('x','K-10','qustion','{}',1)").run(), /entry kind is not known/);
+});
+
+test('a question and an answer are never changed or deleted', () => {
+  const db = open(':memory:');
+  db.upsertTicket(T('K-11'));
+  db.addEntry({ ticket: 'K-11', kind: 'question', round: 1, key: 'q:K-11:1', body: { text: 'Which?', choices: [], class: 'other', suggestion: 'A', evidence: 'e' } });
+  db.addEntry({ ticket: 'K-11', kind: 'answer', round: 1, key: 'a:K-11:1', body: { choice: 'A', text: 'A' } });
+  for (const key of ['q:K-11:1', 'a:K-11:1']) {
+    assert.throws(() => db.raw.prepare("UPDATE entries SET body='{}' WHERE key=?").run(key), /never changed/);
+    assert.throws(() => db.raw.prepare('DELETE FROM entries WHERE key=?').run(key), /never deleted/);
+  }
 });

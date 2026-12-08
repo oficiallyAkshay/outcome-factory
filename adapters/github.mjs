@@ -2,7 +2,7 @@
 // read its checks, spot a merge conflict, merge or arm auto-merge, and cut a release.
 // Every gh call passes a shared rate guard first, so many jobs on one token back off together.
 import { exec } from './exec.mjs';
-import { isShortFault, SERVER_TEXT, NETWORK_TEXT } from '../src/error-kind.mjs';
+import { classify as classifyError, isRateFault, isServerFault, KINDS } from '../src/error-kind.mjs';
 
 export class RateLimited extends Error {
   constructor(retryAt) {
@@ -38,33 +38,23 @@ export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, now = 
 }
 
 const shared = rateGuard();
-const isRateError = e => /rate limit/i.test(String(e?.message ?? e));
-const isServerError = e => SERVER_TEXT.test(String(e?.message ?? e));
-const isNetworkError = e => NETWORK_TEXT.test(String(e?.message ?? e));
 
 // The kind of a GitHub or git error, which decides retry or stop: transient (network, 5xx, GraphQL, a rate limit),
 // conflict, checks-failed, billing (GitHub would not run the checks: the account's payments or spending limit),
 // refused (the remote turned a push away) or fatal. A kind set on the error wins.
-export const KINDS = ['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'fatal'];
+export { KINDS };
 // GitHub's words, in a failed check's annotations, when it would not run a job for the account's billing.
 const BILLING = /account payments have failed|spending limit/i;
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
 const checkRunId = url => /\/(?:job|runs)\/(\d+)\/?$/.exec(url ?? '')?.[1];
-export function errorKind(e) {
-  if (KINDS.includes(e?.kind)) return e.kind;
-  if (e?.rateLimited || e?.retryAt) return 'transient';
-  if (e?.conflict) return 'conflict';
-  if (e?.checksFailed) return 'checks-failed';
-  if (isShortFault(e)) return 'transient';
-  return 'fatal';
-}
+export const errorKind = classifyError;
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: errorKind(e) }) : e);
 
 // A push the remote turned away. The lease or the remote moved under us (another push came between the fetch and
 // this push): transient, as the next try fetches again. A hook, a protected branch or no access: refused.
 function pushError(e, branch) {
   const msg = String(e?.message ?? e);
-  const kind = /stale info|fetch first|non-fast-forward|cannot lock ref/i.test(msg) || isNetworkError(e) || isServerError(e) ? 'transient'
+  const kind = /stale info|fetch first|non-fast-forward|cannot lock ref/i.test(msg) || isServerFault(e) ? 'transient'
     : /rejected|declined|protected branch|permission|denied|refused|GH00\d/i.test(msg) ? 'refused' : 'fatal';
   return Object.assign(new Error(`push of ${branch} ${kind === 'refused' ? 'refused' : 'failed'}: ${msg}`), { kind, out: e?.out, err: e?.err });
 }
@@ -81,16 +71,20 @@ export const MERGE_LATER = 'merge-when-green';
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
 // requiredCheck: the one check that decides a merge; empty = every check counts.
-export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {} } = {}) {
+  const { callMs = 120_000, pushMs = 300_000, grace } = limits; // the policy's call and push timeouts and kill grace (the engine passes them)
+  // The repository's base branch and remote (adapters.agent.base and remote): the one value every push, diff and pull
+  // request here uses, the same one the run's worktree started from. Not set: the remote's default branch, origin.
+  const baseName = cfgBase ? String(cfgBase).replace(/^refs\/heads\//, '').replace(new RegExp(`^${cfgRemote}/`), '') : undefined;
   // No gh or git call waits the exec default of 30 minutes: reads stop after 2 minutes, a push after 5. A call that
   // timed out is a short fault (see errorKind), so the step waits and tries again.
-  const run = (cmd, args, opts) => runWith(cmd, args, { timeout: cmd === 'git' && args[0] === 'push' ? 300_000 : 120_000, ...opts });
+  const run = (cmd, args, opts) => runWith(cmd, args, { timeout: cmd === 'git' && args[0] === 'push' ? pushMs : callMs, ...(grace != null && { grace }), ...opts });
   const gh = async (...a) => {
     await guard.before(run);
     // gh api takes the repository in its path, never as --repo.
     try { return await run('gh', [...a, ...(repo && a[0] !== 'api' ? ['--repo', repo] : [])], cwd ? { cwd } : undefined); }
     catch (e) {
-      if (isRateError(e)) guard.exhausted();
+      if (isRateFault(e)) guard.exhausted();
       // A server fault is not slept out here: it leaves as a transient error and the runner holds the step and tries again.
       throw withKind(e);
     }
@@ -103,7 +97,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   const allowed = async () => methods ??= await json('api', api).then(r => {
     const ok = METHODS.filter(m => r?.[m === 'merge' ? 'allow_merge_commit' : `allow_${m}_merge`] !== false);
     return ok.length ? ok : METHODS;
-  }, e => { if (isRateError(e)) throw e; return METHODS; });
+  }, e => { if (isRateFault(e)) throw e; return METHODS; });
   return {
     name: 'github',
     // Idempotent and safe: read the remote branch first, then push with that value as the lease. A remote branch that
@@ -111,7 +105,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // replaced only if it is still the value read; no remote branch must still be none. Same tip: nothing to push.
     // Pushes the named local branch, never HEAD: the checkout this runs in may sit on main while the run's work
     // lives on its own branch (a worktree shares the branch refs).
-    async push({ branch, cwd: dir = cwd, remote = 'origin' }) {
+    async push({ branch, cwd: dir = cwd, remote = cfgRemote }) {
       const git = (...a) => run('git', a, dir ? { cwd: dir } : undefined);
       const ref = `refs/heads/${branch}`;
       const ours = String(await git('rev-parse', '--verify', ref)).trim();
@@ -132,10 +126,10 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     },
     // The branch's changed lines against the base (the remote's default branch unless named), for the outbound
     // screen, and whether the base already names a text (a host the repository used before).
-    async diff({ branch, base = 'HEAD', cwd: dir = cwd, remote = 'origin' }) {
+    async diff({ branch, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       return String(await run('git', ['diff', '--no-color', '--no-ext-diff', '-U0', `${remote}/${base}...refs/heads/${branch}`], dir ? { cwd: dir } : undefined));
     },
-    async named(text, { base = 'HEAD', cwd: dir = cwd, remote = 'origin' } = {}) {
+    async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
       return run('git', ['grep', '-q', '-F', '-e', text, `${remote}/${base}`], dir ? { cwd: dir } : undefined).then(() => true, () => false);
     },
     async findPr(branch) {
@@ -153,7 +147,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (open) return open.url;
       // A branch with no commits past the base: the work is already on main. Not a failure; there is nothing to merge.
       let out;
-      try { out = await gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...(base ? ['--base', base] : [])); }
+      try { out = await gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...((base ?? baseName) ? ['--base', base ?? baseName] : [])); }
       catch (e) {
         if (!/No commits between/i.test(String(e.message ?? e))) throw e;
         // Only a branch that reached this repository and holds nothing new is "no change". A branch missing here
@@ -249,7 +243,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
         catch (e) {
           last = e;
           const msg = String(e.message);
-          if (isRateError(e)) throw e;
+          if (isRateFault(e)) throw e;
           if (e.mainRed) return MERGE_LATER;
           if (NOT_ALLOWED.test(msg)) continue;
           if (conflict(msg)) return MERGE_LATER;
@@ -274,7 +268,11 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (id) await gh('run', 'rerun', id, '--failed');
     },
     // Turns auto-merge off again (a pause): the pull request stays open and unmerged.
-    async disarmMerge(number) { await gh('pr', 'merge', String(number), '--disable-auto'); },
+    async disarmMerge(number) {
+      // A pull request that is merged or closed has no armed merge: it counts as already disarmed.
+      try { const pr = await this.pr(number); if (pr?.state && pr.state !== 'OPEN') return; } catch { /* read failed: try the disarm itself */ }
+      await gh('pr', 'merge', String(number), '--disable-auto');
+    },
     // Merges main into a branch that is behind it (a repository that wants branches up to date).
     async updateBranch(number) { await gh('pr', 'update-branch', String(number)); },
     async merged(number) { return (await this.pr(number)).state === 'MERGED'; },
@@ -289,7 +287,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // Creates the release for a tag, or returns the one that exists.
     async release({ tag, title = tag, notes, target }) {
       try { return (await json('release', 'view', tag, '--json', 'url')).url; }
-      catch (e) { if (isRateError(e) || e.rateLimited) throw e; }
+      catch (e) { if (isRateFault(e) || e.rateLimited) throw e; }
       const out = await gh('release', 'create', tag, '--title', title, ...(notes ? ['--notes', notes] : ['--generate-notes']), ...(target ? ['--target', target] : []));
       return out.trim().split('\n').at(-1);
     },

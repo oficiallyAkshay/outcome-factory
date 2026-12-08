@@ -1,12 +1,13 @@
 // One engine per Mac. A running engine claims <home>/engine.json (home is OF_HOME, else ~/.outcome-factory) so a
 // second `serve` stands down and anything that wants the engine reads its address from there instead of guessing a port.
-import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, openSync, closeSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 
 export const engineHome = (env = process.env) => env.OF_HOME || join(homedir(), '.outcome-factory');
 export const claimFile = (home = engineHome()) => join(home, 'engine.json');
+export const lockFile = (home = engineHome()) => join(home, 'engine.lock');
 
 export function readClaim(home = engineHome()) {
   try {
@@ -37,9 +38,28 @@ export function claim({ home = engineHome(), port, version, pid = process.pid, n
   return c;
 }
 
-// Removes the claim only while it still names this process, so a newer engine's claim is never taken down.
+// The exclusive lock: one file made with O_EXCL before the engine boots, so two starts in the boot window cannot both pass.
+// It holds the pid; it is stale only when that pid is dead (or is in `except`, the engine a planned restart replaces).
+// Returns true when this process now holds it.
+export function lock({ home = engineHome(), pid = process.pid, except = [] } = {}) {
+  mkdirSync(home, { recursive: true });
+  for (let i = 0; i < 5; i++) {
+    try { const fd = openSync(lockFile(home), 'wx', 0o600); writeSync(fd, `${pid}\n`); closeSync(fd); return true; }
+    catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let held; try { held = Number(readFileSync(lockFile(home), 'utf8').trim()); } catch { continue; } // gone meanwhile: try again
+      if (held === pid) return true;
+      if (Number.isInteger(held) && held > 0 && alive(held) && !except.includes(held)) return false;
+      rmSync(lockFile(home), { force: true }); // stale (or half-written by a dead process): take it over
+    }
+  }
+  return false;
+}
+
+// Removes the claim and the lock only while they still name this process, so a newer engine's files are never taken down.
 export function release({ home = engineHome(), pid = process.pid } = {}) {
-  if (readClaim(home)?.pid !== pid) return false;
-  rmSync(claimFile(home), { force: true });
-  return true;
+  let done = false;
+  if (readClaim(home)?.pid === pid) { rmSync(claimFile(home), { force: true }); done = true; }
+  try { if (Number(readFileSync(lockFile(home), 'utf8').trim()) === pid) { rmSync(lockFile(home), { force: true }); done = true; } } catch {}
+  return done;
 }

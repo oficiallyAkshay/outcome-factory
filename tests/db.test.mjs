@@ -248,3 +248,10 @@ test('a step restart after a wait or a redo does not count as a crash cut-off', 
   db.setStep('r', 's', 'running'); // a restart from running: a crash
   assert.equal(db.step('r', 's').attempts, 2);
 });
+
+test('tx keeps the original error when SQLite already rolled the transaction back', () => {
+  const db = open();
+  const boom = new Error('disk full');
+  assert.throws(() => db.tx(() => { db.raw.exec('ROLLBACK'); throw boom; }), e => e === boom);
+  assert.equal(db.tx(() => 7), 7); // the connection stays usable and depth is reset
+});

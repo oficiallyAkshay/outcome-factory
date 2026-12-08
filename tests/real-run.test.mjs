@@ -528,16 +528,15 @@ test('a run waiting on a merge does not flip its ticket to running and back on e
   assert.equal(db.entries('W-2', 'stage').length, before);
 });
 
-test('a waiting run whose ticket the tracker closed is cancelled and leaves the ticket done', async () => {
+test('a waiting run whose ticket the tracker closed on merge finishes done and runs its later steps', async () => {
   const { createController } = await import('../src/controller.mjs');
   const db = open(':memory:');
   let merged = false, reported = 0;
-  const stages = [];
   const runbooks = { build: { id: 'build', steps: [
     { id: 'merged', kind: 'wait', until: 'merged' },
     { id: 'report', kind: 'code', run: 'report' }] } };
   const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks,
-    waits: { merged: () => merged }, code: { report: () => { reported++; return 'ok'; } } });
+    waits: { merged: Object.assign(() => merged, { wake: ['pr.merged'] }) }, code: { report: () => { reported++; return 'ok'; } } });
   db.upsertTicket({ id: 'D-1', source: 's', job: 'build', stage: 'ready' });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('D-1').stage, 'waiting');
@@ -545,10 +544,25 @@ test('a waiting run whose ticket the tracker closed is cancelled and leaves the 
   merged = true;
   db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'D-1', payload: { ...db.ticket('D-1'), stage: 'done' } });
   await c.tick(); await c.settle();
-  assert.equal(reported, 0);
-  assert.equal(db.runs(`ticket='D-1'`)[0].state, 'cancelled');
-  assert.deepEqual(db.entries('D-1', 'stage').map(e => e.body.stage).slice(-1), ['done']);
-  assert.ok(!db.entries('D-1', 'stage').slice(2).some(e => e.body.stage === 'running'));
+  assert.equal(db.runs(`ticket='D-1'`)[0].state, 'waiting');
+  db.addEvent({ key: 'e2', source: 'github', type: 'pr.merged', ticket: 'D-1', payload: {} });
+  for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
+  assert.equal(reported, 1);
+  assert.equal(db.runs(`ticket='D-1'`)[0].state, 'done');
+  assert.equal(db.ticket('D-1').stage, 'done');
+});
+
+test('a waiting run whose ticket the tracker stopped is cancelled', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
+  const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks,
+    waits: { merged: () => false } });
+  db.upsertTicket({ id: 'D-2', source: 's', job: 'build', stage: 'ready' });
+  await c.tick(); await c.settle();
+  db.setIntent('D-2', 'cancelled');
+  await c.tick(); await c.settle();
+  assert.equal(db.runs(`ticket='D-2'`)[0].state, 'cancelled');
 });
 
 test('each step has its own redo limit: refused pushes do not use up the fix tries for failed checks', async () => {
