@@ -10,7 +10,7 @@ import { open } from './db.mjs';
 import { executeRun, CLAIM_TTL } from './runner.mjs';
 
 const { values: o } = parseArgs({ options: {
-  db: { type: 'string' }, run: { type: 'string' }, engine: { type: 'string' }, config: { type: 'string' }, ttl: { type: 'string' } } });
+  db: { type: 'string' }, run: { type: 'string' }, engine: { type: 'string' }, config: { type: 'string' }, ttl: { type: 'string' }, 'kill-grace': { type: 'string' } } });
 
 let stopping = false;
 process.on('SIGTERM', () => { stopping = true; });
@@ -25,7 +25,7 @@ const db = open(o.db);
 // from 1 s to 5 s. On the first sight of a cancel the job stops the way a SIGTERM does (the runner ends the run as
 // cancelled and records its steps), and its agents go at once; the whole group is killed only after a grace.
 // The controller that owns the job signals it directly and does not depend on this poll.
-const GRACE = Number(process.env.OF_CANCEL_GRACE_MS ?? 5000);
+const GRACE = Number(o['kill-grace'] ?? process.env.OF_CANCEL_GRACE_MS ?? 5000);
 const killAgents = () => {
   // Each agent runs in a process group of its own, which a kill of this group does not reach.
   for (const pid of globalThis[Symbol.for('outcome-factory.agent-groups')] ?? []) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
