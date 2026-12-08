@@ -11,17 +11,25 @@ import { stageFacts } from './stage.mjs';
 // work, every blocker is done, and no question waits for an answer.
 // ctx (optional, from plan): byId, every ticket by id; asked, the ids with any question; billed, the repositories with
 // an open billing alarm. Saves a query per ticket.
-export function isReady(db, t, ctx) {
-  if (!['new', 'ready'].includes(t.stage) || (t.intent ?? 'open') !== 'open') return false;
-  if (!t.job || isGate(t)) return false; // a gate never runs: it closes with its outcome
-  for (const b of t.blockers ?? []) if ((ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done') return false;
+export function isReady(db, t, ctx) { return holdReason(db, t, ctx) === null; }
+
+// The first reason a ticket is not ready, as { code, text, n? }, or null when it is ready. isReady and the explainer
+// both ask this one function, so the rules and their reasons cannot drift.
+export function holdReason(db, t, ctx) {
+  if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
+  if ((t.intent ?? 'open') !== 'open') return { code: 'intent', text: `held: its intent is ${t.intent}` };
+  if (!t.job) return { code: 'nojob', text: 'no job is set' };
+  if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
+  const open = (t.blockers ?? []).filter(b => (ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done');
+  if (open.length) return { code: 'blocked', text: `Blocked by ${open.join(', ')}`, open };
   // An outcome waits for its open work children: its review runs once they have all settled (done or stopped).
   // A gate child (a closing ticket, a round review) never holds it.
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.tickets('parent=?', t.id);
-  if (kids.some(k => !isGate(k) && !['done', 'stopped'].includes(k.stage))) return false;
-  if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return false;
-  if (ctx && !ctx.asked.has(t.id)) return true;
-  return openQuestion(db, t.id) === null;
+  const n = kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).length;
+  if (n) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
+  if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
+  if ((!ctx || ctx.asked.has(t.id)) && openQuestion(db, t.id) !== null) return { code: 'question', text: 'Waits for your answer' };
+  return null;
 }
 
 export function openQuestion(db, ticketId) {
@@ -246,22 +254,18 @@ export function explain(db, ticketId, lanes = [], slots = 1, pools = [], opts) {
 
 // The same lines for many tickets: the plan, cycles and children are read once.
 export function explainer(db, L, { paused = false } = {}) {
-  let s, cycles, kids;
+  let s, cycles;
   const state = () => (s ??= planState(db, inMode(L, 'live')));
   return t => {
     if (t.stage === 'done') return 'done';
     if (t.stage === 'running') return 'running now';
     if (openQuestion(db, t.id)) return 'Waits for your answer';
-    if (!['new', 'ready'].includes(t.stage)) return `stage is ${t.stage}`;
-    if (isGate(t)) return 'a gate: it closes with its outcome';
-    if (!t.job) return 'no job is set';
-    if (!kids) { kids = new Map(); for (const k of db.tickets('parent IS NOT NULL')) if (!settled(k) && !isGate(k)) kids.set(k.parent, (kids.get(k.parent) ?? 0) + 1); }
-    if (kids.get(t.id)) return `waits for ${plural(kids.get(t.id), 'open child ticket')}`;
+    const hold = holdReason(db, t);
+    if (hold && hold.code !== 'blocked') return hold.text;
     cycles ??= blockerCycles(db);
     const cycle = cycles.find(c => c.includes(t.id));
     if (cycle) return `blocker cycle: ${cyclePath(db, t.id, cycle).join(' → ')}`;
-    const openB = (t.blockers ?? []).filter(b => db.ticket(b)?.stage !== 'done');
-    if (openB.length) return `Blocked by ${openB.join(', ')}`;
+    if (hold) return hold.text;
     const st = state();
     const at = st.B.route(t);
     if (!at) return 'no lane accepts it';
