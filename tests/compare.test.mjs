@@ -1,0 +1,64 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+import { open } from '../src/db.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const H = 3600_000, day = Date.parse('2026-12-01T00:00:00Z');
+
+// A lane in shadow (plan-only) with the engine's own results and the incumbent worker's results file.
+// Engine: two done (2 h and 1 h to merge), one failed on checks, one owner stop. One older run is before --since.
+// Incumbent: two done (5 h and 3 h), one failed on a conflict, two owner stops, and a ticket the engine never placed.
+export function fixture({ incumbentKinds = ['conflict'], minDone = 2 } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'of-compare-'));
+  const config = { db: 'state/work.db', lanes: [{ id: 'web', key: 'repo', values: ['web'], slots: 1, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }],
+    cutover: { incumbent: 'incumbent.jsonl', minDone } };
+  writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify(config));
+  const db = open(join(dir, 'state/work.db'), { now: () => day });
+  const run = (id, ticket, state, started, ended) => db.raw.prepare(`INSERT INTO runs (id, ticket, job, lane, state, started, ended) VALUES (?,?,?,?,?,?,?)`)
+    .run(id, ticket, 'build', 'web', state, started, ended);
+  run('r0', 'T-0', 'done', day - 30 * 24 * H, day - 30 * 24 * H + H);
+  run('r1', 'T-1', 'done', day, day + 2 * H);
+  run('r2a', 'T-2', 'failed', day + H, day + H);
+  run('r2b', 'T-2', 'done', day + H, day + 2 * H);
+  run('r3', 'T-3', 'failed', day + 3 * H, day + 4 * H);
+  db.raw.prepare(`INSERT INTO steps (run, id, state, output, at) VALUES ('r3', 'push', 'failed', ?, ?)`).run(JSON.stringify({ error: 'checks failed', kind: 'checks-failed' }), day);
+  db.addEntry({ ticket: 'T-1', kind: 'question', round: 1, body: { text: 'Which base?' } });
+  db.addEntry({ ticket: 'T-4', kind: 'plan', body: { lane: 'web', job: 'build', rank: 0 }, key: 'plan:web:T-4' });
+  db.close();
+  const at = h => new Date(day + h * H).toISOString();
+  const rows = [
+    { ticket: 'T-1', outcome: 'done', stops: 0, opened: at(0), merged: at(5) },
+    { ticket: 'T-2', outcome: 'done', stops: 2, opened: at(0), merged: at(3) },
+    ...incumbentKinds.map(kind => ({ ticket: 'T-3', outcome: 'failed', kind, opened: at(1) })),
+    { ticket: 'T-4', outcome: 'stopped', stops: 0, opened: at(2) },
+    { ticket: 'T-9', outcome: 'failed', kind: 'fatal', opened: at(2) },
+  ];
+  writeFileSync(join(dir, 'incumbent.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+  return dir;
+}
+
+const cli = (dir, ...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8' });
+
+test('compare prints, per lane, owner stops per 100 done, median time to merge and failures by kind for the engine and the incumbent', () => {
+  const dir = fixture();
+  const out = cli(dir, 'compare', '--lane', 'web', '--since', '2026-11-30');
+  assert.match(out, /lane web/);
+  assert.match(out, /done\s+2\s+2/);
+  assert.match(out, /stopped\s+0\s+1/);
+  assert.match(out, /owner stops per 100 done\s+50\s+100/);
+  assert.match(out, /median hours to merge\s+1\.5\s+4\.0/);
+  assert.match(out, /failed: checks-failed\s+1\s+0/);
+  assert.match(out, /failed: conflict\s+0\s+1/);
+  assert.match(out, /gate: not met: checks-failed failures/);
+  const [c] = JSON.parse(cli(dir, 'compare', '--lane', 'web', '--since', '2026-11-30', '--json'));
+  assert.deepEqual(c.engine, { done: 2, stopped: 0, stopsPer100Done: 50, medianMergeMs: 1.5 * H, failures: { 'checks-failed': 1 } });
+  assert.deepEqual(c.incumbent.failures, { conflict: 1 }); // T-9 was never placed in the lane
+  // Without --since the older run counts too; without --lane every lane is shown.
+  assert.equal(JSON.parse(cli(dir, 'compare', '--json')).find(x => x.lane === 'web').engine.done, 3);
+  assert.match(cli(dir, 'compare'), /lane rest/);
+});
