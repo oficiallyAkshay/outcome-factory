@@ -19,12 +19,12 @@ const configFile = (cfg = {}) => {
   return f;
 };
 
-test('GET /api/config returns paused, slots and the configured companions', async () => {
+test('GET /api/config returns paused and the configured companions', async () => {
   const file = configFile({ paused: true, companions: { logins: 'claude-swap' } });
   const { srv, base } = await serve(open(), { configFile: file });
   try {
     assert.deepEqual(await (await fetch(`${base}/api/config`)).json(),
-      { paused: true, slots: 3, companions: { agent: null, logins: 'claude-swap', cleanup: null, resources: null } });
+      { paused: true, companions: { agent: null, logins: 'claude-swap', cleanup: null, resources: null } });
   } finally { srv.close(); }
 });
 
@@ -34,7 +34,7 @@ test('POST /api/config writes a partial change to the config file and refuses an
   try {
     const r = await post(base, '/api/config', { paused: true, companions: { cleanup: 'trash-panda' } });
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { paused: true, slots: 3, companions: { agent: null, logins: null, cleanup: 'trash-panda', resources: null } });
+    assert.deepEqual(await r.json(), { paused: true, companions: { agent: null, logins: null, cleanup: 'trash-panda', resources: null } });
     const raw = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(raw.port, 7999, 'the rest of the file is kept');
     assert.equal(raw.paused, true);
@@ -108,7 +108,7 @@ test('a database from before the lesson history gives each lesson its current st
   const file = join(mkdtempSync(join(tmpdir(), 'of-page-')), 'work.db');
   const db = open(file);
   db.keepLesson({ text: 'Older lesson', status: 'kept' });
-  db.raw.exec(`DROP TRIGGER IF EXISTS lesson_status_new; DROP TRIGGER IF EXISTS lesson_status_change; DROP TABLE IF EXISTS lesson_status; UPDATE meta SET value='17' WHERE key='version'`);
+  db.raw.exec(`DROP TRIGGER IF EXISTS lesson_status_new; DROP TRIGGER IF EXISTS lesson_status_change; DROP TABLE IF EXISTS lesson_status; ALTER TABLE runs DROP COLUMN end_reason; UPDATE meta SET value='17' WHERE key='version'`);
   db.raw.close();
   assert.deepEqual(open(file).lessons().map(l => [l.text, l.history.map(h => h.status)]), [['Older lesson', ['kept']]]);
 });

@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, extname, normalize, relative, isAbsolute, sep } from 'node:path';
-import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
+import { plan, explain, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
 import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
 import { compareLane } from './compare.mjs';
 import { cancelRun } from './runner.mjs';
@@ -322,12 +322,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'POST', path: '/api/integrations/:id/install', handler: async ({ params, res, signal }) => {
       json(res, 200, await tools.install(params.id, { signal }));
     } },
-    // The engine's settings from its config file: { paused, slots, companions }.
+    // The engine's settings from its config file: { paused, companions }.
     { method: 'GET', path: '/api/config', handler: ({ res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       json(res, 200, settings(configFile));
     } },
-    // Change some of them ({ paused?, slots?, companions? }); the engine reloads the file without a restart.
+    // Change some of them ({ paused?, companions? }); the engine reloads the file without a restart.
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       json(res, 200, saveSettings(configFile, await body(req)));
@@ -376,8 +376,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
 
   function stats() {
     const stages = Object.fromEntries(db.raw.prepare('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n]));
-    const running = db.runs(`state='running'`);
-    const used = usage(db, L);
+    const running = workingRuns(db);
+    const used = usage(db, L, undefined, running);
     const done = db.raw.prepare(`SELECT ended - started ms FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT 10`).all().map(r => r.ms);
     const group = ms => ({ ms, avg_ms: ms.length ? Math.round(ms.reduce((a, b) => a + b, 0) / ms.length) : null });
     return {

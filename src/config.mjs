@@ -42,20 +42,20 @@ export function loadConfig(file) {
   return { base, db: join(base, cfg.db ?? 'state/work.db'), slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: portOf(cfg), web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, adapters: cfg.adapters ?? {}, companions: cfg.companions ?? {}, guard: cfg.guard, dotfiles: cfg.dotfiles, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows, policy: resolvePolicy(cfg.limits) };
 }
 
-// The settings the app's page reads and writes: paused, slots and the companions (the helper program chosen for each
+// The settings the app's page reads and writes: paused and the companions (the helper program chosen for each
 // role; null when none is set).
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
-  return { paused: raw.paused === true, slots: raw.slots ?? DEFAULTS.slots, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
+  return { paused: raw.paused === true, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
 }
 
-// Change paused, slots or companions in the config file: checked against the config schema first, then written whole
+// Change paused or companions in the config file: checked against the config schema first, then written whole
 // through a rename, so the engine's reload never reads half a file. Any other key is refused (status 400).
 export function saveSettings(file, change) {
   const bad = m => { throw Object.assign(new Error(m), { status: 400 }); };
   if (!change || typeof change !== 'object' || Array.isArray(change)) bad('body must be an object');
-  const other = Object.keys(change).filter(k => !['paused', 'slots', 'companions'].includes(k));
+  const other = Object.keys(change).filter(k => !['paused', 'companions'].includes(k));
   if (other.length) bad(`unknown key: ${other.join(', ')}`);
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
   const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }) };

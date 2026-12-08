@@ -88,6 +88,22 @@ test('a note from the UI becomes a note event on the ticket', async () => {
   srv.close();
 });
 
+test('the dashboard counts slots like the planner: a run that only re-checks its wait holds none', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'W', source: 't', stage: 'waiting' });
+  db.upsertTicket({ id: 'C', source: 't' });
+  db.startRun({ id: 'w#1', ticket: 'W', job: 'build', lane: 'main' });
+  db.setStep('w#1', 'build/merged', 'waiting');
+  db.startRun({ id: 'c#1', ticket: 'C', job: 'build', lane: 'main' });
+  const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }] });
+  try {
+    const s = await (await fetch(`${base}/api/stats`)).json();
+    assert.deepEqual(s.slots, { used: 1, total: 2 });
+    assert.deepEqual(s.lanes, [{ id: 'main', used: 1, max: 2 }]);
+    assert.equal((await (await fetch(`${base}/api/lanes`)).json()).lanes[0].used, 1);
+  } finally { srv.close(); }
+});
+
 test('stats give stage counts, slots per lane, and claim-to-done times', async () => {
   let t = 0;
   const db = open(':memory:', { now: () => t });
