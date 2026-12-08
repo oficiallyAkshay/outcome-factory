@@ -173,6 +173,14 @@ export function linear({
       events.commit = () => { if (newest !== cursor.since) { cursor.since = newest; save(); } };
       return events;
     },
+    // A webhook on each team for issues and comments, signed with secret (webhooks register).
+    async webhook(url, secret) {
+      for (const key of teams) {
+        const teamId = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;
+        if (!teamId) throw new Error(`linear: no team ${key}`);
+        await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue', 'Comment'] } });
+      }
+    },
     // Make an issue under a parent, with its blockers; returns it as a ticket. The outcome review calls it.
     // kind 'gate': the issue carries the first gate label, so a pull reads it back as a gate.
     async create({ title, body, parent, blockers = [], job = null, kind = 'work' }) {

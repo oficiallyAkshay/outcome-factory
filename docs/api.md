@@ -201,8 +201,13 @@ is in docs/openapi.json` fails when the page calls a route this file does not li
 ## Webhooks
 
 `POST /hooks/linear` and `POST /hooks/github` take signed webhooks (they sit outside `/api/` and need no token).
-Each checks an HMAC SHA-256 of the exact body against a secret from the environment:
-`OF_LINEAR_WEBHOOK_SECRET` (header `linear-signature`) and `OF_GITHUB_WEBHOOK_SECRET` (header `x-hub-signature-256`).
+Each checks an HMAC SHA-256 of the exact body against its secret (header `linear-signature` for Linear,
+`x-hub-signature-256` for GitHub). `outcome-factory webhooks register` makes both webhooks at `webhooks.publicUrl`
+(config: the public address that reaches this engine) with new secrets, kept owner-only beside the database; the
+environment (`OF_LINEAR_WEBHOOK_SECRET`, `OF_GITHUB_WEBHOOK_SECRET`) is used when none were registered.
+With webhooks registered, the tracker pull is a slow fallback: once per `webhooks.fallbackMinutes` (default 10),
+reading only what changed since the last pull. A pull request or check on a branch named `<branchPrefix><ticket>`
+is matched to that ticket.
 A hook with no secret set answers `503`; a bad signature, or a Linear `webhookTimestamp` more than 60 seconds off, answers `401`.
 
 | From | Becomes | Key |

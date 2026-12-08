@@ -148,9 +148,11 @@ export function trackerHealth(db) {
 // One loop turn: pull from the tracker, tick the controller, push back. A failing pull or push
 // (no LINEAR_API_KEY, Linear down) logs one line, is recorded for status and /api/stats, and never stops the tick, so events posted to
 // /api/events still become tickets and jobs.
-export async function pullAndTick({ cfg, db, adapters, ctl }, { warn = m => console.error(m) } = {}) {
+// With webhooks registered (hooked), the pull is a slow fallback: once per webhooks.fallbackMinutes (default 10).
+export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m) } = {}) {
   if (cfg.paused) return 0; // paused: read and serve only, start no job
-  if (adapters.tracker) {
+  const due = !hooked || Date.now() - (trackerHealth(db)?.pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? 10) * 60_000;
+  if (adapters.tracker && due) {
     try { const evs = await adapters.tracker.pull(); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
   const started = await ctl.tick();
