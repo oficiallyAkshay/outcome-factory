@@ -24,6 +24,8 @@ export function serviceFile({ node = process.execPath, bin, config, home = nodeO
 <key>Label</key><string>${LABEL}</string>
 <key>ProgramArguments</key><array><string>${node}</string><string>${bin}</string><string>serve</string><string>--config</string><string>${config}</string></array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+<key>AbandonProcessGroup</key><true/>
+<key>EnvironmentVariables</key><dict><key>OF_SUPERVISED</key><string>1</string></dict>
 <key>StandardOutPath</key><string>${log}</string>
 <key>StandardErrorPath</key><string>${log}</string>
 </dict></plist>
@@ -32,7 +34,7 @@ export function serviceFile({ node = process.execPath, bin, config, home = nodeO
   }
   if (os === 'linux') {
     const path = join(home, `.config/systemd/user/${UNIT}.service`);
-    const body = `[Unit]\nDescription=Outcome Factory\n[Service]\nExecStart=${node} ${bin} serve --config ${config}\nRestart=always\n` +
+    const body = `[Unit]\nDescription=Outcome Factory\n[Service]\nExecStart=${node} ${bin} serve --config ${config}\nRestart=always\nKillMode=process\nEnvironment=OF_SUPERVISED=1\n` +
       `StandardOutput=append:${log}\nStandardError=append:${log}\n[Install]\nWantedBy=default.target\n`;
     return { path, body, start: ['systemctl', '--user', 'enable', '--now', UNIT] };
   }
