@@ -57,7 +57,7 @@ test('a page from another origin cannot start an install', async () => {
 
 test('a missing optional tool is a hint, never a failed install', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-opt-'));
-  writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ tools: 'tools.json', lanes: [], runbooks: {} }));
+  writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ tools: 'tools.json' }));
   writeFileSync(join(dir, 'tools.json'), JSON.stringify([{ name: 'nope', optional: true, install: 'get it' }, { name: 'elsewhere', os: 'no-such-os' }]));
   const r = await install(dir, { home: dir, service: false, run: async () => { throw new Error('ENOENT'); } });
   assert.deepEqual(r.tools.map(t => [t.name, t.ok, t.missing]), [['nope', true, true]]);
