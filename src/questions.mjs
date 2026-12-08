@@ -82,6 +82,21 @@ export function questionText(ticket, round, { text, choices = [], suggestion = n
 
 // A typed answer: the choice (a label the question offers) and free text, recorded with no agent in between.
 // Returns false when that round already has its answer.
+// The choice an answer made, read in one place. The API door records it; a typed note (tracker comment, chat
+// reply) has none, so its words are matched to the question's choices: the whole text equals a choice, or exactly
+// one choice starts a word in it. A negation ("not approved") or two matches decides nothing: null.
+export function choiceOf(question, a) {
+  if (a?.choice) return a.choice;
+  const text = String(a?.text ?? a?.note ?? '').toLowerCase().trim();
+  const choices = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean);
+  if (!text || !choices.length) return null;
+  const whole = choices.find(c => String(c).toLowerCase() === text);
+  if (whole) return whole;
+  if (/\b(not|no|never|don'?t|do not|isn'?t|cannot|can'?t)\b/.test(text)) return null;
+  const hit = choices.filter(c => new RegExp(`\\b${String(c).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(text));
+  return hit.length === 1 ? hit[0] : null;
+}
+
 export function answer(db, ticket, { round, choice = null, text = '' }) {
   return db.tx(() => {
     if (db.entries(ticket, 'answer').some(a => a.round === round)) return false;
@@ -117,7 +132,7 @@ export async function takeNote(db, ticket, note, { interpret = async n => ({ kin
       db.addEntry({ ticket, kind: 'note', body: { text: note.text, read }, key });
       return false;
     }
-    db.addEntry({ ticket, kind: 'answer', round: q.round, body: { text: read.text, note: note.text }, key: `a:${ticket}:${q.round}` });
+    db.addEntry({ ticket, kind: 'answer', round: q.round, body: { choice: choiceOf(q.body, { text: read.text }) ?? choiceOf(q.body, { text: note.text }), text: read.text, note: note.text }, key: `a:${ticket}:${q.round}` });
     db.refreshStage(ticket);
     return true;
   });
