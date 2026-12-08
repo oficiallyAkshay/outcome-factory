@@ -57,9 +57,10 @@ export function checkLesson(db, text, { privateWords = [], min = 12, max = 300 }
 // Each lesson is checked first (checkLesson); a refused one is returned with its reason, never stored.
 // The cursor moves only when the call succeeds, so a failed pass reads the same runs again.
 export async function learn(db, agent, { max = 30, privateWords = [] } = {}) {
-  const since = Number(cursor(db, 'learn') ?? 0);
-  const runs = db.raw.prepare(`SELECT r.id, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
-    WHERE r.ended > ? AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, max);
+  // The cursor is `ended:rowid` of the last run read, so two runs that end in the same millisecond are each read once.
+  const [since, seen] = String(cursor(db, 'learn') ?? '0').split(':').map(Number);
+  const runs = db.raw.prepare(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
+    WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen ?? 0, max);
   if (!runs.length) return { runs: 0, proposed: 0, refused: [] };
   const errors = db.raw.prepare(`SELECT id, output FROM steps WHERE run=? AND state='failed'`);
   const facts = runs.map(r => ({ run: r.id, ticket: r.ticket, title: r.title, job: r.job, state: r.state,
@@ -85,7 +86,7 @@ export async function learn(db, agent, { max = 30, privateWords = [] } = {}) {
       for (const source of from.length ? from : [null]) db.keepLesson({ text, source });
       proposed++;
     }
-    cursor(db, 'learn', runs.at(-1).ended);
+    cursor(db, 'learn', `${runs.at(-1).ended}:${runs.at(-1).rid}`);
   });
   return { runs: runs.length, proposed, refused };
 }
