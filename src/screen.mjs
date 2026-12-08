@@ -5,6 +5,7 @@
 // diff that cannot be read) it refuses.
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { choiceOf } from './questions.mjs';
 
 export const MAX_DELETIONS = 150; // net removed lines a change may carry without an approval
 export const APPROVE = 'Approve', REFUSE = 'Refuse';
@@ -70,7 +71,7 @@ export function cleared(db, ticket, stops) {
   const q = db.entries(ticket, 'question').find(e => e.body?.screen === key);
   const a = q && db.entries(ticket, 'answer').find(x => x.round === q.round);
   const reason = stops.map(s => `${s.rule} (${s.lines.length} ${s.lines.length === 1 ? 'line' : 'lines'})`).join(', ');
-  if (a?.body?.choice === APPROVE) return;
+  if (choiceOf(q?.body, a?.body) === APPROVE) return;
   if (a) throw refusal(`${reason}; the owner refused`);
   const quote = s => s.rule === 'private-words' ? s.lines.map(l => (l.sign === 'text' ? `the ${l.path} holds a private word` : 'a changed line or file name holds a private word'))
     : s.rule === 'deletions' ? [`${s.lines.length} removed lines`] : s.lines.map(l => `${l.path} ${l.sign}${l.text}`);

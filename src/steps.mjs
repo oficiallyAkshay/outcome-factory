@@ -1,10 +1,11 @@
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
 import { raise } from './questions.mjs';
+import { openQuestion } from './router.mjs';
 import { NO_CHANGE, MERGE_LATER, summarizeChecks } from '../adapters/github.mjs';
-import { childTicket } from '../adapters/tracker/local.mjs';
+import { screenChildren, fileChild } from './child.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { closeOutcome, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
+import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { privateWords, screenDiff, screenText, cleared } from './screen.mjs';
 
 // A build whose branch held no new commits opened no pull request: the PR steps pass through.
@@ -69,10 +70,7 @@ export function builtins(adapters) {
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
   };
   const waits = {
-    'question.answered': ({ db, ticket }) => {
-      const q = db.entries(ticket.id, 'question').at(-1);
-      return !q || db.entries(ticket.id, 'answer').some(a => a.round === q.round);
-    },
+    'question.answered': ({ db, ticket }) => openQuestion(db, ticket.id) === null,
     // Met when every check passes; waits while any run; fails the job on a failed check or a conflict.
     'github.checks.green': wakesOn(['check.finished'], patient(async ({ db, run, ticket, outputs, step }) => {
       if (noPr(outputs)) return true;
@@ -100,7 +98,7 @@ export function builtins(adapters) {
       for (const c of again) await hub(ticket).rerun(c.detailsUrl);
       if (again.length) return false;
       if (checks.failing.length && !checks.pending.length) {
-        await hub(ticket).checks(n);
+        await hub(ticket).checks(n); // not discarded: the adapter's check read throws a billing error when the failure is a billing refusal
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head: headRefOid });
       }
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date.
@@ -136,25 +134,18 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
   if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more or ask');
   if (!r.tickets?.length) throw new Error('the review wants more work but wrote no ticket');
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
+  if (!made && capDecision(db, ticket.id) === 'Stop') return { verdict: 'stopped', keepOpen: true }; // the owner refused more rounds: write no ticket
   if (!made && reviewRounds(db, ticket.id, run) >= rounds) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
     await raise(db, ticket.id, { text: `This outcome has had ${rounds} review rounds and is not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`,
       choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
-  cleared(db, ticket.id, screenText(Object.fromEntries(r.tickets.flatMap((t, i) => [[`ticket ${i + 1} title`, t.title], [`ticket ${i + 1} body`, t.body]])), privateWords(adapters.screen?.wordsFile)));
+  screenChildren(db, adapters, ticket.id, r.tickets);
   const ids = [];
   for (const [i, t] of r.tickets.entries()) {
-    const key = `made:${run}:${i}`;
-    const had = db.entries(ticket.id, 'made').find(e => e.key === key);
-    if (had) { ids.push(had.body.id); continue; }
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);
-    const made = adapters.tracker?.create
-      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}), key })
-      : childTicket(db, { title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) });
-    db.upsertTicket({ stage: 'new', ...made, source: adapters.tracker?.name ?? ticket.source });
-    db.addEntry({ ticket: ticket.id, kind: 'made', key, body: { id: made.id } });
-    ids.push(made.id);
+    ids.push(await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}), key: `made:${run}:${i}` }));
   }
   return { verdict: 'more', made: ids, keepOpen: true };
 }

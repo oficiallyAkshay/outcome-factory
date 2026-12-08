@@ -51,7 +51,10 @@ watch.unref();
 try {
   const mod = await import(pathToFileURL(resolve(o.engine)).href);
   const engine = await (mod.default ?? mod.engine)({ config: o.config, db });
-  const res = await executeRun(db, o.run, engine, { ttl: Number(o.ttl ?? CLAIM_TTL), stopping: () => stopping });
+  const res = await executeRun(db, o.run, engine, { ttl: Number(o.ttl ?? CLAIM_TTL), stopping: () => stopping,
+    // The run was taken over: this job must not go on. Its agents and then its group end at once, so the step in
+    // flight stops editing the worktree; the job that took the run starts the step again.
+    onLost: () => { killAgents(); try { process.kill(-process.pid, 'SIGKILL'); } catch { process.exit(0); } } });
   process.exitCode = res.state === 'failed' ? 1 : 0;
 } catch (e) {
   // The job could not even load: resuming would fail the same way, so the run fails now.

@@ -1,7 +1,7 @@
 # serve
 
 ```bash
-outcome-factory serve [--every s]
+outcome-factory serve [--every s] [--port n]
 ```
 
 Starts the API on 127.0.0.1 (port from the config, 7420 by default) and the controller loop. The loop pulls the tracker every `--every` seconds, and a new event wakes it at once. Lanes, pools, slots, the guard limits, runbook files and pause reload from the config on the next tick. Every other key is fixed at boot (or read only by job processes): the config schema marks each key `x-reload: live | job | boot`, and a reload that changes a `job` or `boot` key logs `restart needed: <key>`. On SIGTERM or SIGINT, running steps finish or are recorded for resume.
@@ -11,6 +11,7 @@ Updates: a minute after start and then every 6 hours, `serve` checks the latest 
 | Flag | What it does |
 | --- | --- |
 | `--every` | Seconds between tracker pulls. Default 30. |
+| `--port` | Port for the API. Sets `OF_PORT`, so it wins over the config port. |
 
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 

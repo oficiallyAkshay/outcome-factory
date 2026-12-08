@@ -56,3 +56,23 @@ test('a bad body is a 400 with the code bad_request', async () => {
   assert.match(b.error, /mode must be one of/);
   srv.close(); srv.closeAllConnections?.();
 });
+
+test('the CORS preflight allows Idempotency-Key and Last-Event-ID for a listed origin', async () => {
+  const { srv, base } = await serve({ cors: ['http://ok.invalid'] });
+  const pre = await fetch(`${base}/api/goals`, { method: 'OPTIONS', headers: { origin: 'http://ok.invalid', 'access-control-request-method': 'POST' } });
+  const allowed = pre.headers.get('access-control-allow-headers') ?? '';
+  assert.match(allowed, /idempotency-key/);
+  assert.match(allowed, /last-event-id/);
+  srv.close(); srv.closeAllConnections?.();
+});
+
+test('a database fault on a lesson update is a 500, not a status validation 400', async () => {
+  const db = open();
+  db.setLesson = () => { throw new Error('database is locked'); };
+  const { srv, base } = await serve({}, db);
+  const bad = await fetch(`${base}/api/lessons/x`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'nope' }) });
+  assert.equal(bad.status, 400);
+  const r = await fetch(`${base}/api/lessons/x`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'kept' }) });
+  assert.equal(r.status, 500);
+  srv.close(); srv.closeAllConnections?.();
+});
