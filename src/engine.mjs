@@ -47,7 +47,11 @@ function routedAgent(repos, cfg) {
     name: cfg.preset ?? 'claude-code',
     run: async ctx => forRepo(ctx.ticket?.repo).run(ctx),
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
-    finish: async ctx => { for (const a of Object.values(made)) await a.finish?.(ctx); },
+    // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
+    finish: async ctx => {
+      if (ctx.ticket?.repo && repos[ctx.ticket.repo]) return forRepo(ctx.ticket.repo).finish?.(ctx);
+      for (const a of Object.values(made)) await a.finish?.(ctx);
+    },
     interpret: (...x) => cliAgent(cfg).interpret?.(...x),
     reply: (...x) => cliAgent(cfg).reply?.(...x),
     complete: (...x) => cliAgent(cfg).complete?.(...x),

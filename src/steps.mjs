@@ -3,6 +3,7 @@ import { exec } from '../adapters/exec.mjs';
 import { raise } from './questions.mjs';
 import { NO_CHANGE, MERGE_LATER, summarizeChecks } from '../adapters/github.mjs';
 import { childTicket } from '../adapters/tracker/local.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
 
 // A build whose branch held no new commits opened no pull request: the PR steps pass through.
 const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
@@ -39,9 +40,9 @@ export function builtins(adapters) {
     'github.checks.green': patient(async ({ ticket, outputs, step }) => {
       if (noPr(outputs)) return true;
       const n = prNumber(outputs);
-      if (await hub(ticket).conflicts(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true });
+      if (await hub(ticket).conflicts(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       const { state, failing } = await hub(ticket).checks(n);
-      if (state === 'fail') throw new Error(`checks failed: ${failing.join(', ')}`);
+      if (state === 'fail') throw Object.assign(new Error(`checks failed: ${failing.join(', ')}`), { kind: 'checks-failed' });
       return state === 'pass' || (state === 'none' && !!step.allowNone);
     }),
     'github.pr.merged': patient(async ({ ticket, outputs }) => {
@@ -49,12 +50,12 @@ export function builtins(adapters) {
       const n = prNumber(outputs);
       const { state, mergeable, mergeStateStatus, statusCheckRollup } = await hub(ticket).pr(n);
       if (state === 'MERGED') return true;
-      if (state === 'CLOSED') throw new Error(`pull request ${n} closed without merging`);
-      if (mergeable === 'CONFLICTING') throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true });
+      if (state === 'CLOSED') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
+      if (mergeable === 'CONFLICTING') throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
       const checks = summarizeChecks(statusCheckRollup);
       if (checks.failing.length && !checks.pending.length)
-        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true });
+        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed' });
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date.
       if (mergeStateStatus === 'BEHIND') { await hub(ticket).updateBranch?.(n); return false; }
       // Armed by hand (the repo has no auto-merge): merge once the checks pass; armMerge waits again while they run.
@@ -93,7 +94,8 @@ async function applyReview(db, run, ticket, outputs, adapters) {
   return { verdict: 'more', made: ids, keepOpen: true };
 }
 
-// A rate-limited wait check is simply not met yet.
+// A rate-limited wait check is simply not met yet. Any other short fault goes to the runner with its kind
+// (transient), and the runner makes the step wait and try again with a backoff.
 const patient = check => async ctx => {
   try { return await check(ctx); }
   catch (e) { if (e.rateLimited) return false; throw e; }
@@ -103,7 +105,7 @@ function branchOf(ticket, outputs, step) {
   if (step.branch) return step.branch;
   if (typeof outputs.branch === 'string') return outputs.branch;
   for (const v of Object.values(outputs)) if (v && typeof v.branch === 'string') return v.branch;
-  return `of/${ticket.id}`;
+  return branchFor(ticket.id);
 }
 
 function prNumber(outputs) {

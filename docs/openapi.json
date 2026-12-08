@@ -176,9 +176,15 @@
             "enum": [
               "running",
               "waiting",
+              "interrupted",
+              "cancelling",
+              "cancelled",
+              "paused",
+              "superseded",
               "done",
               "failed"
-            ]
+            ],
+            "description": "A paused run (no account had room) ends as superseded when a new run starts for its ticket."
           },
           "claim_until": {
             "type": [
