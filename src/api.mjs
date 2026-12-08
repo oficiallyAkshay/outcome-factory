@@ -210,10 +210,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
     } },
-    // Restart a stopped ticket: it becomes ready, so a new run can start. 409 when it is not stopped.
+    // Restart a stopped ticket: it becomes ready, so a new run can start. A repeat answers 200 again; 409 when it is done.
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      if (!db.reopen(params.id, 'ui')) throw httpError(409, 'the ticket is not stopped');
+      // A repeat of a restart that worked (the ticket is already open) answers the ticket again.
+      if (!['ready', 'running', 'waiting'].includes(db.ticket(params.id).stage) && !db.reopen(params.id, 'ui')) throw httpError(409, 'the ticket is not stopped');
       json(res, 200, db.ticket(params.id));
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
