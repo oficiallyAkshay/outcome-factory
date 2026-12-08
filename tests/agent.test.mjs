@@ -267,3 +267,16 @@ test("a lane ability catalog goes into the run package's prompt", async () => {
   await cliAgent({ preset: 'codex', run, abilities: { web: ['can open a browser', 'can deploy a preview'] } }).run({ db, run: 'T-1#1', ticket });
   assert.match(prompt, /What this lane can do:\n- can open a browser\n- can deploy a preview\n/);
 });
+
+test('a run that ends unfinished keeps its local work: dirty edits become a WIP commit, and the next run for the ticket starts from that tip', async () => {
+  const { repo } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  const wt = worktrees({ repo, dir });
+  const p1 = await wt.open('T-5#1-1');
+  writeFileSync(join(p1, 'progress.txt'), 'half done\n');
+  await wt.close('T-5#1-1'); // paused or withdrawn: not done
+  assert.ok(!existsSync(p1));
+  const p2 = await wt.open('T-5#2-1'); // a new run id
+  assert.equal(readFileSync(join(p2, 'progress.txt'), 'utf8'), 'half done\n');
+  await wt.close('T-5#2-1');
+});

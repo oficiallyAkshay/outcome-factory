@@ -65,7 +65,7 @@ Outcome Factory takes the goals you rank and works each one to done, on your own
 - 🔁 **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts.
 - 🙋 **It asks, you decide.** A question comes with options and a recommendation. Only the branch that needs your answer waits.
 - 🧰 **Bring your own tools.** Your tracker, your code host, your coding agents, your chat, on your machine.
-- 📖 **Small enough to read.** About 6,200 lines in 44 files, no dependencies.
+- 📖 **Small enough to read.** About 6,700 lines in 48 files, no dependencies.
 
 ## Lanes
 
@@ -121,4 +121,4 @@ It uses the logins you already have: your coding agent's own login, the GitHub C
 
 The coding agent runs unattended in its own git worktree, with leave to edit files and run commands there (tests, commits, pushes) without asking. Set `adapters.agent.permissionMode` to a stricter mode if you want a prompt, but an unattended run then stops at the first command.
 
-By default its API listens on your own machine only, and a change through it needs the token you set; reads need none.
+By default its API listens on your own machine only, and every `/api/` request needs the token (`OF_TOKEN`, else the one in `engine.json`) except `GET /api/version` and `GET /api/blobs/:hash`.

@@ -66,7 +66,7 @@ test('a write from a foreign origin is refused before its handler runs, with no 
   assert.equal((await fetch(`${base}/api/events`, { method: 'POST', headers: evil, body: ev })).status, 403);
   assert.equal((await fetch(`${base}/api/goals`, { method: 'POST', headers: evil, body: JSON.stringify({ text: 'x' }) })).status, 403);
   assert.equal(db.pendingEvents().length, 0);
-  assert.equal((await fetch(`${base}/api/events`, { method: 'POST', headers: { origin: base }, body: ev })).status, 200);
+  assert.equal((await fetch(`${base}/api/events`, { method: 'POST', headers: { origin: base }, body: ev })).status, 201);
   assert.equal(db.pendingEvents().length, 1);
   srv.close();
 });
@@ -255,6 +255,20 @@ test('GET /api/lanes gives the key, each lane and pool, its slots and how many r
   } finally { srv.close(); }
 });
 
+test('PUT /api/lanes starts a new or renamed lane plan-only, so it cannot skip the cutover gate', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }] }));
+  const { srv, base } = await serve(open(), { ...LANES, configFile: file });
+  try {
+    const r = await put(base, '/api/lanes', { key: 'repo', lanes: [{ id: 'web2', values: ['web-app'], slots: 2 }, { id: 'rest', values: [], slots: 1, catchAll: true }] });
+    assert.equal(r.status, 200);
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(saved.lanes.find(l => l.id === 'web2').mode, 'plan-only');
+    assert.equal(saved.lanes.find(l => l.id === 'rest').mode, undefined);
+  } finally { srv.close(); }
+});
+
 test('PUT /api/lanes saves the config file, keeps a lane mode, and refuses a duplicate value or mixed key kinds', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
   const file = join(dir, 'outcome-factory.json');
@@ -267,7 +281,7 @@ test('PUT /api/lanes saves the config file, keeps a lane mode, and refuses a dup
     assert.equal((await r.json()).key, 'team');
     const saved = JSON.parse(readFileSync(file, 'utf8'));
     assert.deepEqual(saved.lanes, [{ id: 'web', key: 'team', values: ['ABC'], slots: 3, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }]);
-    assert.deepEqual(saved.pools, [{ id: 'checks', jobs: ['review', 'triage'], slots: 2 }]);
+    assert.deepEqual(saved.pools, [{ id: 'checks', jobs: ['review', 'triage'], slots: 2, mode: 'plan-only' }]); // a new pool id starts plan-only
     assert.equal(saved.slots, undefined);
     assert.deepEqual((await (await fetch(`${base}/api/lanes`)).json()).lanes.map(l => l.id), ['web', 'rest']);
     const dup = await put(base, '/api/lanes', { key: 'team', lanes: [{ id: 'a', values: ['ABC'], slots: 1 }, { id: 'b', values: ['ABC'], slots: 1 }] });
@@ -304,6 +318,19 @@ test('PUT /api/outcomes/:id/place sets the order and refuses a wave; tickets car
     assert.equal((await put(base, '/api/outcomes/ABC-1/place', { order: 1.5 })).status, 400);
     assert.equal((await put(base, '/api/outcomes/ABC-1/place', {})).status, 400);
     assert.equal((await put(base, '/api/outcomes/XYZ-9/place', { order: 0 })).status, 404);
+  } finally { srv.close(); }
+});
+
+test('a parent ticket in a project outcome can be placed by its own id', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'P-1', source: 't', job: 'review', outcome: 'Foo', repo: 'web-app' });
+  db.upsertTicket({ id: 'P-2', source: 't', job: 'build', parent: 'P-1', outcome: 'Foo', repo: 'web-app' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const r = await put(base, '/api/outcomes/P-1/place', { order: 3 });
+    assert.equal(r.status, 200);
+    assert.equal(db.outcome('Foo').order, 3);
+    assert.equal((await put(base, '/api/outcomes/P-2/place', { order: 1 })).status, 404); // a child is not an outcome head
   } finally { srv.close(); }
 });
 
@@ -352,6 +379,32 @@ test('a blob is stored once by its content hash and served by /api/blobs/:hash',
   assert.deepEqual(Buffer.from(await r.arrayBuffer()), png);
   assert.equal((await fetch(`${base}/api/blobs/${'0'.repeat(64)}`)).status, 404);
   srv.close();
+});
+
+test('a blob link works with a token set and no header, and the blob cannot run as script', async () => {
+  const db = open();
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 4, 5, 6]);
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>');
+  const hp = db.putBlob(png, 'image/png'), hs = db.putBlob(svg, 'image/svg+xml');
+  const { srv, base } = await serve(db, { token: 'sekret' });
+  try {
+    assert.equal((await fetch(`${base}/api/tickets`)).status, 401, 'other routes still need the token');
+    const r = await fetch(`${base}/api/blobs/${hp}`);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(r.headers.get('content-security-policy'), 'sandbox');
+    assert.equal(r.headers.get('content-disposition'), null, 'a png shows inline');
+    const s = await fetch(`${base}/api/blobs/${hs}`);
+    assert.equal(s.headers.get('content-disposition'), 'attachment', 'an svg downloads');
+    assert.equal((await fetch(`${base}/api/blobs/${hp}`, { method: 'POST' })).status, 405);
+  } finally { srv.close(); }
+});
+
+test('every openapi operation needs the bearer token unless it says security: []', () => {
+  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
+  assert.deepEqual(spec.security, [{ bearer: [] }]);
+  const open = Object.entries(spec.paths).flatMap(([p, ops]) => Object.entries(ops).filter(([, o]) => Array.isArray(o.security) && !o.security.length).map(([m]) => `${m.toUpperCase()} ${p}`)).sort();
+  assert.deepEqual(open, ['GET /api/blobs/{hash}', 'GET /api/version', 'POST /hooks/github', 'POST /hooks/linear']);
 });
 
 test('a typed answer is recorded through the answer route with no agent in between', async () => {
@@ -573,7 +626,7 @@ test('the events door stamps source ui and refuses types only an adapter may sen
   assert.equal((await post({ key: 'f1', source: 'linear', type: 'ticket.done', ticket: 'X' })).status, 400);
   assert.equal((await post({ key: 'f2', source: 'linear', type: 'capacity', payload: { state: 'exhausted' } })).status, 400);
   assert.equal(db.pendingEvents().length, 0);
-  assert.equal((await post({ key: 'f3', source: 'linear', type: 'note', ticket: 'X', payload: { text: 'hi' } })).status, 200);
+  assert.equal((await post({ key: 'f3', source: 'linear', type: 'note', ticket: 'X', payload: { text: 'hi' } })).status, 201);
   assert.equal(db.pendingEvents()[0].source, 'ui');
   srv.close();
 });
@@ -713,6 +766,20 @@ test('a rapid burst on a process route is capped: calls past the in-flight limit
   await new Promise(r => srv.close(r));
 });
 
+test('slow model calls do not lock the cheap process routes out with 429', async () => {
+  const agent = { complete: (p, o) => new Promise((_, no) => o?.signal?.addEventListener('abort', () => no(new Error('aborted')))) };
+  const tools = { list: async () => [] };
+  const srv = createApi(open(), { agent, tools, jobs: ['build'], limits: { model: 400, busy: 1 } }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const slow = fetch(`${base}/api/planner`, { method: 'POST', body: JSON.stringify({ message: 'x' }) }).catch(() => {});
+  await new Promise(r => setTimeout(r, 100));
+  const r = await fetch(`${base}/api/integrations`);
+  assert.equal(r.status, 200, 'a model call in flight leaves the process slot free');
+  await slow;
+  srv.closeAllConnections?.(); await new Promise(r => srv.close(r));
+});
+
 test('a client that leaves aborts the work behind an integrations call', async () => {
   let signal;
   const tools = { list: o => { signal = o.signal; return new Promise(() => {}); } };
@@ -768,8 +835,8 @@ test('a goal posted twice with the same key makes one goal', async () => {
 
 test('the API refuses bad input at the edge: no config file, unknown ticket, bad status, bad order, paged lessons', async () => {
   const db = open();
-  db.keepLesson({ text: 'one', source: 'planner' });
-  db.keepLesson({ text: 'two', source: 'planner' });
+  db.keepLesson({ text: 'lesson number one', source: 'planner' });
+  db.keepLesson({ text: 'lesson number two', source: 'planner' });
   const { srv, base } = await serve(db);
   const put = (path, b) => fetch(`${base}${path}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
   assert.equal((await put('/api/lanes', { key: 'repo', lanes: [] })).status, 409);
@@ -913,7 +980,8 @@ test('the events door namespaces its key and refuses a ticket.upsert that sets t
   assert.equal((await post({ key: 'x', type: 'note', payload: {} })).status, 400);
   assert.equal((await post({ key: 'x', type: 'place', ticket: 'ABC-1', payload: { order: 'a' } })).status, 400);
   assert.equal(db.pendingEvents().length, 0);
-  assert.equal((await post({ key: 'linear:ABC-1:5', type: 'note', ticket: 'ABC-1', payload: { text: 'hi' } })).status, 200);
+  assert.equal((await post({ key: 'linear:ABC-1:5', type: 'note', ticket: 'ABC-1', payload: { text: 'hi' } })).status, 201);
+  assert.equal((await post({ key: 'linear:ABC-1:5', type: 'note', ticket: 'ABC-1', payload: { text: 'hi' } })).status, 200, 'a repeat of the same key adds nothing and answers 200');
   assert.equal(db.pendingEvents()[0].key, 'ui:linear:ABC-1:5');
   assert.equal(db.addEvent({ key: 'linear:ABC-1:5', source: 'linear', type: 'ticket.upsert', payload: { id: 'ABC-1' } }), true);
   srv.close();
@@ -939,6 +1007,18 @@ test('a stream read that fails keeps its marks: the rows it missed go out with t
   await new Promise(r => srv.close(r));
 });
 
+test('PUT /api/outcomes/:id/place answers the same view GET /api/outcomes/:id gives', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app', team: 'ABC' });
+  db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1', team: 'ABC' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const placed = await (await put(base, '/api/outcomes/ABC-1/place', { order: 0 })).json();
+    assert.deepEqual(placed, await (await fetch(`${base}/api/outcomes/ABC-1`)).json());
+    assert.deepEqual(placed.children.ids, ['ABC-2']);
+  } finally { srv.close(); }
+});
+
 test('POST /api/runs/:id/cancel is idempotent: a repeat on a cancelling or cancelled run answers 200 with its state', async () => {
   const db = open();
   db.upsertTicket({ id: 'C-1', source: 't', job: 'build' });
@@ -946,10 +1026,54 @@ test('POST /api/runs/:id/cancel is idempotent: a repeat on a cancelling or cance
   const { srv, base } = await serve(db);
   try {
     const post = () => fetch(`${base}/api/runs/C-1%231/cancel`, { method: 'POST' });
-    for (let i = 0; i < 2; i++) { const r = await post(); assert.equal(r.status, 200); assert.deepEqual(await r.json(), { ok: true, state: 'cancelling' }); }
+    for (let i = 0; i < 2; i++) { const r = await post(); assert.equal(r.status, 200); assert.equal((await r.json()).state, 'cancelling'); }
     db.moveRun('C-1#1', ['cancelling'], 'cancelled');
     const r = await post();
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { ok: true, state: 'cancelled' });
+    const run = await r.json();
+    assert.equal(run.state, 'cancelled');
+    assert.deepEqual(run, await (await fetch(`${base}/api/runs/C-1%231`)).json(), 'cancel answers the run a read of it gives');
+  } finally { srv.close(); }
+});
+
+test('the events door refuses restart, place and goal: it takes only the types the controller acts on', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-1', source: 'linear', job: 'build' });
+  const { srv, base } = await serve(db, { token: undefined });
+  try {
+    const post = ev => fetch(`${base}/api/events`, { method: 'POST', body: JSON.stringify(ev) });
+    for (const type of ['restart', 'place', 'goal']) assert.equal((await post({ key: type, type, ticket: 'ABC-1', payload: { order: 1 } })).status, 400, type);
+    assert.equal(db.pendingEvents().length, 0);
+  } finally { srv.close(); }
+});
+
+test('a question or billing entry alone sends a board signal; a plain note entry does not', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't' });
+  const { srv, base } = await serve(db);
+  try {
+    const count = (text, ev) => text.split(`event: ${ev}\n`).length - 1;
+    const q = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'question', key: 'q1', round: 1, body: { text: 'ok?' } }) });
+    assert.match(q, /event: entry\n/);
+    assert.match(q, /event: board\n/);
+    const b = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'finding', key: 'alarm:billing:web:1', body: { repo: 'web', round: 1 } }) });
+    assert.match(b, /event: board\n/);
+    const n = await readStream(base, {}, t => count(t, 'entry') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'note', key: 'n1', body: {} }) });
+    assert.doesNotMatch(n, /event: board\n/);
+  } finally { srv.close(); }
+});
+
+test('an alarm is a stream message with a board signal and is listed at GET /api/alarms; a cleared alarm has count 0', async () => {
+  const db = open();
+  const { srv, base } = await serve(db);
+  try {
+    const s = await readStream(base, {}, t => t.includes('event: board'), { act: () => db.alarm({ key: 'tick:G-1:1', ticket: 'G-1', text: 'tracker down' }) });
+    assert.match(s, /event: alarm\ndata: .*"key":"tick:G-1:1"/);
+    const list = await (await fetch(`${base}/api/alarms`)).json();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].count, 1);
+    const c = await readStream(base, {}, t => t.includes('event: board'), { act: () => db.clearAlarm('tick:G-1:1') });
+    assert.match(c, /"count":0/);
+    assert.equal((await (await fetch(`${base}/api/alarms`)).json()).length, 0);
   } finally { srv.close(); }
 });

@@ -11,8 +11,8 @@ import { open } from '../src/db.mjs';
 import { loadConfig, pinConfig } from '../src/config.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
-import { plan } from '../src/router.mjs';
-import { setLaneMode, watchConfig, modeOf } from '../src/lanes.mjs';
+import { schedule } from '../src/router.mjs';
+import { setLaneMode, watchConfig, modeOf, restartKeys, layoutOf } from '../src/lanes.mjs';
 import { scheduler } from '../src/scheduler.mjs';
 import { serial, periodic, pullAndTick, trackerHealth } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
@@ -47,11 +47,11 @@ async function boot() {
   const { adapters, code, waits } = await buildEngine(cfg, { db });
   // Each job runs in its own process, built from the same config.
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
-  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, runbooks: cfg.runbooks, code, waits, adapters, policy: cfg.policy, process: proc,
+  const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, policy: cfg.policy, process: proc,
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
-  b = { cfg, db, adapters, ctl, proc, hooks, hooked: !!hooks };
+  b = { cfg, pinned: cfg, db, adapters, ctl, proc, hooks, hooked: !!hooks };
   return b;
 }
 
@@ -155,8 +155,8 @@ const commands = {
       const ms = b.ctl.nextDue?.();
       if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(ms + 5, 2 ** 31 - 1)); dueTimer.unref?.(); }
     };
-    const loop = one(async () => { platform.rotateLog(); await pullAndTick(b); arm(); });
-    const wake = one(async () => { await b.ctl.tick(); arm(); }); // a paused tick is cheap and holds the sessions at once
+    const loop = one(async () => { try { platform.rotateLog(); await pullAndTick(b); } finally { arm(); } });
+    const wake = one(async () => { try { await pullAndTick(b, { pull: false }); } finally { arm(); } }); // tick, then push at once; a paused tick is cheap and holds the sessions at once
     sched.listen(b.db, 'event', wake); // a new event wakes the controller at once
     loop();
     sched.interval(loop, Number(o.every) * 1000);
@@ -190,7 +190,8 @@ const commands = {
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
     // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
-    sched.own(watchConfig(o.config, cfg => { cfg = guardReload(b.db, b.cfg, cfg); b.cfg = cfg; b.proc.config = pinConfig(o.config, cfg.text).path; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m)));
+    sched.own(watchConfig(o.config, cfg => { cfg = guardReload(b.db, b.cfg, cfg); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
+      if (!restartKeys(b.pinned, cfg, ['boot']).length) { b.proc.config = pinConfig(o.config, cfg.text).path; b.pinned = cfg; } b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m)));
   },
   async update() {
     const r = await update({ install: !o.check });
@@ -205,7 +206,7 @@ const commands = {
     const t = db.tickets();
     const by = {};
     for (const x of t) by[x.stage] = (by[x.stage] ?? 0) + 1;
-    const next = plan(db, cfg.lanes, cfg.slots, cfg.pools).map(p => `${p.ticket.id}@${p.lane}`);
+    const next = schedule(db, layoutOf(cfg.lanes, cfg.slots, cfg.pools)).live.map(p => `${p.ticket.id}@${p.lane}`);
     const tracker = trackerHealth(db);
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
     const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';

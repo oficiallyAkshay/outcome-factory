@@ -178,9 +178,9 @@ function branchOf(ticket, outputs, step) {
   return branchFor(ticket.id);
 }
 
-function prNumber(outputs) {
+export function prNumber(outputs) {
   for (const v of Object.values(outputs)) {
-    const m = typeof v === 'string' && v.match(/\/pull\/(\d+)/);
+    const m = v != null && (typeof v === 'string' ? v : JSON.stringify(v)).match(/\/pull\/(\d+)/);
     if (m) return Number(m[1]);
   }
   throw new Error('no pull request in earlier outputs');

@@ -126,6 +126,9 @@ function record(db, call, err) {
   const prev = trackerHealth(db)?.[call] ?? {};
   const next = err ? { ...prev, error: err.message, failures: (prev.failures ?? 0) + 1, at: Date.now() } : { ok: Date.now(), error: null, failures: 0 };
   cursor(db, `tracker:${call}`, JSON.stringify(next));
+  // Five failures in a row raise an alarm the stream sends; the next success clears it.
+  if (err && next.failures >= 5) db.alarm({ key: `tracker:${call}`, text: `the tracker ${call} failed ${next.failures} times in a row: ${err.message}` });
+  else if (!err) db.clearAlarm?.(`tracker:${call}`);
 }
 export function trackerHealth(db) {
   const out = {};
@@ -138,14 +141,15 @@ export function trackerHealth(db) {
 // /api/events still become tickets and jobs.
 // After a failed pull the next pull waits, doubling per failure in a row (see backedOff), so a down or rate-limited tracker is not hit every tick.
 // With webhooks registered (hooked), the pull is a slow fallback: once per webhooks.fallbackMinutes (default 10).
-export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m) } = {}) {
+export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m), pull: pulls = true } = {}) {
+  // { pull: false } is the event wake: tick, then push at once; the pull stays on the slow beat.
   if (cfg.paused) return ctl.tick(); // paused: read and serve only; the tick ends running sessions and starts no job
   const pull = trackerHealth(db)?.pull;
   const due = !hooked || Date.now() - (pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? 10) * 60_000;
   // After failures in a row the pull waits base * 2^failures (base cfg.pullBackoffSeconds, default 30; at most cfg.pullBackoffMaxMinutes, default 15) from the last failure.
   const wait = pull?.failures ? Math.min((cfg.pullBackoffSeconds ?? 30) * 1000 * 2 ** pull.failures, (cfg.pullBackoffMaxMinutes ?? 15) * 60_000) : 0;
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
-  if (adapters.tracker && due && !backedOff) {
+  if (pulls && adapters.tracker && due && !backedOff) {
     try { const evs = await adapters.tracker.pull(db); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
   const started = await ctl.tick();
@@ -171,7 +175,8 @@ export function periodic(tasks, { paused = () => false, now = Date.now } = {}) {
       if (now() - since < (last[name] === undefined ? (t.first ?? ms) : ms)) continue;
       last[name] = now();
       ran.push(name);
-      await t.run();
+      // Not awaited: one slow task (a learning pass, a hung update) never holds the others. Each run has its own serial wrapper.
+      try { Promise.resolve(t.run()).catch(e => console.error(`${name}: ${e?.message ?? e}`)); } catch (e) { console.error(`${name}: ${e?.message ?? e}`); }
     }
     return ran;
   };

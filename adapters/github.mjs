@@ -2,6 +2,7 @@
 // read its checks, spot a merge conflict, merge or arm auto-merge, and cut a release.
 // Every gh call passes a shared rate guard first, so many jobs on one token back off together.
 import { exec } from './exec.mjs';
+import { isShortFault, SERVER_TEXT, NETWORK_TEXT } from '../src/error-kind.mjs';
 
 export class RateLimited extends Error {
   constructor(retryAt) {
@@ -38,11 +39,8 @@ export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, now = 
 
 const shared = rateGuard();
 const isRateError = e => /rate limit/i.test(String(e?.message ?? e));
-// A fault on GitHub's side or on the way to it: the same call usually works a few seconds later.
-const isServerError = e => /something went wrong while executing your query|HTTP 50[0234]|50[234] (bad gateway|service unavailable|gateway time-?out)|connection reset|i\/o timeout|TLS handshake timeout|unexpected EOF/i.test(String(e?.message ?? e));
-const isNetworkError = e => /error connecting to|could not resolve host|dial tcp|connection (refused|timed out)|network is unreachable|unable to access|remote end hung up|early EOF|HTTP 5\d\d/i.test(String(e?.message ?? e));
-// A GraphQL error is GitHub's own fault unless it names a thing that is not there.
-const isGraphqlError = e => /GraphQL:/i.test(String(e?.message ?? e)) && !/could not resolve to/i.test(String(e?.message ?? e));
+const isServerError = e => SERVER_TEXT.test(String(e?.message ?? e));
+const isNetworkError = e => NETWORK_TEXT.test(String(e?.message ?? e));
 
 // The kind of a GitHub or git error, which decides retry or stop: transient (network, 5xx, GraphQL, a rate limit),
 // conflict, checks-failed, billing (GitHub would not run the checks: the account's payments or spending limit),
@@ -57,7 +55,7 @@ export function errorKind(e) {
   if (e?.rateLimited || e?.retryAt) return 'transient';
   if (e?.conflict) return 'conflict';
   if (e?.checksFailed) return 'checks-failed';
-  if (e?.timedOut || isRateError(e) || isServerError(e) || isNetworkError(e) || isGraphqlError(e)) return 'transient';
+  if (isShortFault(e)) return 'transient';
   return 'fatal';
 }
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: errorKind(e) }) : e);

@@ -18,6 +18,6 @@ export async function fileChild(db, adapters, parent, spec) {
     ? await adapters.tracker.create({ ...t, parent, key })
     : childTicket(db, { ...t, parent });
   if (!db.ticket(made.id)) db.upsertTicket({ stage: 'new', title: t.title, body: t.body ?? null, parent, blockers: t.blockers ?? [], job: t.job ?? null, ...made, source: adapters.tracker?.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
-  if (key) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
+  if (key && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
   return made.id;
 }
