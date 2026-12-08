@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, cpSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, cpSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -250,5 +250,23 @@ test('a reload logs "restart needed" for a changed key that is not live, and not
     assert.ok(await until(() => logs.some(m => /restart needed: port/.test(m))), 'port is named');
     assert.ok(logs.some(m => /restart needed: cutover/.test(m)), 'cutover is named');
     assert.ok(!logs.some(m => /restart needed: (lanes|guard)/.test(m)), 'live keys are not named');
+  } finally { w.close(); }
+});
+
+test('a limits edit logs "restart needed: limits", and a runbook file edit does not log runbooks', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-'));
+  const f = join(dir, 'c.json');
+  mkdirSync(join(dir, 'runbooks'));
+  const rb = n => writeFileSync(join(dir, 'runbooks', 'a.json'), JSON.stringify({ id: 'a', steps: [{ id: 's', kind: 'code', run: 'x', with: { n } }] }));
+  rb(1);
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')], limits: { resumes: 3 } }));
+  const logs = [];
+  const w = watchConfig(f, () => {}, m => logs.push(m), { interval: 30, debounce: 20 });
+  try {
+    await new Promise(r => setTimeout(r, 100));
+    rb(2);
+    writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')], limits: { resumes: 9 } }));
+    assert.ok(await until(() => logs.some(m => /restart needed: limits/.test(m))), 'limits is named');
+    assert.ok(!logs.some(m => /restart needed: runbooks/.test(m)), 'a runbook file edit is live');
   } finally { w.close(); }
 });
