@@ -31,7 +31,10 @@ export function cliAgent(cfg = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = (set('timeout') ?? 30 * 60) * 1000;
     const args = argv(prompt, { maxTurns: set('maxTurns'), permissionMode: set('permissionMode') });
-    const raw = await run(spec.cmd, args, { cwd: dir ?? cwd ?? repo, timeout, env: vars });
+    let raw;
+    // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
+    try { raw = await run(spec.cmd, args, { cwd: dir ?? cwd ?? repo, timeout, env: vars }); }
+    catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) raw = e.out; else throw e; }
     if (spec.output !== 'stream-json') return { text: String(raw) };
     const s = parseStream(raw);
     return { text: s.result, stream: s };
