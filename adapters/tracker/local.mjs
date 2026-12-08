@@ -31,7 +31,15 @@ export function local({ db, gateTitles = [] }) {
     async comment(id, text) { db.addEntry({ ticket: id, kind: 'finding', body: { text, by: 'engine' } }); },
     async create(t) {
       const kind = t.kind === 'gate' || gates.some(r => r.test(t.title ?? '')) ? 'gate' : 'work';
-      return db.upsertTicket(childTicket(db, { ...t, kind }));
+      // Idempotent by key, like Linear: the ticket and its 'made' entry are written in one transaction, so a kill between
+      // the two cannot leave a ticket with no record, and a retry finds the first ticket instead of making a second.
+      return db.tx(() => {
+        const had = t.key && t.parent && db.entries(t.parent, 'made').find(e => e.key === t.key);
+        if (had && db.ticket(had.body.id)) return db.ticket(had.body.id);
+        const made = db.upsertTicket(childTicket(db, { ...t, kind }));
+        if (t.key && t.parent) db.addEntry({ ticket: t.parent, kind: 'made', key: t.key, body: { id: made.id } });
+        return made;
+      });
     },
     async unblock(blocker, id) {
       const t = db.ticket(id);
