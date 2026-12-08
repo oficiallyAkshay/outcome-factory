@@ -142,6 +142,8 @@ export function github({ repo, run = exec, cwd, guard = shared } = {}) {
       }
       throw last;
     },
+    // Merges main into a branch that is behind it (a repository that wants branches up to date).
+    async updateBranch(number) { await gh('pr', 'update-branch', String(number)); },
     async merged(number) { return (await this.pr(number)).state === 'MERGED'; },
     // Creates the release for a tag, or returns the one that exists.
     async release({ tag, title = tag, notes, target }) {
