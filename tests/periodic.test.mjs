@@ -31,3 +31,17 @@ test('a changed interval in the live config takes effect without a restart', asy
   await due();
   assert.equal(runs, 2);
 });
+
+test('a slow periodic task does not hold the others', async () => {
+  let t = 0, release, strays = 0;
+  const hold = new Promise(ok => { release = ok; });
+  const due = periodic({
+    learn: { hours: () => 1, run: () => hold },
+    strays: { hours: () => 1, run: () => { strays++; } },
+  }, { now: () => t });
+  t = 2 * H;
+  const ran = await Promise.race([due(), new Promise(ok => setTimeout(() => ok('held'), 500))]);
+  release();
+  assert.deepEqual(ran, ['learn', 'strays']);
+  assert.equal(strays, 1);
+});
