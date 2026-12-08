@@ -116,3 +116,9 @@ test('schema: `of schema check <file>` exits 1 with path and message, 0 when val
   assert.equal(g.code, 0);
   assert.match(g.out, /ok/);
 });
+
+test('a config names one tracker team or a list of teams', () => {
+  const base = { lanes: [], adapters: { tracker: { kind: 'linear', team: 'A' } } };
+  assert.deepEqual(errs('config', base), []);
+  assert.deepEqual(errs('config', { ...base, adapters: { tracker: { kind: 'linear', team: ['A', 'B'] } } }), []);
+});
