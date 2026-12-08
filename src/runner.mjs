@@ -2,6 +2,7 @@
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
 import { assertValid } from './schema.mjs';
 import { takeInstructions } from './questions.mjs';
+import { openQuestion } from './router.mjs';
 
 export const CLAIM_TTL = 60_000; // a run's claim lasts this long unless its heartbeat renews it
 export const OUTPUT_CAP = 64 * 1024; // the largest step output kept, in characters of JSON
@@ -148,7 +149,11 @@ export async function executeRun(db, runId, engine, { ttl = CLAIM_TTL, beat = Ma
     finishRun(db, runId, 'cancelled'); db.setStage(ticket.id, 'stopped');
     res = { state: 'cancelled' };
   } else if (res.state === 'done') {
-    finishRun(db, runId, 'done'); db.setStage(ticket.id, 'done');
+    finishRun(db, runId, 'done');
+    // A review that wrote more work or asked keeps its outcome open: it waits for its children or the answer.
+    const keepOpen = Object.values(res.outputs ?? {}).some(o => o?.keepOpen);
+    const stage = !keepOpen ? 'done' : openQuestion(db, ticket.id) ? 'waiting' : 'ready';
+    if (stage === 'done' || db.ticket(ticket.id)?.stage !== stage) db.setStage(ticket.id, stage);
     await engine.adapters?.agent?.finish?.({ run: runId });
   }
   else if (res.state === 'waiting') { finishRun(db, runId, 'waiting'); if (db.ticket(ticket.id)?.stage !== 'waiting') db.setStage(ticket.id, 'waiting'); }

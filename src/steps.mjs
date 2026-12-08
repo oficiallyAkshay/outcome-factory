@@ -18,6 +18,9 @@ export function builtins(adapters) {
     'github.pr.arm': async ({ ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(prNumber(outputs))),
     'github.pr.merge': async ({ ticket, outputs, step }) => hub(ticket).merge(prNumber(outputs), { auto: !!step.auto }),
     'github.pr.conflicts': async ({ ticket, outputs }) => ({ conflicting: await hub(ticket).conflicts(prNumber(outputs)) }),
+    // The outcome review. children: what the review reads. apply: act on its verdict (met, more or ask).
+    'outcome.children': ({ db, ticket }) => db.tickets('parent=?', ticket.id).map(t => ({ id: t.id, title: t.title, stage: t.stage, blockers: t.blockers })),
+    'outcome.apply': ({ db, run, ticket, outputs }) => applyReview(db, run, ticket, outputs, adapters),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
   };
   const waits = {
@@ -53,6 +56,34 @@ export function builtins(adapters) {
     }),
   };
   return { code, waits };
+}
+
+// met: the outcome closes. ask: the question goes on the outcome. more: each ticket is made once per run
+// (a retry reuses what it made), under the outcome, with its blockers ("#2" is the second new ticket).
+async function applyReview(db, run, ticket, outputs, adapters) {
+  const r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
+  if (r.verdict === 'met') return { verdict: 'met' };
+  if (r.verdict === 'ask') {
+    const q = r.question ?? {};
+    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], suggestion: q.suggestion ?? null }, adapters);
+    return { verdict: 'ask', keepOpen: true };
+  }
+  if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more or ask');
+  if (!r.tickets?.length) throw new Error('the review wants more work but wrote no ticket');
+  const ids = [];
+  for (const [i, t] of r.tickets.entries()) {
+    const key = `made:${run}:${i}`;
+    const had = db.entries(ticket.id, 'made').find(e => e.key === key);
+    if (had) { ids.push(had.body.id); continue; }
+    const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);
+    const made = adapters.tracker?.create
+      ? await adapters.tracker.create({ title: t.title, body: t.body ?? null, parent: ticket.id, blockers })
+      : { id: `${ticket.id}-${db.tickets('parent=?', ticket.id).length + 1}`, title: t.title, body: t.body ?? null, parent: ticket.id, blockers, job: t.job ?? 'build', outcome: ticket.outcome ?? ticket.id };
+    db.upsertTicket({ stage: 'new', ...made, source: adapters.tracker?.name ?? ticket.source });
+    db.addEntry({ ticket: ticket.id, kind: 'made', key, body: { id: made.id } });
+    ids.push(made.id);
+  }
+  return { verdict: 'more', made: ids, keepOpen: true };
 }
 
 // A rate-limited wait check is simply not met yet.

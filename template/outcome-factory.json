@@ -9,11 +9,12 @@
   "lanes": [
     { "id": "main", "outcomes": [], "min": 1, "max": 2, "rank": 10 },
     { "id": "builds", "jobs": ["build"], "min": 1, "max": 2, "rank": 5 },
+    { "id": "reviews", "jobs": ["review"], "min": 0, "max": 1, "rank": 8 },
     { "id": "audits", "jobs": ["audit"], "min": 0, "max": 1, "rank": 1 },
     { "id": "ships", "jobs": ["ship"], "min": 0, "max": 1, "rank": 3 }
   ],
   "adapters": {
-    "tracker": { "kind": "linear", "team": "TEAM" },
+    "tracker": { "kind": "linear", "team": "TEAM", "parentJob": "review" },
     "github": { "repo": "owner/repo" },
     "agent": { "preset": "claude-code", "maxTurns": 60, "permissionMode": "acceptEdits", "timeout": 1800 }
   },
