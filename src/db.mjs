@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertValid } from './schema.mjs';
-import { stageOf, stageFacts, intentOfStage, OPEN_RUN } from './stage.mjs';
+import { stageOf, stageFacts, openQuestionRows, intentOfStage, OPEN_RUN } from './stage.mjs';
 import { doneWhen } from './outcomes.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 
@@ -405,6 +405,9 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // The entries whose key starts with prefix, oldest first (an alarm keyed by what it holds, not by ticket).
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
+    // The open question of a ticket (its entry, body parsed) or null; the ids of every ticket that has one. One definition: stage.mjs.
+    openQuestion: ticket => openQuestionRows(db, [ticket]).map(r => ({ ...r, body: JSON.parse(r.body) }))[0] ?? null,
+    openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
     entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
       .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: JSON.parse(r.body) })),
     // Store a file once by its content hash; returns the hash. The same bytes again change nothing.

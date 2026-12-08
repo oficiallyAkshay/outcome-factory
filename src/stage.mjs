@@ -39,6 +39,16 @@ export function stageOf(ticket, { open = null, last = null, asked = false } = {}
   return 'ready';
 }
 
+// The one definition of an open question: a ticket's question of its highest round (the latest one written if a round
+// repeats) that has no answer of the same round. Rows are the entries, oldest first; ids = null reads every ticket.
+export function openQuestionRows(raw, ids = null) {
+  const only = ids ? `AND q.ticket IN (${ids.map(() => '?').join(',')})` : '';
+  return raw.prepare(`SELECT q.* FROM entries q WHERE q.kind='question' ${only}
+      AND q.rowid = (SELECT rowid FROM entries WHERE ticket=q.ticket AND kind='question' ORDER BY round DESC, rowid DESC LIMIT 1)
+      AND NOT EXISTS (SELECT 1 FROM entries a WHERE a.ticket=q.ticket AND a.kind='answer' AND a.round=q.round)
+    ORDER BY q.at, q.rowid`).all(...(ids ?? []));
+}
+
 // The facts stageOf needs, for one ticket (ids = [id]) or for all (ids = null), in a few queries.
 export function stageFacts(raw, ids = null) {
   const only = ids ? `AND ticket IN (${ids.map(() => '?').join(',')})` : '';
@@ -56,10 +66,6 @@ export function stageFacts(raw, ids = null) {
       r.end_reason='keep_open' keepOpen, r.end_reason='withdrawn' withdrawn
     FROM runs r WHERE r.rowid IN (SELECT max(rowid) FROM runs WHERE state IN ('done','failed','cancelled','paused') ${only} GROUP BY ticket)`).all(...args))
     of(r.ticket).last = { ...r, keepOpen: !!r.keepOpen, withdrawn: !!r.withdrawn };
-  // An open question: the last question has no answer of its round.
-  for (const q of raw.prepare(`SELECT q.ticket FROM entries q WHERE q.kind='question' ${only.replace('ticket', 'q.ticket')}
-      AND q.round = (SELECT max(round) FROM entries WHERE ticket=q.ticket AND kind='question')
-      AND NOT EXISTS (SELECT 1 FROM entries a WHERE a.ticket=q.ticket AND a.kind='answer' AND a.round=q.round)`).all(...args))
-    of(q.ticket).asked = true;
+  for (const q of openQuestionRows(raw, ids)) of(q.ticket).asked = true;
   return facts;
 }
