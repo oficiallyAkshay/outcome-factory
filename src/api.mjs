@@ -225,7 +225,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   };
   // An outcome as the app reads it: its head ticket with lane, order, done-when lines, review rounds, releases and children.
   const outcomeView = (t, ctx) => {
-    const kids = db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE outcome=? AND id<>?').all(t.id, t.id);
+    const kids = db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE parent=?').all(t.id);
     return { ...placed([t], ctx)[0], rounds: reviewRounds(db, t.id, null), released: db.entries(t.id, 'released').map(e => e.body),
       children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
   };
