@@ -3,7 +3,7 @@
 A tracker holds what a ticket **is**: its title, text, parent, blockers and order. The engine holds
 what a ticket **does**: its stage, lane, runs, questions and answers. A tracker adapter carries
 the first into the engine as events, and carries the engine's stage changes and questions back out
-as comments. It never rewrites a ticket's title or text.
+as comments. It never rewrites a ticket's title or text, except to tick a met Done-when line's checkbox.
 
 `local.mjs` is the default: with no tracker set (or `"kind": "local"`), tickets live in the engine's own
 database, `create` files `<parent>-<n>` under the parent, and `comment` keeps the text as a finding entry.
@@ -25,6 +25,7 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `toTicket(item)` | no | Maps one tracker item to an engine ticket. Exported so tests and tools can use it. |
 | `create({ title, body, parent, blockers, job, kind })` | yes, for the review | Files a ticket under an outcome. `kind: 'gate'` files a gate. |
 | `unblock(blocker, blocked)` | no | Removes the block of `blocker` on `blocked`. A closed outcome calls it for each ticket it held. |
+| `tick(ticketId, line, text)` | no | Ticks the checkbox of Done-when line `line` (from 1) when it still reads `text`. Nothing else in the text changes. The review calls it once for each met line. |
 
 A child is `work` or a `gate` (a closing ticket, a round review). The adapter says which from a config rule (a
 title pattern or label list, empty by default) and sends `kind` on the ticket. A gate never runs, never holds its
