@@ -1117,7 +1117,6 @@ test('an alarm is a stream message with a board signal and is listed at GET /api
   } finally { srv.close(); }
 });
 
-<<<<<<< HEAD
 test('a client key reused for another request answers 409 idempotency_conflict, and a true replay answers 200', async () => {
   const db = open();
   db.upsertTicket({ id: 'A-1', source: 't' }); db.upsertTicket({ id: 'B-1', source: 't' });
@@ -1137,7 +1136,9 @@ test('a client key reused for another request answers 409 idempotency_conflict, 
     assert.equal((await g.json()).code, 'idempotency_conflict');
     assert.equal((await post('/api/events', { key: 'e1', type: 'note', ticket: 'A-1', payload: { text: 'x' } })).status, 201);
     assert.equal((await post('/api/events', { key: 'e1', type: 'note', ticket: 'B-1', payload: { text: 'x' } })).status, 409);
-=======
+  } finally { srv.close(); }
+});
+
 test('GET /api/outcomes reads only the page of heads from the database, and counts the heads in SQL', async () => {
   const db = open();
   for (let n = 0; n < 30; n++) db.upsertTicket({ id: `HD-${n}`, source: 't', job: 'review', repo: 'web-app', rank: 100 - n });
@@ -1171,6 +1172,5 @@ test('GET /api/tickets/:id, /api/next and /api/alarms are paged and give totals'
     const a = await fetch(`${base}/api/alarms?limit=1`);
     assert.equal(a.headers.get('x-total-count'), '0');
     assert.equal((await fetch(`${base}/api/alarms?offset=-1`)).status, 400);
->>>>>>> origin/fix/x-paging-heads
   } finally { srv.close(); }
 });
