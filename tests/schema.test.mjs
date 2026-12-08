@@ -156,3 +156,14 @@ test('schema: config adapters accept every option their reader takes, and refuse
   assert.ok(has(errs('config', { adapters: { agent: { maxturns: 3 } } }), '$.adapters.agent.maxturns', 'unknown field'));
   assert.deepEqual(errs('config', { adapters: { repos: { a: { path: '/x', github: 'o/n', requiredCheck: 'gate' } }, agent: { maxTurns: 3, timeout: 60 } } }), []);
 });
+
+// Every key the engine reads from the config (cfg.*, set('...'), step.*) and every key the docs name must pass the schema.
+test('schema: every documented or read agent, github and top-level key validates', () => {
+  assert.deepEqual(errs('config', { pullBackoffSeconds: 5, adapters: { agent: { silent: 3600, promptBudget: 120000, model: 'm', models: { build: 'a', plan: 'b', interpret: 'c' } }, github: { minuteCost: { Linux: 0.008 } } } }), []);
+  const src = readFileSync(join(root, 'adapters/agent/cli.mjs'), 'utf8').replace(/\s\/\/.*$/gm, '');
+  const agent = SCHEMAS.config.properties.adapters.properties.agent.properties;
+  const keys = [...src.matchAll(/set\('(\w+)'\)/g)].map(m => m[1]).concat([...src.matchAll(/\bcfg\.(\w+)/g)].map(m => m[1]));
+  for (const k of keys.filter(k => !['repo', 'cwd', 'db', 'home', 'worktrees', 'base', 'remote', 'branchPrefix', 'cmd', 'preset', 'accounts', 'abilities'].includes(k))) assert.ok(k in agent, `adapters.agent.${k} is read but not in the schema`);
+  for (const f of ['silent', 'promptBudget', 'model']) assert.deepEqual(errs('runbook', { name: 'r', steps: [{ id: 'a', kind: 'agent', index: 'x', [f]: f === 'model' ? 'm' : 100 }] }).filter(e => JSON.stringify(e).includes(f)), [], `step.${f}`);
+  assert.ok('pullBackoffSeconds' in SCHEMAS.config.properties);
+});
