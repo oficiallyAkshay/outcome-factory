@@ -163,7 +163,7 @@ const commands = {
       spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true, env: { ...process.env, OF_REPLACES_PID: String(process.pid) } }).unref();
       process.exit(0);
     };
-    const check = one(async () => {
+    const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick
       if (!auto()) return;
       const r = await update();
       if (r.state === 'installed') return restart(r.version);

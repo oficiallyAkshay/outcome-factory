@@ -75,7 +75,7 @@ export function linear({
     if (limit.retryAt > now()) throw limited();
     // The last answer said the budget is nearly spent: defer to its reset.
     if (limit.remaining !== null && limit.remaining < minRemaining && limit.reset > now()) { limit.retryAt = limit.reset; throw limited(); }
-    const r = await fetchImpl(API, { method: 'POST', headers: { 'content-type': 'application/json', authorization: apiKey }, body: JSON.stringify({ query, variables }) });
+    const r = await fetchImpl(API, { method: 'POST', headers: { 'content-type': 'application/json', authorization: apiKey }, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(30_000) }); // a half-open connection must not stall the loop
     if (r.headers?.get) readLimit(r.headers);
     const j = await r.json().catch(() => ({}));
     if (r.status === 429 || j.errors?.some(e => e.extensions?.code === 'RATELIMITED')) {

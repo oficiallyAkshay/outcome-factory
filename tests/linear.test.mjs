@@ -320,3 +320,15 @@ test('a retried tracker create makes the child once: it carries a stable id and 
   assert.deepEqual([...issues.values()][0].rels.sort(), ['T-2', 'T-3']);
   assert.equal(made.id, 'T-10');
 });
+
+test('a Linear call and the update check carry an abort deadline, so a half-open connection cannot stall the loop', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => { seen.push(init.signal); return { ok: true, status: 200, headers: new Map(), json: async () => ({ data: { viewer: { id: 'u' }, issues: { pageInfo: {}, nodes: [] }, teams: { nodes: [{ id: 't', key: 'T' }] } } }) }; };
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  await t.pull().catch(() => {});
+  assert.ok(seen.length && seen.every(s => s instanceof AbortSignal), 'every Linear fetch has a signal');
+  const { latest } = await import('../src/update.mjs');
+  let sig;
+  await latest({ repo: 'o/r', fetchImpl: async (u, init) => { sig = init.signal; return { ok: false }; } });
+  assert.ok(sig instanceof AbortSignal, 'the update check has a signal');
+});
