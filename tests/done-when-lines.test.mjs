@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { linear } from '../adapters/tracker/linear.mjs';
 
 const BODY = 'Ship the thing.\n\n## Done when\n- [ ] The page loads\n- [x] Ten people sign up (now 3)\n* The log is clean\n\n## Notes\n- not a line';
 
@@ -44,4 +46,34 @@ test('an outcome is met only when every line is met', async () => {
   const all = { verdict: 'met', lines: [1, 2, 3].map(line => ({ line, met: true })) };
   assert.equal((await apply()({ db, run: 'r2', ticket: db.ticket('G'), outputs: { review: all }, step: {} })).verdict, 'met');
   assert.ok(db.lines('G').every(l => l.state === 'met' && l.run === 'r2'));
+});
+
+test('a met line is ticked on the tracker once, and no other text changes', async () => {
+  const db = open(':memory:');
+  const tracker = local({ db });
+  const ticks = [];
+  const tick = tracker.tick;
+  tracker.tick = async (...a) => { ticks.push(a); return tick(...a); };
+  db.upsertTicket({ id: 'G', source: 'local', job: 'review', body: BODY });
+  const review = { verdict: 'more', tickets: [{ title: 'More' }], lines: [{ line: 1, met: true }, { line: 2, met: false }, { line: 3, met: true }] };
+  const ctx = { db, run: 'r1', ticket: db.ticket('G'), outputs: { review }, step: {} };
+  await apply({ tracker })(ctx);
+  await apply({ tracker })(ctx); // a retry of the same run ticks nothing twice
+  assert.equal(db.ticket('G').body, BODY.replace('- [ ] The page loads', '- [x] The page loads'));
+  assert.deepEqual(ticks, [['G', 1, 'The page loads'], ['G', 3, 'The log is clean']]);
+  assert.equal(db.lines('G')[0].state, 'met');
+});
+
+test('the Linear tracker ticks a met line in the issue description', async () => {
+  const sent = [];
+  const fetchImpl = async (url, init) => {
+    const { query, variables } = JSON.parse(init.body);
+    sent.push({ query, variables });
+    const data = /issueUpdate/.test(query) ? { issueUpdate: { success: true } } : { issue: { description: '## Done when\n- [ ] One\n- [ ] Two' } };
+    return { ok: true, status: 200, headers: new Map(), json: async () => ({ data }) };
+  };
+  await linear({ apiKey: 'k', team: 'T', fetchImpl }).tick('T-1', 2, 'Two');
+  assert.equal(sent.at(-1).variables.d, '## Done when\n- [ ] One\n- [x] Two');
+  await linear({ apiKey: 'k', team: 'T', fetchImpl }).tick('T-1', 2, 'Changed since');
+  assert.equal(sent.filter(s => /issueUpdate/.test(s.query)).length, 1); // a line whose text changed is not ticked
 });

@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from '
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { intentOfStage } from '../../src/stage.mjs';
+import { tickLine } from '../../src/outcomes.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -199,6 +200,12 @@ export function linear({
       const { issue } = await gql(`query($id:String!){issue(id:$id){relations{nodes{id type relatedIssue{identifier}}}}}`, { id: blocker });
       for (const r of issue?.relations?.nodes ?? [])
         if (r.type === 'blocks' && r.relatedIssue?.identifier === blocked) await gql(`mutation($id:String!){issueRelationDelete(id:$id){success}}`, { id: r.id });
+    },
+    // Tick a met Done-when line in the issue's description; nothing else in it changes.
+    async tick(issueId, line, text) {
+      const { issue } = await gql(`query($id:String!){issue(id:$id){description}}`, { id: issueId });
+      const body = tickLine(issue?.description, line, text);
+      if (body !== null) await gql(`mutation($i:String!,$d:String!){issueUpdate(id:$i,input:{description:$d}){success}}`, { i: issueId, d: body });
     },
     // key: a stable key for the write; a retry with the same key writes no second comment.
     async comment(issueId, body, key = null) {

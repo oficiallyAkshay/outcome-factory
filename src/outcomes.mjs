@@ -1,6 +1,7 @@
 // An outcome: a head ticket that runs the outcome review, and its children. A child is work or a gate (a closing
 // ticket, a round review): work holds the review, a gate never does and closes with its outcome.
 //   createOutcome  the one create verb: a typed goal, an outcome from the app and a tracker's parent all get the review job.
+//   doneWhen       the Done-when lines of a ticket's text; tickLine and tickMet project a met line back to the tracker.
 //   closeOutcome   the review said met: close the gates and release the blocks the outcome holds on other tickets.
 //   reviewRounds   the review rounds that wrote work since the owner last said go on (the round cap counts them).
 import { isGate, settled } from './router.mjs';
@@ -27,20 +28,43 @@ export function isOutcomeHead(t, runbooks = {}) {
 
 // The Done-when lines of a ticket's text: the list items under a "Done when" heading, up to the next heading or a
 // blank line after the list, with any checkbox taken off. The text is the tracker's; a tick on it is not a result.
-export function doneWhen(body) {
-  const rows = String(body ?? '').split('\n');
-  const at = rows.findIndex(l => DONE_WHEN.test(l));
+export const doneWhen = body => items(String(body ?? '').split('\n')).map(x => x.text);
+function items(rows) {
+  const at = rows.findIndex(l => /^\s*(#+\s*)?(done when|kept true when)\b/i.test(l));
   const out = [];
   if (at < 0) return out;
-  for (const l of rows.slice(at + 1)) {
-    if (/^\s*#/.test(l) || (out.length && !l.trim())) break;
-    const m = l.match(ITEM);
-    if (m) out.push(m[2]);
+  for (let i = at + 1; i < rows.length; i++) {
+    if (/^\s*#/.test(rows[i]) || (out.length && !rows[i].trim())) break;
+    const m = rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?(.+?)\s*$/);
+    if (m) out.push({ i, text: m[2] });
   }
   return out;
 }
-const DONE_WHEN = /^\s*(#+\s*)?(done when|kept true when)\b/i;
-const ITEM = /^\s*[-*]\s*(\[[ xX]\]\s*)?(.+?)\s*$/;
+
+// The text with Done-when line `line` ticked, when that line still reads `text` and has an open checkbox; else null.
+// Nothing else in the text changes.
+export function tickLine(body, line, text) {
+  const rows = String(body ?? '').split('\n');
+  const it = items(rows)[line - 1];
+  if (it?.text !== text) return null;
+  const ticked = rows[it.i].replace(/^(\s*[-*]\s*)\[ \]/, '$1[x]');
+  if (ticked === rows[it.i]) return null;
+  rows[it.i] = ticked;
+  return rows.join('\n');
+}
+
+// Project the met lines to the tracker: each is ticked once per run that judged it (a stable key), and a tick that
+// fails is recorded as a finding and tried again after the next review, never fails the review.
+export async function tickMet(db, outcome, { tracker } = {}) {
+  if (!tracker?.tick) return;
+  for (const l of db.lines(outcome.id).filter(l => l.state === 'met')) {
+    const key = `ticked:${outcome.id}:${l.line}:${l.run}`;
+    if (db.entries(outcome.id, 'ticked').some(e => e.key === key)) continue;
+    try { await tracker.tick(outcome.id, l.line, l.text); }
+    catch (e) { db.addEntry({ ticket: outcome.id, kind: 'finding', body: { error: `could not tick line ${l.line}: ${e.message ?? e}` } }); continue; }
+    db.addEntry({ ticket: outcome.id, kind: 'ticked', key, body: { line: l.line } });
+  }
+}
 
 // Close an outcome's gates and release the blocks it (or one of its gates) holds on tickets outside it.
 // Each release is recorded on the outcome, so a retry sends it once. The tracker's release is a projection:
