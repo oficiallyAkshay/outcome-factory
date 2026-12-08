@@ -10,7 +10,7 @@ export const CONTRACTS = {
   },
   agent: {
     required: ['run', 'dir', 'finish', 'interpret', 'reply', 'complete'],
-    optional: [],
+    optional: ['limitMs'],
   },
   github: {
     required: ['push', 'findPr', 'openPr', 'pr', 'checks', 'merge', 'release', 'conflicts', 'armMerge', 'rerun', 'rerunFailed', 'openPrs', 'closePr'],

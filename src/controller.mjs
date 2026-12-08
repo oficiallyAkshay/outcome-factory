@@ -58,7 +58,10 @@ export function createController(db, cfg) {
   // A capacity event: every account is exhausted, so no new job starts until then. The time is kept in the database
   // (meta), so a restart does not forget it. An event with no time pauses for one recheck, never for ever.
   const pausedUntil = () => Number(db.meta('capacity_until') ?? 0);
-  const setPause = t => db.meta('capacity_until', t);
+  // The pause and the last start guard (busy or low disk) are kept in meta for the API to read; a change tells it (onGate).
+  const gate = cfg.onGate ?? (() => {});
+  const setPause = t => { const was = db.meta('capacity_until'); db.meta('capacity_until', t); if (String(t) !== String(was)) gate(); };
+  const setGuard = r => { const was = db.meta('guard_reason'); if ((r ?? null) === was) return; db.meta('guard_reason', r ?? null); gate(); };
   let swept = null; // runs that ended after this time still get their worktree removed (see sweep)
   const unswept = new Set(); // runs whose worktree removal failed: each sweep tries them again until one works
   // Every run move writes its ticket's stage, so only a stage an older engine stored can differ: heal it once here.
@@ -327,7 +330,9 @@ export function createController(db, cfg) {
     await disarmArmed(['cancelled'], 'cancelled');
     // A question whose tracker post failed is posted again, paused or not: the owner still has to see it.
     await bound(repost(db, adapters)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
-    if (stopping || db.now() < pausedUntil()) return 0;
+    if (stopping) return 0;
+    if (db.now() < pausedUntil()) return 0;
+    if (db.meta('capacity_until') != null && Number(db.meta('capacity_until')) > 0) setPause(null); // the pause ran out: the board reads it as gone
     const wall = db.now(), m = mono();
     if (lastWall != null && (wall - lastWall) - (m - lastMono) > clockJump) {
       graceUntil = wall + ttl;
@@ -389,6 +394,7 @@ export function createController(db, cfg) {
     // a low disk: it holds new runs for this pass under its own reason, and is read again on the next.
     const room = load?.busy ? null : roomOnDisk();
     if (room) log(`${room}, no new slots`);
+    setGuard(load?.busy ? `busy: ${load.reason}` : room);
     const { live: picks, planOnly } = schedule(db, layoutOf(lanes, slots, pools), { busy: load?.busy || !!room });
     for (const { ticket, lane } of planOnly)
       db.addEntry({ ticket: ticket.id, kind: 'plan', body: { lane, job: ticket.job, rank: ticket.rank }, key: `plan:${lane}:${ticket.id}` });
@@ -432,16 +438,20 @@ export function createController(db, cfg) {
     // window skips expired running claims the same way, so they are due when it ends.
     const idle = paused || stopping || now < held;
     const graced = t => (now < graceUntil ? Math.max(t, graceUntil + 1) : t);
-    for (const r of idle ? [] : db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(graced(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until));
+    // tick resumes nothing while the disk is short, so a lapsed claim is not due then (it would arm a 0 ms timer).
+    const noRoom = !idle && roomOnDisk();
+    for (const r of idle || noRoom ? [] : db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(graced(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until));
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
       if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + pol('cancelKill') + 1 - Date.now()) : 0));
       else if (!h) at.push(r.claim_until ?? 0);
     }
+    let wanted;
     for (const r of paused || idle ? [] : db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
       const held = db.waitingStep(r.id);
-      const out = held?.output ?? {};
+      // A run with no step left to wait on resumes only when the planner picks its ticket (as tick does).
+      if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) continue;
       at.push(waitAt(held));
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;

@@ -58,15 +58,10 @@ try {
   const mod = await import(pathToFileURL(resolve(o.engine)).href);
   engine = await (mod.default ?? mod.engine)({ config: o.config, db });
 } catch (e) {
-  // The job could not even load: resuming would fail the same way, so the run fails now.
-  const error = `job ${o.run}: ${e.message ?? e}`;
-  console.error(error);
-  try {
-    const run = db.run(o.run);
-    if (run && db.moveRun(o.run, ['running', 'cancelling'], 'failed')) {
-      db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
-    }
-  } catch {}
+  // The job could not load (a runbook half written by an edit or a pull, a transient read fault). That is a fault of
+  // the environment, not of the run: the run stays as it is and the job exits 2, so the controller retries it with
+  // its backoff and fails it only after its limit of start failures.
+  console.error(`job ${o.run}: ${e.message ?? e}`);
   process.exitCode = 2;
 }
 if (engine) {

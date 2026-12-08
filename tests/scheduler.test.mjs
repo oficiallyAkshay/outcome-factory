@@ -44,3 +44,14 @@ test('the pull cadence is a live config key, and --every must be a positive numb
   assert.equal(pullSeconds('5', { pullEverySeconds: 120 }), 5, 'the flag overrides the config');
   for (const bad of ['abc', '0', '-3', '', 'Infinity']) assert.throws(() => pullSeconds(bad, {}), /--every must be a positive number/, bad);
 });
+
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadConfig } from '../src/config.mjs';
+test('pullEverySeconds in a real config file reaches the pull beat', () => {
+  const d = mkdtempSync(join(tmpdir(), 'of-pull-'));
+  const f = join(d, 'outcome-factory.json');
+  writeFileSync(f, JSON.stringify({ pullEverySeconds: 300 }));
+  assert.equal(pullSeconds(undefined, loadConfig(f)), 300);
+});

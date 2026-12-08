@@ -570,7 +570,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
       // The reason the run ends (end_reason) is written by the same statement as the move.
-      if (reason) { set.push('end_reason=?'); args.push(reason); }
+      // A reason of null clears it (an owner's cancel of a withdrawn run); undefined leaves it.
+      if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
       if (moved && !['running', 'interrupted', 'cancelling', 'waiting'].includes(to)) st('DELETE FROM meta WHERE key=?').run(`startfails:${id}`);
@@ -645,10 +646,24 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       FROM lessons WHERE (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR status=?2) ORDER BY at DESC, id`)
       .all(scope ?? null, status ?? null).map(l => ({ ...l, runs: JSON.parse(l.runs), history: JSON.parse(l.history) })),
     // Keep or retire a lesson, or change its text; null when there is none.
+    // A new text goes through the one rule (lessonRefusal) and may not equal another lesson; a refusal throws an error with .refusal set.
+    // The row is re-keyed to lessonId(text), so the id always matches the text.
     setLesson(id, status, text = null) {
-      const r = st('UPDATE lessons SET status=coalesce(?,status), text=coalesce(?,text) WHERE id=?').run(status ?? null, text, id);
-      if (r.changes) changed('lesson');
-      return api.lessons().find(l => l.id === id) ?? null;
+      const cur = api.lessons().find(l => l.id === id);
+      if (!cur) return null;
+      let nid = id;
+      if (text != null && text.trim() !== cur.text) {
+        const why = api.lessonRefusal(text) ?? (api.lessons().some(l => l.id === api.lessonId(text) && l.id !== id) ? 'duplicate' : null);
+        if (why) throw Object.assign(new Error(`lesson text refused: ${why}`), { refusal: why });
+        nid = api.lessonId(text);
+        text = text.trim();
+      } else text = null;
+      api.tx(() => {
+        st('UPDATE lessons SET status=coalesce(?,status), text=coalesce(?,text), id=? WHERE id=?').run(status ?? null, text, nid, id);
+        if (nid !== id) st('UPDATE lesson_status SET lesson=? WHERE lesson=?').run(nid, id);
+      });
+      changed('lesson');
+      return api.lessons().find(l => l.id === nid) ?? null;
     },
     // The kept lessons a ticket's run reads: those for all, its repository and its board (its team, else its source).
     lessonsFor: t => st(`SELECT * FROM lessons WHERE status='kept' AND scope IN ('all', ?, ?) ORDER BY at, id`)
