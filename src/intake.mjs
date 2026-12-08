@@ -126,6 +126,9 @@ function record(db, call, err) {
   const prev = trackerHealth(db)?.[call] ?? {};
   const next = err ? { ...prev, error: err.message, failures: (prev.failures ?? 0) + 1, at: Date.now() } : { ok: Date.now(), error: null, failures: 0 };
   cursor(db, `tracker:${call}`, JSON.stringify(next));
+  // Five failures in a row raise an alarm the stream sends; the next success clears it.
+  if (err && next.failures >= 5) db.alarm({ key: `tracker:${call}`, text: `the tracker ${call} failed ${next.failures} times in a row: ${err.message}` });
+  else if (!err) db.clearAlarm?.(`tracker:${call}`);
 }
 export function trackerHealth(db) {
   const out = {};

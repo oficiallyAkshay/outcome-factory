@@ -1018,3 +1018,34 @@ test('the events door refuses restart, place and goal: it takes only the types t
     assert.equal(db.pendingEvents().length, 0);
   } finally { srv.close(); }
 });
+
+test('a question or billing entry alone sends a board signal; a plain note entry does not', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't' });
+  const { srv, base } = await serve(db);
+  try {
+    const count = (text, ev) => text.split(`event: ${ev}\n`).length - 1;
+    const q = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'question', key: 'q1', round: 1, body: { text: 'ok?' } }) });
+    assert.match(q, /event: entry\n/);
+    assert.match(q, /event: board\n/);
+    const b = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'finding', key: 'alarm:billing:web:1', body: { repo: 'web', round: 1 } }) });
+    assert.match(b, /event: board\n/);
+    const n = await readStream(base, {}, t => count(t, 'entry') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'note', key: 'n1', body: {} }) });
+    assert.doesNotMatch(n, /event: board\n/);
+  } finally { srv.close(); }
+});
+
+test('an alarm is a stream message with a board signal and is listed at GET /api/alarms; a cleared alarm has count 0', async () => {
+  const db = open();
+  const { srv, base } = await serve(db);
+  try {
+    const s = await readStream(base, {}, t => t.includes('event: board'), { act: () => db.alarm({ key: 'tick:G-1:1', ticket: 'G-1', text: 'tracker down' }) });
+    assert.match(s, /event: alarm\ndata: .*"key":"tick:G-1:1"/);
+    const list = await (await fetch(`${base}/api/alarms`)).json();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].count, 1);
+    const c = await readStream(base, {}, t => t.includes('event: board'), { act: () => db.clearAlarm('tick:G-1:1') });
+    assert.match(c, /"count":0/);
+    assert.equal((await (await fetch(`${base}/api/alarms`)).json()).length, 0);
+  } finally { srv.close(); }
+});

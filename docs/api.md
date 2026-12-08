@@ -26,6 +26,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/outcomes/:id` | One outcome in the same shape. `404` when the id is not an outcome head. |
 | PUT | `/api/outcomes/:id/place` | Place an outcome: `{ order }`, the position from 0 inside its lane; renumber the lane after a move. Answers the outcome with its `lane` and `order`. `400` when `order` is missing, not a whole number or outside 0 to 9999, or when the body has a `wave` (waves are removed). |
 | GET | `/api/next` | What the router would start next. |
+| GET | `/api/alarms` | The open engine alarms, newest first: `{ key, ticket, text, count, first, last, change }`. A failed tick of a Done-when line, a failed release of a blocker, and the tracker pull or push after 5 failures in a row (`tracker:pull`, `tracker:push`; the next success clears it). The stream sends each change as an `alarm` message; a cleared alarm arrives with `count` 0. |
 | GET | `/api/stats` | Counts by stage, slots used per lane and pool, claim-to-done times, `stopped` (each stopped ticket, newest first: `{ id, kind, class, error }`, its stop's error kind, the owner's class and error), and `tracker` (last success, last error and failures in a row for the tracker pull and push). |
 | GET | `/api/stream` | Live changes as Server-Sent Events. |
 | POST | `/api/goals` | Type a goal (`{ text, repo?, key? }`). It becomes a ticket `G-<n>` that runs the outcome review. A `key` (or an `Idempotency-Key` header) makes a retry return the same goal with 200. |
@@ -252,7 +253,7 @@ that number, then goes live. Without either, it starts at the newest change. A n
 the database, so it survives a restart. A row changed twice while the client was away is sent once, as it is now.
 
 The explain, lane and order that the ticket list adds depend on other tickets, so a ticket, run, outcome or line message is
-followed by a `board` signal: reload the ticket list on it. A line that a re-read removed sends no message; the `board`
+followed by a `board` signal: reload the ticket list on it. So is an `entry` message of kind `question` or `answer`, or one whose key starts with `alarm:billing:` (they set a ticket's explain and the hold of every ticket of a repository), and an `alarm` message. A line that a re-read removed sends no message; the `board`
 signal covers it.
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload

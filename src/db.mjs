@@ -171,6 +171,15 @@ const MIGRATIONS = [
   // 27: a run owns the runbook it started with: the hash of its JSON (the text is a blob), so a resume after a runbook
   // edit runs the same steps. A run from before this has none and reads the live runbook.
   `ALTER TABLE runs ADD COLUMN runbook_hash TEXT;`,
+  // 28: alarms carry the change counter too, so the stream can name an alarm by its change number.
+  `ALTER TABLE alarms ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX IF NOT EXISTS alarms_change ON alarms(change);
+  CREATE TRIGGER IF NOT EXISTS alarms_change_insert AFTER INSERT ON alarms BEGIN
+    UPDATE meta SET value=value+1 WHERE key='change';
+    UPDATE alarms SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;
+  CREATE TRIGGER IF NOT EXISTS alarms_change_update AFTER UPDATE ON alarms WHEN NEW.change IS OLD.change BEGIN
+    UPDATE meta SET value=value+1 WHERE key='change';
+    UPDATE alarms SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -383,10 +392,16 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // An engine fault: one alarm per key; a repeat counts up and keeps the latest text.
     alarm({ key, ticket = null, text }) {
       st(`INSERT INTO alarms (key,ticket,text,count,first,last) VALUES (?,?,?,1,?,?) ON CONFLICT(key) DO UPDATE
-        SET text=excluded.text, count=alarms.count+1, last=excluded.last`).run(key, ticket, String(text), now(), now());
+        SET text=excluded.text, count=CASE WHEN alarms.count=0 THEN 1 ELSE alarms.count+1 END, last=excluded.last`).run(key, ticket, String(text), now(), now());
+      changed('alarm');
+    },
+    // An alarm whose fault is gone: its count goes to 0 (a change the stream sends); a repeat counts up from 1 again.
+    clearAlarm(key) {
+      const r = st(`UPDATE alarms SET count=0, text='recovered', last=? WHERE key=? AND count>0`).run(now(), key);
+      if (r.changes) changed('alarm');
     },
     // The alarms, newest first; with ticket ids, only those about them.
-    alarms: (...tickets) => st(`SELECT * FROM alarms ${tickets.length ? `WHERE ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
+    alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
     // The entries whose key starts with prefix, oldest first (an alarm keyed by what it holds, not by ticket).
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
