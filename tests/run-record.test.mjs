@@ -85,3 +85,15 @@ test('GET /api/runs/:id returns the run record, and 404 for an unknown run', asy
     assert.equal((await fetch(`${base}/api/runs/nothing`)).status, 404);
   } finally { srv.close(); }
 });
+
+test('run-package-carries-recent-merges: the prompt names the merges on the named files and the run records them as an input', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', body: 'Fix src/parse.mjs.', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  let prompt;
+  const agent = cliAgent({ run: async (cmd, args, o) => { prompt = o.input; return sample; } });
+  await agent.run({ db, run: 'T-1#1', runbook, step: runbook.steps[0], ticket: db.ticket('T-1'), outputs: {}, merges: [{ number: 11, title: 'Change the parser' }] });
+  assert.match(prompt, /#11 Change the parser/);
+  const m = db.runInputs('T-1#1').find(i => i.role === 'merges');
+  assert.equal(m.hash, sha('#11 Change the parser'));
+});

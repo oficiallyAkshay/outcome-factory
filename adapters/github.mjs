@@ -194,6 +194,14 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
     // Merges main into a branch that is behind it (a repository that wants branches up to date).
     async updateBranch(number) { await gh('pr', 'update-branch', String(number)); },
     async merged(number) { return (await this.pr(number)).state === 'MERGED'; },
+    // The pull requests merged in the last `days` days that touched a named path (a file, or a folder and what is in it).
+    async recentMerges(paths, { days = 14, now = Date.now() } = {}) {
+      if (!paths?.length) return [];
+      const since = new Date(now - days * 86_400_000).toISOString().slice(0, 10);
+      const prs = await json('pr', 'list', '--state', 'merged', '--search', `merged:>=${since}`, '--json', 'number,title,files', '--limit', '100');
+      const hit = f => paths.some(p => f === p || f.startsWith(p.endsWith('/') ? p : `${p}/`));
+      return (prs ?? []).filter(pr => pr.files?.some(f => hit(f.path))).map(({ number, title }) => ({ number, title }));
+    },
     // Creates the release for a tag, or returns the one that exists.
     async release({ tag, title = tag, notes, target }) {
       try { return (await json('release', 'view', tag, '--json', 'url')).url; }
