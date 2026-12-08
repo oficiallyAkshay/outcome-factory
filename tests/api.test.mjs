@@ -255,6 +255,20 @@ test('GET /api/lanes gives the key, each lane and pool, its slots and how many r
   } finally { srv.close(); }
 });
 
+test('PUT /api/lanes starts a new or renamed lane plan-only, so it cannot skip the cutover gate', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }] }));
+  const { srv, base } = await serve(open(), { ...LANES, configFile: file });
+  try {
+    const r = await put(base, '/api/lanes', { key: 'repo', lanes: [{ id: 'web2', values: ['web-app'], slots: 2 }, { id: 'rest', values: [], slots: 1, catchAll: true }] });
+    assert.equal(r.status, 200);
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(saved.lanes.find(l => l.id === 'web2').mode, 'plan-only');
+    assert.equal(saved.lanes.find(l => l.id === 'rest').mode, undefined);
+  } finally { srv.close(); }
+});
+
 test('PUT /api/lanes saves the config file, keeps a lane mode, and refuses a duplicate value or mixed key kinds', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
   const file = join(dir, 'outcome-factory.json');
@@ -267,7 +281,7 @@ test('PUT /api/lanes saves the config file, keeps a lane mode, and refuses a dup
     assert.equal((await r.json()).key, 'team');
     const saved = JSON.parse(readFileSync(file, 'utf8'));
     assert.deepEqual(saved.lanes, [{ id: 'web', key: 'team', values: ['ABC'], slots: 3, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }]);
-    assert.deepEqual(saved.pools, [{ id: 'checks', jobs: ['review', 'triage'], slots: 2 }]);
+    assert.deepEqual(saved.pools, [{ id: 'checks', jobs: ['review', 'triage'], slots: 2, mode: 'plan-only' }]); // a new pool id starts plan-only
     assert.equal(saved.slots, undefined);
     assert.deepEqual((await (await fetch(`${base}/api/lanes`)).json()).lanes.map(l => l.id), ['web', 'rest']);
     const dup = await put(base, '/api/lanes', { key: 'team', lanes: [{ id: 'a', values: ['ABC'], slots: 1 }, { id: 'b', values: ['ABC'], slots: 1 }] });
