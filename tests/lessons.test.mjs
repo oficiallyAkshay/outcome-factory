@@ -1,9 +1,13 @@
 // Lessons: the kernel's lesson store, its routes, the planner and review keep, the run package, import and the learning pass.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { open } from '../src/db.mjs';
+import { loadConfig } from '../src/config.mjs';
 import { createApi } from '../src/api.mjs';
-import { importLessons } from '../src/lessons.mjs';
+import { importLessons, learn } from '../src/lessons.mjs';
 import { runJob } from '../src/runner.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 
@@ -104,4 +108,31 @@ test('the agent prompt lists the kept lessons it is given', async () => {
   const agent = cliAgent({ preset: 'codex', run: async (cmd, args, o) => { input = o.input; return 'RESULT: done'; } });
   await agent.run({ ticket: { id: 'L-2', title: 'x' }, outputs: {}, lessons: ['Run the tests before a push'] });
   assert.match(input, /Lessons kept from earlier work[^\n]*\n- Run the tests before a push\n/);
+});
+
+test('the learning pass reads the runs finished since the last pass and keeps the lessons the agent proposes', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'P-1', source: 'test', job: 'build', title: 'Add a page' });
+  db.startRun({ id: 'P-1#1', ticket: 'P-1', job: 'build' });
+  db.setStep('P-1#1', 'build', 'failed', { error: 'tests failed: page.test' });
+  db.moveRun('P-1#1', ['running'], 'failed');
+  const prompts = [];
+  const agent = { complete: async p => { prompts.push(p); return JSON.stringify({ lessons: [{ text: 'Run the page tests before a push', runs: ['P-1#1', 'other'] }] }); } };
+  assert.deepEqual(await learn(db, agent), { runs: 1, proposed: 1 });
+  assert.match(prompts[0], /P-1#1[\s\S]*tests failed: page\.test/);
+  assert.deepEqual(db.lessons().map(l => [l.text, l.status, l.runs]), [['Run the page tests before a push', 'proposed', ['P-1#1']]]);
+  assert.deepEqual(await learn(db, agent), { runs: 0, proposed: 0 }, 'a run is read once');
+  assert.equal(prompts.length, 1, 'no finished run, no agent call');
+});
+
+test('the learning schedule is off unless the config sets learn.everyHours', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-learn-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = join(dir, 'c.json');
+  writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1 }] }));
+  assert.equal(loadConfig(f).learn.everyHours, undefined);
+  writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1 }], learn: { everyHours: 24 } }));
+  assert.equal(loadConfig(f).learn.everyHours, 24);
+  writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1 }], learn: { every: 24 } }));
+  assert.throws(() => loadConfig(f), /every/);
 });

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | service | schema check | runbook check | workflow plan <id> | lanes | lane | lessons import <folder>
+// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | service | schema check | runbook check | workflow plan <id> | lanes | lane | lessons import <folder> | learn
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
@@ -21,7 +21,7 @@ import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
 import { running, claim, release, readClaim } from '../src/claim.mjs';
-import { importLessons } from '../src/lessons.mjs';
+import { importLessons, learn } from '../src/lessons.mjs';
 import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
@@ -44,7 +44,7 @@ async function boot() {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | lessons import <folder> [--scope all|repo:<name>|board:<name>] | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -146,6 +146,9 @@ const commands = {
     const hours = Number(b.cfg.update.everyHours ?? 6);
     setTimeout(check, 60_000).unref();
     const checker = setInterval(check, hours * 3600_000);
+    // The learning pass, on a slow timer of its own (off unless "learn": { "everyHours": n }), never inside the tick.
+    const learnHours = Number(b.cfg.learn.everyHours ?? 0);
+    if (learnHours > 0 && b.adapters.agent?.complete) setInterval(serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent)), learnHours * 3600_000).unref();
     // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
     watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m));
   },
@@ -217,6 +220,13 @@ const commands = {
       const r = importLessons(db, resolve(dir), { scope: o.scope });
       console.log(`${r.found} lessons found, ${r.added} new`);
     } finally { db.close(); }
+  },
+  // One learning pass now: read the runs finished since the last pass and propose lessons through the agent.
+  async learn() {
+    const { db, adapters } = await boot();
+    if (!adapters.agent?.complete) { console.error('no agent configured'); process.exitCode = 1; return; }
+    const r = await learn(db, adapters.agent);
+    console.log(`${r.runs} runs read, ${r.proposed} lessons proposed`);
   },
   lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|plan-only|off>');
