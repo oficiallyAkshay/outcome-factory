@@ -311,6 +311,35 @@ test('PUT /api/lanes starts a new or renamed lane plan-only, so it cannot skip t
   } finally { srv.close(); }
 });
 
+test('PUT /api/lanes refuses a value or job that moves into a live lane or pool, and a file with a lane by outcomes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
+  const file = join(dir, 'outcome-factory.json');
+  const cfg = { lanes: [{ id: 'main', key: 'repo', values: ['api'], slots: 2 }, { id: 'web', key: 'repo', values: ['web-app'], slots: 1, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }],
+    pools: [{ id: 'checks', jobs: ['review'], slots: 1 }, { id: 'tri', jobs: [], slots: 1, mode: 'plan-only' }] };
+  writeFileSync(file, JSON.stringify(cfg));
+  const { srv, base } = await serve(open(), { ...LANES, configFile: file });
+  try {
+    const row = (id, values, slots = 1) => ({ id, values, slots });
+    const lanes = main => [row('main', main), row('web', main.includes('web-app') ? [] : ['web-app']), { id: 'rest', values: [], slots: 1, catchAll: true }];
+    const pools = (a, b) => [{ id: 'checks', jobs: a, slots: 1 }, { id: 'tri', jobs: b, slots: 1 }];
+    const moved = await put(base, '/api/lanes', { key: 'repo', lanes: lanes(['api', 'web-app']), pools: pools(['review'], []) });
+    assert.equal(moved.status, 409);
+    const j = await moved.json();
+    assert.equal(j.code, 'cutover_gate');
+    assert.match(j.error, /web-app joins live lane main/);
+    const job = await put(base, '/api/lanes', { key: 'repo', lanes: lanes(['api']), pools: pools(['review', 'triage'], []) });
+    assert.equal(job.status, 409);
+    assert.match((await job.json()).error, /job triage joins live pool checks/);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes, cfg.lanes); // nothing written
+    assert.equal((await put(base, '/api/lanes', { key: 'repo', lanes: lanes(['api']), pools: pools(['review'], ['triage']) })).status, 200); // into a plan-only pool is fine
+    writeFileSync(file, JSON.stringify({ lanes: [{ id: 'ops', outcomes: ['G-1'], slots: 1 }, { id: 'rest', catchAll: true, slots: 1 }] }));
+    const lost = await put(base, '/api/lanes', { key: 'repo', lanes: [row('ops', []), { id: 'rest', values: [], slots: 1, catchAll: true }] });
+    assert.equal(lost.status, 400);
+    assert.match((await lost.json()).error, /lane ops is a lane by outcomes/);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes[0].outcomes, ['G-1']);
+  } finally { srv.close(); }
+});
+
 test('PUT /api/lanes saves the config file, keeps a lane mode, and refuses a duplicate value or mixed key kinds', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
   const file = join(dir, 'outcome-factory.json');
@@ -1242,5 +1271,43 @@ test('a capacity pause shows in stats, why and next; a guard reason shows in sta
     db.meta('guard_reason', 'low disk: 1.0 GB free');
     assert.equal((await get('/api/stats')).guard, 'low disk: 1.0 GB free');
     assert.equal(typeof srv.changed, 'function');
+  } finally { srv.close(); }
+});
+
+test('the events door refuses a ticket.upsert for a ticket another source owns', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ABC-12', source: 'linear', title: 'tracker title', blockers: ['ABC-1'] });
+  db.upsertTicket({ id: 'UI-1', source: 'ui', title: 'mine', parent: null, job: 'review' });
+  const { srv, base } = await serve(db);
+  try {
+    const post = ev => fetch(`${base}/api/events`, { method: 'POST', body: JSON.stringify(ev) });
+    const r = await post({ type: 'ticket.upsert', key: 'k1', payload: { id: 'ABC-12', title: 'x', blockers: [] } });
+    assert.equal(r.status, 409);
+    assert.equal((await r.json()).code, 'ticket_owned');
+    const t = db.ticket('ABC-12');
+    assert.equal(t.source, 'linear'); assert.equal(t.title, 'tracker title'); assert.deepEqual(t.blockers, ['ABC-1']);
+    assert.equal((await post({ type: 'ticket.upsert', key: 'k2', payload: { id: 'UI-1', title: 'edited' } })).status, 201);
+    assert.throws(() => db.upsertTicket({ id: 'ABC-12', source: 'ui', title: 'x' }), /owned/);
+  } finally { srv.close(); }
+});
+
+test('an outcome grouped by project is listed, read and placed by its outcome key, with the head ticket as an optional field', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'WEB-1', source: 't', job: 'build', repo: 'web-app', outcome: 'Web' });
+  db.upsertTicket({ id: 'WEB-2', source: 't', job: 'build', repo: 'web-app', outcome: 'Web' });
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const list = await (await fetch(`${base}/api/outcomes`)).json();
+    assert.deepEqual(list.map(o => o.id), ['Web']);
+    assert.equal(list[0].lane, 'web');
+    assert.equal(list[0].members, 2);
+    assert.equal(list[0].head, null);
+    assert.equal((await (await fetch(`${base}/api/outcomes/Web`)).json()).id, 'Web');
+    const r = await put(base, '/api/outcomes/Web/place', { order: 4 });
+    assert.equal(r.status, 200);
+    const o = await r.json();
+    assert.deepEqual([o.id, o.lane, o.members], ['Web', 'web', 2]);
+    assert.equal(db.outcome('Web').order, 4);
+    assert.equal((await put(base, '/api/outcomes/Nope/place', { order: 0 })).status, 404);
   } finally { srv.close(); }
 });

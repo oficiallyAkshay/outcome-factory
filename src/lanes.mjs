@@ -111,6 +111,8 @@ export function saveLanes(file, body) {
   const path = file ? resolve(file) : null;
   const raw = path ? JSON.parse(readFileSync(path, 'utf8')) : {};
   const old = Object.fromEntries([...(raw.lanes ?? []), ...(raw.pools ?? [])].map(x => [x.id, x]));
+  // A lane by outcomes cannot be written as a row without losing its outcomes, rank, min and jobs, and its outcomes would have no lane.
+  for (const l of raw.lanes ?? []) if (l.outcomes?.length) bad(`lane ${l.id} is a lane by outcomes: edit the config file, this editor would drop its outcomes`);
   // A lane or pool id the file does not hold yet (a new row or a rename) starts plan-only, so this door cannot skip the cutover
   // gate; going live is POST /api/lanes/:id. A file with no lanes yet (first setup) has nothing to gate.
   const fresh = id => !old[id] && Object.keys(old).length > 0;
@@ -130,6 +132,18 @@ export function saveLanes(file, body) {
   });
   const problems = checkLanes(lanes, pools);
   if (problems.length) bad(problems.join('; '), problems);
+  // The cutover gate (rule 8): a value or pool job that joins a lane or pool already live, and was not in a live one before, goes
+  // live at once with no measured comparison. Refuse it: set the target plan-only first, then go live with POST /api/lanes/:id.
+  const liveOld = new Set(), liveJobs = new Set();
+  for (const l of raw.lanes ?? []) if (!l.catchAll && modeOf(l) === 'live' && l.key === key) for (const v of l.values ?? []) liveOld.add(v);
+  for (const p of raw.pools ?? []) if (modeOf(p) === 'live') for (const j of p.jobs ?? []) liveJobs.add(j);
+  if (Object.keys(old).length > 0) {
+    const gate = [];
+    for (const l of lanes) if (!l.catchAll && modeOf(l) === 'live') for (const v of l.values) if (!liveOld.has(v)) gate.push(`value ${v} joins live lane ${l.id}`);
+    for (const p of pools) if (modeOf(p) === 'live') for (const j of p.jobs) if (!liveJobs.has(j)) gate.push(`job ${j} joins live pool ${p.id}`);
+    if (gate.length) throw Object.assign(new Error(`cutover gate: ${gate.join('; ')}; set the lane or pool to plan-only first, then go live with POST /api/lanes/:id`),
+      { status: 409, code: 'cutover_gate', details: gate });
+  }
   if (path) {
     raw.lanes = lanes;
     raw.pools = pools;

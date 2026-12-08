@@ -70,6 +70,28 @@ test('pause-disarms-the-merge-of-a-run-it-withdraws', async () => {
   assert.deepEqual(disarmed, [9]);
 });
 
+test('pause-disarms-a-pull-request-whose-arm-step-holds-no-armed-record', async () => {
+  // The arm step read MERGE_LATER and the wait armed on GitHub itself; or a redo erased the arm output.
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  for (const [i, out] of [[1, MERGE_LATER], [2, null]]) {
+    db.upsertTicket({ id: `T-${i}`, source: 'test', job: 'build', stage: 'ready' });
+    db.startRun({ id: `T-${i}#1`, ticket: `T-${i}`, job: 'build' });
+    db.setStep(`T-${i}#1`, 'build/open', 'done', `https://example.invalid/o/r/pull/${i}0`);
+    db.setStep(`T-${i}#1`, 'build/arm', out === null ? 'redo' : 'done', out);
+    db.setStep(`T-${i}#1`, 'build/merged', 'waiting', { wake: ['pr.merged'] });
+    db.moveRun(`T-${i}#1`, ['running'], 'waiting');
+  }
+  const disarmed = [];
+  const github = { disarmMerge: async n => disarmed.push(n) };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 3, rank: 1 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true });
+  await c.tick();
+  await c.settle();
+  assert.deepEqual(disarmed.sort(), [10, 20]);
+  await c.tick();
+  assert.deepEqual(disarmed.sort(), [10, 20], 'a second paused tick disarms nothing twice');
+});
+
 test('a-cancelled-required-check-runs-again-once', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
