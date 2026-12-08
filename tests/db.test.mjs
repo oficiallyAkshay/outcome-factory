@@ -245,3 +245,15 @@ test('migrations give every outcome an order, in the order its tickets came, and
     assert.equal(db.ticket('ABC-1').team, null);
   } finally { db.close(); }
 });
+
+test('the account pool tables come from a migration, and the intake table has one accessor, db.kv', () => {
+  const db = open(':memory:');
+  const names = db.raw.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all().map(r => r.name);
+  assert.ok(names.includes('account_usage') && names.includes('account_state'));
+  assert.equal(db.kv('x:y'), null);
+  db.kv('x:y', 5);
+  assert.equal(db.kv('x:y'), '5');
+  db.kv('x:y', 'z');
+  assert.equal(db.kv('x:y'), 'z');
+  db.close();
+});

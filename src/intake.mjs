@@ -6,11 +6,7 @@ import { linear, MARKER } from '../adapters/tracker/linear.mjs';
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
 // The intake key-value table (created by db migration 6): cursors and the Linear id → identifier map.
-export function cursor(db, name, value) {
-  if (value === undefined) return db.raw.prepare('SELECT value FROM intake WHERE name=?').get(name)?.value ?? null;
-  db.raw.prepare('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
-  return value;
-}
+export const cursor = (db, name, value) => db.kv(name, value);
 
 // HMAC SHA-256 of the exact body, hex; GitHub puts "sha256=" in front.
 export function verify(secret, raw, signature) {
