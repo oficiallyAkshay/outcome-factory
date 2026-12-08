@@ -5,7 +5,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { check, validate, SCHEMAS, guessSchema, formatErrors } from '../src/schema.mjs';
+import { check, validate, SCHEMAS, KEYWORDS, ANNOTATIONS, guessSchema, formatErrors } from '../src/schema.mjs';
 import { loadConfig } from '../src/config.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -166,4 +166,31 @@ test('schema: every documented or read agent, github and top-level key validates
   for (const k of keys.filter(k => !['repo', 'cwd', 'db', 'home', 'worktrees', 'base', 'remote', 'branchPrefix', 'cmd', 'preset', 'accounts', 'abilities'].includes(k))) assert.ok(k in agent, `adapters.agent.${k} is read but not in the schema`);
   for (const f of ['silent', 'promptBudget', 'model']) assert.deepEqual(errs('runbook', { name: 'r', steps: [{ id: 'a', kind: 'agent', index: 'x', [f]: f === 'model' ? 'm' : 100 }] }).filter(e => JSON.stringify(e).includes(f)), [], `step.${f}`);
   assert.ok('pullBackoffSeconds' in SCHEMAS.config.properties);
+});
+
+test('schema: exclusiveMinimum and anyOf are enforced (zero minutes, non-string team, number evidence)', () => {
+  assert.ok(has(errs('config', { limits: { recheckMinutes: 0 } }), '$.limits.recheckMinutes', 'not above'));
+  assert.ok(has(errs('config', { limits: { stepTimeoutMinutes: 0 } }), '$.limits.stepTimeoutMinutes', 'not above'));
+  assert.ok(has(errs('config', { update: { everyHours: 0 } }), '$.update.everyHours', 'not above'));
+  assert.ok(has(errs('config', { adapters: { agent: { timeout: 0 } } }), '$.adapters.agent.timeout', 'not above'));
+  assert.deepEqual(errs('config', { limits: { recheckMinutes: 0.5 } }), []);
+  assert.ok(errs('config', { adapters: { tracker: { kind: 'linear', team: [1, 2] } } }).length > 0);
+  assert.deepEqual(errs('config', { adapters: { tracker: { kind: 'linear', team: ['a'] } } }), []);
+  assert.ok(errs('question', { text: 'q', evidence: 5 }).some(e => e.path.startsWith('$.evidence')));
+  assert.equal(errs('question', { text: 'q', evidence: ['x'] }).some(e => e.path.startsWith('$.evidence')), false);
+});
+
+test('schema: every keyword a schema file uses is one the walker implements', () => {
+  const bad = [];
+  const scan = (node, file, isMap) => {
+    if (Array.isArray(node)) return node.forEach(n => scan(n, file, false));
+    if (!node || typeof node !== 'object') return;
+    for (const [k, v] of Object.entries(node)) {
+      if (!isMap && !KEYWORDS.has(k) && !ANNOTATIONS.has(k)) bad.push(`${file}: ${k}`);
+      if (!isMap && (k === 'default' || k === 'const' || k === 'enum')) continue;
+      scan(v, file, !isMap && (k === 'properties' || k === '$defs'));
+    }
+  };
+  for (const [id, s] of Object.entries(SCHEMAS)) scan(s, id, false);
+  assert.deepEqual(bad, []);
 });
