@@ -146,11 +146,12 @@ export function createController(db, cfg) {
       const key = `startfails:${runId}`;
       // Exit 2 is a local fault (a full disk, a locked database): it backs off and counts whatever the job wrote first.
       const localFault = code === 2;
-      const progressed = !localFault && db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
+      const wrote = db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
+      const progressed = wrote && !localFault;
       const n = progressed ? 0 : Number(db.meta(key) ?? 0) + 1;
       db.meta(key, n || null);
       if (n >= pol('startFails')) {
-        const error = `job ${runId} died ${n} times ${localFault ? 'on a local fault' : 'before any step wrote'} (${signal ?? code})`;
+        const error = `job ${runId} died ${n} times ${wrote ? 'on a local fault' : 'before any step wrote'} (${signal ?? code})`;
         if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
         log(error);
       } else {
