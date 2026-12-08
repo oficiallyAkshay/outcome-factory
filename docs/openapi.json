@@ -84,6 +84,10 @@
             "enum": ["open", "held", "closed", "cancelled"],
             "description": "The tracker's intent. A held ticket (a tracker state the config does not map) is never built."
           },
+          "change": {
+            "type": "integer",
+            "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
+          },
           "opened": {
             "type": ["integer", "null"],
             "description": "When the ticket was last reopened (ms since epoch); a run that stopped before it no longer stops the ticket."
@@ -214,6 +218,10 @@
               "integer",
               "null"
             ]
+          },
+          "change": {
+            "type": "integer",
+            "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
           }
         }
       },
@@ -459,6 +467,15 @@
               "default": 0
             },
             "description": "Items to skip."
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Only rows changed after this change number, oldest change first."
           }
         ],
         "responses": {
@@ -741,6 +758,15 @@
               "default": 0
             },
             "description": "Items to skip."
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Only rows changed after this change number, oldest change first."
           }
         ],
         "responses": {

@@ -1,7 +1,8 @@
-// The API process: read the work database and take events. It also serves the web front end when one is set.
+// The API process: read the work database and take events. It also serves the app's pages from the web folder, so the
+// app needs no server of its own.
 // Routes live in one table (method, path, handler); docs/openapi.json describes the same table, and a test keeps them equal.
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
 import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
@@ -24,6 +25,15 @@ function page(url, max) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw httpError(400, 'limit must be 1 to 1000');
   if (!Number.isInteger(offset) || offset < 0) throw httpError(400, 'offset must be 0 or more');
   return { limit, offset };
+}
+
+// ?since=<change>: only the rows changed after that change number (each row carries its own as change), oldest first.
+// Returns [where, order, args]; with no since, the list's own order.
+function since(url, order) {
+  if (!url.searchParams.has('since')) return ['1=1', order, []];
+  const n = Number(url.searchParams.get('since'));
+  if (!Number.isInteger(n) || n < 0) throw httpError(400, 'since must be a change number, 0 or more');
+  return ['change > ?', 'change', [n]];
 }
 
 // Watch the database for changed tickets, runs and steps; the tick may write from another process, so read, do not hook.
@@ -82,6 +92,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
   const watcher = createWatcher(db, streamEvery);
+  let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
   const laneView = () => {
@@ -107,8 +118,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const routes = [
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 500);
-      const ids = db.raw.prepare('SELECT id FROM tickets ORDER BY rank DESC, id LIMIT ? OFFSET ?').all(limit, offset).map(r => r.id);
-      json(res, 200, placed(ids.map(db.ticket)), { 'x-total-count': count('tickets') });
+      const [where, order, args] = since(url, 'rank DESC, id');
+      const ids = db.raw.prepare(`SELECT id FROM tickets WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset).map(r => r.id);
+      json(res, 200, placed(ids.map(db.ticket)), { 'x-total-count': count('tickets', where, ...args) });
     } },
     { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
@@ -130,7 +142,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
-      json(res, 200, db.runs('1=1 ORDER BY started DESC, id LIMIT ? OFFSET ?', limit, offset), { 'x-total-count': count('runs') });
+      const [where, order, args] = since(url, 'started DESC, id');
+      json(res, 200, db.runs(`${where} ORDER BY ${order} LIMIT ? OFFSET ?`, ...args, limit, offset), { 'x-total-count': count('runs', where, ...args) });
     } },
     { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
       const r = cancelRun(db, params.id);
@@ -235,10 +248,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         return await hit.r.handler({ req, res, url, params });
       }
       if (!web) return json(res, 404, { error: 'no web' });
-      const file = normalize(join(web, p === '/' ? 'index.html' : p));
-      if (!file.startsWith(web)) return json(res, 403, { error: 'path' });
+      if (p === '/' || !root) root = await realpath(web);
+      const file = normalize(join(root, p === '/' ? 'index.html' : p));
+      if (!file.startsWith(root)) return json(res, 403, { error: 'path' });
       const data = await readFile(file);
-      res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
+      res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
       res.end(data);
     } catch (e) {
       if (res.headersSent) return res.end();
