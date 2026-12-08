@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
 import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
-import { layoutOf, saveLanes } from './lanes.mjs';
+import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
 import { cancelRun } from './runner.mjs';
 import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome } from './planner.mjs';
@@ -90,8 +90,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   let L = layoutOf(lanes, slots, pools);
   const laneView = () => {
     const used = usage(db, L);
-    return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, ...(l.catchAll ? { catchAll: true } : {}) })),
-      pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0 })) };
+    return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
+      pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0, mode: modeOf(p) })) };
   };
   // Every ticket carries explain, its waiting reason. An outcome ticket (a goal: its own outcome, or a parent with
   // no parent) also carries its lane and order: its position from 0 inside its lane.
@@ -145,6 +145,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // Save the lanes and pools: the body is GET /api/lanes without used. A value in two lanes or mixed key kinds is a 400.
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
       L = saveLanes(configFile, await body(req));
+      json(res, 200, laneView());
+    } },
+    // Set one lane's or pool's mode (live, plan-only, off) in the config file. Body: { mode }.
+    { method: 'POST', path: '/api/lanes/:id', handler: async ({ params, req, res }) => {
+      const { mode } = await body(req);
+      if (!MODES.includes(mode)) throw httpError(400, `mode must be one of ${MODES.join(', ')}`);
+      const lane = [...L.lanes, ...L.pools].find(l => l.id === params.id);
+      if (!lane) throw httpError(404, 'no lane or pool');
+      if (!configFile) throw httpError(409, 'no config file');
+      lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       json(res, 200, laneView());
     } },
     // Place an outcome in its lane: its order there. Body: { order }. Waves are gone: a body with wave is refused.
