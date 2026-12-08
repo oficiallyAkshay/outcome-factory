@@ -17,8 +17,10 @@ export function worktrees({ repo, dir, base = 'HEAD', run = exec }) {
       mkdirSync(root, { recursive: true });
       await git('worktree', 'prune');
       const branch = `of/${name(id)}`;
-      if (await has(branch)) await git('worktree', 'add', path, branch);
-      else await git('worktree', 'add', '-b', branch, path, base);
+      // No checkout hooks: a repository's install-on-checkout can hang or be paused, and the agent installs what it needs.
+      const add = (...a) => git('-c', 'core.hooksPath=/dev/null', 'worktree', 'add', ...a);
+      if (await has(branch)) await add(path, branch);
+      else await add('-b', branch, path, base);
       return path;
     },
     async close(id) {
