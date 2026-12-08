@@ -10,8 +10,8 @@ const board = () => {
   const db = open(':memory:');
   for (const id of ['T-1', 'T-2', 'T-3', 'T-4']) db.upsertTicket({ id, source: 'tracker', job: 'build', intent: 'open' });
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' }); // live
-  db.startRun({ id: 'r2', ticket: 'T-2', job: 'build' }); db.endRun('r2', 'failed'); // stray
-  db.startRun({ id: 'r3', ticket: 'T-3', job: 'build' }); db.endRun('r3', 'done'); // its runbook left the pull request open
+  db.startRun({ id: 'r2', ticket: 'T-2', job: 'build' }); db.moveRun('r2', ['running'], 'failed'); // stray
+  db.startRun({ id: 'r3', ticket: 'T-3', job: 'build' }); db.moveRun('r3', ['running'], 'done'); // its runbook left the pull request open
   return db;
 };
 const prs = [{ number: 1, head: 'of/T-1' }, { number: 2, head: 'of/T-2' }, { number: 3, head: 'of/T-3' }, { number: 4, head: 'of/T-9' }, { number: 5, head: 'feature/x' }];

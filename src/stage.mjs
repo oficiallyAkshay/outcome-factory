@@ -9,6 +9,12 @@ export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
 
 // The intent a stage name stands for, for callers that still state a ticket by stage (the app, the command line,
 // an older config's state map). 'running' and 'waiting' are only an open ticket: a run, not the tracker, makes them.
+// The intents a tracker may state: the ticket is open (buildable), held, closed or cancelled.
+const INTENTS = ['open', 'held', 'closed', 'cancelled'];
+
+// The intent a tracker's state value stands for: an intent passes through; any other is a stage name.
+export const intentOf = v => (INTENTS.includes(v) ? v : intentOfStage(v));
+
 export function intentOfStage(stage) {
   if (stage === 'done') return 'closed';
   if (stage === 'stopped') return 'cancelled';

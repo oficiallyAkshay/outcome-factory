@@ -108,3 +108,18 @@ test('supplied-commands-fingerprinted: a code step records the hash of its comma
   assert.equal(res.state, 'done');
   assert.deepEqual(db.runInputs('T-1#1').map(i => [i.step, i.role, i.hash]), [['check', 'command', sha('npm test')]]);
 });
+
+test('run-record-carries-steps: GET /api/runs/:id lists the run\'s steps, so a late reader sees them without the stream', async () => {
+  const { db } = setup();
+  db.setStep('T-1#1', 'code', 'running');
+  db.setStep('T-1#1', 'code', 'done', { ok: true });
+  const srv = createApi(db).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  try {
+    const rec = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/runs/${encodeURIComponent('T-1#1')}`)).json();
+    assert.equal(rec.steps.length, 1);
+    assert.equal(rec.steps[0].id, 'code');
+    assert.equal(rec.steps[0].state, 'done');
+    assert.deepEqual(rec.steps[0].output, { ok: true });
+  } finally { srv.close(); }
+});

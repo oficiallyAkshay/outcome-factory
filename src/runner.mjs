@@ -29,7 +29,20 @@ export function kindOf(e) {
   if (e?.rateLimited || e?.retryAt) return 'transient';
   if (e?.conflict) return 'conflict';
   if (e?.checksFailed) return 'checks-failed';
-  return 'fatal';
+  return isNetworkFault(e) ? 'transient' : 'fatal';
+}
+
+// A network fault, a timeout or a 5xx answer is short for every adapter, whether or not the adapter set a kind.
+const NET_CODES = /^(ECONN\w*|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ENETUNREACH|EHOSTUNREACH|UND_ERR_\w+)$/;
+function isNetworkFault(e) {
+  for (let x = e, i = 0; x && i < 3; x = x.cause, i++) {
+    if (NET_CODES.test(String(x.code ?? ''))) return true;
+    if (['AbortError', 'TimeoutError'].includes(x.name)) return true;
+  }
+  const status = Number(e?.status ?? e?.statusCode);
+  if (status >= 500 && status <= 599) return true;
+  const m = String(e?.message ?? '');
+  return /fetch failed|network error|socket hang up|\bHTTP 5\d\d\b|\b(ECONN\w+|ETIMEDOUT)\b/i.test(m);
 }
 
 // The wait before try n+1 after n short faults in a row: 15 s, doubled each time, at most 15 minutes.
@@ -54,7 +67,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (prior?.state === 'done') { outputs[step.id] = prior.output; continue; }
     if (shouldStop()) return { state: 'interrupted', step: sid };
     // A code step's settings sit in its `with` block; the step's own fields win.
-    const ctx = { db, run, ticket, outputs, step: { ...step.with, ...step } };
+    const ctx = { db, run, ticket, outputs, key: `${run}/${sid}`, step: { ...step.with, ...step } };
     if (step.kind === 'wait') {
       const check = waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); });
       let met;
@@ -226,22 +239,25 @@ export async function executeRun(db, runId, engine, { ttl = engine.policy?.claim
     finishRun(db, runId, 'failed'); log(`no runbook ${run.job}`);
     return { state: 'failed', error: `no runbook ${run.job}` };
   }
-  let cancelled = false;
+  let cancelled = false, lost = false;
+  const epoch = run.epoch ?? 0;
   const check = () => {
     if (db.run(runId)?.state === 'cancelling') cancelled = true;
-    else db.moveRun(runId, ['running'], 'running', { claimUntil: db.now() + ttl });
+    else if (!db.renewClaim(runId, epoch, ttl)) lost = true; // another controller took this run: stop, write nothing more
   };
   check();
   const timer = setInterval(() => { try { check(); } catch {} }, beat);
   timer.unref?.();
   let res;
   try {
-    res = await runJob(db, { run: runId, runbook, ticket, runbooks: engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, policy: engine.policy, shouldStop: () => cancelled || stopping() });
+    res = await runJob(db, { run: runId, runbook, ticket, runbooks: engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters, policy: engine.policy, shouldStop: () => cancelled || lost || stopping() });
   } catch (e) {
     res = { state: 'failed', error: String(e.message ?? e) };
   } finally {
     clearInterval(timer);
   }
+  if (db.run(runId)?.state === 'running' && db.run(runId).epoch !== epoch) lost = true;
+  if (lost) { log(`${runId} lost its claim`); return { state: 'lost' }; }
   if (db.run(runId)?.state === 'cancelling') cancelled = true;
   if (cancelled) {
     finishRun(db, runId, 'cancelled');
