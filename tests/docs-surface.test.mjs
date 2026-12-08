@@ -86,3 +86,16 @@ test('the API doc names every route the token leaves open, and points to no miss
   assert.ok(line.includes('`GET /api/blobs/:hash`'), 'the Token section omits the open blob route');
   assert.ok(!api.includes('(see Events)') || /^#+ Events/m.test(api), 'api.md points to an Events section that does not exist');
 });
+
+test('the docs state the cutover gate the same way, and the changelog migration numbers match db.mjs', () => {
+  for (const f of ['template/README.md', 'docs/changelog.md', 'docs/api.md', 'docs/reference/compare.md'])
+    assert.ok(/force/.test(read(f)) && /no (`incumbent` |incumbent )file/.test(read(f)), `${f} does not say that going live with no incumbent file needs force`);
+  assert.ok(!/With `incumbent` set, a lane goes live only/.test(read('template/README.md')), 'README ties the gate to an incumbent being set');
+  const db = read('src/db.mjs'), log = read('docs/changelog.md');
+  const first = new Map([...db.matchAll(/^  \/\/ (\d+): ([^\n]*)/gm)].map(m => [Number(m[1]), m[2].toLowerCase()]));
+  for (const [, n] of log.matchAll(/migrations? (\d+)/g)) assert.ok(first.has(Number(n)), `the changelog names migration ${n}, which db.mjs does not have`);
+  for (const [re, n] of [[/`end_reason` \(migration (\d+)\)/, 21], [/lesson store in the kernel \(schema migration (\d+)/, 16], [/`epoch` \(schema migration (\d+)\)/, 23]])
+    assert.equal(Number(log.match(re)?.[1]), n, `the changelog number for ${re} is not ${n}`);
+  assert.ok(/why a run ended/.test(first.get(21)) && /lessons/.test(first.get(16)), 'db.mjs migration comments moved: update this test');
+  assert.ok(/migrations 26 to 28/.test(log), 'the changelog has no line for migrations 26 to 28');
+});
