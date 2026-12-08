@@ -1,4 +1,4 @@
-// The work database: 10 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status) and account_usage and account_state (the account pool) and a small intake key-value table (read and written only through db.kv), SQLite in WAL mode.
+// The work database: 10 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status) and account_usage and account_state (the account pool) and a small intake key-value table (read and written only through db.kv, db.kvKeys and db.kvDelete), SQLite in WAL mode.
 // Every write takes a unique key, so a retried write changes nothing.
 // The schema moves forward by numbered migrations; meta holds the version a database is at.
 import { DatabaseSync } from 'node:sqlite';
@@ -167,6 +167,9 @@ const MIGRATIONS = [
   // 26: the account pool's two tables, which the accounts adapter used to create itself.
   `CREATE TABLE IF NOT EXISTS account_usage (key TEXT PRIMARY KEY, account TEXT NOT NULL, amount REAL NOT NULL, at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS account_state (account TEXT PRIMARY KEY, exhausted_until INTEGER);`,
+  // 27: a run owns the runbook it started with: the hash of its JSON (the text is a blob), so a resume after a runbook
+  // edit runs the same steps. A run from before this has none and reads the live runbook.
+  `ALTER TABLE runs ADD COLUMN runbook_hash TEXT;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -428,6 +431,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     pendingEvents: () => st('SELECT * FROM events WHERE handled=0 AND (retry_at IS NULL OR retry_at<=?) ORDER BY at, rowid').all(now())
       .map(r => ({ ...r, payload: JSON.parse(r.payload) })),
+    // When the earliest failed, unhandled event is due again (ms epoch), or null when none waits on a retry.
+    nextEventRetry: () => st('SELECT MIN(retry_at) AS at FROM events WHERE handled=0 AND retry_at IS NOT NULL').get().at ?? null,
     // An event that failed: count the try and set when the next is due (by default 5 s, 30 s, 2 min, 10 min; the last step repeats). After `max` tries it
     // is dead: it is marked handled and this returns true, so the caller records it once.
     failEvent(key, max = 5, ladder = [5_000, 30_000, 120_000, 600_000]) {
@@ -438,10 +443,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
     // Start a run; its ticket's stage is written in the same transaction.
-    startRun({ id, ticket, job, lane, ttl = 15 * 60_000, owner }) {
+    startRun({ id, ticket, job, lane, ttl = 15 * 60_000, owner, runbook }) {
       return api.tx(() => {
-        const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner) VALUES (?,?,?,?,'running',?,?,?)`)
-          .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null);
+        const rbHash = runbook ? api.putBlob(JSON.stringify(runbook), 'application/json') : null;
+        const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner,runbook_hash) VALUES (?,?,?,?,'running',?,?,?,?)`)
+          .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null, rbHash);
         if (r.changes !== 1) return false;
         changed('run'); api.refreshStage(ticket);
         return true;
@@ -460,6 +466,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // run was taken over (or ended) and the job must stop.
     renewClaim: (id, epoch, ttl) => st(`UPDATE runs SET claim_until=? WHERE id=? AND state='running' AND epoch=?`).run(now() + ttl, id, epoch).changes === 1,
     run: id => st('SELECT * FROM runs WHERE id=?').get(id),
+    // The runbook a run started with (parsed), or null for a run that stored none.
+    runbookOf(id) {
+      const h = st('SELECT runbook_hash h FROM runs WHERE id=?').get(id)?.h;
+      const b = h && api.blob(h);
+      return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
+    },
     runs: (where = '1=1', ...a) => st(`SELECT * FROM runs WHERE ${where}`).all(...a),
     // The runs that are still open (OPEN_RUN), one place for the list.
     openRuns: () => st(`SELECT * FROM runs WHERE state IN (${OPEN_RUN.map(() => '?').join(',')})`).all(...OPEN_RUN),
@@ -484,6 +496,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (reason) { set.push('end_reason=?'); args.push(reason); }
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})`)
         .run(to, ...args, id, ...from).changes === 1;
+      if (moved && !['running', 'interrupted', 'cancelling', 'waiting'].includes(to)) st('DELETE FROM meta WHERE key=?').run(`startfails:${id}`);
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;
       });
@@ -502,10 +515,13 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     // Every step of a run, oldest first, with its parsed output: what a reader that joined late needs to see the run's steps.
     runSteps: run => st('SELECT * FROM steps WHERE run=? ORDER BY at, rowid').all(run).map(r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
-    setStep(run, id, state, output) {
-      st(`INSERT INTO steps (run,id,state,attempts,output,at) VALUES (?,?,?,?,?,?)
+    // A job passes the epoch it holds: the write is refused (and throws) once the run was taken over, in the same
+    // statement, so a job that lost its run cannot overwrite the new holder's step.
+    setStep(run, id, state, output, epoch) {
+      const r = st(`INSERT INTO steps (run,id,state,attempts,output,at) SELECT ?,?,?,?,?,? WHERE ?7 IS NULL OR (SELECT epoch FROM runs WHERE id=?1)=?7
         ON CONFLICT(run,id) DO UPDATE SET state=excluded.state, attempts=steps.attempts+(excluded.state='running'),
-        output=excluded.output, at=excluded.at`).run(run, id, state, state === 'running' ? 1 : 0, output === undefined ? null : JSON.stringify(output), now());
+        output=excluded.output, at=excluded.at`).run(run, id, state, state === 'running' ? 1 : 0, output === undefined ? null : JSON.stringify(output), now(), epoch ?? null);
+      if (!r.changes) throw Object.assign(new Error(`run ${run} was taken over: step ${id} not written`), { kind: 'fatal', lost: true });
       changed('step');
     },
     // Keep a lesson: a new text is proposed; a text seen before only gains the source. Returns its id.
@@ -535,6 +551,27 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
     },
+    // kvDelete(name) removes one key; kvKeys(prefix) lists the keys that start with it.
+    kvDelete: name => st('DELETE FROM intake WHERE name=?').run(name).changes === 1,
+    kvKeys: prefix => st(`SELECT name FROM intake WHERE substr(name,1,?)=? ORDER BY name`).all(prefix.length, prefix).map(x => x.name),
+    // The one accessor for the engine's own counters in meta (the pause until, a run's start failures): meta(name) reads,
+    // meta(name, value) writes, meta(name, null) deletes.
+    meta(name, value) {
+      if (value === undefined) return st('SELECT value FROM meta WHERE key=?').get(name)?.value ?? null;
+      if (value === null) st('DELETE FROM meta WHERE key=?').run(name);
+      else st('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(name, String(value));
+      return value;
+    },
+    // The step a waiting run holds: { output (parsed), at }, or undefined.
+    waitingStep(run) {
+      const h = st(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(run);
+      return h && { output: h.output ? JSON.parse(h.output) : null, at: h.at };
+    },
+    // The account pool's records: usage inside a window, the time an account is exhausted until.
+    accountUsage: (account, since) => st('SELECT COALESCE(SUM(amount),0) s FROM account_usage WHERE account=? AND at>?').get(account, since).s,
+    addAccountUsage: (key, account, amount, at) => st('INSERT OR IGNORE INTO account_usage (key,account,amount,at) VALUES (?,?,?,?)').run(key, account, amount, at),
+    accountUntil: account => st('SELECT exhausted_until u FROM account_state WHERE account=?').get(account)?.u ?? 0,
+    setAccountUntil: (account, t) => st('INSERT INTO account_state (account,exhausted_until) VALUES (?,?) ON CONFLICT(account) DO UPDATE SET exhausted_until=excluded.exhausted_until').run(account, t),
     close: () => { watcher?.close(); cache.clear(); db.close(); },
   };
   // A ticket stored before the line records (or whose text no write has read since) gets its lines read now.

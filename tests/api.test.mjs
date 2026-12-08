@@ -331,7 +331,9 @@ test('POST /api/tickets/:id/restart makes a stopped ticket ready; 409 when it is
   const r = await post('S-1');
   assert.equal(r.status, 200);
   assert.equal((await r.json()).stage, 'ready');
-  assert.equal((await post('S-1')).status, 409);
+  assert.equal((await post('S-1')).status, 200, 'a retried restart is the same success');
+  db.setStage('S-1', 'done');
+  assert.equal((await post('S-1')).status, 409, 'a done ticket is not restarted');
   assert.equal((await post('NO')).status, 404);
   srv.close();
 });
@@ -935,4 +937,19 @@ test('a stream read that fails keeps its marks: the rows it missed go out with t
   assert.match(text, /"id":"A"/);
   assert.ok(logged.some(m => /SQLITE_BUSY/.test(m)));
   await new Promise(r => srv.close(r));
+});
+
+test('POST /api/runs/:id/cancel is idempotent: a repeat on a cancelling or cancelled run answers 200 with its state', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'C-1', source: 't', job: 'build' });
+  db.startRun({ id: 'C-1#1', ticket: 'C-1', job: 'build' });
+  const { srv, base } = await serve(db);
+  try {
+    const post = () => fetch(`${base}/api/runs/C-1%231/cancel`, { method: 'POST' });
+    for (let i = 0; i < 2; i++) { const r = await post(); assert.equal(r.status, 200); assert.deepEqual(await r.json(), { ok: true, state: 'cancelling' }); }
+    db.moveRun('C-1#1', ['cancelling'], 'cancelled');
+    const r = await post();
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { ok: true, state: 'cancelled' });
+  } finally { srv.close(); }
 });

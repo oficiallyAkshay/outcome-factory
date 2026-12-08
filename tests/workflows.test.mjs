@@ -160,3 +160,32 @@ test('exec settles with a rejection when the command ignores SIGTERM and a child
   assert.ok(Date.now() - t0 < 5000);
 });
 
+
+function fileOpts(db, adapters, files) {
+  const cfg = { runbooks: {}, workflows: { w: { id: 'w', runbooks: [], files } } };
+  const runbook = { id: 'w', steps: [{ id: 'file', kind: 'code', run: 'workflow.file', with: { workflow: 'w' } }] };
+  return { run: 'r', runbook, runbooks: {}, ticket: { id: 'P-9' }, code: workflowSteps(adapters, cfg) };
+}
+
+test('workflow.file screens the text it files, files into the db and falls back without a tracker create', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-wf-'));
+  const wordsFile = join(dir, 'words.txt');
+  writeFileSync(wordsFile, 'sekrit\n');
+  // a tracker with a create call: the ticket is in the db at once, and a private word stops the filing
+  const db = open(':memory:');
+  const tracker = fakeTracker();
+  const adapters = { tracker, screen: { wordsFile } };
+  const bad = await runJob(db, fileOpts(db, adapters, [{ key: 'k', title: 'T', text: 'the sekrit plan' }]));
+  assert.notEqual(bad.state, 'done');
+  assert.equal(tracker.created.length, 0);
+  const ok = await runJob(db, fileOpts(db, adapters, [{ key: 'k', title: 'T', text: 'a plain plan' }]));
+  assert.equal(ok.state, "done", ok.error);
+  assert.equal(tracker.created.length, 1);
+  assert.ok(db.ticket(tracker.created[0].id ?? 'none') || db.entries('P-9', 'made').length === 1);
+  // no tracker create: the local fallback files the ticket
+  const db2 = open(':memory:');
+  const res = await runJob(db2, fileOpts(db2, { tracker: {}, screen: { wordsFile } }, [{ key: 'k', title: 'T', text: 'a plain plan' }]));
+  assert.equal(res.state, "done", res.error);
+  assert.equal(db2.entries('P-9', 'made').length, 1);
+  assert.ok(db2.ticket(db2.entries('P-9', 'made')[0].body.id));
+});

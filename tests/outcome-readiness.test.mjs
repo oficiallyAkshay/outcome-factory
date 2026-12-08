@@ -95,7 +95,7 @@ test('a database from before ticket kinds migrates in place and keeps its rows a
   db.close();
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   const raw = new DatabaseSync(file);
-  raw.exec(`ALTER TABLE runs DROP COLUMN end_reason; ALTER TABLE tickets DROP COLUMN kind; ALTER TABLE tickets DROP COLUMN intent; ALTER TABLE tickets DROP COLUMN opened; DROP TRIGGER tickets_change_insert; DROP TRIGGER tickets_change_update; DROP TRIGGER runs_change_insert; DROP TRIGGER runs_change_update; DROP INDEX tickets_change; DROP INDEX runs_change; ALTER TABLE tickets DROP COLUMN change; ALTER TABLE runs DROP COLUMN change; ALTER TABLE tickets DROP COLUMN seen; ALTER TABLE tickets DROP COLUMN priority; ALTER TABLE runs DROP COLUMN ci_minutes; ALTER TABLE runs DROP COLUMN ci_cost; DROP TABLE run_inputs; ALTER TABLE runs DROP COLUMN model; ALTER TABLE runs DROP COLUMN account; ALTER TABLE runs DROP COLUMN cost; ALTER TABLE runs DROP COLUMN tokens; ALTER TABLE runs DROP COLUMN repo_commit; ALTER TABLE outcomes ADD COLUMN wave INTEGER NOT NULL DEFAULT 1; DROP TRIGGER steps_run_open; DROP TRIGGER steps_done_final; DROP TRIGGER steps_run_open_update; DROP TRIGGER steps_change_insert; DROP TRIGGER steps_change_update; DROP INDEX steps_change; ALTER TABLE steps DROP COLUMN change; DROP TRIGGER entries_change_insert; DROP TRIGGER entries_change_update; DROP INDEX entries_change; ALTER TABLE entries DROP COLUMN change; DROP TRIGGER outcomes_change_insert; DROP TRIGGER outcomes_change_update; DROP INDEX outcomes_change; ALTER TABLE outcomes DROP COLUMN change; DROP TRIGGER lines_change_insert; DROP TRIGGER lines_change_update; DROP INDEX lines_change; ALTER TABLE lines DROP COLUMN change; ALTER TABLE runs DROP COLUMN epoch; ALTER TABLE events DROP COLUMN attempts; ALTER TABLE events DROP COLUMN retry_at; DROP TABLE account_usage; DROP TABLE account_state; UPDATE meta SET value='7' WHERE key='version';
+  raw.exec(`ALTER TABLE runs DROP COLUMN end_reason; ALTER TABLE tickets DROP COLUMN kind; ALTER TABLE tickets DROP COLUMN intent; ALTER TABLE tickets DROP COLUMN opened; DROP TRIGGER tickets_change_insert; DROP TRIGGER tickets_change_update; DROP TRIGGER runs_change_insert; DROP TRIGGER runs_change_update; DROP INDEX tickets_change; DROP INDEX runs_change; ALTER TABLE tickets DROP COLUMN change; ALTER TABLE runs DROP COLUMN change; ALTER TABLE tickets DROP COLUMN seen; ALTER TABLE tickets DROP COLUMN priority; ALTER TABLE runs DROP COLUMN ci_minutes; ALTER TABLE runs DROP COLUMN ci_cost; DROP TABLE run_inputs; ALTER TABLE runs DROP COLUMN model; ALTER TABLE runs DROP COLUMN account; ALTER TABLE runs DROP COLUMN cost; ALTER TABLE runs DROP COLUMN tokens; ALTER TABLE runs DROP COLUMN repo_commit; ALTER TABLE outcomes ADD COLUMN wave INTEGER NOT NULL DEFAULT 1; DROP TRIGGER steps_run_open; DROP TRIGGER steps_done_final; DROP TRIGGER steps_run_open_update; DROP TRIGGER steps_change_insert; DROP TRIGGER steps_change_update; DROP INDEX steps_change; ALTER TABLE steps DROP COLUMN change; DROP TRIGGER entries_change_insert; DROP TRIGGER entries_change_update; DROP INDEX entries_change; ALTER TABLE entries DROP COLUMN change; DROP TRIGGER outcomes_change_insert; DROP TRIGGER outcomes_change_update; DROP INDEX outcomes_change; ALTER TABLE outcomes DROP COLUMN change; DROP TRIGGER lines_change_insert; DROP TRIGGER lines_change_update; DROP INDEX lines_change; ALTER TABLE lines DROP COLUMN change; ALTER TABLE runs DROP COLUMN epoch; ALTER TABLE runs DROP COLUMN runbook_hash; ALTER TABLE events DROP COLUMN attempts; ALTER TABLE events DROP COLUMN retry_at; DROP TABLE account_usage; DROP TABLE account_state; UPDATE meta SET value='7' WHERE key='version';
     INSERT INTO tickets (id, source, title, parent, stage, job, updated) VALUES ('A', 's', 'kept', NULL, 'ready', 'build', 1);`);
   raw.close();
   const again = open(file);
@@ -260,4 +260,19 @@ test('an answer to the round cap question lets the review write the next rounds'
   await drive(c, db, 'G', t => t.stage === 'waiting' && db.entries('G', 'question').length === 2, 20);
   assert.equal(tracker.made.length, 2);
   assert.equal(db.entries('G', 'question').length, 2);
+});
+
+test('a typed Stop at the round cap writes no more work', async () => {
+  const db = open(':memory:');
+  const tracker = fakeTracker();
+  const agent = { run: async ({ step }) => (step.id === 'make' ? { status: 'done', result: 'built' }
+    : { status: 'done', result: 'more', verdict: 'more', tickets: [{ title: 'Again' }] }) };
+  const c = engine(db, { agent, tracker }, { review: capped(1), build: BUILD });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  await drive(c, db, 'G', t => t.stage === 'waiting', 20);
+  assert.equal(tracker.made.length, 1);
+  await takeNote(db, 'G', { id: 'n1', text: 'Stop, that is enough' });
+  assert.equal(db.entries('G', 'answer').at(-1).body.choice, 'Stop');
+  for (let i = 0; i < 12; i++) { await c.tick(); await c.settle(); }
+  assert.equal(tracker.made.length, 1);
 });

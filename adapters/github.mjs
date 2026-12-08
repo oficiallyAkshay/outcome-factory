@@ -57,7 +57,7 @@ export function errorKind(e) {
   if (e?.rateLimited || e?.retryAt) return 'transient';
   if (e?.conflict) return 'conflict';
   if (e?.checksFailed) return 'checks-failed';
-  if (isRateError(e) || isServerError(e) || isNetworkError(e) || isGraphqlError(e)) return 'transient';
+  if (e?.timedOut || isRateError(e) || isServerError(e) || isNetworkError(e) || isGraphqlError(e)) return 'transient';
   return 'fatal';
 }
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: errorKind(e) }) : e);
@@ -83,7 +83,10 @@ export const MERGE_LATER = 'merge-when-green';
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
 // requiredCheck: the one check that decides a merge; empty = every check counts.
-export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST } = {}) {
+  // No gh or git call waits the exec default of 30 minutes: reads stop after 2 minutes, a push after 5. A call that
+  // timed out is a short fault (see errorKind), so the step waits and tries again.
+  const run = (cmd, args, opts) => runWith(cmd, args, { timeout: cmd === 'git' && args[0] === 'push' ? 300_000 : 120_000, ...opts });
   const gh = async (...a) => {
     await guard.before(run);
     // gh api takes the repository in its path, never as --repo.
@@ -215,8 +218,11 @@ export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, s
     // branch tip, and GitHub itself refuses the merge if the head moves after this read (--match-head-commit).
     async merge(number, { auto = false, method } = {}) {
       method ??= (await allowed())[0];
-      const p = await json('pr', 'view', String(number), '--json', 'title,headRefName,headRefOid,baseRefName,isCrossRepository');
+      const p = await json('pr', 'view', String(number), '--json', 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository');
       const refuse = (why, more = { kind: 'refused' }) => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), more); };
+      // Already merged (a run resumed after a crash between the merge and its record): the work is on the base; done.
+      if (p?.state === 'MERGED') return 'merged';
+      if (p?.state === 'CLOSED') refuse('it is closed');
       if (p?.isCrossRepository) refuse('it comes from a fork');
       const ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`);

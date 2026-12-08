@@ -68,8 +68,9 @@ export function fromGithub(event, body, { prefix = 'of/', ticketFor = ticketIn(p
 
 export const readRaw = req => new Promise((ok, no) => {
   const parts = []; let n = 0;
-  // Over the limit: keep the socket and drain the rest unstored, so the 413 reaches the client; the reply closes the connection.
-  req.on('data', d => { n += d.length; if (n > LIMIT) { parts.length = 0; no(Object.assign(new Error('too large'), { status: 413, code: 'payload_too_large', close: true })); } else if (n <= LIMIT) parts.push(d); });
+  // Over the limit: keep the socket and drain the rest unstored, so the 413 reaches the client. The reply does not close the connection:
+  // a close while the client still writes resets the socket (ECONNRESET on Node 24) and the client never sees the 413.
+  req.on('data', d => { n += d.length; if (n > LIMIT) { parts.length = 0; no(Object.assign(new Error('too large'), { status: 413, code: 'payload_too_large' })); } else if (n <= LIMIT) parts.push(d); });
   req.on('end', () => ok(Buffer.concat(parts).toString('utf8')));
   req.on('error', no); req.on('aborted', () => no(Object.assign(new Error('aborted'), { status: 400 })));
 });
@@ -145,7 +146,7 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { 
   const wait = pull?.failures ? Math.min((cfg.pullBackoffSeconds ?? 30) * 1000 * 2 ** pull.failures, (cfg.pullBackoffMaxMinutes ?? 15) * 60_000) : 0;
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
   if (adapters.tracker && due && !backedOff) {
-    try { const evs = await adapters.tracker.pull(); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
+    try { const evs = await adapters.tracker.pull(db); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
   const started = await ctl.tick();
   if (adapters.tracker?.push) {

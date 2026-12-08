@@ -21,6 +21,10 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 export const START_FAILS = 5;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
+// A tick call to an adapter ends after this long, so one hung call cannot stall the serial chain.
+export const TICK_CALL_MS = 120_000;
+const bounded = (p, ms = TICK_CALL_MS) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`timed out after ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
+
 export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
     minFreeGb = 5, disk = () => { const s = statfsSync('.'); return s.bavail * s.bsize; } } = cfg;
@@ -35,9 +39,10 @@ export function createController(db, cfg) {
   let stopping = false;
   // A capacity event: every account is exhausted, so no new job starts until then. The time is kept in the database
   // (meta), so a restart does not forget it. An event with no time pauses for one recheck, never for ever.
-  const pausedUntil = () => Number(db.raw.prepare(`SELECT value FROM meta WHERE key='capacity_until'`).get()?.value ?? 0);
-  const setPause = t => db.raw.prepare(`INSERT INTO meta (key,value) VALUES ('capacity_until',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(t));
+  const pausedUntil = () => Number(db.meta('capacity_until') ?? 0);
+  const setPause = t => db.meta('capacity_until', t);
   let swept = null; // runs that ended after this time still get their worktree removed (see sweep)
+  const unswept = new Set(); // runs whose worktree removal failed: each sweep tries them again until one works
   // Every run move writes its ticket's stage, so only a stage an older engine stored can differ: heal it once here.
   db.healStages();
 
@@ -78,10 +83,15 @@ export function createController(db, cfg) {
   function launch(runId) {
     // The machine stays awake while any job runs (the platform adapter's sleep blocker).
     awake?.acquire();
+    const launched = db.now();
     if (!proc) {
       const done = executeRun(db, runId, { runbooks, code, waits, adapters, policy }, { ttl, stopping: () => stopping, log })
-        .catch(e => log(`${runId} ${e.message ?? e}`))
-        .finally(() => { live.delete(runId); awake?.release(); db.wake(); }); // the slot is free: wake the tick
+        .then(res => ({ lost: res?.state === 'lost' }), e => { log(`${runId} ${e.message ?? e}`); return {}; })
+        .then(({ lost }) => {
+          live.delete(runId); awake?.release();
+          if (!lost) settleExit(runId, launched, 0, null); // the same settle as a job process that ended
+          db.wake(); // the slot is free: wake the tick
+        });
       live.set(runId, { done });
       return;
     }
@@ -89,34 +99,47 @@ export function createController(db, cfg) {
     if (policy.jobKill != null) args.push('--kill-grace', String(policy.jobKill));
     if (proc.config) args.push('--config', proc.config);
     // Its own process group, so a cancel also stops what the step started (an agent, a shell).
-    const child = spawn(process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
-    const launched = db.now();
-    const done = new Promise(ok => child.on('exit', (code, signal) => {
-      live.delete(runId);
-      awake?.release();
-      const run = db.run(runId);
-      if (run?.state === 'cancelling') settleCancel(run);
-      else if (run?.state === 'running') {
-        // The job died: let its claim lapse so the next tick resumes the run. A job that died before any step wrote
-        // (a full disk, a newer schema, a crash at load) is counted: it resumes after a growing wait, then fails the run.
-        const key = `startfails:${runId}`;
-        const progressed = db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
-        const n = progressed ? 0 : Number(db.raw.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value ?? 0) + 1;
-        if (n) db.raw.prepare('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(n));
-        else db.raw.prepare('DELETE FROM meta WHERE key=?').run(key);
-        if (n >= (policy.startFails ?? START_FAILS)) {
-          const error = `job ${runId} died ${n} times before any step wrote (${signal ?? code})`;
-          if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
-          log(error);
-        } else {
-          db.moveRun(runId, ['running'], 'running', { claimUntil: n ? db.now() + Math.min(2 ** n * 1000, 5 * 60_000) : 0 });
-          log(`${runId} job ended (${signal ?? code}); resumes ${n ? `in ${Math.min(2 ** n, 300)} s` : 'next tick'}`);
-        }
-      }
-      db.wake(); // the slot is free and the claim has lapsed: the engine's own writes do not touch the wake file
-      ok({ code, signal });
-    }));
+    const child = spawn(proc.node ?? process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+    const done = new Promise(ok => {
+      let ended = false;
+      // 'exit' and a spawn 'error' (EAGAIN, ENOMEM, EMFILE: no 'exit' follows) take the same died-before-start path, once.
+      const onEnd = (code, signal) => {
+        if (ended) return;
+        ended = true;
+        live.delete(runId);
+        awake?.release();
+        try { settleExit(runId, launched, code, signal); }
+        catch (e) { log(`${runId} job end not recorded: ${e.message ?? e}`); } // a locked or full database must not escape an event callback
+        try { db.wake(); } catch {} // the slot is free and the claim has lapsed: the engine's own writes do not touch the wake file
+        ok({ code, signal });
+      };
+      child.on('exit', onEnd);
+      child.on('error', e => { log(`${runId} job did not start: ${e.message ?? e}`); onEnd(e.code ?? 'spawn-error', null); });
+    });
     live.set(runId, { done, child });
+  }
+
+  // One settle for a job that ended, in a child process or in this one: a cancel completes; a run left 'running'
+  // (the job died) lapses its claim so the next tick resumes it.
+  function settleExit(runId, launched, code, signal) {
+    const run = db.run(runId);
+    if (run?.state === 'cancelling') settleCancel(run);
+    else if (run?.state === 'running') {
+      // The job died: let its claim lapse so the next tick resumes the run. A job that died before any step wrote
+      // (a full disk, a newer schema, a crash at load) is counted: it resumes after a growing wait, then fails the run.
+      const key = `startfails:${runId}`;
+      const progressed = db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
+      const n = progressed ? 0 : Number(db.meta(key) ?? 0) + 1;
+      db.meta(key, n || null);
+      if (n >= (policy.startFails ?? START_FAILS)) {
+        const error = `job ${runId} died ${n} times before any step wrote (${signal ?? code})`;
+        if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
+        log(error);
+      } else {
+        db.moveRun(runId, ['running'], 'running', { claimUntil: n ? db.now() + Math.min(2 ** n * 1000, 5 * 60_000) : 0 });
+        log(`${runId} job ended (${signal ?? code}); resumes ${n ? `in ${Math.min(2 ** n, 300)} s` : 'next tick'}`);
+      }
+    }
   }
 
   function signal(child, sig, group) {
@@ -135,10 +158,13 @@ export function createController(db, cfg) {
     if (!adapters.agent?.finish) return;
     const since = swept ?? db.now() - 24 * 3600_000;
     swept = db.now();
-    for (const r of db.runs(`state IN ('failed','cancelled','paused','superseded') AND ended >= ?`, since)) {
+    // A done run is here too: its job may have died between the end of the run and the removal.
+    const runs = new Map(db.runs(`state IN ('done','failed','cancelled','paused','superseded') AND ended >= ?`, since).map(r => [r.id, r]));
+    for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
+    for (const r of runs.values()) {
       if (live.has(r.id)) continue;
-      try { await adapters.agent.finish({ run: r.id, done: false, ticket: db.ticket(r.ticket) ?? { id: r.ticket } }); }
-      catch (e) { log(`${r.id} worktree not removed: ${e.message ?? e}`); }
+      try { await bounded(adapters.agent.finish({ run: r.id, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } })); unswept.delete(r.id); }
+      catch (e) { unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`); }
     }
   }
 
@@ -180,7 +206,8 @@ export function createController(db, cfg) {
   }
 
   // Paused (config paused): every running session ends, its ticket ready again once the pause lifts (a withdrawn run
-  // is no stop), and every armed merge is disarmed so nothing lands. The arm step then reads MERGE_LATER, so the
+  // is no stop), and every armed merge is disarmed so nothing lands, whatever state its run is in (a run that was
+  // re-checking its merge wait is withdrawn above, and its pull request is still disarmed). The arm step then reads MERGE_LATER, so the
   // merged wait arms it again when the run resumes.
   async function hold() {
     for (const r of db.runs(`state IN ('running','interrupted')`)) {
@@ -188,12 +215,12 @@ export function createController(db, cfg) {
       db.addEntry({ ticket: r.ticket, kind: 'withdrawn', body: { run: r.id, paused: true }, key: `withdrawn:${r.id}` });
       log(`${r.ticket} withdrawn: paused`);
     }
-    const armed = db.raw.prepare(`SELECT s.run, s.id FROM steps s JOIN runs r ON r.id=s.run WHERE r.state='waiting' AND s.output='"armed"'`).all();
+    const armed = db.raw.prepare(`SELECT s.run, s.id FROM steps s JOIN runs r ON r.id=s.run WHERE r.state IN ('waiting','running','interrupted','cancelling','cancelled') AND s.output='"armed"'`).all();
     for (const { run, id } of armed) {
       const ticket = db.ticket(db.run(run).ticket);
       const pr = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND output LIKE '%/pull/%'`).all(run).map(x => JSON.parse(x.output)).join(' ').match(/\/pull\/(\d+)/);
       try {
-        if (pr) await (adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(Number(pr[1]));
+        if (pr) await bounded(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(Number(pr[1]))));
         db.setStep(run, id, 'done', MERGE_LATER);
         log(`${ticket.id} merge disarmed: paused`);
       } catch (e) { log(`${ticket.id} merge not disarmed: ${e.message ?? e}`); }
@@ -251,13 +278,19 @@ export function createController(db, cfg) {
     }
     endCancels();
     // A question whose tracker post failed is posted again, paused or not: the owner still has to see it.
-    await repost(db, adapters);
+    await bounded(repost(db, adapters)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     if (stopping || db.now() < pausedUntil()) return 0;
     let started = 0;
     // A run whose job died, or that a shutdown stopped between steps, resumes under the same id.
     // The claim is compare-and-set, so of two controllers only one takes a run.
     for (const r of db.runs(`state='interrupted' OR (state='running' AND claim_until < ?)`, db.now())) {
-      if (live.has(r.id)) continue;
+      if (live.has(r.id)) {
+        // A job whose heartbeat stopped (a wedged loop, a stopped process) never exits and holds its slot: once its
+        // claim has been lapsed for a whole ttl, its process group is killed and the exit handler resumes the run.
+        const h = live.get(r.id);
+        if (h.child && r.state === 'running' && r.claim_until < db.now() - ttl) { log(`${r.id} job wedged: killed`); signal(h.child, 'SIGKILL', true); }
+        continue;
+      }
       const took = r.state === 'interrupted'
         ? db.moveRun(r.id, ['interrupted'], 'running', { claimUntil: db.now() + ttl, owner })
         : db.claim(r.id, { owner, ttl });
@@ -272,8 +305,8 @@ export function createController(db, cfg) {
     // event woke is checked again after `recheck`. Its finished steps are skipped.
     for (const r of paused ? [] : db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
-      const held = db.raw.prepare(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(r.id);
-      const out = held?.output ? JSON.parse(held.output) ?? {} : {};
+      const held = db.waitingStep(r.id);
+      const out = held?.output ?? {};
       const since = (sql, ...a) => !!db.raw.prepare(sql).get(r.ticket, held.at, ...a);
       const due = !held || (out.retryAt ? db.now() >= out.retryAt : db.now() - held.at >= recheck
         || since(`SELECT 1 FROM entries WHERE ticket=? AND at>=? AND kind='answer'`)
@@ -298,7 +331,7 @@ export function createController(db, cfg) {
       // One transaction: the run starts, a paused run of this ticket ends as superseded (it never resumes now),
       // and the ticket takes its lane.
       const began = db.tx(() => {
-        if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner })) return false;
+        if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) })) return false;
         for (const p of db.runs(`ticket=? AND state='paused'`, ticket.id)) db.moveRun(p.id, ['paused'], 'superseded');
         db.upsertTicket({ ...db.ticket(ticket.id), lane });
         return true;
@@ -310,15 +343,20 @@ export function createController(db, cfg) {
     return started;
   }
 
+  // The runbook a new run keeps. A runbook that cannot load is not kept here: the job meets the same fault and the start-failure count handles it.
+  function runbookOf(job) { try { return runbooks[job]; } catch { return undefined; } }
+
   // How long until the next deadline the database or this controller holds falls due (ms, 0 = now), or null when
-  // none is pending: a retry time, an expired claim, the end of a capacity pause, the 15 s cancel escalation, the
+  // none is pending: a retry time, a failed event's retry, an expired claim, the end of a capacity pause, the 15 s cancel escalation, the
   // recheck of a wait. The caller arms one timer for it after every tick, so no deadline waits for a slow poll.
   function nextDue() {
     const now = db.now();
     const at = [];
     const held = pausedUntil();
     if (!paused && held > now && held !== Infinity) at.push(held); // a paused tick settles neither a capacity pause nor a wait
-    for (const r of db.runs(`state='running'`)) if (r.claim_until != null && !live.has(r.id)) at.push(r.claim_until);
+    const retry = db.nextEventRetry(); // a failed note or answer: its retry, not the next slow poll
+    if (retry != null) at.push(retry);
+    for (const r of db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until);
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
       if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + 15_001 - Date.now()) : 0));
@@ -326,8 +364,8 @@ export function createController(db, cfg) {
     }
     for (const r of paused ? [] : db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
-      const held = db.raw.prepare(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(r.id);
-      const out = held?.output ? JSON.parse(held.output) ?? {} : {};
+      const held = db.waitingStep(r.id);
+      const out = held?.output ?? {};
       at.push(!held ? now : out.retryAt ?? held.at + recheck);
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;

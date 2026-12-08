@@ -48,6 +48,27 @@ test('pause-ends-running-sessions-and-disarms-armed-merges', async () => {
   assert.deepEqual(disarmed, [7]);
 });
 
+test('pause-disarms-the-merge-of-a-run-it-withdraws', async () => {
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
+  // A run that is 'running' (re-checking its merge wait) while its pull request is armed.
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/9');
+  db.setStep('T-1#1', 'build/arm', 'done', 'armed');
+  db.moveRun('T-1#1', ['running'], 'running', { claimUntil: 0 });
+  const disarmed = [];
+  const github = { disarmMerge: async n => disarmed.push(n) };
+  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 3, rank: 1 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true });
+  await c.tick();
+  await c.settle();
+  assert.equal(db.run('T-1#1').state, 'cancelled');
+  assert.deepEqual(disarmed, [9], 'its pull request is disarmed in the pause');
+  assert.equal(db.step('T-1#1', 'build/arm').output, MERGE_LATER);
+  await c.tick();
+  assert.deepEqual(disarmed, [9]);
+});
+
 test('a-cancelled-required-check-runs-again-once', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });

@@ -391,3 +391,20 @@ test('a tracker create retried with the same key files one issue and one link', 
   assert.equal(links.size, 1, 'one link for one key');
   assert.equal(a.id, b.id);
 });
+
+test('the Linear pull cursor lives in the work database: a new database with an old cursor file reads everything again', async () => {
+  const { open } = await import('../src/db.mjs');
+  const f = fakeLinear({ issues: [issue('T-1', { updatedAt: '2026-12-01T00:00:00.000Z' })] });
+  const cursorFile = join(mkdtempSync(join(tmpdir(), 'of-linear-')), 'cursor.json');
+  const db = open();
+  const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile }).pull(db);
+  evs.commit();
+  assert.ok(db.kv('linear:since'), 'the position is stored in the database');
+  const again = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile }).pull(db);
+  assert.equal(f.calls.at(-1).variables.filter.updatedAt.gte, '2026-12-01T00:00:00.000Z', 'the same database resumes');
+  assert.equal(again.length, 1);
+  writeFileSync(cursorFile, JSON.stringify({ since: '2026-12-05T00:00:00.000Z' })); // a file kept after a restore or a redo
+  const fresh = open(); // a restored or recreated database has no position
+  await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile }).pull(fresh);
+  assert.equal(f.calls.at(-1).variables.filter.updatedAt, undefined, 'a database with no position never trusts a file beside it');
+});

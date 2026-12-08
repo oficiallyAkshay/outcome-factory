@@ -244,10 +244,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
     } },
-    // Restart a stopped ticket: it becomes ready, so a new run can start. 409 when it is not stopped.
+    // Restart a stopped ticket: it becomes ready, so a new run can start. A repeat answers 200 again; 409 when it is done.
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      if (!db.reopen(params.id, 'ui')) throw httpError(409, 'the ticket is not stopped');
+      // A repeat of a restart that worked (the ticket is already open) answers the ticket again.
+      if (!['ready', 'running', 'waiting'].includes(db.ticket(params.id).stage) && !db.reopen(params.id, 'ui')) throw httpError(409, 'the ticket is not stopped');
       json(res, 200, placed([db.ticket(params.id)])[0]);
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
@@ -388,8 +389,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // Keep or retire a lesson ({ status }), or change its text ({ text }, trimmed; an empty text is ignored).
     { method: 'POST', path: '/api/lessons/:id', handler: async ({ params, req, res }) => {
       const { status, text } = await body(req);
-      let l;
-      try { l = db.setLesson(params.id, status, typeof text === 'string' ? text.trim() || null : null); } catch { throw httpError(400, 'status must be proposed, kept or retired'); }
+      if (status != null && !['proposed', 'kept', 'retired'].includes(status)) throw httpError(400, 'status must be proposed, kept or retired');
+      const l = db.setLesson(params.id, status, typeof text === 'string' ? text.trim() || null : null);
       if (!l) throw httpError(404, 'no lesson');
       json(res, 200, lessonView(l));
     } },
@@ -517,7 +518,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (req.method === 'OPTIONS') {
           if (origin) {
             res.setHeader('access-control-allow-methods', 'GET, POST, PUT, OPTIONS');
-            res.setHeader('access-control-allow-headers', 'authorization, content-type');
+            res.setHeader('access-control-allow-headers', 'authorization, content-type, idempotency-key, last-event-id');
             res.setHeader('access-control-max-age', '600');
           }
           res.writeHead(204); return res.end();

@@ -5,6 +5,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { screenChildren, fileChild } from './child.mjs';
 
 const PLACEHOLDER = /\{\{\s*([\w.-]+)\s*\}\}/g;
 const keyOf = (f, i) => f.key ?? String(i + 1);
@@ -129,12 +130,19 @@ function fileOrder(files) {
 }
 
 // File a plan's tickets through the tracker's create call. Returns { key: ticket id }.
-export async function fileTickets(plan, tracker, { parent = null } = {}) {
+// With `db` (the running ticket's database) each ticket goes through the shared child filing: the outbound screen,
+// the local fallback when the tracker has no create call, one upsert, and a record on the parent.
+export async function fileTickets(plan, tracker, { parent = null, db = null, adapters = {} } = {}) {
   const files = plan.files.map((f, i) => ({ ...f, key: keyOf(f, i) }));
   const order = fileOrder(files);
   if (!order.length) return {};
-  if (typeof tracker?.create !== 'function') throw new Error('no tracker with a create call');
+  if (!db && typeof tracker?.create !== 'function') throw new Error('no tracker with a create call');
   const ids = {};
+  if (db) {
+    screenChildren(db, adapters, parent, order.map(f => ({ title: f.title, body: f.text ?? null })));
+    for (const f of order) ids[f.key] = await fileChild(db, { ...adapters, tracker }, parent, { title: f.title, body: f.text ?? null, blockers: (f.blockedBy ?? []).map(b => ids[b]), job: f.runbook ?? null, key: `file:${parent ?? ''}:${f.key}` });
+    return ids;
+  }
   for (const f of order) {
     const { id } = await tracker.create({ title: f.title, body: f.text ?? null, parent, blockers: (f.blockedBy ?? []).map(b => ids[b]), job: f.runbook ?? null, key: `file:${parent ?? ''}:${f.key}` });
     ids[f.key] = id;
@@ -146,9 +154,9 @@ export async function fileTickets(plan, tracker, { parent = null } = {}) {
 // The step is durable, so a finished filing never runs again.
 export function workflowSteps(adapters, cfg) {
   return {
-    'workflow.file': async ({ step, ticket }) => {
+    'workflow.file': async ({ step, ticket, db }) => {
       const plan = planWorkflow(step.with?.workflow ?? step.workflow, { runbooks: cfg.runbooks, workflows: cfg.workflows, params: ticket.params ?? {}, strict: false });
-      return fileTickets(plan, adapters.tracker, { parent: ticket.id });
+      return fileTickets(plan, adapters.tracker, { parent: ticket.id, db, adapters });
     },
   };
 }

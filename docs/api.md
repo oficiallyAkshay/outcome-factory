@@ -12,12 +12,12 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/tickets/:id` | One ticket with its Done-when `lines`, entries and runs. |
 | GET | `/api/tickets/:id/why` | `{ ticket, why, explain }`: one plain line on why the ticket is not starting, such as `3rd in web, 2 slots`, `Blocked by ABC-9, ABC-12`, `Blocked by ABC-9` or `Waits for your answer`. |
 | POST | `/api/tickets/:id/notes` | A note from the UI. It becomes a `note` event on the ticket. |
-| POST | `/api/tickets/:id/restart` | Restart a stopped ticket: it becomes `ready`, so a new run can start (`outcome-factory restart <id>` does the same). Answers the ticket. 409 when it is not stopped. |
+| POST | `/api/tickets/:id/restart` | Restart a stopped ticket: it becomes `ready`, so a new run can start (`outcome-factory restart <id>` does the same). Answers the ticket; a repeat on an already open ticket answers it again (200). 409 when it is done. |
 | POST | `/api/tickets/:id/answer` | Answer an open question: `{ round, choice, text }`. Recorded as it is, with no agent reading it. See [Questions](#questions). |
 | GET | `/api/blobs/:hash` | One stored file, such as a picture on a question, by the SHA-256 of its bytes. Served with its content type; the bytes never change. 404 when there is none. |
 | GET | `/api/runs` | Runs, newest first. Paged. |
 | GET | `/api/runs/:id` | One run's record: the run with `steps` (each step: `run`, `id`, `state`, `attempts`, `output`, `at`; a reader that connects late reads them here instead of the stream), `model`, `account`, `cost` (US dollars), `tokens`, `repo_commit` (the commit it started from), and `ci_minutes` and `ci_cost` (US dollars): the CI its pull requests used, added once their checks finished (null before); `inputs`, the content hash each step used last for each input (`runbook`, `rules`, `brief`, `lessons`, `merges`: the pull requests merged in the last 14 days on the paths the ticket names; `command`: a code step's supplied command); and `changed`, each input whose hash changed when the run resumed (`{ step, role, from, to, at }`). 404 for an unknown run. |
-| POST | `/api/runs/:id/cancel` | Cancel a run: a running job stops and the run ends `cancelled`. 409 when it already ended, 404 when there is no such run; both use the error shape. |
+| POST | `/api/runs/:id/cancel` | Cancel a run: a running job stops and the run ends `cancelled`. A repeat on a run already `cancelling` or `cancelled` answers 200 with its state. 409 when it ended another way, 404 when there is no such run; both use the error shape. |
 | GET | `/api/lanes` | `{ key, lanes: [{ id, values, slots, used, mode, catchAll? }], pools: [{ id, jobs, slots, used, mode }] }`. `key` is `repo` or `team`. `mode` is `live`, `plan-only` or `off`. |
 | PUT | `/api/lanes` | Save lanes and pools to the config file. The body is the GET answer without `used`. `400` with a reason on a value in two lanes, mixed key kinds or two catch-all lanes; `409` when the engine has no config file. |
 | POST | `/api/lanes/:id` | Set one lane's or pool's mode: `{ mode, force? }`, written to the config file. `400` on another word, `404` on no such lane or pool, `409` when the engine has no config file. Going `live` from another mode always needs the lane's cutover gate met (see `outcome-factory compare`; with no incumbent file nothing is measured, so the gate is not met). Each decision is recorded as a `cutover` entry under ticket `lane:<id>` with the measured numbers, and `force: true` is recorded as `forced`. A lane the config file turns live on a hot reload goes through the same gate and stays in its old mode when it is not met. Otherwise `409` with code `cutover_gate` and `details` `{ lane, engine, incumbent, minDone, ok, why }`, unless `force: true`. |
@@ -68,7 +68,7 @@ a closed or cancelled ticket to an open state, or a restart lifts a stop, the ru
 makes the ticket `done` or `stopped`.
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
-Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `cutover_gate`, `internal`); `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
+Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `cutover_gate`, `busy`, `unavailable`, `internal`, `error`); `unavailable` is the `503` answer of a hook that has no secret; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a `503` or `504` carries `internal` with its own message. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
 
 ## Token
 
@@ -129,6 +129,15 @@ Each Done-when line of an outcome's text is a record (`lines` on the ticket): `l
 changed line is open again, and a tick on the tracker is not a result. The review's RESULT gives one entry per line
 (`lines: [{ line, met, value, evidence }]`), written in one transaction. A `met` verdict is refused while any line is
 not met. Each met line's checkbox is then ticked on the tracker once (a `ticked` entry); nothing else in the text changes.
+
+A run carries `epoch`, which a takeover (a claim, or a move to running from another state) adds one to; a job renews its claim only at the epoch
+it started under, so a job that lost its run stops. A run that ends carries `end_reason`: `keep_open` (a review that wrote more work or asked, so
+its outcome stays open) or `withdrawn` (the run was taken back for other work), or null. A step is written only while its run is open, and a done
+step is final (a trigger refuses any other write).
+
+An event whose handling fails is tried again after 5 s, 30 s, 2 min and 10 min. The fifth failure is final: the event is marked handled and is
+not tried again. The engine records that once, as a `finding` entry on the event's ticket (`event <type> failed: <error>`; a failed note is
+kept as a note with its text), so a dead event is visible on its ticket.
 
 ## Notes
 

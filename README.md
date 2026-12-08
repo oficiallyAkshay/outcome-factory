@@ -65,7 +65,7 @@ Outcome Factory takes the goals you rank and works each one to done, on your own
 - 🔁 **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts.
 - 🙋 **It asks, you decide.** A question comes with options and a recommendation. Only the branch that needs your answer waits.
 - 🧰 **Bring your own tools.** Your tracker, your code host, your coding agents, your chat, on your machine.
-- 📖 **Small enough to read.** About 2,900 lines in 30 files, no dependencies.
+- 📖 **Small enough to read.** About 6,200 lines in 44 files, no dependencies.
 
 ## Lanes
 
@@ -79,7 +79,8 @@ A config with the old lanes by jobs (`min`, `max`, `rank`) still loads, mapped l
 | --- | --- |
 | Jobs all `review` or `triage` | A pool with the old `max` as its slots. |
 | Any other lane | One catch-all lane: the first such lane's id, and the old `slots` less the pool slots (at least 1). |
-| `rank`, `min`, `outcomeMax`, `aging`, `outcomes` | Dropped. |
+| A lane that lists `outcomes` | Stays a lane by outcomes: it keeps its id, outcomes, jobs, mode, `rank` and `min`. |
+| `outcomeMax`, `aging` | Dropped. |
 
 Save the lanes once from the web page, or by hand, to write the new form.
 
@@ -114,7 +115,7 @@ On a Mac, the app is all you need. From a terminal, it needs Node 22.13 or newer
 It uses the logins you already have: your coding agent's own login, the GitHub CLI's login, a Linear API key and a chat webhook, each read from your config at run time.
 
 - ❌ sends your files anywhere. Your code goes only to the coding agent you chose
-- ❌ updates itself
+- ✅ updates itself by default: a minute after start and then every 6 hours, `serve` checks the latest GitHub release, installs a newer one and restarts on it. Turn it off with `"update": { "auto": false }` in the config
 - ❌ sends telemetry. It talks only to your tracker, GitHub, your chat and your coding agent
 - ❌ runs in a cloud. Its memory is one local file on your machine
 

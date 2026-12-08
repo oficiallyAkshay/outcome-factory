@@ -69,6 +69,16 @@ test('the GitHub adapter merges with squash now, or arms auto-merge', async () =
   assert.ok(calls.includes('gh pr merge 5 --auto --squash --match-head-commit abc --subject Pull request #5 --body  --repo o/r'));
 });
 
+test('merge and armMerge on an already merged pull request answer merged and call no gh merge; a closed one is refused', async () => {
+  for (const auto of [false, true]) {
+    const { g, calls } = gh([['title,state', { state: 'MERGED', headRefName: 'b', headRefOid: 'zzz' }]]);
+    assert.equal(await (auto ? g.armMerge(4) : g.merge(4)), 'merged');
+    assert.ok(!calls.some(c => c.includes('pr merge')));
+  }
+  const { g } = gh([['title,state', { state: 'CLOSED', headRefName: 'b', headRefOid: 'abc' }]]);
+  await assert.rejects(g.merge(4), /closed/);
+});
+
 test('the GitHub adapter merges now when the repository does not allow auto-merge and checks pass', async () => {
   const { g, calls } = gh([
     ['--auto', GH.autoOff()],

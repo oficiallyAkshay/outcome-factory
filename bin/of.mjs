@@ -140,6 +140,9 @@ const commands = {
       console.log(`api on http://127.0.0.1:${bound}`);
     });
     process.once('exit', () => release());
+    // A stray failure in an event callback is logged; the serve loop stays up.
+    process.on('uncaughtException', e => console.error('uncaught:', e?.stack ?? e));
+    process.on('unhandledRejection', e => console.error('unhandled rejection:', e?.stack ?? e));
     const one = serial(e => console.error(e.message)); // one tick at a time
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
