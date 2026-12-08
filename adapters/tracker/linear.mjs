@@ -240,6 +240,7 @@ export function linear({
       const pushed = stored !== undefined ? Number(stored) : cursor.pushed ?? (pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m);
       const keep = n => rows(`INSERT INTO intake (name,value) VALUES ('linear:pushed',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`).run(String(n));
       if (stored === undefined) keep(pushed);
+      const owe = id => rows(`INSERT INTO intake (name,value) VALUES (?,'1') ON CONFLICT(name) DO NOTHING`).run(`linear:owed:${id}`);
       const list = rows(`SELECT e.rowid AS seq, e.key, e.ticket, e.kind, e.body FROM entries e JOIN tickets t ON t.id=e.ticket
         WHERE t.source='linear' AND e.kind='stage' AND e.rowid > ? ORDER BY e.rowid`).all(pushed);
       for (const e of list) {
@@ -257,8 +258,23 @@ export function linear({
           if ((failures.set(e.seq, (failures.get(e.seq) ?? 0) + 1).get(e.seq)) < PUSH_TRIES) throw err;
           db.addEntry({ ticket: e.ticket, kind: 'finding', key: `push:${e.seq}`, body: { error: `linear: could not write ${e.kind} back: ${err.message ?? err}` } });
           failures.delete(e.seq);
+          owe(e.ticket); // the entry leaves the log, but the ticket is owed a level check against its derived stage
         }
         keep(e.seq); // saved per entry, so a failure part way resends nothing already sent
+      }
+      // Level check: a ticket whose entry was given up is compared with Linear as it is now. The desired state is the
+      // derived stage (its latest stage entry) mapped through map.out; the ticket moves only when the two differ.
+      for (const { name } of rows(`SELECT name FROM intake WHERE name LIKE 'linear:owed:%'`).all()) {
+        const id = name.slice('linear:owed:'.length);
+        try {
+          const stage = db.entries(id, 'stage').at(-1)?.body?.stage;
+          const want = stage && map.out[stage];
+          if (want) {
+            const seen = (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name;
+            if (seen !== want) await api.moveTo(id, want);
+          }
+          rows(`DELETE FROM intake WHERE name=?`).run(name);
+        } catch { /* still owed: the next push checks again */ }
       }
       return list.length;
     },
