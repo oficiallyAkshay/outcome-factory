@@ -18,7 +18,7 @@ export const RECHECK = 10 * 60_000;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
 export function createController(db, cfg) {
-  let { lanes = [], slots = 1, pools = [], runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, ttl = CLAIM_TTL, guard, awake, recheck = RECHECK } = cfg;
+  let { lanes = [], slots = 1, pools = [], runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? CLAIM_TTL, guard, awake, recheck = policy.recheck ?? RECHECK } = cfg;
   // Hot reload: swap lanes, pools, slots and runbooks between ticks; a running job keeps what it started with.
   const configure = next => ({ lanes = lanes, slots = slots, pools = pools, runbooks = runbooks } = next);
   // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
@@ -67,7 +67,7 @@ export function createController(db, cfg) {
     // The machine stays awake while any job runs (the platform adapter's sleep blocker).
     awake?.acquire();
     if (!proc) {
-      const done = executeRun(db, runId, { runbooks, code, waits, adapters }, { ttl, stopping: () => stopping, log })
+      const done = executeRun(db, runId, { runbooks, code, waits, adapters, policy }, { ttl, stopping: () => stopping, log })
         .catch(e => log(`${runId} ${e.message ?? e}`))
         .finally(() => { live.delete(runId); awake?.release(); });
       live.set(runId, { done });
@@ -247,7 +247,7 @@ export function createController(db, cfg) {
 
   // Start no new job. Running steps get `grace` ms to finish; the run then stops before its next step and
   // is kept for resume. A job still running after the grace is killed; its run resumes at that step.
-  async function shutdown({ grace = 30_000 } = {}) {
+  async function shutdown({ grace = policy.grace ?? 30_000 } = {}) {
     stopping = true;
     for (const h of live.values()) if (h.child) signal(h.child, 'SIGTERM', false);
     let timer;
