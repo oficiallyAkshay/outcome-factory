@@ -11,6 +11,8 @@ export function worktrees({ repo, dir, base = 'HEAD', run = exec }) {
   const has = branch => git('rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).then(() => true, () => false);
   return {
     path: id => join(root, name(id)),
+    // The branch a run's work is committed on: the push step pushes this one.
+    branch: id => `of/${name(id)}`,
     async open(id) {
       const path = join(root, name(id));
       if (existsSync(path)) return path;

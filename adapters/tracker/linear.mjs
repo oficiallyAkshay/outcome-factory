@@ -19,6 +19,7 @@ export function linear({
   jobLabels = {}, jobPrefix = 'job:', repoPrefix = 'repo:', defaultJob = 'build', jobFor, outcomeFrom = 'project', parentJob = null, // parentJob: the job a parent ticket runs (an outcome review); none by default // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
   outcomeFor = i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? team : i.project?.name ?? team),
   states = {}, cursorFile = null, pushFrom = 'now', repos = null, // repos: the known repo names; a ticket outside them is not work here
+  outcomes = null, // outcomes: the outcome ids this install works; set, only those and their child tickets are read
   retries = 5, minRemaining = 5, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now(),
 } = {}) {
   const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
@@ -111,6 +112,8 @@ export function linear({
         for (const i of issues.nodes) {
           // On the first full pull, a canceled issue is not news: skip it unless the engine already knows it.
           if (!since && ['canceled', 'duplicate'].includes(i.state?.type)) continue;
+          // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work.
+          if (outcomes && !outcomes.includes(i.identifier) && !outcomes.includes(i.parent?.identifier)) continue;
           events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
             if (c.body?.includes(MARKER)) continue; // the engine's own comment, never a note
