@@ -302,6 +302,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     addEntry(e) {
       assertValid('entry', e);
+      if (e.kind === 'question') assertValid('question', e.body);
       const key = e.key ?? `${e.ticket}:${e.kind}:${e.round ?? 0}:${JSON.stringify(e.body)}`;
       const r = st('INSERT OR IGNORE INTO entries (key,ticket,kind,round,body,at) VALUES (?,?,?,?,?,?)')
         .run(key, e.ticket, e.kind, e.round ?? null, JSON.stringify(e.body), now());
