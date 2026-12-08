@@ -2,6 +2,7 @@
 
 ## Next
 
+- A cancelled check on a pull request that waits to merge runs again once per run (`gh run rerun --failed`) before it counts as failed.
 - Pause (`"paused": true`, hot reloaded) also ends running sessions, their tickets ready again when it lifts, and disarms armed auto-merges, which are armed again when their runs resume.
 - Run watch: an agent alive with no output for `silent` seconds (agent config or step, default 20 minutes) is stopped with its process tree, and its step fails with kind `silent`.
 - Learning: a lesson store in the kernel (schema migration 18: text, scope `all`, `repo:<name>` or `board:<name>`, status `proposed`, `kept` or `retired`, source runs). `GET /api/lessons` and `POST /api/lessons/:id`. The planner and the review keep the lessons the model returns as proposed; every agent prompt carries the kept lessons of its scope. `outcome-factory lessons import <folder>` fills the store from markdown lesson files; `outcome-factory learn` (and `"learn": { "everyHours": n }`, off by default) proposes lessons from the runs that ended since the last pass.

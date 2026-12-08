@@ -191,6 +191,11 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
       }
       throw last;
     },
+    // Runs a check's failed jobs again, by the Actions run in its details link.
+    async rerun(detailsUrl) {
+      const id = String(detailsUrl).match(/\/actions\/runs\/(\d+)/)?.[1];
+      if (id) await gh('run', 'rerun', id, '--failed');
+    },
     // Turns auto-merge off again (a pause): the pull request stays open and unmerged.
     async disarmMerge(number) { await gh('pr', 'merge', String(number), '--disable-auto'); },
     // Merges main into a branch that is behind it (a repository that wants branches up to date).
