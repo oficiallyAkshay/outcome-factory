@@ -154,3 +154,29 @@ test('reading a note runs beside the tick, not inside it', async () => {
   assert.equal(db.pendingEvents().length, 0);
   assert.equal(db.entries('A-1', 'note').length, 1);
 });
+
+test('an event that fails once is tried again after a back-off, and recorded and parked only after five tries', async () => {
+  const db = open();
+  const c = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {} });
+  db.upsertTicket({ id: 'A', source: 't', job: 'build' });
+  const real = db.upsertTicket.bind(db);
+  let busy = true;
+  db.upsertTicket = t => { if (busy && t.id === 'B') throw new Error('SQLITE_BUSY'); return real(t); };
+  db.addEvent({ key: 'e', source: 't', type: 'ticket.upsert', ticket: 'A', payload: { id: 'B', job: 'build' } });
+  await c.tick();
+  assert.equal(db.ticket('B'), undefined);
+  assert.equal(db.pendingEvents().length, 0, 'not due yet: waits for its back-off');
+  assert.equal(db.raw.prepare(`SELECT handled, attempts FROM events WHERE key='e'`).get().handled, 0, 'a failure does not mark it handled');
+  busy = false;
+  db.raw.prepare(`UPDATE events SET retry_at=0 WHERE key='e'`).run();
+  await c.tick();
+  assert.ok(db.ticket('B'), 'the retry applies the change');
+  assert.equal(db.pendingEvents().length, 0);
+  // an event that always fails is parked after five tries, with one finding
+  busy = true;
+  db.addEvent({ key: 'f', source: 't', type: 'ticket.upsert', ticket: 'A', payload: { id: 'B', job: 'build', title: 'x' } });
+  for (let i = 0; i < 6; i++) { db.raw.prepare(`UPDATE events SET retry_at=0 WHERE key='f'`).run(); await c.tick(); }
+  const r = db.raw.prepare(`SELECT handled, attempts FROM events WHERE key='f'`).get();
+  assert.deepEqual({ ...r }, { handled: 1, attempts: 5 });
+  assert.equal(db.entries('A', 'finding').length, 1);
+});
