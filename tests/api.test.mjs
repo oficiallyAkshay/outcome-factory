@@ -599,6 +599,25 @@ test('a ticket reads the same in the list, the detail and the stream: lane is th
   } finally { srv.close(); }
 });
 
+test('the restart and goal replies read as the same ticket view: lane computed, run_lane the stamp, with explain and lines', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'S-9', source: 't', job: 'build', repo: 'web-app', team: 'ABC', lane: 'stamp' });
+  db.startRun({ id: 'S-9#1', ticket: 'S-9', job: 'build' });
+  db.moveRun('S-9#1', ['running', 'waiting'], 'failed'); db.refreshStage('S-9');
+  const { srv, base } = await serve(db, LANES);
+  try {
+    const r = await (await fetch(`${base}/api/tickets/S-9/restart`, { method: 'POST' })).json();
+    const g = await (await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text: 'Add a dark mode' }) })).json();
+    const list = await (await fetch(`${base}/api/tickets`)).json();
+    for (const [name, got] of [['restart', r], ['goal', g]]) {
+      const ref = list.find(t => t.id === got.id);
+      for (const k of ['lane', 'run_lane', 'order', 'explain', 'lines']) assert.ok(k in got, `${name} has ${k}`);
+      for (const k of ['lane', 'run_lane', 'order', 'explain']) assert.deepEqual(got[k], ref[k], `${name} ${k}`);
+    }
+    assert.equal(r.run_lane, 'stamp');
+  } finally { srv.close(); }
+});
+
 test('stats and lanes count a run that only re-checks a wait as using no slot, as the planner does', async () => {
   const db = open(':memory:');
   for (const id of ['A', 'B']) {

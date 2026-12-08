@@ -225,7 +225,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       if (!db.reopen(params.id, 'ui')) throw httpError(409, 'the ticket is not stopped');
-      json(res, 200, db.ticket(params.id));
+      json(res, 200, placed([db.ticket(params.id)])[0]);
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -319,9 +319,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const ck = typeof b.key === 'string' && b.key ? b.key : typeof hk === 'string' && hk ? hk : null;
       const evKey = ck ? `goal:key:${ck}` : null;
       const seen = evKey ? db.raw.prepare('SELECT ticket FROM events WHERE key=?').get(evKey) : null;
-      if (seen?.ticket && db.ticket(seen.ticket)) return json(res, 200, db.ticket(seen.ticket));
+      if (seen?.ticket && db.ticket(seen.ticket)) return json(res, 200, placed([db.ticket(seen.ticket)])[0]);
       const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos, source: 'ui', key: evKey });
-      json(res, 201, t);
+      json(res, 201, placed([db.ticket(t.id) ?? t])[0]);
     } },
     // The planner behind the New outcome page: one model call per message. Body: { outcome, message, history }.
     { method: 'POST', path: '/api/planner', handler: async ({ req, res, signal }) => {
