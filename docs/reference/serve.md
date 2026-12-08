@@ -6,6 +6,8 @@ outcome-factory serve [--every s]
 
 Starts the API on 127.0.0.1 (port from the config, 7420 by default) and the controller loop. The loop pulls the tracker every `--every` seconds, and a new event wakes it at once. Lanes, slots, runbooks and pause reload from the config on the next tick; the port and the database need a restart. On SIGTERM or SIGINT, running steps finish or are recorded for resume.
 
+Updates: a minute after start and then every 6 hours, `serve` checks the latest GitHub release. When it is newer and this engine is a global npm install, it installs it and restarts on it at once. The restart does not stop or wait for running jobs: each job runs in its own process and keeps running, and the new engine leaves it alone while it holds its claim. If a job dies, the new engine resumes its run at the first unfinished step. Under a supervisor (the service, the Mac app: `OF_SUPERVISED=1`) the engine exits with status 75 and the supervisor starts the new version; on its own, it starts the new version itself. An app that manages the engine (the Mac app) sets `OF_ENGINE_HOME`: each version unpacks into `<OF_ENGINE_HOME>/<version>`, the `current` link switches to it in one rename, and the app starts `current/bin/of.mjs` again on exit 75. Turn it off with `"update": { "auto": false }` in the config; `"update": { "everyHours": 12 }` changes the interval.
+
 | Flag | What it does |
 | --- | --- |
 | `--every` | Seconds between tracker pulls. Default 30. |

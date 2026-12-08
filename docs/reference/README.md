@@ -18,5 +18,6 @@ One page per command of the `outcome-factory` CLI.
 | [workflow](workflow.md) | A dry run of a workflow: prints its tree and the tickets it would file, with the parameters filled in. |
 | [lanes](lanes.md) | Lists the lanes with their mode, minimum, maximum and rank. |
 | [lane](lane.md) | Sets one lane's mode in the config. |
+| [update](update.md) | Checks for a newer release and installs it; `version` prints the installed one. |
 
 Back to the [README](../../README.md)

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | goal | install | doctor | serve | tick | status | event | service | schema check | runbook check | workflow plan <id> | lanes | lane
+// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | service | schema check | runbook check | workflow plan <id> | lanes | lane
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
@@ -19,12 +19,14 @@ import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format } from '../src/setup.mjs';
+import { update, VERSION } from '../src/update.mjs';
+import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string', default: '30' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, 'no-service': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 async function boot() {
@@ -49,7 +51,7 @@ async function pullAndTick({ cfg, db, adapters, ctl }) {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off>'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve | tick | status | event <json> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -115,12 +117,42 @@ const commands = {
     loop();
     const timer = setInterval(loop, Number(o.every) * 1000);
     // Shut down gracefully: running steps finish (or are recorded for resume), then the process exits.
-    const stop = async () => { clearInterval(timer); api.close(); await b.ctl.shutdown(); b.db.close(); process.exit(0); };
+    const stop = async () => { clearInterval(timer); clearInterval(checker); api.close(); await b.ctl.shutdown(); b.db.close(); process.exit(0); };
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
+    // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
+    // are handed over, not stopped and not waited for. Off with "update": { "auto": false } in the config.
+    const auto = () => b.cfg.raw?.update?.auto !== false;
+    const restart = async version => {
+      clearInterval(timer); clearInterval(checker);
+      await new Promise(ok => api.close(ok));
+      const { handed } = await b.ctl.handoff();
+      b.db.close();
+      console.log(new Date().toISOString(), `updated to ${version}; restarting, ${handed.length} running job(s) keep running`);
+      // A supervisor (the service, the Mac app) starts the new version; on its own, the engine starts it itself.
+      if (process.env.OF_SUPERVISED) process.exit(75);
+      spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true }).unref();
+      process.exit(0);
+    };
+    const check = one(async () => {
+      if (!auto()) return;
+      const r = await update();
+      if (r.state === 'installed') return restart(r.version);
+      if (r.state !== 'current') console.log(new Date().toISOString(), `update ${r.state}${r.version ? ` ${r.version}` : ''}${r.error ? `: ${r.error}` : ''}`);
+    });
+    const hours = Number(b.cfg.raw?.update?.everyHours ?? 6);
+    setTimeout(check, 60_000).unref();
+    const checker = setInterval(check, hours * 3600_000);
     // Hot reload: lanes, slots, runbooks and paused take effect on the next tick; port and db need a restart.
     watchConfig(o.config, cfg => { b.cfg = cfg; b.ctl.configure(cfg); }, m => console.log(new Date().toISOString(), m));
   },
+  async update() {
+    const r = await update({ install: !o.check });
+    console.log(r.state === 'current' ? `outcome-factory ${VERSION} is the latest` : r.state === 'available' ? `outcome-factory ${r.version} is available (this is ${VERSION})${o.check ? '' : '; this copy is not a global npm install, so update it with git or npm'}` :
+      r.state === 'installed' ? `outcome-factory ${r.version} installed; a running engine restarts on it at its next check` : `update failed: ${r.error}`);
+    process.exitCode = r.state === 'failed' ? 1 : 0;
+  },
+  version() { console.log(VERSION); },
   async status() {
     const { cfg, db } = await boot();
     const t = db.tickets();
