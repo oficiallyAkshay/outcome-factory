@@ -4,6 +4,7 @@ import { assertValid } from './schema.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { takeInstructions, raise } from './questions.mjs';
+import { billingHold, billingKey } from './router.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -17,10 +18,11 @@ export const RESUMES = 3; // how many times a step cut off by a crash is tried a
 export const TRANSIENT_TRIES = 6; // how many short faults in a row a code or agent step waits out before it fails
 
 // The kind of a step's error, which decides retry or stop: transient (the step waits and tries again), conflict and
-// checks-failed (the run goes back to fix them), refused (a push the remote turned away), or fatal. An adapter
-// sets the kind on its error; an error with none is fatal.
+// checks-failed (the run goes back to fix them), billing (GitHub would not run the checks: the run stops and its
+// repository takes no new work until the owner answers), refused (a push the remote turned away), or fatal. An
+// adapter sets the kind on its error; an error with none is fatal.
 export function kindOf(e) {
-  if (['transient', 'conflict', 'checks-failed', 'refused', 'fatal'].includes(e?.kind)) return e.kind;
+  if (['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'fatal'].includes(e?.kind)) return e.kind;
   if (e?.rateLimited || e?.retryAt) return 'transient';
   if (e?.conflict) return 'conflict';
   if (e?.checksFailed) return 'checks-failed';
@@ -57,6 +59,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
         // checks again after a backoff that grows with each fault in a row.
         if (kindOf(e) === 'transient') return holdTransient(db, { run, sid, prior, e });
+        // A billing refusal is no fault of the branch: no agent round. One alarm per repository tells the owner once.
+        if (kindOf(e) === 'billing') {
+          if (!billingHold(db, ticket.repo)) {
+            const round = await raise(db, ticket.id, { text: `GitHub would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: ['Billing fixed'] }, adapters);
+            db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
+          }
+          return failStep(db, run, sid, e);
+        }
         // A conflict sends the run back to an earlier step (onConflict), with an instruction to rebase.
         // Failed checks go back the same way, with the failing checks named.
         if ((e?.conflict || e?.checksFailed) && step.onConflict) {

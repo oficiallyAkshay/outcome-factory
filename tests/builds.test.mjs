@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { runJob, executeRun, kindOf, backoff, TRANSIENT_TRIES } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
+import { isReady } from '../src/router.mjs';
 import { worktrees, branchFor } from '../adapters/agent/worktree.mjs';
 import { github, errorKind, rateGuard } from '../adapters/github.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -255,4 +256,25 @@ test('a paused run ends as superseded when a new run starts for its ticket, and 
   assert.equal(db.runs(`ticket='T-11' AND state='done'`).length, 1);
   assert.ok(gone.some(([r]) => r === 'T-11#old'), 'the superseded run gives its worktree back');
   assert.ok(gone.some(([r]) => r === 'T-12#1'), 'the cancelled run gives its worktree back');
+});
+
+test('a billing refusal stops new claims for its repository and tells once, with no agent round', async () => {
+  const db = open(':memory:');
+  const posted = [];
+  const adapters = { tracker: { comment: async (id, text) => posted.push(id) }, agent: { run: async () => { throw new Error('no agent round for a billing refusal'); } } };
+  const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'build' }] };
+  const waits = { c: () => { throw Object.assign(new Error('checks refused: recent account payments have failed'), { kind: 'billing' }); } };
+  for (const id of ['T-1', 'T-2', 'T-3']) db.upsertTicket({ id, title: id, source: 'local', job: 'build', stage: 'ready', repo: id === 'T-3' ? 'other' : 'app' });
+  for (const [run, id] of [['r1', 'T-1'], ['r2', 'T-2']]) {
+    db.setStep(run, 'b/build', 'done', 'built');
+    const res = await runJob(db, { run, runbook, ticket: db.ticket(id), waits, adapters });
+    assert.equal(res.state, 'failed');
+    assert.equal(res.kind, 'billing');
+  }
+  assert.deepEqual(posted, ['T-1'], 'told once for the repository');
+  assert.equal(isReady(db, db.ticket('T-2')), false, 'no new claim in the refused repository');
+  assert.equal(isReady(db, db.ticket('T-3')), true, 'another repository goes on');
+  // The owner answers (the billing is fixed): the repository takes work again.
+  db.addEntry({ ticket: 'T-1', kind: 'answer', round: 1, body: { choice: 'Billing fixed' } });
+  assert.equal(isReady(db, db.ticket('T-2')), true);
 });

@@ -301,3 +301,22 @@ test('recent-merges-on-named-files: the adapter lists pull requests merged in th
   assert.ok(calls.some(c => c.includes('pr list --state merged --search merged:>=2026-01-06 --json number,title,files')));
   assert.deepEqual(await (gh([]).g).recentMerges([]), []);
 });
+
+test('a failed check whose annotations name a billing refusal is a billing error, not failed checks', async () => {
+  const red = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/11/job/22' };
+  const note = message => [{ annotation_level: 'failure', message }];
+  const billed = gh([['pr view', { statusCheckRollup: [red] }], ['check-runs/22/annotations', note('The job was not started because recent account payments have failed or your spending limit needs to be increased.')]]);
+  const e = await billed.g.checks(3).catch(x => x);
+  assert.equal(e.kind, 'billing');
+  assert.ok(billed.calls.some(c => c.includes('api repos/o/r/check-runs/22/annotations')));
+  // A failure with any other annotation stays failed checks.
+  const plain = gh([['pr view', { statusCheckRollup: [red] }], ['check-runs/22/annotations', note('Process completed with exit code 1.')]]);
+  assert.deepEqual(await plain.g.checks(3), { state: 'fail', failing: ['gate'], pending: [] });
+});
+
+test('the github.pr.merged wait reads a billing refusal in the failed checks', async () => {
+  const red = { name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' };
+  const hub = fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [red] }),
+    checks: async () => { throw Object.assign(new Error('GitHub refused to run gate: spending limit'), { kind: 'billing' }); } });
+  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.kind === 'billing');
+});

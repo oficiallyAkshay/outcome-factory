@@ -83,9 +83,12 @@ export function builtins(adapters) {
       if (state === 'CLOSED') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
       if (mergeable === 'CONFLICTING') throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
+      // The adapter's check read names a billing refusal in the failed checks' annotations (a billing error).
       const checks = summarizeChecks(statusCheckRollup);
-      if (checks.failing.length && !checks.pending.length)
+      if (checks.failing.length && !checks.pending.length) {
+        await hub(ticket).checks(n);
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed' });
+      }
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date.
       if (mergeStateStatus === 'BEHIND') { await hub(ticket).updateBranch?.(n); return false; }
       // Armed by hand (the repo has no auto-merge): merge once the checks pass; armMerge waits again while they run.
