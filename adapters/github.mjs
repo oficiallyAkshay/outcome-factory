@@ -120,6 +120,14 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
       catch (e) { throw pushError(e, branch); }
       return branch;
     },
+    // The branch's changed lines against the base (the remote's default branch unless named), for the outbound
+    // screen, and whether the base already names a text (a host the repository used before).
+    async diff({ branch, base = 'HEAD', cwd: dir = cwd, remote = 'origin' }) {
+      return String(await run('git', ['diff', '--no-color', '--no-ext-diff', '-U0', `${remote}/${base}...refs/heads/${branch}`], dir ? { cwd: dir } : undefined));
+    },
+    async named(text, { base = 'HEAD', cwd: dir = cwd, remote = 'origin' } = {}) {
+      return run('git', ['grep', '-q', '-F', '-e', text, `${remote}/${base}`], dir ? { cwd: dir } : undefined).then(() => true, () => false);
+    },
     async findPr(branch) {
       return (await json('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url', '--limit', '1'))?.[0] ?? null;
     },

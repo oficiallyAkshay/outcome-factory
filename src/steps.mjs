@@ -5,6 +5,7 @@ import { NO_CHANGE, MERGE_LATER, summarizeChecks } from '../adapters/github.mjs'
 import { childTicket } from '../adapters/tracker/local.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
+import { privateWords, screenDiff, screenText, cleared } from './screen.mjs';
 
 // A build whose branch held no new commits opened no pull request: the PR steps pass through.
 const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
@@ -12,6 +13,11 @@ const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
 export function builtins(adapters) {
   // One install may span many repositories: the ticket's repo picks its GitHub adapter.
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
+  // The outbound screen (src/screen.mjs) with the install's settings; the word list is read at each use, so an
+  // edit of the file needs no restart and a file gone refuses.
+  const screen = adapters.screen ?? {};
+  const words = () => privateWords(screen.wordsFile);
+  const say = (db, ticket, texts) => cleared(db, ticket.id, screenText(texts, words()));
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id } })).trim(),
     'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, suggestion: step.suggestion }, adapters),
@@ -21,9 +27,29 @@ export function builtins(adapters) {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id } })).trim().slice(-2000);
     },
-    'tracker.comment': async ({ ticket, outputs }) => adapters.tracker?.comment?.(ticket.id, report(outputs)),
-    'github.push': async ({ ticket, outputs, step }) => hub(ticket).push({ branch: branchOf(ticket, outputs, step), cwd: step.cwd }),
-    'github.pr.open': async ({ ticket, outputs, step }) => hub(ticket).openPr({ branch: branchOf(ticket, outputs, step), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base }),
+    'tracker.comment': async ({ db, ticket, outputs }) => {
+      const text = report(outputs);
+      say(db, ticket, { comment: text });
+      return adapters.tracker?.comment?.(ticket.id, text);
+    },
+    // A push passes the screen first: the branch name, and the diff against the base.
+    'github.push': async ({ db, ticket, outputs, step }) => {
+      const h = hub(ticket), branch = branchOf(ticket, outputs, step), at = { branch, base: step.base, cwd: step.cwd };
+      const w = words(), stops = screenText({ branch }, w);
+      if (h.diff) {
+        let diff;
+        try { diff = await h.diff(at); }
+        catch (e) { throw Object.assign(new Error(`outbound screen refused: the diff cannot be read: ${e.message}`), { kind: 'refused' }); }
+        stops.push(...await screenDiff(diff, { ...screen, words: w }, host => h.named(host, at)));
+      }
+      cleared(db, ticket.id, stops);
+      return h.push({ branch, cwd: step.cwd });
+    },
+    'github.pr.open': async ({ db, ticket, outputs, step }) => {
+      const pr = { branch: branchOf(ticket, outputs, step), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
+      say(db, ticket, { branch: pr.branch, title: pr.title, body: pr.body });
+      return hub(ticket).openPr(pr);
+    },
     'github.pr.arm': async ({ ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(prNumber(outputs))),
     'github.pr.merge': async ({ ticket, outputs, step }) => hub(ticket).merge(prNumber(outputs), { auto: !!step.auto }),
     'github.pr.conflicts': async ({ ticket, outputs }) => ({ conflicting: await hub(ticket).conflicts(prNumber(outputs)) }),
@@ -99,6 +125,7 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
       choices: ['Go on', 'Stop'], suggestion: null, cap: true }, adapters);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
+  cleared(db, ticket.id, screenText(Object.fromEntries(r.tickets.flatMap((t, i) => [[`ticket ${i + 1} title`, t.title], [`ticket ${i + 1} body`, t.body]])), privateWords(adapters.screen?.wordsFile)));
   const ids = [];
   for (const [i, t] of r.tickets.entries()) {
     const key = `made:${run}:${i}`;
