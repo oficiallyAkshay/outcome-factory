@@ -25,8 +25,8 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | GET | `/api/stream` | Live changes as Server-Sent Events. |
 | POST | `/api/goals` | Type a goal (`{ text, repo? }`). It becomes a ticket `G-<n>` that runs the outcome review. |
 | POST | `/api/planner` | Plan an outcome in chat (`{ outcome, message, history }`). One agent call answers with a reply, follow-up questions, new done-when lines, a plan and lessons. The lessons are kept as proposed lessons (source `planner`). 501 with no agent; 502 when the agent fails. |
-| GET | `/api/lessons` | Lessons, newest first: `[{ id, text, scope, status, runs, at }]`. `scope` is `all`, `repo:<name>` or `board:<name>`; `status` is `proposed`, `kept` or `retired`; `runs` names where it came from. `?scope=` and `?status=` filter. |
-| POST | `/api/lessons/:id` | Keep or retire a lesson: `{ status }`. A kept lesson goes into every run of its scope. 400 on another status; 404 when there is no such lesson. |
+| GET | `/api/lessons` | Lessons, newest first: `[{ id, text, scope, repo?, board?, status, sources, at }]`. `scope` is `all`, `repo` or `board`, with the name in `repo` or `board`; `status` is `proposed`, `kept` or `retired`; `sources` names the runs or files it came from. `?scope=` (`repo` or `repo:<name>`) and `?status=` filter. |
+| POST | `/api/lessons/:id` | Keep or retire a lesson, or change its text: `{ status?, text? }` (an empty text is ignored). A kept lesson goes into every run of its scope. 400 on another status; 404 when there is no such lesson. |
 | GET | `/api/integrations` | The companion tools this machine can use, and whether each is installed. |
 | POST | `/api/integrations/:id/install` | Install one tool with its fixed command. Refused from another origin. |
 | POST | `/api/events` | Add an event. The same key twice adds it once. A `ticket.upsert` with source `ui` or `cli`, no `parent` and no `job` (or a job no runbook names) is an outcome: it gets the `review` job, like a typed goal. A ticket may carry `kind`: `work` (the default) or `gate`. |

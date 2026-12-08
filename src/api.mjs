@@ -19,6 +19,9 @@ const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascrip
 const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // The API version: raise it when a route is added or changes, with info.version in docs/openapi.json. A page names
 // the lowest API it needs, and the app reads this from the engine that answers.
+// A lesson as the app reads it: 'repo:web' becomes scope 'repo' and repo 'web'; runs become sources.
+const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs }; };
+
 export const API_VERSION = '0.4.0';
 
 
@@ -216,16 +219,20 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       for (const text of r.body.lessons ?? []) db.keepLesson({ text, source: 'planner' }); // proposed, for the owner to keep or retire
       json(res, r.status, r.body);
     } },
-    // Lessons, newest first: ?scope= (all, repo:<name>, board:<name>) and ?status= (proposed, kept, retired) filter them.
-    { method: 'GET', path: '/api/lessons', handler: ({ url, res }) =>
-      json(res, 200, db.lessons({ scope: url.searchParams.get('scope'), status: url.searchParams.get('status') })) },
-    // Keep or retire a lesson: { status }. The kernel refuses any other status.
+    // Lessons, newest first, in the app's shape: scope is all, repo or board, with the repo or board name beside it;
+    // sources are the runs (or files) it came from. ?scope= takes a kind (repo) or a kind and name (repo:web); ?status= filters.
+    { method: 'GET', path: '/api/lessons', handler: ({ url, res }) => {
+      const scope = url.searchParams.get('scope');
+      json(res, 200, db.lessons({ status: url.searchParams.get('status') })
+        .filter(l => !scope || l.scope === scope || l.scope.split(':')[0] === scope).map(lessonView));
+    } },
+    // Keep or retire a lesson ({ status }), or change its text ({ text }, trimmed; an empty text is ignored).
     { method: 'POST', path: '/api/lessons/:id', handler: async ({ params, req, res }) => {
-      const { status } = await body(req);
+      const { status, text } = await body(req);
       let l;
-      try { l = db.setLesson(params.id, status); } catch { throw httpError(400, 'status must be proposed, kept or retired'); }
+      try { l = db.setLesson(params.id, status, typeof text === 'string' ? text.trim() || null : null); } catch { throw httpError(400, 'status must be proposed, kept or retired'); }
       if (!l) throw httpError(404, 'no lesson');
-      json(res, 200, l);
+      json(res, 200, lessonView(l));
     } },
     // The companion tools this machine can use, and a button that installs one (a fixed command per tool).
     { method: 'GET', path: '/api/integrations', handler: async ({ res }) => json(res, 200, await tools.list()) },

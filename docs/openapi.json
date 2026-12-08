@@ -574,7 +574,7 @@
           "text",
           "scope",
           "status",
-          "runs",
+          "sources",
           "at"
         ],
         "properties": {
@@ -587,7 +587,8 @@
           },
           "scope": {
             "type": "string",
-            "description": "'all', 'repo:<name>' or 'board:<name>' (the tracker team, else the ticket source)."
+            "enum": ["all", "repo", "board"],
+            "description": "Where it applies. A repo or board lesson names it in the repo or board field."
           },
           "status": {
             "type": "string",
@@ -598,7 +599,9 @@
             ],
             "description": "Only kept lessons go into runs."
           },
-          "runs": {
+          "repo": { "type": "string" },
+          "board": { "type": "string" },
+          "sources": {
             "type": "array",
             "items": {
               "type": "string"
@@ -1737,10 +1740,8 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "status"
-                ],
-                "properties": {
+                                "properties": {
+                  "text": { "type": "string", "description": "A new text, trimmed; an empty text is ignored." },
                   "status": {
                     "type": "string",
                     "enum": [

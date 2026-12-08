@@ -54,7 +54,7 @@ test('GET /api/lessons lists lessons by scope and status, and POST /api/lessons/
     assert.deepEqual((await (await fetch(`${base}/api/lessons?scope=repo:web`)).json()).map(l => l.text), ['Lesson B']);
     const kept = await post(base, `/api/lessons/${a}`, { status: 'kept' });
     assert.equal(kept.status, 200);
-    assert.deepEqual((({ id, status, runs }) => ({ id, status, runs }))(await kept.json()), { id: a, status: 'kept', runs: ['run-1'] });
+    assert.deepEqual((({ id, status, sources }) => ({ id, status, sources }))(await kept.json()), { id: a, status: 'kept', sources: ['run-1'] });
     assert.deepEqual((await (await fetch(`${base}/api/lessons?status=kept`)).json()).map(l => l.id), [a]);
     assert.equal((await post(base, `/api/lessons/${a}`, { status: 'retired' })).status, 200);
     assert.equal((await post(base, `/api/lessons/${a}`, { status: 'maybe' })).status, 400);
@@ -135,4 +135,18 @@ test('the learning schedule is off unless the config sets learn.everyHours', t =
   assert.equal(loadConfig(f).learn.everyHours, 24);
   writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1 }], learn: { every: 24 } }));
   assert.throws(() => loadConfig(f), /every/);
+});
+
+test('the lesson route answers in the shape the app reads and takes a changed text', async () => {
+  const db = open();
+  const id = db.keepLesson({ text: 'Name the repository', scope: 'repo:web', source: 'run-9' });
+  const { base, close } = await serve(db);
+  try {
+    const [l] = await (await fetch(`${base}/api/lessons?scope=repo`)).json();
+    assert.deepEqual({ ...l, at: 0 }, { id, text: 'Name the repository', scope: 'repo', repo: 'web', status: 'proposed', sources: ['run-9'], at: 0 });
+    const changed = await (await post(base, `/api/lessons/${id}`, { text: '  Name the repository in the title  ' })).json();
+    assert.deepEqual([changed.text, changed.status], ['Name the repository in the title', 'proposed']);
+    await post(base, `/api/lessons/${id}`, { text: '   ', status: 'kept' });
+    assert.deepEqual([db.lessons()[0].text, db.lessons()[0].status], ['Name the repository in the title', 'kept']);
+  } finally { await close(); }
 });

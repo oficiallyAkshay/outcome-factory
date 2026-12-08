@@ -366,9 +366,9 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     lessons: ({ scope, status } = {}) => st('SELECT * FROM lessons WHERE (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR status=?2) ORDER BY at DESC, id')
       .all(scope ?? null, status ?? null).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
-    // Keep or retire a lesson; null when there is none.
-    setLesson(id, status) {
-      st('UPDATE lessons SET status=? WHERE id=?').run(status, id);
+    // Keep or retire a lesson, or change its text; null when there is none.
+    setLesson(id, status, text = null) {
+      st('UPDATE lessons SET status=coalesce(?,status), text=coalesce(?,text) WHERE id=?').run(status ?? null, text, id);
       return api.lessons().find(l => l.id === id) ?? null;
     },
     // The kept lessons a ticket's run reads: those for all, its repository and its board (its team, else its source).
