@@ -1,6 +1,6 @@
 {
   "name": "outcome-factory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "An engine for outcomes: goals in, agentic workflows run until each goal is met.",
   "type": "module",
   "license": "MIT",
