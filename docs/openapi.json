@@ -15,7 +15,7 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Needed for every non-GET request when OF_TOKEN is set."
+        "description": "Needed for every /api/ request except GET /api/version when a token is set; serve always sets one."
       }
     },
     "schemas": {

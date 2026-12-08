@@ -60,7 +60,7 @@ test('the API serves tickets and takes events with a token', async () => {
   const srv = createApi(db, { token: 's' }).listen(0);
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
-  assert.equal((await (await fetch(`${base}/api/tickets`)).json())[0].id, 'A');
+  assert.equal((await (await fetch(`${base}/api/tickets`, { headers: { authorization: 'Bearer s' } })).json())[0].id, 'A');
   assert.equal((await fetch(`${base}/api/events`, { method: 'POST', body: '{}' })).status, 401);
   const r = await fetch(`${base}/api/events`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify({ key: 'k', source: 's', type: 'x' }) });
   assert.deepEqual(await r.json(), { added: true });

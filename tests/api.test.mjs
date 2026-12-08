@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, symlinkSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { request as httpRequest } from 'node:http';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { ask } from '../src/questions.mjs';
@@ -41,8 +42,9 @@ test('the API pages lists with limit and offset and gives the total', async () =
   srv.close();
 });
 
-test('the API allows a local front end by CORS and refuses other origins', async () => {
-  const { srv, base } = await serve(open());
+test('the API allows a front end listed in cors, not any local port, and refuses other origins', async () => {
+  const { srv, base } = await serve(open(), { cors: ['http://localhost:5173'] });
+  assert.equal((await fetch(`${base}/api/tickets`, { headers: { origin: 'http://localhost:3000' } })).headers.get('access-control-allow-origin'), null);
   const pre = await fetch(`${base}/api/events`, { method: 'OPTIONS', headers: { origin: 'http://localhost:5173', 'access-control-request-method': 'POST' } });
   assert.equal(pre.status, 204);
   assert.equal(pre.headers.get('access-control-allow-origin'), 'http://localhost:5173');
@@ -64,7 +66,7 @@ test('a write from a foreign origin is refused before its handler runs, with no 
   assert.equal((await fetch(`${base}/api/events`, { method: 'POST', headers: evil, body: ev })).status, 403);
   assert.equal((await fetch(`${base}/api/goals`, { method: 'POST', headers: evil, body: JSON.stringify({ text: 'x' }) })).status, 403);
   assert.equal(db.pendingEvents().length, 0);
-  assert.equal((await fetch(`${base}/api/events`, { method: 'POST', headers: { origin: 'http://localhost:5173' }, body: ev })).status, 200);
+  assert.equal((await fetch(`${base}/api/events`, { method: 'POST', headers: { origin: base }, body: ev })).status, 200);
   assert.equal(db.pendingEvents().length, 1);
   srv.close();
 });
@@ -386,7 +388,7 @@ test('the API answers a request target that is not a valid URL with 400 and does
   process.on('unhandledRejection', onRej);
   const { srv } = await serve(open());
   const raw = target => new Promise(resolve => {
-    const s = connect(srv.address().port, '127.0.0.1', () => s.write(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+    const s = connect(srv.address().port, '127.0.0.1', () => s.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`));
     let buf = '';
     s.on('data', d => buf += d);
     s.on('close', () => resolve(buf));
@@ -397,4 +399,42 @@ test('the API answers a request target that is not a valid URL with 400 and does
   process.off('unhandledRejection', onRej);
   srv.close();
   assert.deepEqual(seen, []);
+});
+
+test('with a token set, a read needs it too, and the version probe stays open', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'A-1', source: 't' });
+  const { srv, base } = await serve(db, { token: 's' });
+  assert.equal((await fetch(`${base}/api/tickets`)).status, 401);
+  assert.equal((await fetch(`${base}/api/tickets`, { headers: { authorization: 'Bearer x' } })).status, 401);
+  assert.equal((await fetch(`${base}/api/tickets`, { headers: { authorization: 'Bearer s' } })).status, 200);
+  assert.equal((await fetch(`${base}/api/version`)).status, 200);
+  srv.close();
+});
+
+test('a request whose Host is not a loopback name is refused, so DNS rebinding reads nothing', async () => {
+  const { srv, base } = await serve(open(), { token: 's' });
+  const port = srv.address().port;
+  const r = await new Promise(ok => {
+    const q = httpRequest({ port, host: '127.0.0.1', path: '/api/tickets', headers: { host: `rebound.example:${port}`, authorization: 'Bearer s' } }, res => { res.resume(); ok(res.statusCode); });
+    q.end();
+  });
+  assert.equal(r, 403);
+  assert.equal((await fetch(`${base}/api/tickets`, { headers: { authorization: 'Bearer s' } })).status, 200);
+  srv.close();
+});
+
+test('the engine at boot always runs with a token and keeps it in the claim file', async () => {
+  const src = readFileSync(join(root, 'bin/of.mjs'), 'utf8');
+  assert.match(src, /process\.env\.OF_TOKEN \|\| newToken\(\)/);
+  assert.match(src, /claim\(\{ port: bound, version: VERSION, token \}\)/);
+});
+
+test('the stream takes the token in the query, since EventSource sends no header', async () => {
+  const { srv, base } = await serve(open(), { token: 's' });
+  assert.equal((await fetch(`${base}/api/stream`)).status, 401);
+  const ac = new AbortController();
+  const r = await fetch(`${base}/api/stream?token=s`, { signal: ac.signal });
+  assert.equal(r.status, 200);
+  ac.abort(); srv.close();
 });

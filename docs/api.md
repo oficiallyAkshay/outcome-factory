@@ -68,8 +68,10 @@ Errors are JSON: `{ "error": "..." }`.
 
 ## Token
 
-When `OF_TOKEN` is set, every request that is not GET (POST or PUT) needs `Authorization: Bearer <token>`, else `401`.
-GET requests need no token: the server listens on 127.0.0.1 only.
+`serve` always runs with a token: `OF_TOKEN` when set, else one made at boot and written to the claim file (`engine.json`, readable by its owner only).
+When a token is set, every `/api/` request, GET included, needs `Authorization: Bearer <token>`, else `401`. Only `GET /api/version` is open. The compare takes the same time for any wrong value.
+A request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]` gets `403`. A page may call the API from the engine's own origin or an origin in `cors`, not from any local port.
+The engine adds the token to `index.html` as `<meta name="of-token">`. `EventSource` cannot send a header, so `GET /api/stream` also takes `?token=<token>`. Webhooks under `/hooks/` keep their signature and skip both checks.
 
 ## Paging
 
@@ -204,7 +206,7 @@ and sends a `: beat` comment every 15 seconds. In a browser, `new EventSource('/
 
 ## CORS
 
-A front end on `localhost`, `127.0.0.1` or `[::1]` (any port) may call the API.
+A page the engine serves may call the API from its own origin. A front end on another origin or port must be listed in the config.
 To allow other origins, set `"cors": ["https://ui.example"]` in the config (`"*"` allows any).
 Preflight `OPTIONS` answers `204`. The `x-total-count` header is exposed.
 

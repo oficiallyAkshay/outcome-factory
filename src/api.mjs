@@ -3,7 +3,7 @@
 // Routes live in one table (method, path, handler); docs/openapi.json describes the same table, and a test keeps them equal.
 import { createServer } from 'node:http';
 import { readFile, realpath } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, normalize } from 'node:path';
 import { plan, explain, explainer, board, usage, outcomeKey } from './router.mjs';
 import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
@@ -18,8 +18,9 @@ import { VERSION } from './update.mjs';
 import { settings, saveSettings } from './config.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
-// A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
-const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+// The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
+// served by the engine itself, or listed in "cors", may call it from a browser.
+const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // The API version: raise it when a route is added or changes, with info.version in docs/openapi.json. A page names
 // the lowest API it needs, and the app reads this from the engine that answers.
 // A lesson as the app reads it: 'repo:web' becomes scope 'repo' and repo 'web'; runs become sources. Its level is
@@ -336,9 +337,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     };
   }
 
-  function allowOrigin(origin) {
+  function allowOrigin(origin, host) {
     if (!origin) return null;
-    return LOCAL.test(origin) || cors.includes(origin) || cors.includes('*') ? origin : null;
+    return origin === `http://${host}` || cors.includes(origin) || cors.includes('*') ? origin : null;
+  }
+  // Constant-time compare, so the reply time does not leak the token.
+  function tokenOk(header) {
+    const want = Buffer.from(`Bearer ${token}`), got = Buffer.from(String(header ?? ''));
+    return got.length === want.length && timingSafeEqual(got, want);
   }
 
   const server = createServer(async (req, res) => {
@@ -346,8 +352,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const url = parseUrl(req.url);
       const p = url.pathname;
       if (p.startsWith('/hooks/') && req.method === 'POST') return await hooks(req, res, p.slice(7));
+      if (!LOOPBACK_HOST.test(req.headers.host ?? '')) return json(res, 403, { error: 'host' });
       if (p.startsWith('/api/')) {
-        const origin = allowOrigin(req.headers.origin);
+        const origin = allowOrigin(req.headers.origin, req.headers.host);
         if (origin) {
           res.setHeader('access-control-allow-origin', origin);
           res.setHeader('vary', 'origin');
@@ -367,7 +374,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (!hit) return json(res, 405, { error: 'method' }, { allow: matches.map(x => x.r.method).join(', ') });
         // A write from a page on another origin is refused, not only unanswered: CORS hides the reply, the request would still run.
         if (req.method !== 'GET' && req.headers.origin && !origin) return json(res, 403, { error: 'origin' });
-        if (req.method !== 'GET' && token && req.headers.authorization !== `Bearer ${token}`) return json(res, 401, { error: 'token' });
+        // With a token set, every /api/ route needs it, reads included; only the version probe is open.
+        if (token && !(req.method === 'GET' && p === '/api/version') && !tokenOk(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : ''))) return json(res, 401, { error: 'token' });
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         return await hit.r.handler({ req, res, url, params });
       }
@@ -375,7 +383,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (p === '/' || !root) root = await realpath(web);
       const file = normalize(join(root, p === '/' ? 'index.html' : p));
       if (!file.startsWith(root)) return json(res, 403, { error: 'path' });
-      const data = await readFile(file);
+      let data = await readFile(file);
+      // The page the engine serves gets the token, so its own script can call the API; a page on another origin cannot read it.
+      if (token && file === join(root, 'index.html')) data = Buffer.from(String(data).replace(/<\/head>/i, `<meta name="of-token" content="${token}"></head>`));
       res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
       res.end(data);
     } catch (e) {
