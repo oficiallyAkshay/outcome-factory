@@ -13,7 +13,8 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead } from './outcomes.mjs';
-import { intentOfStage } from './stage.mjs';
+import { intentOfStage, OPEN_RUN } from './stage.mjs';
+import { prNumber } from './steps.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 
 // A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
@@ -225,13 +226,19 @@ export function createController(db, cfg) {
       db.addEntry({ ticket: r.ticket, kind: 'withdrawn', body: { run: r.id, paused: true }, key: `withdrawn:${r.id}` });
       log(`${r.ticket} withdrawn: paused`);
     }
-    const armed = db.raw.prepare(`SELECT s.run, s.id FROM steps s JOIN runs r ON r.id=s.run WHERE r.state IN ('waiting','running','interrupted','cancelling','cancelled') AND s.output='"armed"'`).all();
-    for (const { run, id } of armed) {
+    // The live states are OPEN_RUN plus 'cancelled' (its merge may still be armed). A step of an ended run cannot be
+    // written (migration 25), so its disarm is recorded under a meta key that the query leaves out.
+    const live = [...OPEN_RUN, 'cancelled'];
+    const armed = db.raw.prepare(`SELECT s.run, s.id, r.state FROM steps s JOIN runs r ON r.id=s.run WHERE r.state IN (${live.map(() => '?').join(',')}) AND s.output='"armed"'
+      AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='disarmed:' || s.run || ':' || s.id)`).all(...live);
+    for (const { run, id, state } of armed) {
       const ticket = db.ticket(db.run(run).ticket);
-      const pr = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND output LIKE '%/pull/%'`).all(run).map(x => JSON.parse(x.output)).join(' ').match(/\/pull\/(\d+)/);
       try {
-        if (pr) await bounded(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(Number(pr[1]))));
-        db.setStep(run, id, 'done', MERGE_LATER);
+        let n = null;
+        try { n = prNumber(Object.fromEntries(db.runSteps(run).map(x => [x.id, x.output]))); } catch { /* no pull request */ }
+        if (n !== null) await bounded(Promise.resolve((adapters.githubFor?.(ticket) ?? adapters.github)?.disarmMerge?.(n)));
+        if (OPEN_RUN.includes(state)) db.setStep(run, id, 'done', MERGE_LATER);
+        else db.raw.prepare(`INSERT OR IGNORE INTO meta (key,value) VALUES (?,?)`).run(`disarmed:${run}:${id}`, '1');
         log(`${ticket.id} merge disarmed: paused`);
       } catch (e) { log(`${ticket.id} merge not disarmed: ${e.message ?? e}`); }
     }
