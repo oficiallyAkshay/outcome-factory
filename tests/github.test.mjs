@@ -301,3 +301,10 @@ test('recent-merges-on-named-files: the adapter lists pull requests merged in th
   assert.ok(calls.some(c => c.includes('pr list --state merged --search merged:>=2026-01-06 --json number,title,files')));
   assert.deepEqual(await (gh([]).g).recentMerges([]), []);
 });
+
+test('the open pull requests on the engine branch prefix are listed, and a stray one is closed with a comment', async () => {
+  const { g, calls } = gh([['pr list', [{ number: 7, headRefName: 'of/T-1' }, { number: 8, headRefName: 'feature/x' }]]]);
+  assert.deepEqual(await g.openPrs('of/'), [{ number: 7, head: 'of/T-1' }]);
+  await g.closePr(7, 'no live run');
+  assert.ok(calls.some(c => c.startsWith('gh pr close 7 --comment no live run --repo o/r')));
+});

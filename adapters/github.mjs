@@ -143,6 +143,12 @@ export function github({ repo, requiredCheck, run = exec, cwd, guard = shared, s
       return (await json('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url', '--limit', '1'))?.[0] ?? null;
     },
     // Opens a pull request for the branch, or returns the one already open for it.
+    // The open pull requests whose branch starts with prefix: { number, head }.
+    async openPrs(prefix) {
+      return ((await json('pr', 'list', '--state', 'open', '--json', 'number,headRefName', '--limit', '1000')) ?? [])
+        .filter(p => p.headRefName.startsWith(prefix)).map(p => ({ number: p.number, head: p.headRefName }));
+    },
+    async closePr(number, comment) { await gh('pr', 'close', String(number), '--comment', comment); },
     async openPr({ branch, title, body, base }) {
       const open = await this.findPr(branch);
       if (open) return open.url;

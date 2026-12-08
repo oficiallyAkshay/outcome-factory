@@ -4,6 +4,7 @@ import { assertValid } from './schema.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { takeInstructions, raise } from './questions.mjs';
+import { settleGenerated } from '../adapters/agent/worktree.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -59,6 +60,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (kindOf(e) === 'transient') return holdTransient(db, { run, sid, prior, e });
         // A conflict sends the run back to an earlier step (onConflict), with an instruction to rebase.
         // Failed checks go back the same way, with the failing checks named.
+        // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
+        const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
+        if (cwd && (await settleGenerated({ cwd, generated: adapters.generated }).catch(() => false))) return holdTransient(db, { run, sid, prior, e });
         if ((e?.conflict || e?.checksFailed) && step.onConflict) {
           const r = redo(db, { run, runbook, ticket, step, sid, to: step.onConflict,
             text: e.conflict
