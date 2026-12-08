@@ -2,6 +2,9 @@
 
 ## Next
 
+- `GET` and `POST /api/config` read and change pause, total slots and the chosen companion tool for each role, from the page.
+- `GET /api/stats` gives `host` (cores, memory, load now, and a slot advice: one core and 2 GB a run, two cores kept back) and `paused`.
+- `GET /api/roles` groups the companion tools by job. New tools: Claude Code (agent) and virama (machine load). A tool in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin` is found even when the service path leaves those folders out.
 - `GET /api/stats` gives `machine`: the computer's name (the macOS computer name, else the host name), for the page's machine menu.
 - Lanes are rows: a filter by repository or tracker team, and a fixed slot count, plus one catch-all lane. An outcome lives in the lane of its home repository or team, and all its build tickets run there.
 - Waves: inside a lane, wave 2 starts when every wave 1 outcome there is done. Inside a wave, slots go by outcome order. `PUT /api/outcomes/:id/place` sets both.

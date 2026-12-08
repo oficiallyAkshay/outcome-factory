@@ -23,6 +23,9 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 | POST | `/api/planner` | Plan an outcome in chat (`{ outcome, message, history }`). One agent call answers with a reply, follow-up questions, new done-when lines, a plan and lessons. 501 with no agent; 502 when the agent fails. |
 | GET | `/api/integrations` | The companion tools this machine can use, and whether each is installed. |
 | POST | `/api/integrations/:id/install` | Install one tool with its fixed command. Refused from another origin. |
+| GET | `/api/roles` | The companion tools by the job each does (agent, logins, cleanup, resources), with the one in use. |
+| GET | `/api/config` | `{ paused, slots, companions }`. |
+| POST | `/api/config` | Change any of `paused`, `slots`, `companions` (`{ role: tool id or null }`). Written to the config file and applied on the next tick. |
 | POST | `/api/events` | Add an event. The same key twice adds it once. |
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.

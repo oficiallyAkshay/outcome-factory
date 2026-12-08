@@ -1431,6 +1431,40 @@
           }
         }
       }
+    },
+    "/api/config": {
+      "get": {
+        "summary": "The settings the page changes: paused, total slots and the chosen tool for each role.",
+        "responses": {
+          "200": {
+            "description": "{ paused, slots, companions }"
+          }
+        }
+      },
+      "post": {
+        "summary": "Change paused, slots or companions ({ role: tool id, or null to clear }). Written to the config file; the engine applies it on its next tick.",
+        "responses": {
+          "200": {
+            "description": "The new settings"
+          },
+          "400": {
+            "description": "A value out of range or an unknown role"
+          },
+          "405": {
+            "description": "The engine has no config file"
+          }
+        }
+      }
+    },
+    "/api/roles": {
+      "get": {
+        "summary": "The companion tools by the job each does (agent, logins, cleanup, resources), with the one in use.",
+        "responses": {
+          "200": {
+            "description": "A list of roles, each with its tools"
+          }
+        }
+      }
     }
   }
 }

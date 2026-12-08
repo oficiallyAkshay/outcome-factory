@@ -13,6 +13,7 @@ import { createHooks, trackerHealth } from './intake.mjs';
 import { plan as planOutcome } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { integrations, httpError } from './integrations.mjs';
+import { saveSettings, settingsOf, host as hostNow, recommendSlots } from './settings.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // A local front end (a dev server or a desktop app's web view) may call the API from these origins by default.
@@ -87,7 +88,9 @@ export function machineName() {
   return hostname().replace(/\.local$/, '') || 'this computer';
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000, hooks: hookOpts, repos = null, agent = null, jobs = [], tools = integrations(), machine = machineName() } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], streamEvery = 1000, hooks: hookOpts, repos = null, agent = null, jobs = [], tools = null, machine = machineName(), settings = {}, host = hostNow } = {}) {
+  let S = settingsOf(settings);
+  tools ??= integrations({ chosen: () => S.companions });
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let b = ''; req.on('data', d => (b += d)); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { no(httpError(400, 'body is not JSON')); } }); });
@@ -188,6 +191,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     // The companion tools this machine can use, and a button that installs one (a fixed command per tool).
     { method: 'GET', path: '/api/integrations', handler: async ({ res }) => json(res, 200, await tools.list()) },
+    // The same tools by the job each does, with the one in use. Choose another with POST /api/config { companions }.
+    { method: 'GET', path: '/api/roles', handler: async ({ res }) => json(res, 200, tools.roles ? await tools.roles() : []) },
+    // Pause, total slots and the chosen tools. The file is written and checked; the config watcher applies it.
+    { method: 'GET', path: '/api/config', handler: ({ res }) => json(res, 200, S) },
+    { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
+      if (!configFile) throw httpError(405, 'this engine has no config file to save to');
+      S = saveSettings(configFile, await body(req));
+      json(res, 200, S);
+    } },
     { method: 'POST', path: '/api/integrations/:id/install', handler: async ({ params, res }) => {
       json(res, 200, await tools.install(params.id));
     } },
@@ -208,6 +220,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       ...(trackerHealth(db) && { tracker: trackerHealth(db) }),
       machine,
+      host: (h => ({ ...h, advice: recommendSlots(h) }))(host()),
+      paused: S.paused,
     };
   }
 
@@ -258,7 +272,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     }
   });
   // A config reload hands over new lanes and pools.
-  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); };
+  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); S = settingsOf(next.raw ?? next); };
   server.routes = routes.map(({ method, path }) => ({ method, path }));
   const close = server.close.bind(server);
   server.close = cb => { watcher.close(); return close(cb); };
