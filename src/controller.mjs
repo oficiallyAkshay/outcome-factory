@@ -11,6 +11,7 @@ import { executeRun, CLAIM_TTL } from './runner.mjs';
 import { takeNote } from './questions.mjs';
 import { modeOf, layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead } from './outcomes.mjs';
+import { intentOfStage } from './stage.mjs';
 
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
@@ -30,25 +31,22 @@ export function createController(db, cfg) {
   function handle(ev) {
     const p = ev.payload;
     if (ev.type === 'ticket.upsert') {
-      // While the engine works a ticket, the engine owns its stage: the tracker only closes it (done, stopped).
-      // Otherwise the engine's own "In Progress" push comes back as 'running' and a waiting run never resumes.
-      const busy = p.stage && !['done', 'stopped'].includes(p.stage) && db.runs(`ticket=? AND state IN ('running','waiting','interrupted','cancelling')`, p.id).length;
-      // A ticket the engine finished stays done when the tracker reopens it: another system's reopen must not build it twice.
-      const finished = ['new', 'ready'].includes(p.stage) && db.ticket(p.id)?.stage === 'done' && db.runs(`ticket=? AND state='done'`, p.id).length;
-      // A ticket the engine stopped stays stopped while the tracker still shows it in progress: only a move to a
-      // ready state starts it again. Otherwise "In Progress" reads back as running and it never restarts.
-      const stopped = p.stage === 'running' && db.ticket(p.id)?.stage === 'stopped' && !db.runs(`ticket=? AND state IN ('running','waiting','interrupted','cancelling')`, p.id).length;
-      // A ticket the engine built before and has no run for now is not running, whatever the tracker says: its
-      // "In Progress" is the echo of an earlier start (a withdrawn build is ready again, and must stay ready).
-      const echo = p.stage === 'running' && !busy && !['running', undefined].includes(db.ticket(p.id)?.stage) && db.runs('ticket=?', p.id).length > 0;
+      // The tracker states intent only: open, held (a state the config does not map), closed or cancelled. A stage
+      // name stands for its intent; 'running' and 'waiting' are only open, since a run, not the tracker, makes them.
+      // The stage is derived from the intent and the runs, so a finished ticket stays done when the tracker reopens it.
+      // A payload that carries both (a whole ticket row) states its intent by a stage that differs from the stored one.
       const { stage, ...rest } = p;
-      const t = { ...(busy || finished || stopped || echo ? rest : p), source: ev.source };
+      const before = db.ticket(p.id)?.stage;
+      const said = stage !== undefined && (p.intent === undefined || stage !== before);
+      const t = { ...rest, ...(said ? { intent: intentOfStage(stage) } : {}), source: ev.source };
       // A head from the app or the command line with no job, or a job with no runbook, is an outcome: the one
       // create verb makes it reviewable.
       if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t);
       else db.upsertTicket(t);
+      // A stopped ticket the tracker moves to a state mapped to 'ready' starts again; an "In Progress" echo does not.
+      if (stage === 'ready' && before === 'stopped') db.reopen(p.id);
     }
-    if (ev.type === 'ticket.done' && ev.ticket) db.setStage(ev.ticket, 'done');
+    if (ev.type === 'ticket.done' && ev.ticket) db.setIntent(ev.ticket, 'closed');
     if (ev.type === 'capacity') pausedUntil = p.state === 'exhausted' ? (p.until ?? Infinity) : 0;
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own);
     // any other note is kept as it is. Reading every comment on a busy board costs one agent call each.
@@ -97,7 +95,7 @@ export function createController(db, cfg) {
 
   function settleCancel(run) {
     db.moveRun(run.id, ['cancelling'], 'cancelled');
-    db.setStage(run.ticket, 'stopped');
+    db.refreshStage(run.ticket);
     log(`${run.ticket} cancelled`);
   }
 
@@ -140,17 +138,11 @@ export function createController(db, cfg) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || t.stage === 'done' || keep.has(t.id)) continue;
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling')) continue;
-      const byTracker = t.stage === 'stopped';
+      const byTracker = t.intent === 'cancelled';
       if (!byTracker) db.addEntry({ ticket: t.id, kind: 'withdrawn', body: { run: r.id }, key: `withdrawn:${r.id}` });
       log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : 'other work ranks ahead of it now'}`);
     }
-    // A withdrawn build is ready again as soon as its run has ended.
-    for (const e of db.raw.prepare(`SELECT ticket, body FROM entries WHERE kind='withdrawn'`).all()) {
-      const { run } = JSON.parse(e.body);
-      const last = db.raw.prepare(`SELECT id, state FROM runs WHERE ticket=? ORDER BY started DESC, rowid DESC LIMIT 1`).get(e.ticket);
-      // A stage left at 'running' by an older engine (the tracker's echo) is ready again the same way.
-      if (['stopped', 'running'].includes(db.ticket(e.ticket)?.stage) && last?.id === run && last.state === 'cancelled') db.setStage(e.ticket, 'ready');
-    }
+    // A withdrawn build is ready again as soon as its run has ended: the derived stage counts a withdrawn run as no stop.
   }
 
   async function tick() {
@@ -168,7 +160,18 @@ export function createController(db, cfg) {
       db.markHandled(ev.key);
     }
     holdAdopted();
+    // Heal every ticket whose stored stage differs from its derived stage (a stage an older engine left, a run
+    // another process ended), so the plan reads true stages.
+    db.healStages();
     withdraw();
+    // A run left waiting on a ticket the tracker stopped or closed is cancelled: no job holds it, so it ends now,
+    // and a later reopen finds no waiting run in its way.
+    for (const r of db.runs(`state='waiting'`)) {
+      const t = db.ticket(r.ticket);
+      if (!['cancelled', 'closed'].includes(t?.intent) || !db.moveRun(r.id, ['waiting'], 'cancelled')) continue;
+      db.refreshStage(r.ticket);
+      log(`${r.ticket} waiting run ${r.id} cancelled: the tracker ${t.intent === 'closed' ? 'closed' : 'stopped'} the ticket`);
+    }
     // Cancels: stop the job if it runs here; end the run if no job holds it any more.
     for (const r of db.runs(`state='cancelling'`)) {
       const h = live.get(r.id);
@@ -188,14 +191,13 @@ export function createController(db, cfg) {
       if (!took) continue;
       // A shutdown stopped this run on purpose (a restart, an update): its cut-off step is not counted as a crash.
       if (r.state === 'interrupted') db.raw.prepare(`UPDATE steps SET state='interrupted' WHERE run=? AND state='running'`).run(r.id);
-      db.setStage(r.ticket, 'running');
+      db.refreshStage(r.ticket);
       launch(r.id); started++;
     }
     // A waiting run resumes when its wait check now passes; its finished steps are skipped.
     for (const r of db.runs(`state='waiting'`)) {
       const t = db.ticket(r.ticket);
-      // A ticket the tracker closed (its pull request merged) still resumes: the run finishes its last steps.
-      if (!['waiting', 'ready', 'done'].includes(t.stage) || openQuestion(db, t.id)) continue;
+      if (openQuestion(db, t.id)) continue;
       // A step held by a rate limit waits until its reset time.
       const held = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND state='waiting'`).get(r.id);
       const retryAt = held?.output ? JSON.parse(held.output)?.retryAt : null;
@@ -214,7 +216,7 @@ export function createController(db, cfg) {
       if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner })) continue;
       // A paused run of this ticket never resumes now: it ends as superseded by the new run.
       for (const p of db.runs(`ticket=? AND state='paused'`, ticket.id)) db.moveRun(p.id, ['paused'], 'superseded');
-      db.setStage(ticket.id, 'running', { lane });
+      db.upsertTicket({ ...db.ticket(ticket.id), lane });
       launch(runId); started++;
     }
     await sweep();
