@@ -51,7 +51,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       return { state: 'failed', step: sid, error };
     }
     // Real work starts (after a wait or a redo): the ticket shows running.
-    if (step.kind !== 'workflow' && db.ticket(ticket.id) && db.ticket(ticket.id).stage !== 'running') db.setStage(ticket.id, 'running');
+    // A ticket the tracker already closed stays done while the run finishes.
+    if (step.kind !== 'workflow' && db.ticket(ticket.id) && !['running', 'done'].includes(db.ticket(ticket.id).stage)) db.setStage(ticket.id, 'running');
     let tries = 0;
     for (;;) {
       db.setStep(run, sid, 'running');

@@ -113,7 +113,8 @@ export function createController(db, cfg) {
     // A waiting run resumes when its wait check now passes; its finished steps are skipped.
     for (const r of db.runs(`state='waiting'`)) {
       const t = db.ticket(r.ticket);
-      if (!['waiting', 'ready'].includes(t.stage) || openQuestion(db, t.id)) continue;
+      // A ticket the tracker closed (its pull request merged) still resumes: the run finishes its last steps.
+      if (!['waiting', 'ready', 'done'].includes(t.stage) || openQuestion(db, t.id)) continue;
       // A step held by a rate limit waits until its reset time.
       const held = db.raw.prepare(`SELECT output FROM steps WHERE run=? AND state='waiting'`).get(r.id);
       const retryAt = held?.output ? JSON.parse(held.output)?.retryAt : null;
