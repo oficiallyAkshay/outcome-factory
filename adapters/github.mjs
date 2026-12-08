@@ -46,6 +46,32 @@ const shared = rateGuard();
 const isRateError = e => /rate limit/i.test(String(e?.message ?? e));
 // A fault on GitHub's side or on the way to it: the same call usually works a few seconds later.
 const isServerError = e => /something went wrong while executing your query|HTTP 50[0234]|50[234] (bad gateway|service unavailable|gateway time-?out)|connection reset|i\/o timeout|TLS handshake timeout|unexpected EOF/i.test(String(e?.message ?? e));
+const isNetworkError = e => /error connecting to|could not resolve host|dial tcp|connection (refused|timed out)|network is unreachable|unable to access|remote end hung up|early EOF|HTTP 5\d\d/i.test(String(e?.message ?? e));
+// A GraphQL error is GitHub's own fault unless it names a thing that is not there.
+const isGraphqlError = e => /GraphQL:/i.test(String(e?.message ?? e)) && !/could not resolve to/i.test(String(e?.message ?? e));
+
+// The kind of a GitHub or git error, which decides retry or stop: transient (network, 5xx, GraphQL, a rate limit),
+// conflict, checks-failed, refused (the remote turned a push away) or fatal. A kind set on the error wins.
+export const KINDS = ['transient', 'conflict', 'checks-failed', 'refused', 'fatal'];
+export function errorKind(e) {
+  if (KINDS.includes(e?.kind)) return e.kind;
+  if (e?.rateLimited || e?.retryAt) return 'transient';
+  if (e?.conflict) return 'conflict';
+  if (e?.checksFailed) return 'checks-failed';
+  if (isRateError(e) || isServerError(e) || isNetworkError(e) || isGraphqlError(e)) return 'transient';
+  return 'fatal';
+}
+const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: errorKind(e) }) : e);
+
+// A push the remote turned away. The lease or the remote moved under us (another push came between the fetch and
+// this push): transient, as the next try fetches again. A hook, a protected branch or no access: refused.
+function pushError(e, branch) {
+  const msg = String(e?.message ?? e);
+  const kind = /stale info|fetch first|non-fast-forward|cannot lock ref/i.test(msg) || isNetworkError(e) || isServerError(e) ? 'transient'
+    : /rejected|declined|protected branch|permission|denied|refused|GH00\d/i.test(msg) ? 'refused' : 'fatal';
+  return Object.assign(new Error(`push of ${branch} ${kind === 'refused' ? 'refused' : 'failed'}: ${msg}`), { kind, out: e?.out, err: e?.err });
+}
+
 const SERVER_TRIES = [2000, 8000, 30000];
 
 // GitHub's two wordings for a merge method the repository refuses.
@@ -62,7 +88,7 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
       try { return await run('gh', [...a, ...(repo ? ['--repo', repo] : [])], cwd ? { cwd } : undefined); }
       catch (e) {
         if (isRateError(e)) guard.exhausted();
-        if (!isServerError(e) || i >= SERVER_TRIES.length) throw e;
+        if (!isServerError(e) || i >= SERVER_TRIES.length) throw withKind(e);
         await sleep(SERVER_TRIES[i]);
       }
     }
@@ -70,10 +96,28 @@ export function github({ repo, run = exec, cwd, guard = shared, sleep = ms => ne
   const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
   return {
     name: 'github',
+    // Idempotent and safe: read the remote branch first, then push with that value as the lease. A remote branch that
+    // is an ancestor of ours takes a plain push; one that holds other commits (an earlier run of the ticket) is
+    // replaced only if it is still the value read; no remote branch must still be none. Same tip: nothing to push.
+    // Pushes the named local branch, never HEAD: the checkout this runs in may sit on main while the run's work
+    // lives on its own branch (a worktree shares the branch refs).
     async push({ branch, cwd: dir = cwd, remote = 'origin' }) {
-      // Push the named local branch, never HEAD: the checkout this runs in may sit on main while the run's work
-      // lives on its own branch (a worktree shares the branch refs).
-      await run('git', ['push', '--force-with-lease', '--set-upstream', remote, `refs/heads/${branch}:refs/heads/${branch}`], dir ? { cwd: dir } : undefined);
+      const git = (...a) => run('git', a, dir ? { cwd: dir } : undefined);
+      const ref = `refs/heads/${branch}`;
+      const ours = String(await git('rev-parse', '--verify', ref)).trim();
+      let theirs;
+      try { theirs = String(await git('ls-remote', remote, ref)).trim().split(/\s+/)[0] || null; }
+      catch (e) { throw pushError(e, branch); }
+      if (theirs === ours) return branch;
+      let lease = `--force-with-lease=${ref}:`;
+      if (theirs) {
+        try { await git('fetch', '--quiet', remote, `+${ref}:refs/remotes/${remote}/${branch}`); }
+        catch (e) { throw pushError(e, branch); }
+        const ahead = await git('merge-base', '--is-ancestor', theirs, ref).then(() => true, () => false);
+        lease = ahead ? null : `--force-with-lease=${ref}:${theirs}`;
+      }
+      try { await git('push', ...(lease ? [lease] : []), remote, `${ref}:${ref}`); }
+      catch (e) { throw pushError(e, branch); }
       return branch;
     },
     async findPr(branch) {

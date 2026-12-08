@@ -24,6 +24,7 @@ export function createController(db, cfg) {
   let seq = 0;
   let stopping = false;
   let pausedUntil = 0; // a capacity event: every account is exhausted, so no new job starts until then
+  let swept = null; // runs that ended after this time still get their worktree removed (see sweep)
 
   function handle(ev) {
     const p = ev.payload;
@@ -93,6 +94,19 @@ export function createController(db, cfg) {
     db.moveRun(run.id, ['cancelling'], 'cancelled');
     db.setStage(run.ticket, 'stopped');
     log(`${run.ticket} cancelled`);
+  }
+
+  // A run can end outside its job: a cancel of a waiting run, a job that could not load, a paused run superseded.
+  // Each such run's worktree is removed here; the runner removes the worktree of a run it ends itself.
+  async function sweep() {
+    if (!adapters.agent?.finish) return;
+    const since = swept ?? db.now() - 24 * 3600_000;
+    swept = db.now();
+    for (const r of db.runs(`state IN ('failed','cancelled','paused','superseded') AND ended >= ?`, since)) {
+      if (live.has(r.id)) continue;
+      try { await adapters.agent.finish({ run: r.id, done: false, ticket: db.ticket(r.ticket) ?? { id: r.ticket } }); }
+      catch (e) { log(`${r.id} worktree not removed: ${e.message ?? e}`); }
+    }
   }
 
   // Runs that a job from an earlier engine process still holds (an update handed them over): the machine stays
@@ -193,9 +207,12 @@ export function createController(db, cfg) {
     for (const { ticket, lane } of load?.busy ? [] : plan(db, inMode('live'))) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner })) continue;
+      // A paused run of this ticket never resumes now: it ends as superseded by the new run.
+      for (const p of db.runs(`ticket=? AND state='paused'`, ticket.id)) db.moveRun(p.id, ['paused'], 'superseded');
       db.setStage(ticket.id, 'running', { lane });
       launch(runId); started++;
     }
+    await sweep();
     return started;
   }
 
