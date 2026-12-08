@@ -39,12 +39,14 @@ function page(url, max) {
   return { limit, offset };
 }
 
-// ?since=<change>: only the rows changed after that change number (each row carries its own as change), oldest first.
-// Returns [where, order, args]; with no since, the list's own order.
+// ?since=<change> (or ?after=, the same): only the rows changed after that change number (each row carries its own as
+// change), oldest first. With a limit this is a stable cursor: a client keeps the last change it read and never skips a row.
+// Returns [where, order, args]; with no cursor, the list's own order.
 function since(url, order) {
-  if (!url.searchParams.has('since')) return ['1=1', order, []];
-  const n = Number(url.searchParams.get('since'));
-  if (!Number.isInteger(n) || n < 0) throw httpError(400, 'since must be a change number, 0 or more');
+  const key = ['after', 'since'].find(k => url.searchParams.has(k));
+  if (!key) return ['1=1', order, []];
+  const n = Number(url.searchParams.get(key));
+  if (!Number.isInteger(n) || n < 0) throw httpError(400, `${key} must be a change number, 0 or more`);
   return ['change > ?', 'change', [n]];
 }
 
@@ -153,7 +155,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
-      const { limit, offset } = page(url, 500);
+      const { limit, offset } = page(url, 100);
       const [where, order, args] = since(url, 'rank DESC, id');
       const ids = db.raw.prepare(`SELECT id FROM tickets WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset).map(r => r.id);
       json(res, 200, placed(ids.map(db.ticket)), { 'x-total-count': count('tickets', where, ...args) });
