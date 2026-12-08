@@ -602,9 +602,18 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     forRun(run, epoch) {
       const lost = () => Object.assign(new Error(`run ${run} was taken over`), { kind: 'fatal', lost: true });
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
+      // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
+      // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'unpostedQuestions', 'openQuestion', 'openQuestionIds',
+        'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
+        'lessons', 'lessonsFor', 'kvKeys', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };
-      for (const m of ['judgeLines', 'noteRun', 'recordInputs', 'addEntry', 'upsertTicket', 'setIntent', 'alarm', 'keepLesson', 'putBlob', 'tx'])
-        if (typeof api[m] === 'function') h[m] = (...a) => api.tx(() => { held(); return api[m](...a); });
+      for (const m of Object.keys(api))
+        if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {
+          // kv(name) and meta(name) with no value only read: they pass, as the reads above do.
+          if (!((m === 'kv' || m === 'meta') && a[1] === undefined)) held();
+          return api[m](...a);
+        });
       h.setStep = (r, id, state, output) => api.setStep(r, id, state, output, epoch);
       h.moveRun = (id, from, to, o = {}) => api.moveRun(id, from, to, { ...o, epoch });
       return h;

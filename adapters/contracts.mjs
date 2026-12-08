@@ -5,7 +5,7 @@
 export const CONTRACTS = {
   tracker: {
     required: ['pull', 'comment', 'create'],
-    optional: ['push', 'unblock', 'tick', 'toTicket', 'webhook'],
+    optional: ['push', 'unblock', 'tick', 'toTicket', 'webhook', 'forDb'],
     strings: ['name'],
   },
   agent: {
