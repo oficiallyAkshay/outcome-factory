@@ -159,9 +159,11 @@ export function linear({
         outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
         ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
     },
-    async pull() {
+    // With the work database (the engine passes it) the read position lives there, beside the push cursor, so a
+    // restored or recreated database never trusts a file left beside it. Without one, the cursor file is used.
+    async pull(db) {
       const events = [];
-      const since = cursor.since ?? null;
+      const since = db ? db.kv('linear:since') : cursor.since ?? null;
       let after = null, newest = since;
       do {
         const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };
@@ -185,7 +187,10 @@ export function linear({
       } while (after);
       // The read position moves only once the caller has stored these events (commit), so a crash between the read
       // and the store reads them again; their keys make a repeat harmless.
-      events.commit = () => { if (newest !== cursor.since) { cursor.since = newest; save(); } };
+      events.commit = () => {
+        if (db) { if (newest && newest !== db.kv('linear:since')) db.kv('linear:since', newest); }
+        else if (newest !== cursor.since) { cursor.since = newest; save(); }
+      };
       return events;
     },
     // A webhook on each team for issues and comments, signed with secret (webhooks register).

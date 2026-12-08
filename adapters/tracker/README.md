@@ -54,8 +54,8 @@ outcome's review, and closes with its outcome. A parent ticket gets the review j
 ### Incremental pull
 
 Keep a cursor (the newest change time seen) and ask the tracker only for items changed at or after
-it. Store the cursor in a file next to the database (`cursorFile`), so a restart does not re-read
-everything. Overlap is harmless because event keys are stable.
+it. `pull(db)` receives the work database: store the cursor there with `db.kv`, so a restored or
+recreated database never trusts a file beside it (`cursorFile` is the fallback when no database is given). Overlap is harmless because event keys are stable.
 
 ### Rate limits
 

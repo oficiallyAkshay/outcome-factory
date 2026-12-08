@@ -143,7 +143,7 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { 
   const wait = pull?.failures ? Math.min((cfg.pullBackoffSeconds ?? 30) * 1000 * 2 ** pull.failures, 15 * 60_000) : 0;
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
   if (adapters.tracker && due && !backedOff) {
-    try { const evs = await adapters.tracker.pull(); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
+    try { const evs = await adapters.tracker.pull(db); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
   const started = await ctl.tick();
   if (adapters.tracker?.push) {
