@@ -97,10 +97,10 @@ export function choiceOf(question, a) {
   return hit.length === 1 ? hit[0] : null;
 }
 
-export function answer(db, ticket, { round, choice = null, text = '' }) {
+export function answer(db, ticket, { round, choice = null, text = '', note }) {
   return db.tx(() => {
     if (db.entries(ticket, 'answer').some(a => a.round === round)) return false;
-    db.addEntry({ ticket, kind: 'answer', round, body: { choice, text }, key: `a:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice, text } : { choice, text, note }, key: `a:${ticket}:${round}` });
     db.refreshStage(ticket);
     return true;
   });
@@ -127,15 +127,8 @@ export async function takeNote(db, ticket, note, { interpret = async n => ({ kin
   }
   // The round may have been answered while the agent read the note (a typed answer): recheck in the same
   // transaction as the write, and key the answer as a typed one is, so a round never holds two answers.
-  const taken = db.tx(() => {
-    if (db.entries(ticket, 'answer').some(a => a.round === q.round)) {
-      db.addEntry({ ticket, kind: 'note', body: { text: note.text, read }, key });
-      return false;
-    }
-    db.addEntry({ ticket, kind: 'answer', round: q.round, body: { choice: choiceOf(q.body, { text: read.text }) ?? choiceOf(q.body, { text: note.text }), text: read.text, note: note.text }, key: `a:${ticket}:${q.round}` });
-    db.refreshStage(ticket);
-    return true;
-  });
+  const taken = db.tx(() => answer(db, ticket, { round: q.round, choice: choiceOf(q.body, { text: read.text }) ?? choiceOf(q.body, { text: note.text }), text: read.text, note: note.text })
+    || (db.addEntry({ ticket, kind: 'note', body: { text: note.text, read }, key }), false));
   return taken ? { kind: read.kind, round: q.round } : { kind: 'note', round: q.round };
 }
 

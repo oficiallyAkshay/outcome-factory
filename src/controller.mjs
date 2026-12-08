@@ -320,14 +320,13 @@ export function createController(db, cfg) {
     // A waiting run resumes only when what it waits for came: its retry time, an answer on its ticket, or an
     // event its wait names (a merged pull request, a finished check) on its ticket since it last checked. A wait no
     // event woke is checked again after `recheck`. Its finished steps are skipped.
-    for (const r of paused ? [] : db.runs(`state='waiting'`)) {
+    for (const r of db.runs(`state='waiting'`)) {
       if (openQuestion(db, r.ticket)) continue;
       const held = db.waitingStep(r.id);
       const out = held?.output ?? {};
       const since = (sql, ...a) => !!db.raw.prepare(sql).get(r.ticket, held.at, ...a);
-      const due = !held || (out.retryAt ? db.now() >= out.retryAt : db.now() - held.at >= recheck
-        || since(`SELECT 1 FROM entries WHERE ticket=? AND at>=? AND kind='answer'`)
-        || (out.wake && since(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`, JSON.stringify(out.wake))));
+      const due = !held || db.now() >= waitAt(held) || (!out.retryAt && (since(`SELECT 1 FROM entries WHERE ticket=? AND at>=? AND kind='answer'`)
+        || (out.wake && since(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`, JSON.stringify(out.wake)))));
       if (!due) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
       // The ticket keeps its stage while a wait is checked; the runner marks it running when real work starts again.
@@ -360,6 +359,10 @@ export function createController(db, cfg) {
     return started;
   }
 
+  // When a waiting run is due on its own clock: now with no held step, else its retry time or the recheck after the step.
+  // tick adds the wake events and answers that bring a wait due earlier; nextDue arms its timer for this time.
+  function waitAt(held) { return !held ? db.now() : held.output?.retryAt ?? held.at + recheck; }
+
   // The runbook a new run keeps. A runbook that cannot load is not kept here: the job meets the same fault and the start-failure count handles it.
   function runbookOf(job) { try { return runbooks[job]; } catch { return undefined; } }
 
@@ -386,7 +389,7 @@ export function createController(db, cfg) {
       if (openQuestion(db, r.ticket)) continue;
       const held = db.waitingStep(r.id);
       const out = held?.output ?? {};
-      at.push(!held ? now : out.retryAt ?? held.at + recheck);
+      at.push(waitAt(held));
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;
   }

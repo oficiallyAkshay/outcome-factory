@@ -134,8 +134,7 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
       if (!clients.size) return;
       try {
         if (dirty.size) read();
-        db.raw.prepare(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
-        const change = Number(db.raw.prepare(`SELECT value FROM meta WHERE key='change'`).get().value);
+        const change = db.bumpChange();
         const text = frame(change, 'config', { change }) + frame(change, 'board', { change });
         for (const c of clients) send(c, text);
       } catch { /* a busy database: the client's next poll or the next change covers it */ }
@@ -146,7 +145,7 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
         // fs.watch can drop a notification; the stream reads again from its stored marks now and then
         catchup = setInterval(() => onChange(), 10_000); catchup.unref();
       }
-      const latest = Math.max(...Object.values(mark));
+      const latest = Math.max(...Object.values(mark), Number(db.meta('change') ?? 0)); // a config frame's number is no row mark, but a client may hold it
       if (from !== null && from > latest) send(res, frame(latest, 'reset', { change: latest })); // a counter from another database: reload everything
       else if (from !== null) for (const text of replay(Object.keys(sources), Object.fromEntries(Object.keys(sources).map(k => [k, from])), mark)) if (!send(res, text)) break; // a client past the bound is closed and gets no more of the replay
       clients.add(res);
