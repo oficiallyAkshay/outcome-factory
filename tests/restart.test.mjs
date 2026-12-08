@@ -33,3 +33,31 @@ test('a good restart hands over, releases once and starts the new engine', async
   assert.equal(seen.released, 1);
   assert.equal(seen.spawned, 1);
 });
+
+test('a stop whose shutdown throws still releases the claim and exits, never stays a dead engine', async () => {
+  const { stopEngine } = await import('../src/restart.mjs');
+  const { seen, args } = parts({ ctl: { shutdown: async () => { throw new Error('database is busy'); } }, api: { close() {} } });
+  await stopEngine(args);
+  assert.equal(seen.released, 1);
+  assert.deepEqual(seen.exits, [1]);
+  const sup = parts({ supervised: '1', ctl: { shutdown: async () => { throw new Error('x'); } }, api: { close() {} } });
+  await stopEngine(sup.args);
+  assert.deepEqual(sup.seen.exits, [75]);
+});
+
+test('a stop that hangs is cut by the hard timer', async () => {
+  const { stopEngine } = await import('../src/restart.mjs');
+  const { seen, args } = parts({ ctl: { shutdown: () => new Promise(() => {}) }, api: { close() {} }, hardMs: 30 });
+  stopEngine(args);
+  await new Promise(ok => setTimeout(ok, 120));
+  assert.equal(seen.released, 1);
+  assert.deepEqual(seen.exits, [1]);
+});
+
+test('a restart does not wait for an open API connection past the close timeout', async () => {
+  let cut = 0;
+  const { seen, args } = parts({ api: { close() {}, closeAllConnections: () => { cut++; } }, apiCloseMs: 30 });
+  await restartEngine(args);
+  assert.equal(cut, 1);
+  assert.deepEqual(seen.exits, [0]);
+});

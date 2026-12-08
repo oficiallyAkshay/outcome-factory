@@ -26,7 +26,7 @@ import { importLessons, learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { settleStrays } from '../src/strays.mjs';
-import { restartEngine } from '../src/restart.mjs';
+import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
 import { compareLane, formatCompare, guardReload, guardBoot, decideLaneMode } from '../src/compare.mjs';
 import { spawn } from 'node:child_process';
@@ -161,7 +161,7 @@ const commands = {
     loop();
     sched.interval(loop, Number(o.every) * 1000);
     // Shut down gracefully: running steps finish (or are recorded for resume), then the process exits.
-    const stop = async () => { sched.close(); api.close(); await b.ctl.shutdown(); b.db.close(); process.exit(0); };
+    const stop = () => stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) });
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
