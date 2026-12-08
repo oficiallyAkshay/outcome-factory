@@ -50,39 +50,44 @@ function since(url, order) {
   return ['change > ?', 'change', [n]];
 }
 
-// The stream: each committed change the bus publishes (a ticket, run, step or entry; from this process, or from
-// another one through the wake file) reads the rows of that kind changed since the last read and pushes them.
-// Nothing reads the database while nothing changes.
+// The stream: each committed change the bus publishes (a ticket, run, step, entry, outcome or Done-when line; from this
+// process, or from another one through the wake file) reads the rows changed after the last change number read and
+// pushes them, oldest change first. Every message's id: is its row's change number, from the one counter all those
+// rows share, so a client that reconnects with Last-Event-ID (or ?since=) gets what it missed. Nothing reads the
+// database while nothing changes. A ticket, outcome or line message also sends a `board` signal: the explain, lane and
+// order of other tickets depend on it, so a client reloads the lists (their rows carry those) on it.
 function createWatcher(db) {
   const q = sql => db.raw.prepare(sql);
+  const src = (table, shape) => ({ shape, sql: q(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`),
+    top: q(`SELECT max(change) m FROM ${table}`) });
   const sources = {
-    ticket: { at: 'updated', key: r => `${r.id}`, sql: q('SELECT * FROM tickets WHERE updated >= ? ORDER BY updated'),
-      top: q('SELECT max(updated) m FROM tickets'), shape: r => ({ ...r, blockers: JSON.parse(r.blockers) }) },
-    run: { at: 'changed', key: r => `${r.id}:${r.state}`, sql: q('SELECT *, max(started, coalesce(ended, 0)) changed FROM runs WHERE max(started, coalesce(ended, 0)) >= ? ORDER BY changed'),
-      top: q('SELECT max(max(started, coalesce(ended, 0))) m FROM runs'), shape: ({ changed, ...r }) => r },
-    step: { at: 'at', key: r => `${r.run}/${r.id}:${r.state}:${r.attempts}`, sql: q('SELECT * FROM steps WHERE at >= ? ORDER BY at'),
-      top: q('SELECT max(at) m FROM steps'), shape: r => ({ ...r, output: r.output ? JSON.parse(r.output) : null }) },
-    entry: { at: 'at', key: r => r.key, sql: q('SELECT * FROM entries WHERE at >= ? ORDER BY at, rowid'),
-      top: q('SELECT max(at) m FROM entries'), shape: r => ({ ...r, body: JSON.parse(r.body) }) },
+    ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) })),
+    run: src('runs', r => r),
+    step: src('steps', r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
+    entry: src('entries', r => ({ ...r, body: JSON.parse(r.body) })),
+    outcome: src('outcomes', ({ ord, ...r }) => ({ ...r, order: ord })),
+    line: src('lines', r => r),
   };
+  const BOARD = new Set(['ticket', 'outcome', 'line']);
   const clients = new Set();
-  let n = 0;
-  const send = (res, event, data) => res.write(`id: ${++n}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  // The messages for every row of the given kinds changed after the marks, oldest change first, then one board signal.
+  function replay(kinds, from, to = {}) {
+    const out = [];
+    for (const k of kinds) for (const r of sources[k].sql.all(from[k] ?? 0)) if (r.change <= (to[k] ?? Infinity)) out.push([r.change, k, sources[k].shape(r)]);
+    out.sort((x, y) => x[0] - y[0]);
+    const text = out.map(([c, k, d]) => frame(c, k, d));
+    if (out.some(([, k]) => BOARD.has(k))) text.push(frame(out.at(-1)[0], 'board', { change: out.at(-1)[0] }));
+    return text;
+  }
+  let mark = {};
+  const top = () => Object.fromEntries(Object.entries(sources).map(([k, s]) => [k, s.top.get().m ?? 0]));
   const dirty = new Set();
   function read() {
-    for (const event of dirty) {
-      const s = sources[event];
-      const rows = s.sql.all(s.mark);
-      const seen = new Set();
-      for (const r of rows) {
-        const sig = `${s.key(r)}@${r[s.at]}`;
-        seen.add(sig);
-        if (s.last.has(sig)) continue; // same millisecond as the mark, sent last time
-        for (const c of clients) send(c, event, s.shape(r));
-      }
-      if (rows.length) { s.mark = rows.at(-1)[s.at]; s.last = new Set([...seen].filter(x => x.endsWith(`@${s.mark}`))); }
-    }
-    dirty.clear();
+    const kinds = [...dirty]; dirty.clear();
+    const from = mark;
+    mark = top();
+    for (const text of replay(kinds, from, mark)) for (const c of clients) c.write(text);
   }
   // Changes in one turn of the event loop are read once.
   const onChange = kind => {
@@ -90,15 +95,12 @@ function createWatcher(db) {
     for (const k of kind && sources[kind] ? [kind] : Object.keys(sources)) dirty.add(k);
   };
   return {
-    add(res) {
-      if (!clients.size) {
-        // start at the newest row so nothing old is replayed
-        for (const s of Object.values(sources)) {
-          s.mark = s.top.get().m ?? 0;
-          s.last = new Set(s.sql.all(s.mark).map(r => `${s.key(r)}@${r[s.at]}`));
-        }
-        db.on('change', onChange);
-      }
+    // `from` is a change number (Last-Event-ID or ?since=): replay every change after it before going live; null starts at the newest.
+    add(res, from = null) {
+      if (!clients.size) { mark = top(); db.on('change', onChange); }
+      const latest = Math.max(...Object.values(mark));
+      if (from !== null && from > latest) res.write(frame(latest, 'reset', { change: latest })); // a counter from another database: reload everything
+      else if (from !== null) for (const text of replay(Object.keys(sources), Object.fromEntries(Object.keys(sources).map(k => [k, from])), mark)) res.write(text);
       clients.add(res);
       const beat = setInterval(() => res.write(': beat\n\n'), 15_000);
       res.on('close', () => {
@@ -252,10 +254,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/next', handler: ({ res }) => json(res, 200, schedule(db, L, { paused: isPaused() }).live.map(x => ({ ticket: x.ticket.id, lane: x.lane }))) },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
-    { method: 'GET', path: '/api/stream', handler: ({ res }) => {
+    { method: 'GET', path: '/api/stream', handler: ({ req, res }) => {
+      const last = req.headers['last-event-id'] || new URL(req.url, 'http://x').searchParams.get('since') || null;
+      if (last !== null && (!/^\d+$/.test(last))) throw httpError(400, 'Last-Event-ID and since must be a change number, 0 or more');
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
       res.write('retry: 2000\n\n');
-      watcher.add(res);
+      watcher.add(res, last === null ? null : Number(last));
     } },
     // A typed goal: a parent ticket that runs the outcome review. Body: { text, repo? }.
     { method: 'POST', path: '/api/goals', handler: async ({ req, res }) => {

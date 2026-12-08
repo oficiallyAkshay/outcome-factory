@@ -196,9 +196,27 @@ data: {"run":"r1","id":"build","state":"done",...}
 
 event: entry
 data: {"key":"...","ticket":"T-1","kind":"stage","body":{"stage":"running"},...}
+
+event: outcome
+data: {"id":"T-1","order":2,"created":...}
+
+event: line
+data: {"outcome":"T-1","line":1,"state":"met",...}
+
+event: board
+data: {"change":42}
 ```
 
-Only changes after the connection opens are sent; load the lists first, then apply the stream.
+Tickets, runs, steps, entries, outcomes and Done-when lines share one change counter. Each message's `id:` is its row's `change`
+number (the row carries it too), and messages come oldest change first. To catch up after a gap, reconnect with the
+`Last-Event-ID` header (an `EventSource` sends it by itself) or `?since=<change>`: the stream first replays every change after
+that number, then goes live. Without either, it starts at the newest change. A number newer than the database sends one
+`reset` event (the database changed; reload everything). A value that is not a whole number is a 400. The counter is stored in
+the database, so it survives a restart. A row changed twice while the client was away is sent once, as it is now.
+
+The explain, lane and order that the ticket list adds depend on other tickets, so a ticket, outcome or line message is
+followed by a `board` signal: reload the ticket list on it. A line that a re-read removed sends no message; the `board`
+signal covers it.
 Each committed change is pushed as it happens: the engine publishes every write to tickets, runs, steps and
 entries, and a write from another process (a job, the command line) reaches it through the wake file
 (see Events). A write that rolled back is never sent. The server does not poll the database,
