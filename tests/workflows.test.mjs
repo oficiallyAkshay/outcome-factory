@@ -69,9 +69,10 @@ test('a cycle through a runbook workflow step is found too', () => {
 });
 
 test('filing creates tickets through the tracker with blockers between them', async () => {
-  const tracker = fakeTracker();
+  const tracker = fakeTracker(), db = open();
+  db.upsertTicket({ id: 'P-1', source: 'local', job: 'review' });
   const p = planWorkflow('release', { ...world(), params: { area: 'api' } });
-  const made = await fileTickets(p, tracker, { parent: 'P-1' });
+  const made = await fileTickets(p, { parent: 'P-1', db, adapters: { tracker } });
   assert.deepEqual(Object.keys(made), ['docs', 'ship']);
   assert.equal(tracker.created.length, 2);
   assert.deepEqual(tracker.created[0], { id: 'FAKE-1', title: 'Write docs for api 1.0', body: '', parent: 'P-1', blockers: [], job: 'build' });
@@ -80,11 +81,13 @@ test('filing creates tickets through the tracker with blockers between them', as
 
 test('filing orders tickets so a blocker is made first, and refuses a blocker loop', async () => {
   const files = [{ key: 'b', title: 'B', blockedBy: ['a'] }, { key: 'a', title: 'A' }];
-  const tracker = fakeTracker();
-  await fileTickets({ files }, tracker);
+  const tracker = fakeTracker(), db = open(), adapters = { tracker };
+  db.upsertTicket({ id: 'P', source: 'local', job: 'review' });
+  const at = { parent: 'P', db, adapters };
+  await fileTickets({ files }, at);
   assert.deepEqual(tracker.created.map(t => t.title), ['A', 'B']);
-  await assert.rejects(fileTickets({ files: [{ key: 'x', title: 'X', blockedBy: ['y'] }, { key: 'y', title: 'Y', blockedBy: ['x'] }] }, fakeTracker()), /blocker loop/);
-  await assert.rejects(fileTickets({ files: [{ key: 'x', title: 'X', blockedBy: ['nope'] }] }, fakeTracker()), /unknown blocker: nope/);
+  await assert.rejects(fileTickets({ files: [{ key: 'x', title: 'X', blockedBy: ['y'] }, { key: 'y', title: 'Y', blockedBy: ['x'] }] }, at), /blocker loop/);
+  await assert.rejects(fileTickets({ files: [{ key: 'x', title: 'X', blockedBy: ['nope'] }] }, at), /unknown blocker: nope/);
 });
 
 test('a workflow with files files its tickets once when it runs', async () => {
@@ -150,7 +153,7 @@ test('the CLI checks runbooks and plans a workflow', () => {
 test('a ticket a workflow files keeps its text as its body on the local board', async () => {
   const db = open();
   db.upsertTicket({ id: 'P', source: 'local', job: 'review' });
-  const ids = await fileTickets({ files: [{ key: 'a', title: 'T', text: 'the work' }] }, local({ db }), { parent: 'P' });
+  const ids = await fileTickets({ files: [{ key: 'a', title: 'T', text: 'the work' }] }, { parent: 'P', db, adapters: { tracker: local({ db }) } });
   assert.equal(db.ticket(ids.a).body, 'the work');
 });
 
