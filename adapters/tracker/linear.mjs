@@ -245,6 +245,10 @@ export function linear({
       for (const r of issue?.relations?.nodes ?? [])
         if (r.type === 'blocks' && r.relatedIssue?.identifier === blocked) await gql(`mutation($id:String!){issueRelationDelete(id:$id){success}}`, { id: r.id });
     },
+    // Replace a ticket's description (the engine adds Done-when lines to a head it reuses).
+    async updateBody(issueId, body) {
+      await gql(`mutation($i:String!,$d:String!){issueUpdate(id:$i,input:{description:$d}){success}}`, { i: issueId, d: body });
+    },
     async tick(issueId, line, text) {
       const { issue } = await gql(`query($id:String!){issue(id:$id){description}}`, { id: issueId });
       const body = tickLine(issue?.description, line, text);

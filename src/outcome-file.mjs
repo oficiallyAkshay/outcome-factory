@@ -9,7 +9,7 @@
 // A repeat of the same key files nothing more: the head is recorded as made on the parent, each child on the head.
 import { fileChild, screenChildren } from './child.mjs';
 import { isGate } from './router.mjs';
-import { doneWhenDetail } from './stage.mjs';
+import { doneWhenDetail, doneWhenEnd } from './stage.mjs';
 
 export const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
 const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -18,6 +18,18 @@ export const doneSection = lines => `## Done when\n${(lines?.length ? lines : [F
 
 // A head's text: the goal in words, then its Done-when lines. The work is in the children.
 export const headBody = (why, lines) => `${text(why)}\n\n${doneSection(lines)}`;
+
+// The head's text with the Done-when lines it lacks added after its last one; null when it has them all.
+export function withLines(body, lines) {
+  const have = new Set(doneWhenDetail(body).map(l => norm(l.text)));
+  const add = lines.filter(l => !have.has(norm(l)));
+  if (!add.length) return null;
+  const at = doneWhenEnd(body);
+  if (at === null) return `${text(body)}\n\n${doneSection(add)}`;
+  const rows = String(body).split('\n');
+  rows.splice(at, 0, ...add.map(l => `- ${l}`));
+  return rows.join('\n');
+}
 
 // An open outcome of this title under this parent (it has Done-when lines or children, and is not closed).
 function reusable(db, parent, title) {
@@ -45,12 +57,22 @@ export async function fileOutcome(db, adapters, rules, spec) {
     head = await fileChild(db, adapters, parent, { key: headKey, title: text(title), body: headBody(why, lines), job: adapters.tracker?.parentJob ?? 'review',
       repo: repos.length === 1 ? repos[0] : null, line: Number.isInteger(spec.line) && spec.line >= 1 ? spec.line : null, backlog: true });
   }
-  // The head's own Done-when lines are the ones a child can serve; a reused head may have fewer or other lines than the child names.
+  // A reused head gains the Done-when lines it lacks: in the tracker and in the engine (its own text is read again at once).
+  if (found) {
+    const body = withLines(db.ticket(head)?.body, lines);
+    if (body !== null) {
+      await adapters.tracker.updateBody?.(head, body);
+      db.upsertTicket({ id: head, source: db.ticket(head).source, body });
+    }
+  }
+  // The head's own Done-when lines are the ones a child can serve; a child names a line of this spec's list, found by its text in the head.
   const have = db.lines(head).length || doneWhenDetail(db.ticket(head)?.body).length;
+  const places = doneWhenDetail(db.ticket(head)?.body).map(l => norm(l.text));
+  const place = n => (found && spec.lines?.length !== 0 ? places.indexOf(norm(lines[n - 1])) + 1 || null : n);
   const ids = {};
   const out = [];
   for (const c of specs) {
-    const line = Number.isInteger(c.line) && c.line >= 1 && c.line <= have ? c.line : null;
+    const line = Number.isInteger(c.line) && c.line >= 1 && c.line <= have ? place(c.line) : null;
     ids[c.key] = await fileChild(db, adapters, head, { key: `${key}:${c.key}`, title: text(c.title), body: c.body, repo: c.repo ?? null, line,
       blockers: (c.needs ?? []).map(k => ids[k]).filter(Boolean), job: c.job ?? adapters.tracker?.defaultJob ?? 'build', backlog: true });
     out.push(ids[c.key]);

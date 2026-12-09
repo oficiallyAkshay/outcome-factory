@@ -42,6 +42,7 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
       const t = db.ticket(id);
       if (t?.blockers.includes(blocker)) db.upsertTicket({ id, source: t.source, blockers: t.blockers.filter(b => b !== blocker) });
     },
+    async updateBody(id, body) { const t = db.ticket(id); if (t) db.upsertTicket({ id, source: t.source, body }); },
     async tick(id, line, text) {
       const t = db.ticket(id);
       const body = tickLine(t?.body, line, text);

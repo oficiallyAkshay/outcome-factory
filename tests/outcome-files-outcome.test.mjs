@@ -161,3 +161,12 @@ test('a child serves a line of its own head even when the head has more lines th
   const r = await fileOutcome(db, adapters, rules, { ...SPEC, children: kids });
   assert.deepEqual(r.children.map(id => db.ticket(id).line), [1, 2, 3]);
 });
+
+test('a reused head on the local board gains the new Done-when lines', async () => {
+  const { db, adapters, rules } = world();
+  const first = await fileOutcome(db, adapters, rules, SPEC);
+  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', children: [{ key: 'c', title: 'Close the open port', body: 'Port 22.' }] });
+  assert.equal(second.head, first.head);
+  assert.deepEqual(doneWhenDetail(db.ticket(first.head).body).map(l => l.text), ['Fixed: Rotate the leaked key', 'Fixed: Add a leak scan to CI', 'Fixed: Close the open port']);
+  assert.equal(db.ticket(second.children[0]).line, 3);
+});
