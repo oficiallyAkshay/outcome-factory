@@ -12,7 +12,7 @@
 import { PRESETS } from './presets.mjs';
 import { parseStream } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
-import { runTree } from './proc.mjs';
+import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees } from './worktree.mjs';
 import { readFileSync, realpathSync } from 'node:fs';

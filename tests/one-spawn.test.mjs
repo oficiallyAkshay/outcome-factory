@@ -3,10 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { runTree } from '../adapters/agent/proc.mjs';
+import { runTree, exec } from '../adapters/exec.mjs';
 import { open } from '../src/db.mjs';
 import { executeRun } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
+import { DEFAULT_POLICY } from '../src/policy.mjs';
 import { startOf } from '../src/proc-start.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -23,6 +24,13 @@ test('an abort signal kills the whole group of a runTree call and settles it', a
   await sleep(150);
   assert.equal(alive(pid), false, 'the agent process kept running after the abort');
   await assert.rejects(runTree('sh', ['-c', 'echo x'], { signal: ac.signal }), e => e.aborted === true);
+});
+
+test('a command that prints more than the cap ends with a bounded tail of its output', async () => {
+  const script = 'const b = "x".repeat(1 << 20); for (let i = 0; i < 40; i++) process.stdout.write(b); process.stdout.write("END");';
+  const out = await exec('node', ['-e', script], { timeout: 60_000 });
+  assert.ok(out.length <= DEFAULT_POLICY.outputCap * 256, `kept ${out.length} characters`);
+  assert.ok(out.endsWith('END'));
 });
 
 test('a takeover stops the group of the earlier job that the run row names', async () => {

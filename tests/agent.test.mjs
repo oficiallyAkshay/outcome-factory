@@ -9,7 +9,7 @@ import { open } from '../src/db.mjs';
 import { cliAgent, PRESETS } from '../adapters/agent/cli.mjs';
 import { parseStream } from '../adapters/agent/stream.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
-import { runTree } from '../adapters/agent/proc.mjs';
+import { runTree } from '../adapters/exec.mjs';
 import { worktrees } from '../adapters/agent/worktree.mjs';
 import { exec as realExec } from '../adapters/exec.mjs';
 

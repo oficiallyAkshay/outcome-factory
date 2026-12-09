@@ -219,7 +219,7 @@ test('agent timeout and silent above the timer ceiling are refused in config and
   const rb = silent => ({ id: 'r', steps: [{ id: 'a', kind: 'agent', index: 'x', silent }] });
   assert.ok(errs('runbook', rb(31_536_000)).length > 0, 'step silent was accepted');
   assert.equal(errs('runbook', rb(600)).length, 0);
-  const { runTree } = await import('../adapters/agent/proc.mjs');
+  const { runTree } = await import('../adapters/exec.mjs');
   const r = await runTree('node', ['-e', 'setTimeout(()=>console.log("ok"),300)'], { timeout: 31_536_000_000, silent: 31_536_000_000 });
   assert.match(r, /ok/, 'a huge limit must not fire at once');
 });
