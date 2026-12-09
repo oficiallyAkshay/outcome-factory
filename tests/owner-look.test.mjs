@@ -30,3 +30,12 @@ test('a question with no picks can be asked again as one choice for each item, w
   assert.equal(view.choices[0].image, 'data:image/png;base64,AA');
   assert.equal(view.multi, true);
 });
+
+test('the merge question and a choice with a picture are both stored', () => {
+  const db = open(':memory:');
+  for (const id of ['A', 'B']) db.upsertTicket({ id, source: 's', title: id, intent: 'open' });
+  ask(db, 'A', { text: 'Merge this change?', choices: ['Merge it', 'Do not merge'], suggestion: 'Merge it', evidence: ['e'], approval: 'merge:A:7' });
+  ask(db, 'B', { text: 'Which fixes?', multi: true, choices: [{ label: 'One', description: 'd', image: 'data:image/png;base64,AA' }], suggestion: 'One', evidence: ['e'] });
+  assert.equal(db.openQuestion('A').body.approval, 'merge:A:7');
+  assert.equal(db.openQuestion('B').body.choices[0].image, 'data:image/png;base64,AA');
+});
