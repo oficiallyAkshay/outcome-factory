@@ -66,9 +66,6 @@ export function createController(db, cfg) {
   // failed are kept too. Both live in meta, so a restart after a long sleep forgets neither.
   const unswept = new Set(JSON.parse(db.meta('unswept') ?? '[]'));
   const keepUnswept = () => db.meta('unswept', unswept.size ? JSON.stringify([...unswept]) : null);
-  // Every run move writes its ticket's stage, so only a stage an older engine stored can differ: heal it once here.
-  db.healStages();
-
   function handle(ev) {
     const p = ev.payload;
     if (ev.type === 'ticket.upsert') {
@@ -408,7 +405,6 @@ export function createController(db, cfg) {
       if (r.state === 'running' && reapJob(r)) log(`${r.id} earlier job killed on takeover`);
       // A shutdown stopped this run on purpose (a restart, an update): its cut-off step is not counted as a crash.
       if (r.state === 'interrupted') db.interruptSteps(r.id);
-      db.refreshStage(r.ticket);
       launch(r.id); started++;
     }
     // A waiting run resumes only when what it waits for came: its retry time, an answer on its ticket, or an

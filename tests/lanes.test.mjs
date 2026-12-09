@@ -164,9 +164,6 @@ test('a withdrawn build stays ready when the tracker still says it is in progres
   db.addEvent({ key: 'e-echo', source: 'linear', type: 'ticket.upsert', ticket: 'w3', payload: { ...db.ticket('w3'), stage: 'running' } });
   await ctl.tick();
   assert.equal(db.ticket('w3').stage, 'ready', 'the tracker echo does not mark it running');
-  db.setStage('w3', 'running'); // a stage an older engine left behind heals on the next tick
-  await ctl.tick();
-  assert.equal(db.ticket('w3').stage, 'ready');
   ctl.configure({ lanes: [lane('x', 'live')] });
   release = null;
   assert.equal(await ctl.tick(), 1, 'it starts again once its lane is live');

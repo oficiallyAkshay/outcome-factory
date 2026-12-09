@@ -422,14 +422,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       });
       return stage;
     },
-    // Heal every ticket whose cached stage differs from its derived stage; returns the ids it changed.
-    healStages() {
-      const facts = stageFacts(db);
-      const changed = [];
-      for (const t of st('SELECT id, stage FROM tickets').all())
-        if (api.refreshStage(t.id, facts.get(t.id) ?? {}) !== t.stage) changed.push(t.id);
-      return changed;
-    },
     // The tracker's intent for a ticket: open, held, closed or cancelled. The stage follows from it and the runs.
     setIntent(id, intent) {
       const t = api.ticket(id);
