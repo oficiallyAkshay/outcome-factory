@@ -12,11 +12,23 @@ import { layoutOf, modeOf } from './lanes.mjs';
 // an open billing alarm. Saves a query per ticket.
 export function isReady(db, t, ctx) { return holdReason(db, t, ctx) === null; }
 
+// The tracker holds a ticket unless its intent is open.
+const heldBy = t => ((t.intent ?? 'open') !== 'open' ? `held: its intent is ${t.intent}` : null);
+
+// May this ticket's work move now? Its tracker intent is open and the lane or pool it routes to is live. The start
+// path asks the intent half in holdReason; a waiting run asks both before it resumes, and so does the stop of a run.
+// B: the board of the layout L (board(db, L)).
+export function mayMove(t, B, L) {
+  const at = B.route(t);
+  const lane = at && [...L.lanes, ...L.pools].find(x => x.id === at);
+  return !heldBy(t) && !!lane && modeOf(lane) === 'live';
+}
+
 // The first reason a ticket is not ready, as { code, text, n? }, or null when it is ready. isReady and the explainer
 // both ask this one function, so the rules and their reasons cannot drift.
 function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
-  if ((t.intent ?? 'open') !== 'open') return { code: 'intent', text: `held: its intent is ${t.intent}` };
+  if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (!t.job) return { code: 'nojob', text: 'no job is set' };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
   const open = (t.blockers ?? []).filter(b => (ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done');

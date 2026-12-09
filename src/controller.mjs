@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { schedule, inMode as modeLayout, ideal, openQuestion, hasPr } from './router.mjs';
+import { schedule, inMode as modeLayout, ideal, openQuestion, hasPr, board, mayMove } from './router.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer } from './questions.mjs';
@@ -219,9 +219,9 @@ export function createController(db, cfg) {
   // A plan-only lane records each pick once and starts nothing, so it takes no slot from a live lane.
   const inMode = m => modeLayout(layoutOf(lanes, slots, pools), m);
 
-  // After any change (a ticket, an order, a lane, the slots) only the builds a fresh plan picks keep running:
-  // every other build stops at once and goes back to ready. A build the tracker stopped stays stopped.
-  // A waiting run is left alone: it holds no slot and its pull request may still merge.
+  // After a change the owner makes (the tracker stops a ticket, a lane goes off or plan-only) the builds that may no
+  // longer move stop at once and go back to ready; a build the tracker stopped stays stopped. A build that other work
+  // merely outranks finishes. A waiting run is left alone: it holds no slot and its pull request may still merge.
   // Why the disk holds new runs, or null when it has room.
   function roomOnDisk() {
     let free;
@@ -229,12 +229,23 @@ export function createController(db, cfg) {
     return free < minFreeGb * 2 ** 30 ? `low disk: ${(free / 2 ** 30).toFixed(1)} GB free` : null;
   }
 
+  // May this ticket's work move now (router.mayMove)? One question for the start of a run, the resume of a waiting run
+  // and the stop of a running one. A closed ticket still finishes a waiting run, and a running one that has a pull request.
+  const mover = () => {
+    const L = layoutOf(lanes, slots, pools), B = board(db, L);
+    return r => { const t = db.ticket(r.ticket); return !!t && (mayMove(t, B, L) || (t.stage === 'done' && (r.state === 'waiting' || hasPr(db, r.id)))); };
+  };
+
+  // Only the owner stops work that has begun: the tracker stopping the ticket, or the lane going off. A build that
+  // other work now outranks keeps going; the engine releases only a claim that has started no step.
   function withdraw() {
     const keep = new Set(ideal(db, inMode('live')).map(p => p.ticket.id));
     const checking = db.checkingRuns();
+    const moves = mover();
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || (t.stage === 'done' && hasPr(db, r.id)) || keep.has(t.id)) continue;
+      if (moves(r) && db.runSteps(r.id).length) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn' })) continue;
@@ -413,8 +424,9 @@ export function createController(db, cfg) {
     // event its wait names (a merged pull request, a finished check) on its ticket since it last checked. A wait no
     // event woke is checked again after `recheck`. Its finished steps are skipped.
     let wanted; // the tickets a fresh plan picks, read once and only when a run with no wait left needs it
+    const moves = mover();
     for (const r of db.runsIn('waiting')) {
-      if (openQuestion(db, r.ticket) || live.has(r.id)) continue; // a job still ends: its exit settles first
+      if (openQuestion(db, r.ticket) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       // No step left to wait on (a redo after failed checks): the run goes back to agent work, which needs a slot.
       // It resumes only when the planner would pick its ticket, so withdraw() never cancels it on the next tick.
@@ -486,8 +498,9 @@ export function createController(db, cfg) {
       else if (!h) at.push(r.claim_until ?? 0);
     }
     let wanted;
+    const moves = mover();
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
-      if (openQuestion(db, r.ticket)) continue;
+      if (openQuestion(db, r.ticket) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
       // A run with no step left to wait on resumes only when the planner picks its ticket (as tick does).
       if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) continue;
