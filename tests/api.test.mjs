@@ -979,20 +979,17 @@ test('real replies match the response schemas in docs/openapi.json, so a shape c
   db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1', repo: 'web-app' });
   db.startRun({ id: 'r1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setStep('r1', 's1', 'running'); db.setStage('ABC-2', 'running');
   const { srv, base } = await serve(db, { ...LANES, configFile: file });
-  const checked = [];
   try {
     for (const path of ['/api/version', '/api/tickets', '/api/tickets/ABC-2', '/api/tickets/ABC-2/why', '/api/runs', '/api/runs/r1',
-      '/api/lanes', '/api/next', '/api/stats', '/api/lessons', '/api/config', '/api/roles', '/api/metrics?ticket=ABC-1']) {
+      '/api/lanes', '/api/next', '/api/stats', '/api/lessons', '/api/config', '/api/metrics?ticket=ABC-1']) {
       const r = await fetch(`${base}${path}`);
       assert.equal(r.status, 200, path);
       const op = spec.paths[path.split('?')[0].replace(/\/(ABC-2|r1)/g, (m, id) => m === '/r1' ? '/{id}' : '/{id}')]?.get;
       assert.ok(op, `${path} is documented`);
       const schema = op.responses['200'].content['application/json'].schema;
       assert.deepEqual(violations(spec, schema, await r.json()), [], path);
-      checked.push(path);
     }
   } finally { srv.close(); }
-  assert.equal(checked.length, 13);
 });
 
 test('the shape check names a field that differs from its schema', () => {

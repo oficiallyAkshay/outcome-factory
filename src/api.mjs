@@ -14,7 +14,8 @@ import { plan as planOutcome } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { answer } from './questions.mjs';
 import { reviewRounds } from './outcomes.mjs';
-import { integrations, httpError, roles, choose } from './integrations.mjs';
+import { integrations } from './integrations.mjs';
+import { httpError } from './http-error.mjs';
 import { VERSION } from './update.mjs';
 import { settings, saveSettings } from './config.mjs';
 import { assertValid } from './schema.mjs';
@@ -493,15 +494,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       watcher.config();
       json(res, 200, saved);
     } },
-    // The companion roles: each one's question, the tools that fill it and the one chosen; a POST records a choice.
-    { method: 'GET', path: '/api/roles', handler: async ({ res, signal }) => {
-      if (!configFile) throw httpError(409, 'no config file');
-      json(res, 200, await roles(tools, configFile, { signal }));
-    } },
-    { method: 'POST', path: '/api/roles/:role', handler: async ({ params, req, res, signal }) => {
-      if (!configFile) throw httpError(409, 'no config file');
-      json(res, 200, await choose(tools, configFile, params.role, (await body(req)).tool ?? null, { signal }));
-    } },
     // The measured values of a ticket's done-when lines (only lines with a value), in line order.
     { method: 'GET', path: '/api/metrics', handler: ({ url, res }) => {
       const ticket = url.searchParams.get('ticket');
@@ -541,7 +533,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // fires when the client leaves or the deadline passes, and a share of a small in-flight limit per class, model or process (429 above it).
   const MODEL = limits.model ?? 200_000, PROC = limits.process ?? 30_000;
   const guards = new Map([['POST /api/planner', ['model', MODEL]], ['GET /api/integrations', ['process', PROC]],
-    ['POST /api/integrations/:id/install', ['process', limits.install ?? 6 * 60_000]], ['GET /api/roles', ['process', PROC]], ['POST /api/roles/:role', ['process', PROC]]]);
+    ['POST /api/integrations/:id/install', ['process', limits.install ?? 6 * 60_000]]]);
   // Each class (model calls, process routes) has its own in-flight count, so slow planner calls cannot take every
   // slot and lock the cheap settings reads out.
   const maxBusy = limits.busy ?? 4;

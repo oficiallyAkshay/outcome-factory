@@ -5,7 +5,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction } from './questions.mjs';
-import { httpError } from './integrations.mjs';
+import { httpError } from './http-error.mjs';
 import { settleGenerated } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault } from './error-kind.mjs';
