@@ -79,6 +79,16 @@ test('an-urgent-ticket-lifts-the-hold-of-its-blockers', () => {
   assert.deepEqual(ids(plan(db, lane)), ['A-4@all']);
 });
 
+test('an-urgent-ticket-lifts-the-hold-of-its-blocked-outcome', () => {
+  const db = open(':memory:', { now: clock() });
+  const lane = layoutOf([{ id: 'all', catchAll: true, slots: 1 }], 0, []);
+  goal(db, 'Q-1'); kid(db, 'Q-2', 'Q-1', { rank: 9 });
+  goal(db, 'P-1'); kid(db, 'P-2', 'P-1');
+  goal(db, 'O-1', { blockers: ['P-2'] }); kid(db, 'O-2', 'O-1', { priority: 1 });
+  // O-2 is Urgent and waits because its outcome waits on P-2: P-2 goes before Q-2, the first outcome's ticket.
+  assert.deepEqual(ids(plan(db, lane)), ['P-2@all']);
+});
+
 test('pause-still-stops-an-urgent-ticket', async () => {
   let t = 1000; const now = () => t;
   const db = open(':memory:', { now });

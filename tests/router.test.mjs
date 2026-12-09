@@ -142,6 +142,12 @@ test('a ticket waits while an outcome above it is blocked, however deep it sits'
   assert.deepEqual(ids(plan(db, layoutOf([{ id: 'all', catchAll: true, slots: 5 }], 5, []))).sort(), ['ABC-4@all', 'ABC-6@all']);
 });
 
+test('an outcome that lists its own children as blockers never sets them against each other', () => {
+  const db = fresh();
+  goal(db, 'ABC-1', { blockers: ['ABC-2', 'ABC-3'] }); kid(db, 'ABC-2', 'ABC-1'); kid(db, 'ABC-3', 'ABC-1');
+  assert.deepEqual(ids(plan(db, layoutOf([{ id: 'all', catchAll: true, slots: 5 }], 5, []))).sort(), ['ABC-2@all', 'ABC-3@all']);
+});
+
 test('an outcome blocked by its own work never holds that work', () => {
   const db = fresh();
   goal(db, 'ABC-1', { blockers: ['ABC-2'] }); kid(db, 'ABC-2', 'ABC-1');
