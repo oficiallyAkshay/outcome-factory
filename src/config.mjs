@@ -1,5 +1,4 @@
-// Load an install's config: settings, lanes, and the runbook slots (runbooks/*.json from the config repository).
-// The engine ships no runbooks of its own.
+// The engine ships no runbooks of its own: the config repository fills them.
 import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -8,17 +7,17 @@ import { layoutOf, checkLanes, KEYS, MODES } from './lanes.mjs';
 import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
 
-// The app's pages: an app-managed engine (OF_ENGINE_HOME) serves the page build the app installs beside it.
+// An app-managed engine (OF_ENGINE_HOME) serves the page build the app installs beside it.
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
 
-// Defaults live once, in the config schema; every reader takes them from here.
+// Defaults live once, in the config schema.
 export const DEFAULTS = Object.fromEntries(['port', 'slots'].map(k => [k, SCHEMAS.config.properties[k].default]));
 
-// The port the engine listens on: OF_PORT (set by `serve --port` too, so job processes see it) over the file over the default.
+// OF_PORT (set by `serve --port` too, so job processes see it) wins over the file.
 const portOf = cfg => Number(process.env.OF_PORT || cfg.port || DEFAULTS.port);
 
-// Every path an adapter takes is read against the config folder, as db is, so a service started with any working
-// folder (launchd sets none) and a shell run from anywhere mean the same place. The agent's home defaults to it.
+// Adapter paths are read against the config folder, so a service with no working folder (launchd sets none) and a
+// shell run from anywhere mean the same place. The agent's home defaults to it.
 function resolveAdapterPaths(a = {}, base) {
   const at = v => (typeof v === 'string' ? resolve(base, v) : v);
   const out = { ...a };
@@ -28,8 +27,8 @@ function resolveAdapterPaths(a = {}, base) {
   return out;
 }
 
-// Every *.json file of a folder, checked against a schema and keyed by its id; a missing folder is empty. A job process
-// (job: true) runs from the run's stored runbook snapshot, so it skips a file that does not load; the controller refuses it.
+// A job process (job: true) runs from the run's stored runbook snapshot, so it skips a file that does not load and the
+// controller refuses it.
 function readDir(dir, schema, job, taken = {}) {
   const out = Object.create(null); // an id `constructor` is no runbook
   if (!existsSync(dir)) return out;
@@ -56,7 +55,7 @@ export function loadConfig(file, { job = false } = {}) {
   // An agent step's index file lives in the config folder, but the agent runs in a worktree.
   for (const rb of Object.values(runbooks)) for (const s of rb.steps) if (s.kind === 'agent' && s.index) s.index = resolve(base, s.index);
   const workflows = readDir(join(base, cfg.workflows ?? 'workflows'), 'workflow', job, runbooks);
-  // The runner treats a workflow as a runbook of steps that run other runbooks; one that files tickets files them first.
+  // The runner treats a workflow as a runbook of steps that run other runbooks.
   for (const wf of Object.values(workflows)) {
     const file = wf.files?.length ? [{ id: 'file', kind: 'code', run: 'workflow.file', with: { workflow: wf.id } }] : [];
     runbooks[wf.id] = { id: wf.id, steps: [...file, ...wf.runbooks.map((r, i) => ({ id: `${i + 1}-${r}`, kind: 'workflow', workflow: r }))] };
@@ -80,11 +79,9 @@ export function loadConfig(file, { job = false } = {}) {
   };
 }
 
-// The settings the app's page reads and writes: paused and the companions (the helper program chosen for each
-// role; null when none is set).
-// The config text the engine validated, saved under a name of its content hash beside the config file (so the
-// relative paths in it mean the same), and its path. A job loads this copy, never the live file: an edit that is
-// half done, or one the engine has not accepted, then cannot fail or change a job. Only the serving engine removes older copies (prunePins), and never the one its jobs still use.
+// The validated config text, saved under its content hash beside the config file (so relative paths mean the same).
+// A job loads this copy, never the live file: an edit that is half done, or one the engine has not accepted, cannot
+// fail or change a job.
 export function pinConfig(file, text) {
   const base = dirname(resolve(file));
   const hash = createHash('sha256').update(text).digest('hex').slice(0, 16);
@@ -93,8 +90,7 @@ export function pinConfig(file, text) {
   return { path, hash };
 }
 
-// Remove pinned copies older than an hour, except the paths in keep: the serving engine passes the copy its jobs
-// still launch with (it stays on an old pin while a boot key differs). A CLI boot never calls this.
+// Only the serving engine prunes, and never the copy its jobs still launch with (it stays on an old pin while a boot key differs).
 export function prunePins(file, keep) {
   const base = dirname(resolve(file));
   const kept = new Set(keep.map(k => resolve(k)));
@@ -106,14 +102,14 @@ export function prunePins(file, keep) {
   } catch {}
 }
 
+// What the app's page reads and writes: paused, and the companion (helper program) chosen for each role, or null.
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
   return { paused: raw.paused === true, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
 }
 
-// Change paused or companions in the config file: checked against the config schema first, then written whole
-// through a rename, so the engine's reload never reads half a file. Any other key is refused (status 400).
+// Written whole through a rename, so the engine's reload never reads half a file.
 export function saveSettings(file, change) {
   if (!change || typeof change !== 'object' || Array.isArray(change)) throw httpError(400, 'body must be an object');
   const other = Object.keys(change).filter(k => !['paused', 'companions'].includes(k));
@@ -131,7 +127,7 @@ function writeConfig(file, raw) {
   renameSync(tmp, resolve(file));
 }
 
-// The API's own request limits, in the milliseconds createApi takes; a key left out keeps createApi's default.
+// In the milliseconds createApi takes; a key left out keeps createApi's default.
 function apiLimits(a = {}) {
   const l = {};
   if (a.modelSeconds != null) l.model = a.modelSeconds * 1000;
@@ -141,7 +137,6 @@ function apiLimits(a = {}) {
   return l;
 }
 
-// Set one lane's mode in the config file. The file is checked before it is written, and written whole.
 export function setLaneMode(file, id, mode) {
   if (!MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(', ')}`);
   const path = resolve(file);
@@ -153,8 +148,8 @@ export function setLaneMode(file, id, mode) {
   return lane;
 }
 
-// Save lanes and pools to the config file (the page's lane editor). body: { key, lanes: [{ id, values, slots, catchAll? }],
-// pools: [{ id, jobs, slots }] }. A lane or pool keeps its mode, description and abilities. Checked before it is written; written whole.
+// The page's lane editor. body: { key, lanes: [{ id, values, slots, catchAll? }], pools: [{ id, jobs, slots }] }.
+// A lane or pool keeps its mode, description and abilities.
 export function saveLanes(file, body) {
   const path = resolve(file);
   if (!KEYS.includes(body?.key)) throw httpError(400, `key must be one of ${KEYS.join(', ')}`);
@@ -176,23 +171,20 @@ export function saveLanes(file, body) {
   return layoutOf(raw.lanes, 0, raw.pools);
 }
 
-// Watch the config file. On a change: load and check it, then hand it over. A bad file keeps the old config.
-// The file is polled by its stat, so a file that an editor or setLaneMode replaces is still seen.
-// The schema marks each top-level key x-reload: live (takes effect on the next tick), job (only job processes,
-// which re-read the file, see it) or boot (needs a restart). restartKeys lists the changed keys that need more than a reload.
+// The schema marks each top-level key x-reload: live (takes effect on the next tick), job (only job processes, which
+// re-read the file, see it) or boot (needs a restart). restartKeys lists the changed keys that need more than a reload.
 export function restartKeys(before, after, levels = ['job', 'boot']) {
   const props = SCHEMAS.config.properties;
   const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-  // Compare the config file as written: a loaded config renames limits to policy and holds the runbook and workflow
-  // folders as parsed objects, so its own keys do not match the schema's.
+  // A loaded config renames limits to policy and holds the runbook and workflow folders as parsed objects, so compare the file text.
   const raw = c => { try { return JSON.parse(c.text); } catch { return c; } };
   before = raw(before); after = raw(after);
   return Object.keys(props).filter(k => levels.includes(props[k]['x-reload']) && !same(before?.[k], after?.[k]));
 }
 
-// The loaded-config fields that come from a boot key (x-reload boot). A reload keeps these at the values the engine
-// booted with, so the controller, the stray sweep and the pull cadence agree with the running jobs
-// until a restart. (The runbooks folder name is a boot key too, but the runbook files in it are live, so it is not pinned.)
+// A reload keeps the fields of boot keys at the values the engine booted with, so the controller, the stray sweep
+// and the pull cadence agree with the running jobs until a restart. (The runbooks folder name is a boot key too, but
+// the runbook files in it are live, so it is not pinned.)
 const BOOT_FIELDS = ['adapters', 'webhooks', 'cors', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
 export function bootView(pinned, next) {
   const out = { ...next };
@@ -200,8 +192,8 @@ export function bootView(pinned, next) {
   return out;
 }
 
-// What the watcher compares: the stat of the config file and of every runbook and workflow file with the folder itself,
-// so an edit to a runbook alone is seen too. A missing path counts as empty.
+// The stat of the config file and of every runbook and workflow file with the folder itself, so an edit to a
+// runbook alone is seen. The watcher polls by stat, so a file that an editor replaces is still seen.
 function signature(path) {
   const st = p => { try { const s = statSync(p); return `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { return '-'; } };
   const parts = [st(path)];

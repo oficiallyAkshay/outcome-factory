@@ -1,8 +1,8 @@
-// Stray pull requests: an open pull request on the engine's branch prefix whose ticket has no live run, and whose
-// last run did not end done (a runbook may leave its pull request open on purpose). Each is closed with a comment,
-// or with strays 'adopt' an open ticket keeps it: the ticket starts again and its run reuses the pull request,
-// as each ticket has one branch. A pull request no open ticket can take is closed either way, and so is the pull request of
-// a ticket whose last `limit` runs (the policy's startFails) all failed: adopting it again would only repeat the failure.
+// A stray is an open pull request on the engine's branch prefix whose ticket has no live run and whose last run did
+// not end done (a runbook may leave its pull request open on purpose). It is closed, or with strays 'adopt' an open
+// ticket keeps it: the ticket starts again and its run reuses the pull request, as each ticket has one branch.
+// A ticket whose last `limit` runs (the policy's startFails) all failed is closed either way: adopting it again
+// would only repeat the failure.
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 

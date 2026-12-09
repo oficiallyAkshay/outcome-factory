@@ -5,17 +5,14 @@ import { openQuestion } from './router.mjs';
 import { approvalKey, refusal, KEY_SHAPES } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 
-// The owner's classes: what a stop or a question touches. An install's config may give its own list; a class
-// outside the list is 'other'.
+// What a stop or a question touches; a class outside the install's list is 'other'.
 const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
 
-// Record a question: text, choices ({ label, description? }; a plain string is a label), the owner's class, a
-// suggestion (the recommendation), evidence (a line or a list of lines) and attachments ({ hash, name, type }: blobs
-// in the kernel, never inline). A bare ask, with no recommendation or no evidence, is refused. While one is open, a
-// new ask adds nothing and returns the open round.
+// A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and
+// returns the open round. Attachments are blobs in the kernel, never inline.
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
-// screen: the approval key of an outbound screen stop (src/screen.mjs); its answer approves those lines only.
+// screen: the approval key of an outbound screen stop; its answer approves those lines only.
 export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, class: cls, classes }) {
   const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c));
   // The open-question check and the new question are one transaction: two asks at once make one question.
@@ -31,9 +28,8 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
   });
 }
 
-// Ask and post: a new question goes to the tracker (a comment) and to chat. An open question is not posted again.
-// One channel that fails does not stop the other. base: the engine's address, which attachment links point at.
-// The tracker post is owed while the question is open and no qt: entry records the landed comment (repost reads that).
+// A new question goes to the tracker and to chat; one channel failing does not stop the other.
+// base: the engine's address, which attachment links point at.
 export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', classes } = {}) {
   const before = openQuestion(db, ticket);
   const round = ask(db, ticket, { classes, ...q });
@@ -46,10 +42,10 @@ export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', 
   return round;
 }
 
-// Post a question to the tracker under its stable key, then record that it landed (qt:). A failed post, and a crash
-// before the post, leave the question open with no qt: entry, so repost posts it again; the key keeps a retry from
-// posting twice. Each failure is counted in entries (qf:); after PUSH_TRIES of them, or at once for a stop of the outbound
-// screen (a retry cannot change it), one alarm on the ticket says why the post is owed. A post that lands clears it.
+// The tracker post is owed while the question is open and no qt: entry records that it landed. A failed post, and a crash
+// before the post, leave no qt: entry, so repost posts it again; the stable key keeps a retry from posting twice.
+// After PUSH_TRIES failures (qf: entries), or at once for a stop of the outbound screen (a retry cannot change it), one
+// alarm says why the post is owed.
 async function toTracker(db, ticket, round, { tracker, base = '' }) {
   if (!tracker?.comment) return;
   try {
@@ -64,7 +60,6 @@ async function toTracker(db, ticket, round, { tracker, base = '' }) {
   }
 }
 
-// Post again each open question whose tracker post has not landed.
 export async function repost(db, adapters, { base = '' } = {}) {
   if (!adapters?.tracker?.comment) return;
   for (const ticket of db.openQuestionIds()) {
@@ -83,8 +78,7 @@ function questionText(ticket, round, { text, choices = [], suggestion = null, ev
     'Reply in your own words.'].filter(Boolean).join('\n');
 }
 
-// The choice an answer names: the offered choice its `choice` is, else the offered choice its whole text is (trimmed,
-// case ignored). Words that merely contain a choice name none. The one place this is read.
+// Words that merely contain a choice name none: the answer's `choice` or its whole text must be the label. The one place this is read.
 export function choiceOf(question, a) {
   const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean);
   const find = v => labels.find(l => l.toLowerCase() === String(v ?? '').toLowerCase().trim());
@@ -94,15 +88,13 @@ export function choiceOf(question, a) {
 export const answerInstruction = (question, choice, text) =>
   `You asked: ${question ?? ''}\nThe owner answered: ${[choice, text].filter(Boolean).join(': ')}`;
 
-// A typed answer, recorded with no agent in between. Only the open round takes one. Returns false when it took none
-// (the round is not open, or it already has its answer): the caller keeps the words as a note.
+// A typed answer, with no agent in between. Only the open round takes one; false means it took none and the caller keeps the words as a note.
 export function answer(db, ticket, { round, choice = null, text = '', note }) {
   const added = db.tx(() => {
     const q = openQuestion(db, ticket);
     if (q?.round !== round) return false;
     const named = choiceOf(q.body, { choice, text });
     db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice: named ?? choice, text } : { choice: named ?? choice, text, note }, key: `a:${ticket}:${round}` });
-    // Every answer reaches an agent once, as an instruction (takeInstructions): the next agent step of any run sees it.
     // The runner writes the same key for a step that waited on this round, so the two never both deliver.
     db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.text, named ?? choice, text) } });
     db.refreshStage(ticket);
@@ -112,9 +104,7 @@ export function answer(db, ticket, { round, choice = null, text = '', note }) {
   return added;
 }
 
-// interpret(note, question) -> { kind: 'answer' | 'question' | 'instruction', text }
-// The agent adapter supplies it; a plain fallback treats every note as an answer.
-// A note that is a question gets the reply job when `reply` holds the adapters ({ agent, tracker, chat }).
+// interpret(note, question) -> { kind: 'answer' | 'question' | 'instruction', text }; the fallback treats every note as an answer.
 export async function takeNote(db, ticket, note, { interpret = async n => ({ kind: 'answer', text: n.text }), reply } = {}) {
   const q = openQuestion(db, ticket);
   // A reader that fails (an agent that is down, a prompt too large) never loses the owner's words: with a
@@ -138,8 +128,7 @@ export async function takeNote(db, ticket, note, { interpret = async n => ({ kin
   return taken ? { kind: read.kind, round: q.round } : { kind: 'note', round: q.round };
 }
 
-// The reply job: built in, no runbook. One agent step answers the note, and the reply goes where the note came
-// from: chat (in the note's thread) or the tracker (a comment). It runs once per note.
+// Built in, no runbook: one agent step answers the note, once, where the note came from.
 export async function replyJob(db, ticket, note, { agent, tracker, chat } = {}) {
   const key = `r:${ticket}:${note.id}`;
   if (db.entries(ticket, 'reply').some(e => e.key === key)) return null;
@@ -157,9 +146,8 @@ export async function replyJob(db, ticket, note, { agent, tracker, chat } = {}) 
   return text;
 }
 
-// The instructions an agent step receives: every instruction not yet given. An instruction counts as given only
-// once an agent step finished with it (giveInstructions): a step that runs again (a retry, a resume) and a new run
-// after a stopped one receive it again. `taken` collects the keys the step received.
+// An instruction counts as given only once an agent step finished with it, so a step that runs again (a retry, a
+// resume) and a new run after a stopped one receive it again.
 export function takeInstructions(db, ticket, run, step, taken = []) {
   const all = db.entries(ticket, 'instruction');
   const given = new Set(all.filter(e => e.body.given).map(e => e.body.given));
@@ -172,14 +160,12 @@ export function takeInstructions(db, ticket, run, step, taken = []) {
   return out;
 }
 
-// Mark the instructions a finished agent step received as given.
 export function giveInstructions(db, ticket, run, step, keys) {
   for (const k of keys) db.addEntry({ ticket, kind: 'instruction', body: { given: k, run, step }, key: `g:${k}` });
 }
 
-// Let the stops of the outbound screen through only with an approval of this exact key. With none, the run stops with
-// a typed question (Approve or Refuse) that carries the key; a Refuse answer is a refusal with the reason. A private
-// word is never quoted in the question, nor a file name that may hold one.
+// A stop of the outbound screen passes only with an Approve of this exact key. A private word is never quoted in the
+// question, nor a file name that may hold one.
 const APPROVE = 'Approve', REFUSE = 'Refuse';
 export function cleared(db, ticket, stops) {
   if (!stops.length) return;

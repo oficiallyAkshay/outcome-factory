@@ -1,16 +1,12 @@
-// Lanes and pools. A lane is a row: a filter (repositories or tracker teams) and a fixed slot count.
-// One catch-all lane takes every outcome no other lane names. A pool runs some jobs (triage, review) for every lane.
-// An outcome lives in one lane; its build tickets run there, its pool jobs run in their pool. The machine total is
-// the sum of all slots.
-//
-// A lane (or pool) is live (the engine starts its work) or off (it starts nothing); without a mode it is live.
+// A lane is a row: a filter (repositories or tracker teams) and a fixed slot count. One catch-all lane takes every
+// outcome no other lane names. A pool runs some jobs (triage, review) for every lane. The machine total is the sum
+// of all slots. A lane or pool is live (the engine starts its work) or off; without a mode it is live.
 import { httpError } from './http-error.mjs';
 
 export const MODES = ['live', 'off'];
 export const modeOf = l => l.mode ?? 'live';
 export const KEYS = ['repo', 'team'];
 
-// The problems with a set of lanes and pools; an empty list means it is good.
 export function checkLanes(lanes = [], pools = []) {
   const out = [];
   const kinds = [...new Set(lanes.filter(l => !l.catchAll && (l.values || !l.outcomes)).map(l => l.key))];
@@ -40,13 +36,13 @@ export function checkLanes(lanes = [], pools = []) {
   return out;
 }
 
-// The layout the router reads: { key, lanes, pools, total }. A bad layout throws.
+// { key, lanes, pools, total }. A bad layout throws.
 export function layoutOf(lanes = [], slots = 2, pools = []) {
   const problems = checkLanes(lanes, pools);
   if (problems.length) throw httpError(400, `lanes: ${problems.join('; ')}`, { details: problems });
   const key = lanes.find(l => !l.catchAll)?.key ?? 'repo';
   const sum = [...lanes, ...pools].reduce((n, x) => n + x.slots, 0);
-  // Lanes by outcomes share the machine total (slots); every other layout's total is the sum of its slots.
+  // Lanes by outcomes share the machine total (slots).
   const total = lanes.some(l => !l.catchAll && l.outcomes?.length) && slots > 0 ? Math.min(slots, sum) : sum;
   return { key, lanes, pools, total };
 }

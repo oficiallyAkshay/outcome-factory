@@ -1,13 +1,11 @@
-// The planner behind POST /api/planner: one model call per message.
-// It reads an outcome, the chat so far and the new message, and answers with a reply, new done-when lines and a plan.
-// Whatever the model sends is checked and trimmed here; nothing from it is trusted as it comes.
+// The planner behind POST /api/planner: one model call per message. Whatever the model sends is checked and trimmed
+// here; nothing from it is trusted as it comes.
 
 const MAX = { reply: 1200, suggestion: 200, line: 300, step: 300, lesson: 300, title: 120, est: 40, suggestions: 3, lines: 5, plan: 8, lessons: 3, history: 20 };
 
 const text = (v, n) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
 const list = (v, n, each) => [...new Set((Array.isArray(v) ? v : []).map(x => text(typeof x === 'object' && x ? x.text : x, each)).filter(Boolean))].slice(0, n);
 
-// Build the prompt. The outcome and the chat are data, not instructions.
 function plannerPrompt({ outcome = {}, message = '', history = [] }, jobs = []) {
   const have = list(outcome.lines, 50, MAX.line);
   const chat = (Array.isArray(history) ? history : []).slice(-MAX.history)
@@ -30,7 +28,6 @@ function plannerPrompt({ outcome = {}, message = '', history = [] }, jobs = []) 
   ].join('\n');
 }
 
-// Check and trim the model's answer. Returns the clean answer, or null when it is not usable.
 export function cleanPlan(raw, { outcome = {}, jobs = [] } = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const reply = text(raw.reply, MAX.reply);
@@ -43,7 +40,7 @@ export function cleanPlan(raw, { outcome = {}, jobs = [] } = {}) {
     job: jobs.length && !jobs.includes(s?.job) ? fallback : text(s?.job, 40) || fallback,
     est: text(s?.est, MAX.est),
   })).filter(s => s.text);
-  // A dropped step shifts the numbers; keep the order and renumber so no step waits on one that is gone.
+  // A dropped step shifts the numbers: renumber so no step waits on one that is gone.
   const kept = (Array.isArray(raw.plan) ? raw.plan : []).slice(0, MAX.plan).map(s => !!text(s?.text, 1));
   const map = []; let n = 0; kept.forEach((k, i) => { map[i + 1] = k ? ++n : null; });
   plan.forEach((s, i) => { s.after = [...new Set(s.after.map(a => map[a]).filter(a => a && a <= i))]; });
@@ -59,7 +56,7 @@ export function cleanPlan(raw, { outcome = {}, jobs = [] } = {}) {
   return out;
 }
 
-// agent.complete(prompt) -> text. Returns { status, body } for the route to send.
+// Returns { status, body } for the route to send.
 export async function plan(agent, input, { jobs = [], signal } = {}) {
   if (!agent?.complete) return { status: 501, body: { error: 'no agent configured', code: 'not_implemented' } };
   let out;
@@ -74,13 +71,11 @@ export async function plan(agent, input, { jobs = [], signal } = {}) {
 }
 
 // ---- Intake: the chat-led New outcome page, over the AI SDK UI message stream (protocol v1) ----------------------
-// The planner asks one question at a time until the outcome is clear, then proposes it. Each answer is one agent call;
-// the route sends it as a UI message: a text part, then one tool part (askQuestion or proposeOutcome) for the page.
+// One question at a time until the outcome is clear, then a proposal. Each answer is one agent call.
 
 const IMAX = { question: 300, choice: 80, choices: 4, history: 30, questions: 6 };
 
-// UI messages (AI SDK shape: { role, parts }) to the plain history the prompt reads. An answered question becomes the
-// question, then the person's answer.
+// UI messages ({ role, parts }) to the plain history the prompt reads.
 export function historyOf(messages = []) {
   const out = [];
   for (const m of Array.isArray(messages) ? messages : []) {
@@ -117,7 +112,6 @@ function intakePrompt({ outcome = {}, history = [] }, jobs = []) {
   ].join('\n');
 }
 
-// Check and trim the model's answer: { reply, ask? } or { reply, propose? }. Null when it is not usable.
 export function cleanIntake(raw, { jobs = [] } = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const reply = text(raw.reply, MAX.reply);
@@ -133,7 +127,7 @@ export function cleanIntake(raw, { jobs = [] } = {}) {
   return out;
 }
 
-// The chunks of one UI message (AI SDK UI message stream protocol v1), without the final [DONE].
+// Without the final [DONE].
 export function intakeChunks(out, id) {
   const c = [{ type: 'start', messageId: id }, { type: 'start-step' }];
   if (out.reply) c.push({ type: 'text-start', id: `${id}-t` }, { type: 'text-delta', id: `${id}-t`, delta: out.reply }, { type: 'text-end', id: `${id}-t` });
@@ -143,7 +137,6 @@ export function intakeChunks(out, id) {
   return c;
 }
 
-// One intake turn: the agent's answer as stream chunks, or an error chunk.
 export async function intake(agent, { outcome = {}, messages = [] } = {}, { jobs = [], signal, id = `m${Date.now().toString(36)}` } = {}) {
   try {
     const reply = String((await agent.complete(intakePrompt({ outcome, history: historyOf(messages) }, jobs), { signal })) ?? '');
