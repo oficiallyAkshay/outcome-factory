@@ -8,6 +8,7 @@ import { answer } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { findingsOf, pickQuestion } from '../src/picks.mjs';
 import { doneWhenDetail } from '../src/stage.mjs';
+import { settle } from './fixtures/conductor-review.mjs';
 
 const RB = { id: 'audit', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 const HEAD_BODY = 'Outcome head.\n\n## Done when\n- Every secret is rotated\n- The audit finds no open hole\n';
@@ -23,7 +24,8 @@ function setup({ findings = FINDINGS, headBody = HEAD_BODY, rules = {}, repo = '
   db.startRun({ id: 'OF-2#1', ticket: 'OF-2', job: 'build' });
   const adapters = { agent: { run: async () => ({ status: 'done', result: 'x', findings }) }, tracker: local({ db }) };
   const code = { report: () => 'ok' };
-  const go = () => runJob(db, { run: 'OF-2#1', runbook: RB, ticket: db.ticket('OF-2'), adapters, code, rules });
+  // The owner's picks wait for the conductor's outcome review; one that gives no plan files them by the engine's fallback.
+  const go = async () => { const r = await runJob(db, { run: 'OF-2#1', runbook: RB, ticket: db.ticket('OF-2'), adapters, code, rules }); await settle(db, adapters, rules, 'OF-1'); return r; };
   const pick = async text => { await go(); answer(db, 'OF-2', { round: db.openQuestion('OF-2').round, text }); return go(); };
   return { db, go, pick, heads: () => db.children('OF-1').filter(t => t.id !== 'OF-2'), filed: () => db.children('OF-1').filter(t => t.id !== 'OF-2').flatMap(h => db.children(h.id)) };
 }

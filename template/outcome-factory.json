@@ -16,5 +16,10 @@
     "github": { "repo": "owner/repo" },
     "agent": { "preset": "claude-code", "permissionMode": "bypassPermissions" }
   },
+  "filing": {
+    "preferences": [
+      { "source": "audit-pick", "shape": "per-repo", "rule": "Audit picks: file one outcome per repository holding that repository's picked findings as its children, all wrapped in one compound outcome named for the audit, under the audit's conductor." }
+    ]
+  },
   "tools": "tools.json"
 }

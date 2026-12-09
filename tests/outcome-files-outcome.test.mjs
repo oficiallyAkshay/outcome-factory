@@ -9,6 +9,7 @@ import { runJob } from '../src/runner.mjs';
 import { answer } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { doneWhenDetail } from '../src/stage.mjs';
+import { settle } from './fixtures/conductor-review.mjs';
 
 function world() {
   const db = open(':memory:');
@@ -52,22 +53,31 @@ test('a child that lists needs is blocked by that sibling, and only then', async
   assert.deepEqual(db.ticket(r.children[1]).blockers, [r.children[0]]);
 });
 
-test('an open outcome of the same title under the parent is reused: no second head, the children join it', async () => {
+test('a head the plan names for reuse (an open candidate) is extended: no second head, the children join it', async () => {
   const { db, adapters, rules } = world();
   const first = await fileOutcome(db, adapters, rules, SPEC);
-  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', title: 'fix the LEAKS', children: [{ key: 'c', title: 'Close the open port', body: 'Port 22.', line: 1 }] });
+  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', title: 'A different title', reuse: first.head, children: [{ key: 'c', title: 'Close the open port', body: 'Port 22.', line: 1 }] });
   assert.equal(second.reused, true);
   assert.equal(second.head, first.head);
   assert.equal(db.children('C-1').filter(t => t.id !== 'C-2').length, 1);
   assert.equal(db.children(first.head).length, 3);
 });
 
-test('a closed outcome of the same title is not reused', async () => {
+test('the same title alone no longer reuses an outcome: reuse is the plan\'s judgement, not a title match', async () => {
+  const { db, adapters, rules } = world();
+  const first = await fileOutcome(db, adapters, rules, SPEC);
+  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2' });
+  assert.notEqual(second.head, first.head);
+});
+
+test('a closed outcome named for reuse is refused and the node is filed new', async () => {
   const { db, adapters, rules } = world();
   const first = await fileOutcome(db, adapters, rules, SPEC);
   db.setIntent(first.head, 'closed');
-  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2' });
+  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', reuse: first.head });
   assert.notEqual(second.head, first.head);
+  assert.equal(second.reused, false);
+  assert.match(second.refused[0].why, /closed/);
 });
 
 test('the same key files nothing twice', async () => {
@@ -84,7 +94,10 @@ test('the owner\'s answer is kept as a "need" entry: kind, title, why, source, a
   const { db, adapters, rules } = world();
   const r = await fileOutcome(db, adapters, rules, SPEC);
   const [e] = db.entries('C-2', 'need');
-  assert.deepEqual(e.body, { kind: 'new-outcome', title: 'Fix the leaks', why: 'Close every leak found.', source: 'C-2', answer: 'yes, file them', outcome: r.head });
+  const { plan, ...rest } = e.body;
+  assert.deepEqual(rest, { kind: 'new-outcome', title: 'Fix the leaks', why: 'Close every leak found.', source: 'C-2', answer: 'yes, file them', outcome: r.head });
+  assert.equal(plan.title, 'Fix the leaks', 'the plan that was filed is kept with the need');
+  assert.equal(plan.children.length, 2);
   await fileOutcome(db, adapters, rules, SPEC);
   assert.equal(db.entries('C-2', 'need').length, 1);
 });
@@ -147,6 +160,8 @@ test('the owner\'s pick is filed as a compound outcome under the audit conductor
   await run(db, out);
   answer(db, 'C-2', { round: db.openQuestion('C-2').round, text: 'a-leak; b-port' });
   assert.equal((await run(db, out)).state, 'done');
+  assert.equal(db.children('C-1').filter(t => t.id !== 'C-2').length, 0, 'recorded, not filed: the conductor\'s review decides the shape');
+  await settle(db, { tracker: local({ db }) }, {}, 'C-1');
   const [head, ...rest] = db.children('C-1').filter(t => t.id !== 'C-2');
   assert.equal(rest.length, 0);
   assert.equal(head.title, 'Fix what the audit found: Full audit');

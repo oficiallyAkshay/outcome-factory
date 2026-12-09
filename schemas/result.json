@@ -10,7 +10,7 @@
  "verdict":{"type":"string","enum":["met","more","ask","files"]},
  "lines":{"type":"array","items":{"type":"object","required":["line","met"],"properties":{"line":{"type":"integer"},"met":{"type":"boolean"},"value":{},"evidence":{}}}},
  "tickets":{"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"body":{"type":["string","null"]},"blockedBy":{"type":"array","items":{"type":"string"}},"job":{"type":"string"},"kind":{"type":"string"}}}},
- "files":{"type":"array","items":{"type":"object","required":["title","children"],"properties":{"title":{"type":"string"},"why":{"type":"string"},"answer":{"type":"string"},"lines":{"type":"array","items":{"type":"string"}},"line":{"type":"integer"},"reuse":{"type":"boolean"},"children":{"type":"array","minItems":1,"items":{"type":"object","required":["title"],"properties":{"key":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"},"done":{"type":"array","items":{"type":"string"}},"repo":{"type":"string"},"line":{"type":"integer"},"needs":{"type":"array","items":{"type":"string"}},"job":{"type":"string"}}}}}}},
+ "files":{"type":"array","items":{"$ref":"plan#/$defs/node"}},
  "question":{"type":"object"},
  "lessons":{"type":"array","items":{"type":"string"}},
  "findings":{"anyOf":[{"type":"integer"},{"type":"array","items":{"type":"object","required":["key","title","problem"],"properties":{"key":{"type":"string"},"title":{"type":"string"},"problem":{"type":"string"},"evidence":{"type":"string"},"repo":{"type":"string"},"done":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"line":{"type":"integer"}}}}]}}}

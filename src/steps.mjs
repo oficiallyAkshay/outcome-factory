@@ -4,7 +4,8 @@ import { raise } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
-import { fileOutcome } from './outcome-file.mjs';
+import { fileTree } from './outcome-file.mjs';
+import { planErrors, itemPlan, picksPlan, pendingPicks, pickNeedKey, preferencesFor, filingContext } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 
@@ -49,6 +50,9 @@ export function builtins(adapters, rules = {}) {
       return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, blockers: t.blockers })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : [])];
     },
+    // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
+    // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
+    'outcome.filing': ({ db, ticket }) => filingContext(db, rules, ticket, { parentJob: adapters.tracker?.parentJob ?? 'review' }),
     'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
@@ -100,6 +104,9 @@ export function builtins(adapters, rules = {}) {
   return { code, waits };
 }
 
+// An error the review step is sent back for once: `reask` is the instruction its agent reads on the second try.
+const reask = (message, text) => Object.assign(new Error(message), { reask: text });
+
 // met: the outcome closes, with its gates, and the blocks it holds are released. ask: the question goes on the outcome. more: each ticket
 // is made once per run, under the outcome, with its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner.
 async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds = REVIEW_ROUNDS } = {}) {
@@ -112,6 +119,41 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
   });
   await tickMet(db, ticket, adapters);
+  // files: the review's own agent session decided a shape (src/filing.mjs): `files` holds plan trees, each filed under this outcome
+  // through fileTree. An item with no children is a request: the deterministic fallback files it as one outcome. A plan the schema
+  // or the rules refuse goes back to the review step once (a re-ask); after that the fallback files it. The owner's picked findings
+  // that wait (a `pick` entry on an audit under this outcome) are filed by the plan, or by the fallback when the review gave none.
+  const pending = pendingPicks(db, ticket.id);
+  if (r.verdict === 'files' || (pending.length && r.verdict !== 'ask')) {
+    const seen = outputs.filing?.candidates?.map(c => c.id);
+    const asked = db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`));
+    const items = r.verdict === 'files' ? r.files ?? [] : [];
+    if (r.verdict === 'files' && !items.length && !pending.length) throw reask('the review gave verdict files with no files', 'Your verdict was files, but `files` was empty. Give at least one plan (a title, a goal, Done-when lines and children), or another verdict.');
+    const plans = [];
+    for (const [i, f] of items.entries()) {
+      const errors = f?.children?.length ? planErrors(f) : [];
+      if (errors.length && !asked) throw reask(`the filing plan is invalid: ${errors.join('; ')}`, `The engine refused your filing plan: ${errors.join('; ')}. Send the whole RESULT line again with a valid plan (schemas/plan.json: title, goal, lines, line, repo, reuse, children; a leaf has title, body, done, repo, line, needs).`);
+      plans.push({ plan: f?.children?.length && !errors.length ? f : itemPlan(f), line: f?.line, answer: f?.answer ?? null, i });
+    }
+    const filed = [], refused = [];
+    for (const { plan, line, answer, i } of plans) {
+      const x = await fileTree(db, adapters, rules, { key: `outcome:${run}:${i}`, parent: ticket.id, source: ticket.id, plan, answer, line, candidates: seen });
+      filed.push(x); refused.push(...x.refused);
+    }
+    // The owner's picks: marked filed by the plan's first outcome, or filed by the fallback (per the audit-pick preference) when the review gave no plan. Never dropped.
+    for (const p of pending) {
+      const key = pickNeedKey(p.ticket, p.round);
+      if (db.entries(p.ticket, 'need').some(n => n.key === key)) continue;
+      let head = filed[0]?.head, plan = plans[0]?.plan;
+      if (!head) {
+        plan = picksPlan({ auditTitle: p.title ?? p.ticket, findings: p.findings, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) });
+        const x = await fileTree(db, adapters, rules, { key: `pick:${p.ticket}:${p.round}`, parent: ticket.id, source: p.ticket, answer: p.answer, plan, line: p.line, candidates: seen, need: false, screened: true });
+        filed.push(x); head = x.head;
+      }
+      db.addEntry({ ticket: p.ticket, kind: 'need', key, body: { kind: 'new-outcome', title: db.ticket(head)?.title ?? '', source: p.ticket, answer: p.answer ?? null, outcome: head, plan } });
+    }
+    return { verdict: 'files', filed: filed.map(x => x.head), made: filed.flatMap(x => x.all), keepOpen: true, ...(refused.length ? { refused } : {}) };
+  }
   if (r.verdict === 'met') {
     const { gates, released } = await closeOutcome(db, ticket);
     return { verdict: 'met', closed: gates, released };
@@ -121,17 +163,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
-  // files: the owner's answer (or the review's own finding) says a new outcome is needed. Each entry of `files` becomes one compound
-  // outcome under this one (a head with Done-when lines, and children that each serve a line), once per run, and the answer is kept.
-  if (r.verdict === 'files') {
-    if (!r.files?.length) throw new Error('the review gave verdict files with no files');
-    const filed = [];
-    for (const [i, f] of r.files.entries())
-      filed.push(await fileOutcome(db, adapters, rules, { key: `outcome:${run}:${i}`, parent: ticket.id, source: ticket.id, title: f.title, why: f.why, answer: f.answer ?? null,
-        lines: f.lines, line: f.line, reuse: f.reuse !== false, children: (f.children ?? []).map((c, j) => ({ ...c, key: c.key ?? `c${j}` })) }));
-    return { verdict: 'files', filed: filed.map(x => x.head), made: filed.flatMap(x => x.children), keepOpen: true };
-  }
-  if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more, ask or files');
+  if (r.verdict !== 'more') throw reask('the review gave no verdict: met, more, ask or files', 'Your RESULT had no verdict. End with a verdict of met, more, ask or files.');
   // A review that wants more work and names no ticket does not fail: each line it found not met becomes one ticket, from the review's
   // own value and evidence for it, and serves that line. With every line met and no ticket named, only the owner can say what is missing.
   if (!r.tickets?.length) {

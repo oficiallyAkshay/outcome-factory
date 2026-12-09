@@ -3,7 +3,9 @@
 // picked findings as Backlog tickets under the ticket's conductor, and only then does the step end (owner, 2026-12-09).
 // Findings come from the result's `findings` list ({ key, title, problem, evidence, done, line, repo }); the older comment form
 // "Four findings for the owner to pick: (1) name: text (2) name: text" is read when there is no list.
-import { fileOutcome } from './outcome-file.mjs';
+import { fileTree } from './outcome-file.mjs';
+import { picksPlan, preferencesFor } from './filing.mjs';
+import { screenChildren } from './child.mjs';
 import { doneWhenDetail } from './stage.mjs';
 import { ask } from './questions.mjs';
 import { isPickGated } from './roles.mjs';
@@ -110,11 +112,14 @@ function placeOf(db, ticket, wanted) {
   return { parent, line: n ? [wanted, mine].find(x => Number.isInteger(x) && x >= 1 && x <= n) ?? null : null };
 }
 
-// File the picks once, as one compound outcome under the audit's conductor (owner, 2026-12-09): a head that holds the goal and one
-// Done-when line per pick, and each picked finding as a child that serves its line. The text is screened first, like any filed work.
-// The key makes a repeat find its tickets. rules.repos: the repository names the config lists, when it lists any; a finding that
-// names another repository is not filed unasked: it throws { needRepo: { key, title, repo } } and the caller asks "file under which
-// repository?". chosen holds the owner's answers, by pick key.
+// The owner's answer to the pick question. The picks are recorded as a `pick` entry on the audit ticket (the findings, the answer);
+// the shape they are filed in is decided by the outcome review of the outcome that holds the audit (src/filing.mjs: the review gets
+// the answer and the findings in its context, and the audit-pick preferences). A pick whose audit has no outcome to review (no
+// parent that runs the review) is filed at once by the deterministic fallback, which follows the same preference (per repository,
+// one compound outcome). The text is screened first, like any filed work. rules.repos: the repository names the config lists, when it
+// lists any; a finding that names another repository is not filed unasked: it throws { needRepo: { key, title, repo } } and the
+// caller asks "file under which repository?". chosen holds the owner's answers, by pick key.
+// Returns the picked keys (recorded) or the ids filed (at once).
 export async function filePicks(db, adapters, rules, ticket, round, question, a, chosen = {}) {
   const { keys, other } = picksOf(question, a);
   const by = new Map((question.picks ?? []).map(p => [p.key, p]));
@@ -128,11 +133,15 @@ export async function filePicks(db, adapters, rules, ticket, round, question, a,
   if (!children.length) return [];
   const wanted = keys.map(k => by.get(k)?.line).find(Number.isInteger);
   const { parent, line } = placeOf(db, ticket, wanted);
-  children.forEach((c, i) => { c.line = i + 1; });
   const answerText = [a?.choice, a?.text].filter(Boolean).join('; ');
-  const r = await fileOutcome(db, adapters, rules, { key: `pick:${ticket.id}:${round}`, parent, line, source: ticket.id, answer: answerText,
-    title: `Fix what the audit found: ${ticket.title ?? ticket.id}`, why: `The owner picked ${children.length} finding${children.length === 1 ? '' : 's'} of ${ticket.title ?? ticket.id} to fix. Each is one ticket below; this outcome is done when every one is fixed.`,
-    lines: children.map(c => `Fixed: ${c.title}`), children });
+  const up = ticket.parent ? db.ticket(ticket.parent) : null;
+  if (up && (up.job === (adapters?.tracker?.parentJob ?? 'review') || db.children(up.id).some(c => c.kind !== 'gate' && c.id !== ticket.id) || db.lines(up.id).length)) {
+    screenChildren(db, rules?.screen, ticket.id, children.map(c => ({ title: c.title, body: c.body })));
+    db.addEntry({ ticket: ticket.id, kind: 'pick', key: `picked:${ticket.id}:${round}`, body: { ticket: ticket.id, round, title: ticket.title ?? ticket.id, answer: answerText, repo: ticket.repo ?? null, ...(line ? { line } : {}), findings: children } });
+    return children.map(c => c.key);
+  }
+  const r = await fileTree(db, adapters, rules, { key: `pick:${ticket.id}:${round}`, parent, line, source: ticket.id, answer: answerText,
+    plan: picksPlan({ auditTitle: ticket.title ?? ticket.id, findings: children, prefs: preferencesFor(rules, db, ticket, ['audit-pick']) }) });
   return r.children;
 }
 
