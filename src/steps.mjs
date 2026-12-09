@@ -5,7 +5,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
 import { fileTree } from './outcome-file.mjs';
-import { planErrors, itemPlan, picksPlan, pendingPicks, pickNeedKey, preferencesFor, filingContext } from './filing.mjs';
+import { planErrors, itemPlan, picksPlan, pendingPicks, pickNeedKey, preferencesFor, filingContext, accountedKeys, usesCovers } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 
@@ -133,12 +133,31 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     for (const [i, f] of items.entries()) {
       const errors = f?.children?.length ? planErrors(f) : [];
       if (errors.length && !asked) throw reask(`the filing plan is invalid: ${errors.join('; ')}`, `The engine refused your filing plan: ${errors.join('; ')}. Send the whole RESULT line again with a valid plan (schemas/plan.json: title, goal, lines, line, repo, reuse, children; a leaf has title, body, done, repo, line, needs).`);
-      plans.push({ plan: f?.children?.length && !errors.length ? f : itemPlan(f), line: f?.line, answer: f?.answer ?? null, i });
+      plans.push({ plan: f?.children?.length && !errors.length ? f : itemPlan(f), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
     }
+    // Every picked finding must be accounted for: covered by a ticket (`covers`), left out (`skipped`) or asked about (`ask`). A plan
+    // that uses `covers` and leaves a pick out is sent back once; after that the fallback files the missing ones.
+    const owed = pending.flatMap(p => p.findings.map(f => f.key));
+    const accounted = new Set(plans.filter(x => x.ok).flatMap(x => [...accountedKeys(x.plan)]));
+    const missing = plans.some(x => x.ok && usesCovers(x.plan)) ? owed.filter(k => !accounted.has(k)) : [];
+    if (missing.length && !asked) throw reask(`the plan leaves out picked findings: ${missing.join(', ')}`, `Your plan does not account for these picked findings: ${missing.join(', ')}. Cover each in a ticket's \`covers\`, list it in \`skipped\` (with why), or ask about it in \`ask\`. Send the whole RESULT line again.`);
     const filed = [], refused = [];
     for (const { plan, line, answer, i } of plans) {
       const x = await fileTree(db, adapters, rules, { key: `outcome:${run}:${i}`, parent: ticket.id, source: ticket.id, plan, answer, line, candidates: seen });
       filed.push(x); refused.push(...x.refused);
+    }
+    // An owner's choice inside a finding is a question on this outcome, never a ticket.
+    for (const { plan, i, ok } of plans) {
+      if (!ok || !plan.ask) continue;
+      const key = `asked:${run}:${i}`;
+      if (db.entries(ticket.id, 'note').some(e => e.key === key)) continue;
+      await raise(db, ticket.id, { text: plan.ask.text, choices: plan.ask.choices ?? [], suggestion: plan.ask.suggestion, evidence: plan.ask.evidence, class: 'other' }, adapters, rules);
+      db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text: `Asked the owner instead of filing: ${(plan.ask.covers ?? []).join(', ') || plan.ask.text.slice(0, 80)}` } });
+    }
+    // A pick the plan left out (after the re-ask) is filed by the fallback.
+    if (missing.length) {
+      const left = pending.flatMap(p => p.findings.filter(f => missing.includes(f.key)));
+      if (left.length) filed.push(await fileTree(db, adapters, rules, { key: `outcome:${run}:rest`, parent: ticket.id, source: ticket.id, plan: picksPlan({ auditTitle: ticket.title ?? ticket.id, findings: left, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) }), candidates: seen, screened: true }));
     }
     // The owner's picks: marked filed by the plan's first outcome, or filed by the fallback (per the audit-pick preference) when the review gave no plan. Never dropped.
     for (const p of pending) {

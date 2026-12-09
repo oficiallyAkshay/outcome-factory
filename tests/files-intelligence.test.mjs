@@ -282,3 +282,77 @@ test('a head whose leaves span more than one repo has no repo label (not its par
   const one = await fileTree(w.db, { tracker: w.tracker }, {}, { key: 'o', parent: 'C-1', source: 'C-1', plan: { title: 'One repo', children: [leaf('A', 'astra'), leaf('B', 'astra')] } });
   assert.equal(w.db.ticket(one.head).repo, 'astra');
 });
+
+// ---- Consolidation: a picked finding is not always one ticket (owner, 2026-12-09) --------------------------------------------
+const merged = (db, id) => db.entries(id, 'covers')[0]?.body.keys;
+
+test('the fallback merges two picked findings of one repository that name the same file into one ticket that covers both', async () => {
+  const w = world();
+  await audited(w, [
+    { key: 'a-wrong-limit', title: 'The retry limit is wrong', problem: 'It retries forever.', evidence: 'src/runner.mjs line 40', repo: 'ensemble' },
+    { key: 'b-no-test', title: 'The retry limit has no test', problem: 'Nothing checks it.', evidence: 'src/runner.mjs:41', repo: 'ensemble', done: ['A test fails without the limit'] },
+    { key: 'c-other', title: 'The docs are stale', problem: 'Old text.', evidence: 'docs/api.md', repo: 'ensemble' },
+    { key: 'd-same-file-other-repo', title: 'Another runner problem', problem: 'x', evidence: 'src/runner.mjs', repo: 'astra' }]);
+  await review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'x' }] }).go();
+  const leaves = tree(w.db, 'C-1').filter(x => x.depth === 2 || (x.depth === 1 && x.job === 'build')).map(x => x.title);
+  assert.deepEqual(leaves.sort(), ['Another runner problem', 'The docs are stale', 'The retry limit is wrong']);
+  const one = w.db.tickets().find(t => t.title === 'The retry limit is wrong');
+  assert.deepEqual(merged(w.db, one.id), ['a-wrong-limit', 'b-no-test'], 'the ticket records the picked keys it covers');
+  assert.match(one.body, /2 picked findings share a file/);
+  assert.deepEqual(doneWhenDetail(one.body).map(l => l.text), ['A test fails without the limit']);
+});
+
+test('a finding an open ticket already names is not filed: the plan skips it and says so; a plan that forgets a pick is sent back once', async () => {
+  const w = world();
+  w.db.upsertTicket({ id: 'C-9', source: 'test', title: 'Rotate the leaked key', parent: 'C-1', job: 'build', intent: 'open', repo: 'ensemble', body: 'The key sits in git history.' });
+  await audited(w, [FINDINGS[0], FINDINGS[1]]);
+  const r = review(w, n => n === 1
+    ? { status: 'done', result: 'x', verdict: 'files', files: [{ title: 'Fix the scan', goal: 'g', covers: ['no-scan'], children: [{ title: 'CI runs no leak scan', body: 'b', repo: 'astra', covers: ['no-scan'] }] }] }
+    : { status: 'done', result: 'x', verdict: 'files', files: [{ title: 'Fix the scan', goal: 'g', covers: ['no-scan', 'leak-in-history'], skipped: [{ key: 'leak-in-history', why: 'C-9 already names it', ticket: 'C-9' }], children: [{ title: 'CI runs no leak scan', body: 'b', repo: 'astra', covers: ['no-scan'] }] }] });
+  assert.ok((await r.go()).redo, 'the first plan left a pick out and is sent back');
+  assert.match(r.seen[0].outputs.filing.open.map(t => t.id).join(), /C-9/, 'the agent was shown the open tickets of the tree');
+  assert.equal((await r.go()).state, 'done');
+  assert.match(r.seen[1].instructions.join(' '), /leak-in-history/);
+  const titles = w.db.tickets().map(t => t.title);
+  assert.ok(!titles.includes('A key leaked into the history'), 'no ticket for the finding the open ticket covers');
+  assert.ok(titles.includes('CI runs no leak scan'));
+  assert.equal(pendingPicks(w.db, 'C-1').length, 0);
+  const need = w.db.entries('C-2', 'need')[0].body.plan;
+  assert.equal(need.skipped[0].ticket, 'C-9', 'the skip is recorded with the plan');
+});
+
+test('the same sent-back plan after the re-ask files what it names, and the fallback files the pick it left out', async () => {
+  const w = world();
+  await audited(w, [FINDINGS[0], FINDINGS[1]]);
+  const plan = { title: 'Fix the scan', goal: 'g', covers: ['no-scan'], children: [{ title: 'CI runs no leak scan', body: 'b', repo: 'astra', covers: ['no-scan'] }] };
+  const r = review(w, { status: 'done', result: 'x', verdict: 'files', files: [plan] });
+  await r.go(); assert.equal((await r.go()).state, 'done');
+  const titles = w.db.tickets().map(t => t.title);
+  assert.ok(titles.includes('A key leaked into the history'), 'never dropped');
+  assert.equal(pendingPicks(w.db, 'C-1').length, 0);
+});
+
+test('an owner choice inside a finding becomes a question on the outcome, not a ticket', async () => {
+  const w = world();
+  await audited(w, [FINDINGS[0], { key: 'pick-a-scanner', title: 'The scanner needs choosing', problem: 'Two scanners fit; the owner must pick one.', evidence: 'docs', repo: 'astra' }]);
+  const r = review(w, { status: 'done', result: 'x', verdict: 'files', files: [{ title: 'Close the key leak', goal: 'g', covers: ['leak-in-history', 'pick-a-scanner'],
+    ask: { text: 'Which scanner should CI run?', choices: ['Gitleaks', 'Trufflehog'], suggestion: 'Gitleaks', evidence: ['Both fit the stack', 'Gitleaks is already allowed'], covers: ['pick-a-scanner'] },
+    children: [{ title: 'A key leaked into the history', body: 'b', repo: 'ensemble', covers: ['leak-in-history'] }] }] });
+  assert.equal((await r.go()).state, 'done');
+  const q = w.db.openQuestion('C-1');
+  assert.equal(q.body.text, 'Which scanner should CI run?');
+  assert.deepEqual(q.body.choices.map(c => c.label ?? c), ['Gitleaks', 'Trufflehog']);
+  assert.ok(!w.db.tickets().some(t => /scanner/i.test(t.title ?? '') && t.parent && t.id !== 'C-2' && t.job === 'build'), 'no ticket for the choice');
+});
+
+test('the default filing preferences carry the consolidation rules, and the context hands them to the review agent', async () => {
+  const w = world();
+  await audited(w);
+  const r = review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'x' }] });
+  await r.go();
+  const rules = r.seen[0].outputs.filing.preferences.map(p => p.rule).join('\n');
+  assert.match(rules, /share a root cause, a file or a fix into one ticket/);
+  assert.match(rules, /Never file what an open ticket already covers/);
+  assert.match(rules, /open choice of the owner is a question/);
+  assert.match(readFileSync(new URL('../template/index/review.md', import.meta.url), 'utf8'), /covers.*skipped.*ask|`covers`/s);
+});
