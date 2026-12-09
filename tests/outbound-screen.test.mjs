@@ -366,7 +366,7 @@ for (const [name, make] of Object.entries(hides)) {
   test(`outbound-screen-sees-${name.replaceAll(' ', '-')}`, async () => {
     const root = dir(), remote = join(root, 'remote.git'), repo = join(root, 'repo');
     const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'init.defaultBranch=main', '-C', repo, ...a], { stdio: 'pipe' }).toString();
-    execFileSync('git', ['init', '-q', '--bare', remote]); execFileSync('git', ['clone', '-q', remote, repo], { stdio: 'pipe' });
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]); execFileSync('git', ['clone', '-q', remote, repo], { stdio: 'pipe' });
     writeFileSync(join(repo, 'a.js'), 'x\n');
     g('add', '.'); g('commit', '-qm', 'base'); g('branch', '-M', 'main'); g('push', '-q', 'origin', 'main'); g('remote', 'set-head', 'origin', 'main');
     g('checkout', '-qb', 'of/T-1');
