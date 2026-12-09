@@ -44,6 +44,12 @@ test('the RESULT contract reads JSON, falls back to plain text, and needs the li
   assert.throws(() => parseResult('RESULT: {"status":"maybe","result":"x"}'), /status/);
 });
 
+test('a RESULT field the result schema does not list is dropped, and a field of the wrong type is refused', () => {
+  assert.deepEqual(parseResult('RESULT: {"status":"done","result":"b","proof":{"a":1},"verdict":"met"}'), { status: 'done', result: 'b', verdict: 'met' });
+  assert.throws(() => parseResult('RESULT: {"status":"done","result":"b","verdict":"fine"}'), /verdict/);
+  assert.throws(() => parseResult('RESULT: {"status":"blocked","result":"q","choices":"a"}'), /choices/);
+});
+
 test('the default agent runs claude with stream-json, max turns and permission mode, and records proof', async () => {
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
