@@ -110,7 +110,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head,
             text: e.conflict
               ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run the tests again and commit. ${String(e.message ?? e)}`
-              : `The pull request's checks failed. Read each failing check's log (gh pr checks, gh run view --log-failed), fix the cause in this branch, run those tests again and commit. ${String(e.message ?? e)}` });
+              : `The pull request's checks failed. Read each failing check's log, fix the cause in this branch, run those tests again and commit. ${String(e.message ?? e)}` });
           if (r) return r;
         }
         return failStep(db, run, sid, e, rules.classes);
