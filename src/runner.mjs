@@ -120,7 +120,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     }
     // A step that ended with findings waits for the owner's picks: the answer files them, then the step ends with its own output.
     if (prior?.state === 'waiting' && prior.output?.picks) {
-      const { round, out: made, repoAsk = null, chosen: chosenBefore = {} } = prior.output.picks;
+      const { round, out: made, finish, repoAsk = null, chosen: chosenBefore = {} } = prior.output.picks;
       const chosen = { ...chosenBefore };
       // An open "file under which repository?" question comes first: its answer names the repository of one pick.
       if (repoAsk) {
@@ -130,7 +130,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         const named = (rules.repos ?? []).find(r => [ra.body?.choice, ra.body?.text].some(v => String(v ?? '').trim().toLowerCase() === r.toLowerCase()));
         if (!named) {
           const again = await raise(db, ticket.id, repoQuestion({ ...repoAsk, known: rules.repos ?? [] }, true), adapters, rules);
-          db.setStep(run, sid, 'waiting', { picks: { round, out: made, repoAsk: { ...repoAsk, round: again }, chosen } });
+          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}), repoAsk: { ...repoAsk, round: again }, chosen } });
           return { state: 'waiting', step: sid, asked: again };
         }
         chosen[repoAsk.key] = named;
@@ -144,7 +144,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       const found = q?.picks ?? findingsOf(made);
       if (found.length && (!q?.picks || picksOf(q, a.body ?? {}).unread)) {
         const again = await raise(db, ticket.id, pickQuestion(found, { again: true }), adapters, rules);
-        db.setStep(run, sid, 'waiting', { picks: { round: again, out: made } });
+        db.setStep(run, sid, 'waiting', { picks: { round: again, out: made, ...(finish ? { finish } : {}) } });
         return { state: 'waiting', step: sid, asked: again };
       }
       let filed;
@@ -154,18 +154,18 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A finding names a repository the config does not list: the owner chooses one, and nothing is filed or dropped meanwhile.
         if (e?.needRepo) {
           const ask = await raise(db, ticket.id, repoQuestion(e.needRepo), adapters, rules);
-          db.setStep(run, sid, 'waiting', { picks: { round, out: made, repoAsk: { key: e.needRepo.key, title: e.needRepo.title, repo: e.needRepo.repo, round: ask }, chosen } });
+          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}), repoAsk: { key: e.needRepo.key, title: e.needRepo.title, repo: e.needRepo.repo, round: ask }, chosen } });
           return { state: 'waiting', step: sid, asked: ask };
         }
         // A stop of the outbound screen on a filed text is the owner's to answer, like any step's: its question opens and this step waits.
         if (e?.blocked && e.question?.text) {
           const stop = await raise(db, ticket.id, e.question, adapters, rules);
-          db.setStep(run, sid, 'waiting', { picks: { round, out: made }, asked: stop, error: String(e.message ?? e) });
+          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}) }, asked: stop, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: stop };
         }
         return failStep(db, run, sid, e, rules.classes);
       }
-      const out = { ...made, picked: filed };
+      const out = finish ?? { ...made, picked: filed };
       db.setStep(run, sid, 'done', out); outputs[step.id] = out; continue;
     }
     const limit = (step.retries ?? 0) + 1 + resumes;
@@ -227,8 +227,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         noteProof(db, ticket, `${run}:${step.id}`, out?.proof);
         // The findings are read before the output is cut to its cap: the question holds their full text.
         const found = step.kind === 'agent' && out?.status === 'done' ? findingsOf(out) : [];
+        const gatedBy = found.length ? { result: out?.result } : null; // the text the gate reads, before the cap cuts it
         out = capOutput(out, cap);
-        if (found.length && await pickGated(adapters, ticket, runbook)) {
+        if (found.length && await pickGated(adapters, ticket, runbook, gatedBy)) {
           const round = await raise(db, ticket.id, pickQuestion(found), adapters, rules);
           db.setStep(run, sid, 'waiting', { picks: { round, out } });
           return { state: 'waiting', step: sid, asked: round };

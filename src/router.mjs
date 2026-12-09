@@ -44,7 +44,9 @@ export function holdReason(db, t, ctx) {
     p = a.parent;
   }
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
-  const n = kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).length;
+  // A child that reads Done but has an open question is open work: a tracker that shows it Done (a ticket taken back for the
+  // owner's pick still reads Done there) never lets its outcome review before the owner has answered.
+  const n = kids.filter(k => !isGate(k) && (!['done', 'stopped'].includes(k.stage) || (k.stage === 'done' && (ctx ? ctx.asked.has(k.id) : db.openQuestion(k.id) !== null)))).length;
   if (n) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
   if ((!ctx || ctx.asked.has(t.id)) && db.openQuestion(t.id) !== null) return { code: 'question', text: 'Waits for your answer' };

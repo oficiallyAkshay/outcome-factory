@@ -7,6 +7,7 @@ import { fileChild, screenChildren } from './child.mjs';
 import { doneWhenDetail } from './stage.mjs';
 import { ask } from './questions.mjs';
 import { isPickGated } from './roles.mjs';
+import { NO_CHANGE } from '../adapters/github.mjs';
 
 export const NONE = 'None of these';
 export const ELSE = 'Something else';
@@ -93,8 +94,10 @@ export function picksOf(question, a) {
 // Is this step's result put to the owner as a pick? The ticket's role record says so: audit-pick or owner-review (the tracker reads it
 // from the role links), and the audit runbook always does. A role read that fails counts as gated: findings are never filed or dropped
 // unasked, and the owner can answer "None of these".
-export async function pickGated(adapters, ticket, runbook) {
+// A result that says its findings are "for the owner to pick:" asks too, with no role: the agent itself named them the owner's.
+export async function pickGated(adapters, ticket, runbook, out = null) {
   if (runbook?.id === 'audit') return true;
+  if (/for the owner to pick:/i.test(typeof out?.result === 'string' ? out.result : '')) return true;
   try { return isPickGated(await adapters?.tracker?.roles?.(ticket.id)); } catch { return true; }
 }
 
@@ -145,7 +148,11 @@ export function reopenForPicks(db, id, { result = null, findings = null } = {}) 
   if (!t) return { added: false, reason: 'no ticket' };
   if (db.keyed(`picks-reopen:${id}`).length) return { added: false, reason: 'already taken back' };
   if (db.openQuestion(id)) return { added: false, reason: 'a question is open' };
-  const last = db.runsOf(id).filter(r => r.state === 'done').at(-1);
+  // A run that stopped at the outbound screen after its audit step (it waits on a later step) is not finished: the pick question
+  // goes into that run, on the step it waits at, and that step ends as "no change" once the picks are filed (an audit has no pull
+  // request to open), so the run goes on to its last steps.
+  const live = db.runsOf(id).find(r => r.state === 'waiting');
+  const last = live ?? db.runsOf(id).filter(r => r.state === 'done').at(-1);
   if (!last) return { added: false, reason: 'no finished run' };
   const steps = db.runSteps(last.id);
   const make = steps.find(s => s.id.endsWith('/make') && s.output && typeof s.output === 'object') ?? steps.find(s => s.output && typeof s.output === 'object' && typeof s.output.result === 'string');
@@ -153,15 +160,19 @@ export function reopenForPicks(db, id, { result = null, findings = null } = {}) 
   const found = findingsOf(out, { loose: true });
   // The step's own output keeps the findings it was given, so the answer files from the question, never from a second reading.
   if (!found.length) return { added: false, reason: 'no findings' };
-  if (t.stage !== 'done' && t.stage !== 'ready' && t.stage !== 'new') return { added: false, reason: `the ticket is ${t.stage}` };
-  const run = `${id}#picks-${db.now()}`;
+  const stopped = live && steps.find(s => s.state === 'waiting');
+  if (live && (make?.state !== 'done' || !stopped)) return { added: false, reason: 'its audit step has not finished' };
+  if (!live && t.stage !== 'done' && t.stage !== 'ready' && t.stage !== 'new') return { added: false, reason: `the ticket is ${t.stage}` };
+  const run = live ? live.id : `${id}#picks-${db.now()}`;
   const round = db.tx(() => {
-    if (t.stage === 'done' && !db.reopenDone(id)) return null;
-    if (!db.startRun({ id: run, ticket: id, job: last.job, lane: last.lane })) return null;
-    for (const s of steps) if (s !== make && s.state === 'done') db.setStep(run, s.id, 'done', s.output);
+    if (!live) {
+      if (t.stage === 'done' && !db.reopenDone(id)) return null;
+      if (!db.startRun({ id: run, ticket: id, job: last.job, lane: last.lane })) return null;
+      for (const s of steps) if (s !== make && s.state === 'done') db.setStep(run, s.id, 'done', s.output);
+    }
     const r = ask(db, id, pickQuestion(found));
-    db.setStep(run, make?.id ?? `${last.job}/make`, 'waiting', { picks: { round: r, out } });
-    db.moveRun(run, ['running'], 'waiting', { keepStage: true });
+    db.setStep(run, live ? stopped.id : make?.id ?? `${last.job}/make`, 'waiting', { picks: { round: r, out, ...(live ? { finish: NO_CHANGE } : {}) } });
+    if (!live) db.moveRun(run, ['running'], 'waiting', { keepStage: true });
     db.addEntry({ ticket: id, kind: 'note', key: `picks-reopen:${id}`, body: { text: `Taken back for the owner's picks: ${found.length} findings, question round ${r}, run ${run}.` } });
     return r;
   });

@@ -102,10 +102,12 @@ export function builtins(adapters, rules = {}) {
 // met: the outcome closes, with its gates, and the blocks it holds are released. ask: the question goes on the outcome. more: each ticket
 // is made once per run, under the outcome, with its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner.
 async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds = REVIEW_ROUNDS } = {}) {
-  const r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
+  let r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
+  let judged = [];
   db.tx(() => {
-    const open = (r.lines?.length ? db.judgeLines(ticket.id, run, r.lines) : db.lines(ticket.id)).filter(l => l.state !== 'met').map(l => l.line);
+    judged = r.lines?.length ? db.judgeLines(ticket.id, run, r.lines) : db.lines(ticket.id);
+    const open = judged.filter(l => l.state !== 'met').map(l => l.line);
     if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
   });
   await tickMet(db, ticket, adapters);
@@ -119,7 +121,18 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     return { verdict: 'ask', keepOpen: true };
   }
   if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more or ask');
-  if (!r.tickets?.length) throw new Error('the review wants more work but wrote no ticket');
+  // A review that wants more work and names no ticket does not fail: each line it found not met becomes one ticket, from the review's
+  // own value and evidence for it, and serves that line. With every line met and no ticket named, only the owner can say what is missing.
+  if (!r.tickets?.length) {
+    const unmet = judged.filter(l => l.state !== 'met');
+    if (!unmet.length) {
+      await raise(db, ticket.id, { text: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
+        choices: ['Review again'], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
+      return { verdict: 'ask', keepOpen: true };
+    }
+    r = { ...r, tickets: unmet.map(l => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line,
+      body: [`The outcome review found this Done-when line not met.`, l.value != null ? `Measured: ${l.value}` : null, l.evidence ? `Evidence: ${l.evidence}` : null, '', 'Done when', `- ${l.text}`].filter(x => x !== null).join('\n') })) };
+  }
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
   // The owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again.
   if (!made && capDecision(db, ticket.id) === 'Stop') return { verdict: 'stopped' };
