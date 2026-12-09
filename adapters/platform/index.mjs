@@ -66,7 +66,7 @@ export function createPlatform({
     if (os === 'win32') throw windowsStub();
     if (os === 'darwin') {
       try {
-        const v = (await run('security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', name, '-w'])).trim();
+        const v = (await run('security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', name, '-w'], { timeout: 10_000 })).trim();
         if (v) return v;
       } catch { /* not in the Keychain: try env */ }
     }

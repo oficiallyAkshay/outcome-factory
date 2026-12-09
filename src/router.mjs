@@ -25,13 +25,13 @@ export function holdReason(db, t, ctx) {
   const open = (t.blockers ?? []).filter(b => (ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done');
   if (open.length) return { code: 'blocked', text: `Blocked by ${open.join(', ')}`, open };
   // A blocked outcome holds everything under it, however deep: an outcome's blockers mean its work waits, not only its
-  // review. A blocker that is this ticket or one of the tickets between it and that outcome is its own work, never a hold.
+  // review. A blocker that is this ticket, a ticket between it and that outcome, or a child of that outcome is its own work, never a hold.
   const path = new Set([t.id]);
   for (let p = t.parent, hops = 0; p && !path.has(p) && hops < 50; hops++) {
     const a = ctx ? ctx.byId.get(p) : db.ticket(p);
     if (!a) break;
     path.add(a.id);
-    const up = (a.blockers ?? []).filter(b => !path.has(b) && (ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done');
+    const up = (a.blockers ?? []).filter(b => { const x = ctx ? ctx.byId.get(b) : db.ticket(b); return !path.has(b) && x?.parent !== a.id && x?.stage !== 'done'; });
     if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${up.join(', ')}`, open: up };
     p = a.parent;
   }
