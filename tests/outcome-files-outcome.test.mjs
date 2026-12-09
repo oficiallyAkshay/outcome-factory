@@ -128,7 +128,7 @@ test('a fresh audit that lists findings in the "for the owner to pick:" text ope
   db.startRun({ id: 'C-2#1', ticket: 'C-2', job: 'build' });
   const res = await run(db, { status: 'done', result: 'Audit. Two findings for the owner to pick: (1) a-leak: a key leaked. (2) b-port: a port is open.' });
   assert.equal(res.state, 'waiting');
-  assert.deepEqual(db.openQuestion('C-2').body.choices.map(c => c.label), ['a-leak', 'b-port', 'None of these', 'Something else']);
+  assert.deepEqual(db.openQuestion('C-2').body.choices.map(c => c.label), ['A key leaked', 'A port is open', 'None of these', 'Something else']);
 });
 
 test('a fresh audit that returns a findings list on the audit runbook opens the pick question with no role', async () => {

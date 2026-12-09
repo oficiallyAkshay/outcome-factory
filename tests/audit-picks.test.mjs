@@ -44,7 +44,7 @@ test('an audit step that ends with findings opens a multi-pick question and the 
   const q = db.openQuestion('OSS-2');
   assert.ok(q, 'a question is open');
   assert.equal(q.body.multi, true);
-  assert.deepEqual(q.body.choices.map(c => c.label), ['codeql-misses-javascript-and-python', 'no-security-policy', 'pip-without-require-hashes', 'stale-pull-request-105', NONE, ELSE]);
+  assert.deepEqual(q.body.choices.map(c => c.label), ['The code scan reads only Swift', 'The repository has no SECURITY.md', 'The window tree installs without hashes', 'An open pull request is three weeks old', NONE, ELSE]);
   assert.equal(reported.length, 0, 'the report step has not run');
   assert.notEqual(db.ticket('OSS-2').stage, 'done');
 });
@@ -175,5 +175,5 @@ test('findings given to the repair are used when the last run holds none', async
   assert.equal(reopenForPicks(db, 'OSS-9').added, false);
   const r = reopenForPicks(db, 'OSS-9', { findings: [{ key: 'a-b', title: 'A', problem: 'It breaks' }] });
   assert.equal(r.added, true);
-  assert.equal(db.openQuestion('OSS-9').body.choices[0].label, 'a-b');
+  assert.equal(db.openQuestion('OSS-9').body.choices[0].label, 'A');
 });

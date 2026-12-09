@@ -64,30 +64,84 @@ export function findingsOf(out, { loose = false } = {}) {
   return found.filter(f => f.text);
 }
 
-// The question the findings make. Keys are the labels (an answer must name them exactly); the description of each is its text.
+// What the owner reads as a choice: the finding's short title in sentence case, never its slug. Its own title when it has one that is
+// not a slug, else the first clause of its text; cut at the first ':', ';', ' - ', or ', which' / ', so' / ', and' / ', but' / ', because'
+// break, at most about 80 characters at a word boundary, no trailing period. The internal key stays the slug (the idempotency key).
+const LABEL_MAX = 80;
+const isSlug = x => /^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(String(x ?? '').trim());
+function readable(x) {
+  let t = String(x ?? '').replace(/\s+/g, ' ').trim();
+  const cut = t.search(/:|;| - |, (?:which|so|and|but|because)\b/);
+  if (cut > 0) t = t.slice(0, cut);
+  t = t.replace(/\s*\.{3}$/, '');
+  if (t.length > LABEL_MAX) { const c = t.slice(0, LABEL_MAX + 1), sp = c.lastIndexOf(' '); t = sp > LABEL_MAX / 2 ? c.slice(0, sp) : t.slice(0, LABEL_MAX); }
+  t = t.replace(/[\s.,;:]+$/, '').trim();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+export function labelOf(f) {
+  const own = String(f?.title ?? '').trim();
+  return readable(own && !isSlug(own) ? own : f?.text) || readable(String(f?.key ?? '').replace(/-/g, ' ')) || 'Finding';
+}
+// Labels for a list of findings (each with key, title, text): unique, never a slug, and never one of the two fixed choices.
+function labelled(list) {
+  const seen = new Set([NONE.toLowerCase(), ELSE.toLowerCase()]);
+  return list.map(f => {
+    const base = labelOf(f); let label = base, n = 2;
+    while (seen.has(label.toLowerCase())) label = `${base} (${n++})`;
+    seen.add(label.toLowerCase());
+    return { ...f, label };
+  });
+}
+
+// The question the findings make. A choice is the finding's readable label; its description is its text; picks keep label and key
+// together, so an answer that names a label (or the old slug) maps back to the key.
 // again: the owner's last answer named no finding, so the same question is asked once more and says so.
 export function pickQuestion(findings, { again = false } = {}) {
   const seen = new Set();
-  const list = findings.map(f => { let k = f.key, n = 2; while (seen.has(k)) k = `${f.key}-${n++}`; seen.add(k); return { ...f, key: k }; });
+  const list = labelled(findings.map(f => { let k = f.key, n = 2; while (seen.has(k)) k = `${f.key}-${n++}`; seen.add(k); return { ...f, key: k }; }));
   return {
     text: `${again ? 'Your answer did not match a finding. ' : ''}The audit found ${list.length} thing${list.length === 1 ? '' : 's'}. Pick each one to file as a ticket, or pick none.`,
-    choices: [...list.map(f => ({ label: f.key, description: clip(f.text, 300) })), { label: NONE }, { label: ELSE, description: 'Type what to file instead' }],
-    multi: true, class: 'other', suggestion: list[0].key,
-    evidence: list.map(f => `${f.key}: ${clip(f.text, 200)}`),
-    picks: list.map(({ key, title, text, repo, done, line }) => ({ key, title, text, ...(repo ? { repo } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}) })),
+    choices: [...list.map(f => ({ label: f.label, description: clip(f.text, 300) })), { label: NONE }, { label: ELSE, description: 'Type what to file instead' }],
+    multi: true, class: 'other', suggestion: list[0].label,
+    evidence: list.map(f => `${f.label}: ${clip(f.text, 200)}`),
+    picks: list.map(({ key, label, title, text, repo, done, line }) => ({ key, label, title, text, ...(repo ? { repo } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}) })),
   };
 }
 
-// Which findings an answer picked. Words other than a label name nothing; "None of these" wins over any label.
+// Which findings an answer picked. Words other than a label name nothing; "None of these" wins over any label. An answer may name a
+// finding by its label or by its old slug; keys are returned. A label with a comma in it is read whole.
 // none: the owner said "None of these". unread: the answer named no finding and no words to file, so nothing is decided yet.
 export function picksOf(question, a) {
   const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean);
-  const find = v => labels.find(l => l.toLowerCase() === String(v ?? '').toLowerCase().trim());
-  const tokens = [a?.choice, a?.text].flatMap(v => String(v ?? '').split(/[;\n,]+/)).map(find).filter(Boolean);
+  const picks = question?.picks ?? [];
+  const names = new Map(labels.map(l => [l.toLowerCase(), l]));
+  for (const p of picks) if (p.label && !names.has(String(p.key).toLowerCase())) names.set(String(p.key).toLowerCase(), p.label); // the old slug still resolves
+  const commas = [...names.keys()].filter(k => /[,;]/.test(k)).sort((x, y) => y.length - x.length);
+  const found = [];
+  const tokens = [a?.choice, a?.text].flatMap(v => {
+    let t = String(v ?? '');
+    for (const k of commas) { const i = t.toLowerCase().indexOf(k); if (i >= 0) { found.push(names.get(k)); t = t.slice(0, i) + ';' + t.slice(i + k.length); } }
+    return t.split(/[;\n,]+/);
+  }).map(v => names.get(String(v ?? '').toLowerCase().trim())).filter(Boolean).concat(found);
   if (tokens.includes(NONE)) return { keys: [], other: '', none: true, unread: false };
-  const keys = [...new Set(tokens.filter(l => l !== ELSE))];
+  const keyOf = l => picks.find(p => (p.label ?? p.key) === l)?.key ?? l;
+  const keys = [...new Set(tokens.filter(l => l !== ELSE).map(keyOf))];
   const other = tokens.includes(ELSE) ? String(a?.text ?? '').replace(new RegExp(ELSE, 'ig'), '').trim() : '';
   return { keys, other, none: false, unread: !keys.length && !other };
+}
+
+// An open pick question that was asked with slug labels (no label on its picks) gets a reader's view with readable labels: the entry
+// stays as it was asked, and an answer by the old slug still resolves. Safe to run at every start: a question that has labels is skipped.
+export function backfillPickLabels(db) {
+  let made = 0;
+  for (const r of db.raw.prepare(`SELECT ticket, round FROM entries WHERE kind='question' AND body LIKE '%"picks"%'`).all()) {
+    const open = db.openQuestion(r.ticket);
+    if (!open || open.round !== r.round || !Array.isArray(open.body.picks) || !open.body.picks.length || open.body.picks.every(p => p.label)) continue;
+    const view = pickQuestion(open.body.picks);
+    db.setQuestionView(r.ticket, r.round, { ...(db.questionView(r.ticket, r.round) ?? {}), choices: view.choices, suggestion: view.suggestion, evidence: view.evidence, picks: view.picks });
+    made++;
+  }
+  return made;
 }
 
 // Is this step's result put to the owner as a pick? The ticket's role record says so: audit-pick or owner-review (the tracker reads it
