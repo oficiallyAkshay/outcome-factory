@@ -30,7 +30,7 @@ export function engineFaults(dbPath) {
       // The disk and load guard's reason is in the API only: nothing clears it when the engine stops.
       const meta = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value;
       if (Number(meta('capacity_until')) > Date.now()) out.push(`new runs wait until ${new Date(Number(meta('capacity_until'))).toISOString()}: every account is at its limit`);
-    } catch (e) { out.push(`the work database does not open: ${e.message}`); } finally { try { db?.close(); } catch {} }
+    } catch (e) { if (!/no such table/.test(e.message)) out.push(`the work database does not open: ${e.message}`); } // no such table: a v0.3.0 database the engine migrates at its next start finally { try { db?.close(); } catch {} }
   }
   return out;
 }

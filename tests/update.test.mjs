@@ -134,3 +134,16 @@ test('a download that does not match the SHA-256 the release states is refused, 
   assert.equal(readlinkSync(join(home, 'current')), '0.1.0');
   assert.equal(existsSync(join(home, '0.2.0')), false);
 });
+
+test('while npm installs, the serving process keeps running its timers', async () => {
+  const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const bin = mkdtempSync(join(tmpdir(), 'of-slow-npm-'));
+  writeFileSync(join(bin, 'npm'), '#!/bin/sh\nsleep 1\n'); chmodSync(join(bin, 'npm'), 0o755);
+  const path = process.env.PATH; process.env.PATH = `${bin}:${path}`;
+  let ticks = 0; const t = setInterval(() => ticks++, 50);
+  try { await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release('v0.2.0'), isGlobal: () => true, check: async () => null }); }
+  finally { clearInterval(t); process.env.PATH = path; }
+  assert.ok(ticks >= 10, `the timer fired ${ticks} times while npm ran`);
+});
