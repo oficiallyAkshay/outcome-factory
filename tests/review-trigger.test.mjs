@@ -67,8 +67,8 @@ test('the last answer under an outcome starts its review by itself, and a second
   const { db, c } = outcomeWorld(reviews);
   db.upsertTicket({ id: 'TOP', source: 's', job: 'review', intent: 'open', body: '## Done when\n- the middle is done' });
   db.upsertTicket({ id: 'MID', source: 's', parent: 'TOP', job: 'review', intent: 'open', line: 1, body: '## Done when\n- the audits are picked' });
-  db.upsertTicket({ id: 'A1', source: 's', parent: 'MID', job: 'build', intent: 'open', line: 1 });
-  db.upsertTicket({ id: 'A2', source: 's', parent: 'MID', job: 'build', intent: 'open', line: 1 });
+  db.upsertTicket({ id: 'A1', source: 's', parent: 'MID', job: 'build', intent: 'open', line: 1, labels: ['role:audit-pick'] });
+  db.upsertTicket({ id: 'A2', source: 's', parent: 'MID', job: 'build', intent: 'open', line: 1, labels: ['role:audit-pick'] });
   const go = eventLoop(db, c);
   await go();
   await until(() => db.openQuestion('A1') && db.openQuestion('A2'));
