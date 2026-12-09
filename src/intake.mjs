@@ -53,7 +53,8 @@ const ticketIn = prefix => (branch, ...texts) => {
   return null;
 };
 
-export function fromGithub(event, body, { prefix = 'of/', ticketFor = ticketIn(prefix) } = {}) {
+export function fromGithub(event, body, { prefix = 'of/' } = {}) {
+  const ticketFor = ticketIn(prefix);
   const repo = body?.repository?.full_name;
   if (event === 'pull_request' && body.action === 'closed' && body.pull_request?.merged) {
     const pr = body.pull_request;
@@ -81,16 +82,16 @@ export const readRaw = req => new Promise((ok, no) => {
 
 // The /hooks/<source> handler. Secrets come from the environment; a hook with no secret takes nothing.
 export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_WEBHOOK_SECRET, github: githubSecret = process.env.OF_GITHUB_WEBHOOK_SECRET,
-  now = () => Date.now(), maxSkew = 60_000, tracker, prefix, ticketFor } = {}) {
+  now = () => Date.now(), tracker, prefix } = {}) {
   const reply = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const sources = {
     linear: { secret: linearSecret, sig: h => h['linear-signature'],
       toEvent: (body) => {
         // Linear signs a timestamp in the body; an old one is a replay.
-        if (typeof body.webhookTimestamp !== 'number' || Math.abs(now() - body.webhookTimestamp) > maxSkew) return { refuse: 'stale' };
+        if (typeof body.webhookTimestamp !== 'number' || Math.abs(now() - body.webhookTimestamp) > 60_000) return { refuse: 'stale' };
         return fromLinear(body, { db, ...(tracker ? { tracker } : {}) });
       } },
-    github: { secret: githubSecret, sig: h => h['x-hub-signature-256'], toEvent: (body, h) => fromGithub(h['x-github-event'], body, { ...(prefix && { prefix }), ...(ticketFor && { ticketFor }) }) },
+    github: { secret: githubSecret, sig: h => h['x-hub-signature-256'], toEvent: (body, h) => fromGithub(h['x-github-event'], body, prefix && { prefix }) },
   };
   // names: the sources served at /hooks/<name>.
   return Object.assign(async (req, res, name) => {
