@@ -11,11 +11,11 @@ export function nextId(db, prefix, taken = () => false) {
   return `${prefix}-${n}`;
 }
 
-function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work', backlog = false, repo = null, noRepo = false, teamFrom = null }) {
+function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work', backlog = false, repo = null, noRepo = false, teamFrom = null, roles = [] }) {
   const p = parent ? db.ticket(parent) : null;
   return { id: nextId(db, parent ?? teamFrom ?? 'T'), source: 'local', title, body: body ?? null, parent: parent ?? null, blockers,
     job: kind === 'gate' ? null : job, kind, outcome: p?.parent && doneWhenDetail(p.body).length ? parent : p?.outcome ?? parent ?? null, // a child of a nested outcome head belongs to that head, whose lines it serves
-    repo: noRepo ? null : repo ?? p?.repo ?? null, ...(backlog ? { intent: 'held' } : {}) }; // backlog: filed, not started
+    repo: noRepo ? null : repo ?? p?.repo ?? null, ...(backlog ? { intent: 'held' } : {}), ...(roles.length ? { labels: roles.map(r => `role:${r}`), roles } : {}) }; // backlog: filed, not started
 }
 
 export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 'build' }) {

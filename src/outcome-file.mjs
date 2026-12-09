@@ -112,7 +112,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
       if (isHeadNode(c)) ids[ck] = (await fileHead(c, head, line, false, reusedHeads.has(head))).head;
       else {
         ids[ck] = await fileChild(db, adapters, head, { key: c.K, title: text(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}`, repo: c.repo ?? null, line,
-          blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', start: true });
+          blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}), start: true });
         all.push(ids[ck]);
         if (c.covers?.length) db.addEntry({ ticket: ids[ck], kind: 'covers', key: `covers:${ids[ck]}`, body: { keys: c.covers, source } }); // "these 3 picks became 1 ticket"
       }

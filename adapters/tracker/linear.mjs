@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { intentOf as intentOfState, tickLine } from '../../src/stage.mjs';
 import { PUSH_TRIES } from '../../src/policy.mjs';
-import { rolesOf } from '../../src/roles.mjs';
+import { rolesOf, ROLE_HOST } from '../../src/roles.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -223,7 +223,7 @@ export function linear({
         await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue', 'Comment'] } });
       }
     },
-    async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, backlog = false, start = false, repo = null }) {
+    async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, backlog = false, start = false, repo = null, roles = [] }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
       const team = teamOfId(parent ?? teamFrom);
       const teamId = await teamIdOf(team);
@@ -244,6 +244,11 @@ export function linear({
       const id = idOf(key);
       const made = await once(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input: { ...input, id } }, 'issue', id);
       const issueId = made?.issueCreate.issue.id ?? id;
+      // roles: the role record is a link on the issue (src/roles.mjs); the engine writes it for a ticket filed with roles (owner-review: his look).
+      if (roles.length && kind !== 'gate') {
+        const aid = idOf(`${key}:role`);
+        await once(`mutation($input:AttachmentCreateInput!){attachmentCreate(input:$input){success}}`, { input: { id: aid, issueId, title: `Role: ${roles.join(', ')}`, url: `${ROLE_HOST}1/${String(key).replace(/[^A-Za-z0-9-]+/g, '-').slice(0, 80)}?roles=${encodeURIComponent(roles.join(','))}&at=${Date.now()}` } }, 'attachment', aid);
+      }
       for (const b of blockers) {
         const rel = idOf(`${key}:blocks:${b}`);
         await once(`mutation($id:String!,$a:String!,$b:String!){issueRelationCreate(input:{id:$id,issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, { id: rel, a: await uuid(b), b: issueId }, 'issueRelation', rel);
