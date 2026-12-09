@@ -165,7 +165,7 @@ function planState(db, L, { fresh = false } = {}) {
   for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
   // An open Urgent ticket's open blockers, and theirs, rank as Urgent too: the hold that keeps it waiting lifts first.
   const urgent = new Set();
-  const lift = t => { if (!t || urgent.has(t.id) || settled(t)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(ctx.byId.get(b)); };
+  const lift = t => { if (!t || urgent.has(t.id) || settled(t)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(ctx.byId.get(b)); lift(ctx.byId.get(t.parent)); };
   for (const t of all) if (isUrgent(t)) lift(t);
   const B = board(db, L, all);
   const cap = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.slots]));
