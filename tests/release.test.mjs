@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pickTests } from '../scripts/prepush.mjs';
@@ -36,6 +37,8 @@ test('the npm package ships the engine and leaves out tests and repo scripts', (
     assert.ok(paths.includes(need), `missing ${need}`);
   assert.ok(!paths.some(p => p.startsWith('tests/') || p.startsWith('scripts/') || p.startsWith('.github/')), 'ships repo-only files');
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  assert.match(readFileSync(join(root, pkg.bin['outcome-factory']), 'utf8'), /^#!\/usr\/bin\/env node/);
+  const home = mkdtempSync(join(tmpdir(), 'of-bin-')); // the package's bin runs: it answers its version
+  assert.equal(execFileSync('node', [join(root, pkg.bin['outcome-factory']), 'version'], { encoding: 'utf8', env: { ...process.env, OF_HOME: home } }).trim(), pkg.version);
+  rmSync(home, { recursive: true, force: true });
   assert.ok(pkg.engines.node && pkg.publishConfig?.access, 'engines and publishConfig are set');
 });

@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, openQuestion, hasPr, board, mayMove } from './router.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-
 import { takeNote, repost, answer } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal } from './outcomes.mjs';
@@ -19,11 +18,8 @@ import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
-// A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
-// A job that dies before any step writes is resumed with a growing wait, and fails the run after this many tries.
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
-export const START_FAILS = DEFAULT_POLICY.startFails;
 // Free bytes on the volume that holds a path (the nearest folder that exists, so a worktree root not made yet counts).
 export function freeBytes(path) {
   let p = path;

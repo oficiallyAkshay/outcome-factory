@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
-import { runJob, executeRun, kindOf, backoff, TRANSIENT_TRIES } from '../src/runner.mjs';
+import { runJob, executeRun, kindOf, backoff } from '../src/runner.mjs';
+import { DEFAULT_POLICY } from '../src/policy.mjs';
 import { createController } from '../src/controller.mjs';
 import { isReady } from '../src/router.mjs';
 import { worktrees, branchFor } from '../adapters/agent/worktree.mjs';
@@ -99,7 +100,7 @@ test('a push over a remote branch that is its ancestor is a plain push, and the 
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'b');
   calls.length = 0;
   await hub.push({ branch: 'of/T-4' });
-  assert.ok(calls.some(c => c === 'push origin refs/heads/of/T-4:refs/heads/of/T-4'), calls.join('\n'));
+  assert.ok(calls.some(c => c === `push origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/T-4`), calls.join('\n'));
   assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/T-4'), 'b');
   calls.length = 0;
   await hub.push({ branch: 'of/T-4' });
@@ -120,7 +121,7 @@ test("a retry's push replaces the ticket branch's earlier work with the value it
   git(repo, 'update-ref', '-d', 'refs/remotes/origin/of/T-5');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'second run');
   await hub.push({ branch: 'of/T-5' });
-  assert.ok(calls.includes(`push --force-with-lease=refs/heads/of/T-5:${old} origin refs/heads/of/T-5:refs/heads/of/T-5`), calls.join('\n'));
+  assert.ok(calls.includes(`push --force-with-lease=refs/heads/of/T-5:${old} origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/T-5`), calls.join('\n'));
   assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/T-5'), 'second run');
 });
 
@@ -186,8 +187,8 @@ test('a short fault in a code step waits and tries again; it fails with its kind
   let n = 0;
   const code = { push: () => { n++; throw Object.assign(new Error('Another git process seems to be running'), { kind: 'transient' }); } };
   let res;
-  for (let i = 0; i < TRANSIENT_TRIES; i++) res = await runJob(db, { run: 'r', runbook, ticket: { id: 'T-8' }, code });
-  assert.equal(n, TRANSIENT_TRIES);
+  for (let i = 0; i < DEFAULT_POLICY.transientTries; i++) res = await runJob(db, { run: 'r', runbook, ticket: { id: 'T-8' }, code });
+  assert.equal(n, DEFAULT_POLICY.transientTries);
   assert.equal(res.state, 'failed');
   assert.equal(res.kind, 'transient');
 });

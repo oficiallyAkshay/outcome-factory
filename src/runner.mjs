@@ -16,7 +16,6 @@ const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream
 const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
   .map(w => w.replace(/[.:]+$/, '')).filter(w => !w.includes('://') && /^[\w.-]+(\/[\w.-]*)*$/.test(w) && (w.includes('/') || /\w\.[a-z]{1,5}$/i.test(w))))];
 
-export const TRANSIENT_TRIES = DEFAULT_POLICY.transientTries; // a name for callers; the value is the policy default
 
 // The kind of a step's error, which decides retry or stop: transient (the step waits and tries again), conflict and
 // checks-failed (the run goes back to fix them), billing (the code host would not run the checks: the run stops and its
