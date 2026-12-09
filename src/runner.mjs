@@ -165,7 +165,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         return failStep(db, run, sid, e, rules.classes);
       }
-      const out = finish ?? { ...made, picked: filed };
+      const out = finish ?? { ...made, picked: filed, noChange: true }; // an audit changes nothing: no push or pull request follows
       db.setStep(run, sid, 'done', out); outputs[step.id] = out; continue;
     }
     const limit = (step.retries ?? 0) + 1 + resumes;
@@ -240,6 +240,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (required && !found.length) db.addEntry({ ticket: ticket.id, kind: 'note', key: `no-findings:${run}`, body: { text: `No findings. ${String(out?.result ?? '').replace(/\s+/g, ' ').slice(0, 400)}`.trim() } });
         const gatedBy = found.length ? { result: out?.result } : null; // the text the gate reads, before the cap cuts it
         out = capOutput(out, cap);
+        if (required && !found.length && out && typeof out === 'object') out = { ...out, noChange: true };
         if (found.length && (required || await pickGated(adapters, ticket, runbook, gatedBy))) {
           const round = await raise(db, ticket.id, pickQuestion(found, { repo: ticket.repo }), adapters, rules);
           db.setStep(run, sid, 'waiting', { picks: { round, out } });

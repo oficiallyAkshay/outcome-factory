@@ -11,7 +11,8 @@ import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from 
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
-const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
+// No pull request is due: a step said so (NO_CHANGE), or an audit ended with its pick or with no findings (`noChange`: an audit changes nothing, so no push, no pull request, no title for the outbound screen to stop on).
+const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.noChange === true);
 
 export function builtins(adapters, rules = {}) {
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
@@ -32,8 +33,9 @@ export function builtins(adapters, rules = {}) {
       return adapters.tracker?.comment?.(ticket.id, text, `report:${run}${step?.id ? `:${step.id}` : ''}`);
     },
     // The push, the pull request and the release name their ticket: the engine's outbound screen (src/engine.mjs) reads them.
-    'github.push': async ({ ticket, outputs, step }) => hub(ticket).push({ branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), base: step.base, cwd: step.cwd, ticket: ticket.id }),
+    'github.push': async ({ ticket, outputs, step }) => noPr(outputs) ? NO_CHANGE : hub(ticket).push({ branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), base: step.base, cwd: step.cwd, ticket: ticket.id }),
     'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
+      if (noPr(outputs)) return NO_CHANGE;
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       // The run's one pull request fact: later steps and the controller read it, never an output.
