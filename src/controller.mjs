@@ -11,12 +11,14 @@ import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, openQuestion, hasPr, board, mayMove } from './router.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
+
 import { takeNote, repost, answer } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal } from './outcomes.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 
+const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 // A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
 // A job that dies before any step writes is resumed with a growing wait, and fails the run after this many tries.
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
@@ -426,6 +428,13 @@ export function createController(db, cfg) {
     // event woke is checked again after `recheck`. Its finished steps are skipped.
     let wanted; // the tickets a fresh plan picks, read once and only when a run with no wait left needs it
     const moves = mover();
+    // A hold is never silent: the outage alarm stands while any waiting step has waited out OUTAGE_HOLDS faults in a row.
+    const stuck = db.runsIn('waiting').map(r => db.waitingStep(r.id)?.output).filter(o => o?.faults >= OUTAGE_HOLDS);
+    const said = db.alarms().find(a => a.key === 'engine:outage');
+    if (stuck.length) {
+      const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;
+      if (said?.text !== text) db.alarm({ key: 'engine:outage', text });
+    } else if (said) db.clearAlarm('engine:outage');
     for (const r of db.runsIn('waiting')) {
       if (openQuestion(db, r.ticket) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
