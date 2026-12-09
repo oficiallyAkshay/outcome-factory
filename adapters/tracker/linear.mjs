@@ -26,8 +26,7 @@ const intentOf = v => (v === 'new' ? 'held' : intentOfState(v));
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
-  jobLabels = {}, jobPrefix = 'job:', repoPrefix = 'repo:', defaultJob = 'build', jobFor, outcomeFrom = 'project', parentJob = 'review', // parentJob: the job a parent ticket runs (the outcome review), so every outcome is reviewable // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
-  outcomeFor: outcomeOf = null,
+  jobLabels = {}, defaultJob = 'build', outcomeFrom = 'project', parentJob = 'review', // parentJob: the job a parent ticket runs (the outcome review), so every outcome is reviewable // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
   states = {}, pushFrom = 'now', repos = null, // repos: the known repo names; a ticket outside them is not work here
   teamRepos = {}, // by team key: the repository a ticket with no repo: label lands in
   skipTitles = [], // title patterns never built
@@ -44,7 +43,7 @@ export function linear({
   const gateRes = gateTitles.map(x => new RegExp(x));
   const gated = gateRes.length > 0 || gateLabels.length > 0;
   const isGate = i => gateRes.some(r => r.test(i.title ?? '')) || (i.labels?.nodes ?? []).some(l => gateLabels.includes(l.name));
-  const outcomeFor = outcomeOf ?? (i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? null)); // no project: no outcome, a standalone ticket (never the team key)
+  const outcomeFor = i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? null); // no project: no outcome, a standalone ticket (never the team key)
   const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
   const limit = { remaining: null, reset: null, retryAt: null };
   function readLimit(headers) {
@@ -94,11 +93,10 @@ export function linear({
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}} comments(last:20){nodes{id body createdAt}}}}}`;
 
   function pickJob(i) {
-    if (jobFor) return jobFor(i);
     const names = i.labels?.nodes?.map(l => l.name) ?? [];
     for (const n of names) if (jobLabels[n]) return jobLabels[n];
-    const tagged = names.find(n => n.startsWith(jobPrefix));
-    return tagged ? tagged.slice(jobPrefix.length) : defaultJob;
+    const tagged = names.find(n => n.startsWith('job:'));
+    return tagged ? tagged.slice(4) : defaultJob;
   }
   const stageFor = s => map.in[s?.name] ?? map.in[s?.type];
 
@@ -138,7 +136,7 @@ export function linear({
       const gone = !!(i.archivedAt || i.removed);
       const stage = gone ? 'stopped' : stageFor(i.state);
       // Two repo labels name no one repository: the ticket is refused (never built), and the refusal is a finding.
-      const repoLabels = (i.labels?.nodes ?? []).map(l => l.name).filter(n => n.startsWith(repoPrefix)).map(n => n.slice(repoPrefix.length));
+      const repoLabels = (i.labels?.nodes ?? []).map(l => l.name).filter(n => n.startsWith('repo:')).map(n => n.slice(5));
       const refused = repoLabels.length > 1 ? `two repo labels: ${repoLabels.join(', ')}` : null;
       const repo = refused ? undefined : repoLabels[0] ?? teamRepos[teamOfId(i.identifier)];
       // The kind is the tracker's to say: with a gate rule set, every child carries it, so a ticket that stops matching is work again.
@@ -201,7 +199,7 @@ export function linear({
       // The runbook is a `job:` label (what a pull reads it back from); a default job needs none. A gate has no job.
       let labelIds;
       if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }
-      else if (job && job !== defaultJob) labelIds = [await label(`${jobPrefix}${job}`)];
+      else if (job && job !== defaultJob) labelIds = [await label(`job:${job}`)];
       const input = { teamId, title, ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
       const id = key ? idOf(key) : undefined;
       const made = key ? await once(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input: { ...input, id } }, 'issue', id)

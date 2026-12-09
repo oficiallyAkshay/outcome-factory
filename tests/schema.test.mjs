@@ -143,7 +143,7 @@ test('schema: config adapters accept every option their reader takes, and refuse
     assert.ok(m, `${file}: options not found`);
     return m[1].split(/,(?![^{}]*\})/).map(x => x.trim().split(/[\s=:]/)[0]).filter(k => /^[A-Za-z]+$/.test(k));
   };
-  const skip = new Set(['fetchImpl', 'jobFor', 'outcomeFor', 'now', 'run', 'git', 'env', 'guard', 'sleep', 'limits', 'policy', 'completeTimeout', 'db', 'repos', 'cwd', 'base', 'remote']);
+  const skip = new Set(['fetchImpl', 'now', 'run', 'git', 'env', 'guard', 'sleep', 'limits', 'policy', 'completeTimeout', 'db', 'repos', 'cwd', 'base', 'remote']);
   const check = (name, keys, extra = []) => {
     for (const k of [...keys.filter(k => !skip.has(k)), ...extra]) assert.ok(k in props[name].properties, `adapters.${name}.${k} is read but not in the schema`);
   };

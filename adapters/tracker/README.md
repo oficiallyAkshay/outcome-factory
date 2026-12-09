@@ -78,8 +78,8 @@ Two maps, both configurable:
 
 ### Picking the job
 
-A label picks the job: first a label named in `jobLabels`, then a label with the `jobPrefix`
-(`job:audit` -> `audit`), then `defaultJob`. A `jobFor(item)` function overrides all three.
+A label picks the job: first a label named in `jobLabels`, then a label with the `job:` prefix
+(`job:audit` -> `audit`), then `defaultJob`.
 
 ### Tests
 
@@ -93,7 +93,6 @@ see `tests/linear.test.mjs`.
   "kind": "linear",
   "team": "TEAM",
   "jobLabels": { "Audit": "audit" },
-  "jobPrefix": "job:",
   "defaultJob": "build",
   "states": {
     "in":  { "completed": "done", "canceled": "cancelled", "On hold": "stopped" },
