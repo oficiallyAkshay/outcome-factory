@@ -199,13 +199,6 @@ test('a-tracker-cancel-of-a-waiting-run-disarms-its-armed-merge', async () => {
   assert.deepEqual(disarmed, [5], 'it is disarmed once');
 });
 
-test('pr-number-ignores-a-pull-request-url-inside-an-agent-result', async () => {
-  const { prNumber } = await import('../src/steps.mjs');
-  assert.equal(prNumber({ make: { result: 'see https://github.com/o/r/pull/123' }, pr: 'https://github.com/o/r/pull/456' }), 456);
-  assert.equal(prNumber({ make: 'merged https://github.com/o/r/pull/123 earlier', pr: 'https://github.com/o/r/pull/456\n' }), 456);
-  assert.throws(() => prNumber({ make: { result: 'https://github.com/o/r/pull/123' } }), /no pull request/);
-});
-
 test('a-disarm-that-keeps-failing-is-given-up-after-five-tries-with-one-alarm', async () => {
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };

@@ -638,7 +638,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
     },
     runs: () => st('SELECT * FROM runs').all(),
-    // The runs in any of these states.
     // The runs of these states that opened a pull request and are not yet marked disarmed: one query, so a long history of cancelled runs costs the tick nothing.
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),

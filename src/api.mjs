@@ -30,7 +30,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
-export const API_VERSION = '0.7.0';
+const API_VERSION = '0.7.0';
 
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
@@ -344,12 +344,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       watcher.config();
       json(res, 200, laneView());
-    } },
-    // The id is the outcome key; a head ticket's id reads its outcome too.
-    { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
-      const ctx = placeCtx(), key = outcomeKeyOf(params.id, ctx);
-      if (key === null) throw httpError(404, 'no outcome');
-      json(res, 200, outcomeView(key, ctx));
     } },
     // Place an outcome in its lane. Body: { before: <id> } or { after: <id> } moves it next to that outcome of the same lane in one
     // write (the page's drag); { order } sets the raw sort key (an older door).

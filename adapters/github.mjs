@@ -313,7 +313,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
 }
 
 // pass: all done and none failed; fail: any failed (named); pending: some still run; none: no checks yet.
-export function summarizeChecks(rollup = []) {
+function summarizeChecks(rollup = []) {
   const failing = [], pending = [];
   for (const c of rollup ?? []) {
     const s = classify(c);

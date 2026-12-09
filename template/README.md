@@ -85,16 +85,6 @@ between their tickets. A ticket that waits on a blocker or on your answer holds 
 
 The template has one catch-all lane `main` and a `reviews` pool for the review and triage jobs.
 
-### Moving from lanes by jobs
-
-A config written before lanes were rows (lanes with `min`, `max`, `rank`, `jobs`, `outcomes`, `outcomeMax` or
-`aging`) still loads. A lane whose jobs are all `review` or `triage` becomes a pool with its `max` as slots.
-A lane that lists `outcomes` stays a lane by outcomes: it keeps its id, outcomes, jobs and mode, its `rank`
-(a higher lane goes first) and `min`, and its `max` (at most the old `slots`) as slots; these lanes share the old
-`slots` total. Every other lane folds into one catch-all lane, which keeps the first such lane's id and gets the
-old `slots` total less the pool slots (at least 1). Outcome caps and aging are dropped. Saving lanes from the web
-page writes the new form, except over a lane by outcomes: the page refuses that, so edit the file by hand.
-
 An outcome is a parent ticket. On the local board (`"tracker": { "kind": "local" }`, the default) a typed goal
 (`outcome-factory goal "..."`) is one, and so is a head made in the app. With Linear, a parent gets the review job too
 (`parentJob`, `"review"` by default). A parent runs the `review` runbook: its open work children hold it, and once

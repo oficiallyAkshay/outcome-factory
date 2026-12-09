@@ -41,7 +41,7 @@ export function builtins(adapters, rules = {}) {
     'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
-      db.setPr(run, prNumber({ url })); // the run's one pull request fact: later steps and the controller read it, never an output
+      db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1])); // the run's one pull request fact: later steps and the controller read it, never an output
       return url;
     },
     'github.pr.arm': async ({ db, run, ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(pullOf(db, run))),
@@ -183,19 +183,6 @@ function branchOf(ticket, outputs, step, prefix) {
   if (typeof outputs.branch === 'string') return outputs.branch;
   for (const v of Object.values(outputs)) if (v && typeof v.branch === 'string') return v.branch;
   return branchFor(ticket.id, prefix);
-}
-
-// The pull request number comes only from an output that IS a pull request URL: a string that is exactly the URL
-// (what github.pr.open returns), or an object whose url field is exactly one. Free text (an agent's result that
-// mentions another pull request) is never scanned.
-const PR_URL = /^\s*https?:\/\/[^\s]+\/pull\/(\d+)\/?\s*$/;
-export function prNumber(outputs) {
-  for (const v of Object.values(outputs)) {
-    const s = typeof v === 'string' ? v : (v && typeof v.url === 'string' ? v.url : null);
-    const m = s !== null && s.match(PR_URL);
-    if (m) return Number(m[1]);
-  }
-  throw new Error('no pull request in earlier outputs');
 }
 
 // The closing comment: what the agent says it did, and the pull request, in two plain lines.
