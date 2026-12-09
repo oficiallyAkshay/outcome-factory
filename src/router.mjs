@@ -74,6 +74,8 @@ function cycleOf(byId, id) {
   return null;
 }
 
+export const UNPLACED_TITLE = /^\s*(parent:\s*)?unplaced work\b/i;
+export const UNPLACED_WHY = 'Unplaced: place it under an outcome to run';
 export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
 export const settled = t => ['done', 'stopped'].includes(t.stage);
 export const isGate = t => t?.kind === 'gate';
@@ -110,13 +112,24 @@ export function board(db, L, all = db.tickets()) {
   const cells = new Map();
   for (const p of place.values()) { const c = p.lane ?? ''; if (!cells.has(c)) cells.set(c, []); cells.get(c).push(p); }
   for (const c of cells.values()) c.sort((a, b) => a.order - b.order || a.created - b.created || a.id.localeCompare(b.id)).forEach((p, i) => { p.pos = i; });
+  const byId = new Map(all.map(t => [t.id, t]));
+  // Unplaced: work tied to no outcome never starts. Its holding outcome is titled "Unplaced work", it sits in the catch-all
+  // lane, or it has no outcome at all (no parent, no children, not itself an outcome head: a loose ticket). A run already going finishes.
+  const unplaced = t => {
+    const k = outcomeKey(t), head = byId.get(k);
+    if (UNPLACED_TITLE.test(head?.title ?? '')) return true;
+    // A board with only a catch-all lane places nothing, so there the lane and the loose ticket are not unplaced.
+    if (!L.lanes.some(l => !l.catchAll)) return false;
+    if (catchAll && place.get(k)?.lane === catchAll) return true;
+    return k === t.id && !t.outcome && !t.parent && t.job !== 'review' && !all.some(x => x.parent === t.id || x.outcome === t.id);
+  };
   const route = t => {
     if (poolOfJob.has(t.job)) return poolOfJob.get(t.job);
     const lane = place.get(outcomeKey(t))?.lane ?? null;
     const jobs = laneById.get(lane)?.jobs;
     return lane && (!jobs?.length || jobs.includes(t.job)) ? lane : null;
   };
-  return { place, route };
+  return { place, route, unplaced };
 }
 
 const byTurn = (B, keep = new Set()) => (a, b) => {
@@ -190,7 +203,7 @@ function planState(db, L, { fresh = false } = {}) {
   const lend = (t, r) => { for (const b of t.blockers ?? []) { const bt = ctx.byId.get(b); if (bt && !settled(bt) && !(lent.get(b) >= r)) { lent.set(b, r); lend(bt, r); } } };
   for (const t of all) if (!settled(t) && B.route(t)) lend(t, rank[B.route(t)]);
   const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
-  const ready = all.filter(t => can(t) && B.route(t)).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b));
+  const ready = all.filter(t => can(t) && B.route(t) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   let room = shared ? L.total - Object.values(used).reduce((n, x) => n + x, 0) : Infinity;
@@ -220,6 +233,7 @@ export function explainer(db, L, { paused = false } = {}) {
     if (cycle) return `blocker cycle: ${cycle.join(' → ')}`;
     if (hold) return hold.text;
     const st = state();
+    if (st.B.unplaced(t)) return UNPLACED_WHY;
     const at = st.B.route(t);
     if (!at) return 'no lane accepts it';
     const mode = modeOf([...L.lanes, ...L.pools].find(x => x.id === at) ?? {});

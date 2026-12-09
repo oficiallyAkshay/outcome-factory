@@ -472,7 +472,8 @@ test('/api/next and /why follow the controller: a lane that is off or paused sta
   const cfg = { slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }] };
   writeFileSync(file, JSON.stringify(cfg));
   const db = open();
-  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', intent: 'open' });
+  db.upsertTicket({ id: 'ABC-0', source: 't', job: 'review', repo: 'web-app', title: 'An outcome' }); // placed work: a loose ticket never starts
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', intent: 'open', parent: 'ABC-0', outcome: 'ABC-0' });
   let paused = false; // the controller's pause
   const { srv, base } = await serve(db, { ...JSON.parse(JSON.stringify(cfg)), configFile: file, paused: () => paused });
   const next = async () => (await (await fetch(`${base}/api/next`)).json()).map(x => x.ticket);
