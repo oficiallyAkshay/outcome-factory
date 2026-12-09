@@ -15,7 +15,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 
 | Path | What it holds |
 | --- | --- |
-| `outcome-factory.json` | The settings. Every field is below, and a test keeps the list whole. |
+| `outcome-factory.json` | The settings. Every top-level field is below, with the main `adapters` fields; a test keeps the top-level list whole. The schema (`schemas/config.json`) names the rest, such as `agent.timeout`, `agent.model`, `agent.permissionMode` and `agent.silent`. |
 | `runbooks/*.json` | One runbook per job kind: the steps that make a ticket's goal true. |
 | `workflows/*.json` | A workflow: a runbook made of other runbooks, run in order. |
 | `index/*.md` | The index file an agent step starts from: what to read and what to do. |
@@ -97,7 +97,6 @@ A child is work or a gate. A gate (a closing ticket, a round review) never runs 
 closed when its outcome closes. When the outcome closes, the blocks it holds on other tickets are released too.
 A child is a gate when the tracker's gate rule matches it (`tracker.gateTitles`, `tracker.gateLabels`) or when it
 says `kind: "gate"`.
-A child ticket can itself be an outcome: a goal of goals is the same review, one level up.
 
 ### `adapters`
 
