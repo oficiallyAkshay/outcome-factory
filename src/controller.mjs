@@ -308,10 +308,13 @@ export function createController(db, cfg) {
           : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
     } catch (e2) { log(`event ${ev.key} not recorded: ${e2.message ?? e2}`); }
   };
-  const COMMANDS = new Set(['cancel', 'restart', 'answer', 'goal']);
+  // What a paused tick applies: the owner's commands (a command the tracker sent waits), and the tracker's ticket data (title, body, parent, blockers, labels, state), so
+  // the engine shows the tracker's truth while it starts no work. A note stays unread (reading one may resume a run) until unpause.
+  const COMMANDS = new Set(['cancel', 'restart', 'answer', 'goal']), DATA = 'ticket.upsert';
+  const pausedReads = ev => ev.type === DATA || (COMMANDS.has(ev.type) && ev.source !== adapters.tracker?.name);
   function readEvents(only = null) {
     for (const ev of db.pendingEvents()) {
-      if (chores.has(ev.key) || (only && !only.has(ev.type))) continue;
+      if (chores.has(ev.key) || (only && !only(ev))) continue;
       let reading;
       try { reading = handle(ev); } catch (e) { failed(ev, e); continue; }
       if (!reading) { db.markHandled(ev.key); continue; }
@@ -323,7 +326,7 @@ export function createController(db, cfg) {
 
   async function tick() {
     if (!paused) disarmedHold.clear();
-    if (paused) { readEvents(COMMANDS); await hold(); endCancels(); await sweep(); return 0; }
+    if (paused) { readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     readEvents();
     holdAdopted();
     withdraw();
