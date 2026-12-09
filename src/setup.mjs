@@ -26,7 +26,7 @@ export function engineFaults(dbPath) {
     // A reader never writes: open() would migrate the database of an engine that still runs the old version.
     try {
       db = new DatabaseSync(dbPath, { readOnly: true });
-      out.push(...db.prepare(`SELECT text, count FROM alarms WHERE key NOT LIKE 'tracker:%' AND count>0 ORDER BY last DESC, key`).all().map(a => `${a.text} (x${a.count})`));
+      out.push(...db.prepare(`SELECT text, count FROM alarms WHERE key NOT LIKE 'tracker:%' AND count>0 AND text<>'' ORDER BY last DESC, key`).all().map(a => `${a.text} (x${a.count})`));
       // The disk and load guard's reason is in the API only: nothing clears it when the engine stops.
       const meta = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value;
       if (Number(meta('capacity_until')) > Date.now()) out.push(`new runs wait until ${new Date(Number(meta('capacity_until'))).toISOString()}: every account is at its limit`);
