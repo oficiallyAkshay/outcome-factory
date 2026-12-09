@@ -2,21 +2,22 @@
 // - a Slack-style incoming webhook (or any JSON endpoint): { webhook }; it cannot reply in a thread;
 // - the Slack Web API: { token, channel }; post(text, { thread }) replies in that thread.
 // post returns { ok, ts, thread }: thread is where replies to this post go.
+import { DEFAULT_POLICY } from '../src/policy.mjs';
 const SLACK = 'https://slack.com/api/chat.postMessage';
 
-export function chat({ webhook = process.env.OF_CHAT_WEBHOOK, token = process.env.OF_CHAT_TOKEN, channel = process.env.OF_CHAT_CHANNEL, fetchImpl = fetch } = {}) {
+export function chat({ webhook = process.env.OF_CHAT_WEBHOOK, token = process.env.OF_CHAT_TOKEN, channel = process.env.OF_CHAT_CHANNEL, fetchImpl = fetch, timeoutMs = DEFAULT_POLICY.callTimeout } = {}) {
   return {
     name: 'chat',
     async post(text, { thread } = {}) {
       if (token && channel) {
         const body = { channel, text, ...(thread ? { thread_ts: thread } : {}) };
-        const r = await fetchImpl(SLACK, { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+        const r = await fetchImpl(SLACK, { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8', authorization: `Bearer ${token}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
         const j = await r.json();
         if (!j.ok) return { ok: false, error: j.error ?? 'unknown' };
         return { ok: true, ts: j.ts, thread: thread ?? j.ts };
       }
       if (!webhook) return { ok: false, error: 'no chat configured' };
-      const r = await fetchImpl(webhook, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+      const r = await fetchImpl(webhook, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(timeoutMs) });
       return { ok: r.ok };
     },
   };

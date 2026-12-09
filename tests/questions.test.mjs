@@ -445,3 +445,12 @@ test('a question the outbound screen refuses to post leaves its alarm at once, n
   await raise(db, 'T-2', { text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
   assert.match(db.alarms()[0].text, /not posted to the tracker: outbound screen stopped/);
 });
+
+test('a chat post that never answers ends after the call time instead of waiting on the network library\'s default', async () => {
+  const hang = (url, init) => new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason)));
+  const started = Date.now(), alive = setTimeout(() => {}, 5000); // the abort timer does not keep the loop alive by itself
+  await assert.rejects(chat({ webhook: 'http://127.0.0.1:1/x', fetchImpl: hang, timeoutMs: 30 }).post('hello'), e => e.name === 'TimeoutError');
+  await assert.rejects(chat({ token: 't', channel: 'c', fetchImpl: hang, timeoutMs: 30 }).post('hello'), e => e.name === 'TimeoutError');
+  clearTimeout(alive);
+  assert.ok(Date.now() - started < 3000);
+});
