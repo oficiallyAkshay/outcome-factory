@@ -10,8 +10,8 @@ import { createHash } from 'node:crypto';
 // The screen (an added line stops the push, a question never quotes one) and the leak scan (a tracked file fails the check) read this one list.
 export const KEY_SHAPES = [/\b(sk|ghp|gho|lin_api|xox[bp])[_-][A-Za-z0-9]{16,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/];
 
-// Both screens read this one git log, so they cannot read different things. lead: text before the author line (the history screen names the commit there).
-export const logArgs = (lead = '') => ['-c', 'core.quotePath=false', 'log', '-p', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', `--format=%x00${lead}%an <%ae>%n%cn <%ce>%n%B%n%x00%x00`];
+// Both screens read this one git log (lead: text before the author line). The agent writes this repository's refs and config, so nothing it can set may change the read: no replace refs or grafts, fixed prefixes and encoding.
+export const logArgs = (lead = '') => ['--no-replace-objects', '-c', 'core.quotePath=false', 'log', '-p', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--src-prefix=a/', '--dst-prefix=b/', '--encoding=UTF-8', `--format=%x00${lead}%an <%ae>%n%cn <%ce>%n%B%n%x00%x00`];
 
 const MAX_DELETIONS = 150; // net removed lines a change may carry without an approval
 

@@ -8,7 +8,7 @@ import { takeInstructions, giveInstructions, raise, classOf, answerInstruction }
 import { httpError } from './http-error.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
-import { classify, isLocalFault, isServerFault } from './error-kind.mjs';
+import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -211,7 +211,7 @@ function noteProof(db, ticket, at, proof) {
 
 // An outage (the network or the service is down) and a rate limit or a reset time the error names are no count: the step
 // keeps waiting, with the capped back-off, until it ends.
-const charged = e => !(isServerFault(e) || e?.rateLimited || e?.retryAt);
+const charged = e => !(isServerFault(e) || isRateFault(e) || e?.rateLimited || e?.retryAt);
 
 function transientLeft(prior, policy = {}, e) {
   return !charged(e) || (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1;

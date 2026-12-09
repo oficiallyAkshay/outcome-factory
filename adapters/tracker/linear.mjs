@@ -150,7 +150,7 @@ export function linear({
           if (outcomes && i.priority !== 1 && !(await inScope(i.identifier, i.parent?.identifier))) continue;
           events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
-            if (c.body?.includes(MARKER)) continue; // the engine's own comment, never a note
+            if (c.body?.startsWith(MARKER)) continue; // the engine's own comment, never a note
             if (!since || c.createdAt < since) continue;
             events.push({ key: `linear:comment:${c.id}`, source: 'linear', type: 'note', ticket: i.identifier, payload: { text: c.body, author: c.user?.id ?? null } });
           }
@@ -193,7 +193,7 @@ export function linear({
           return { key: `linear:${d.identifier}:${d.updatedAt}${removed ? ':removed' : ''}`, source: 'linear', type: 'ticket.upsert', ticket: d.identifier, payload: { ...t, ...(parent ? { parent } : {}) } };
         }
         if (body.type === 'Comment' && body.action === 'create') {
-          if (d.body?.includes(MARKER)) return null; // the engine's own comment, never a note
+          if (d.body?.startsWith(MARKER)) return null; // the engine's own comment, never a note
           const ticket = d.issue?.identifier ?? (d.issueId ? db.kv(`linear-id:${d.issueId}`) : null);
           return { key: `linear:comment:${d.id}`, source: 'linear', type: 'note', ticket, payload: { text: d.body, author: d.userId ?? d.user?.id ?? null } };
         }

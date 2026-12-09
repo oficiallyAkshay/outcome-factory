@@ -89,3 +89,14 @@ test('a rate limit charges no try: a step waits for the reset however often it h
   db.setStep('r12', 'build/push', 'done', 'ok');
   for (let i = 0; i < 5; i++) { assert.equal((await go()).state, 'waiting'); t += 61_000; }
 });
+
+test('a rate limit gh reports as text is no count: the wait outlasts transientTries', async () => {
+  const { open } = await import('../src/db.mjs');
+  const { runJob } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-8', source: 'tracker', job: 'build', intent: 'open' });
+  db.startRun({ id: 'r8', ticket: 'T-8', job: 'build' });
+  const runbook = { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] };
+  const waits = { merged: async () => { throw new Error('gh exited 1: You have exceeded a secondary rate limit. Please wait a few minutes before you try again'); } };
+  for (let i = 0; i < 6; i++) assert.equal((await runJob(db, { run: 'r8', runbook, ticket: db.ticket('T-8'), waits, policy: { transientTries: 3 } })).state, 'waiting', `try ${i + 1}`);
+});

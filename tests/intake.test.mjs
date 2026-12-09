@@ -278,3 +278,9 @@ test('a GitHub delivery sent twice adds one event', async () => {
   assert.equal(db.pendingEvents().length, 1);
   srv.close();
 });
+
+test('only a comment that starts with the engine marker is the engine\'s own; a quote reply of it is a note', async () => {
+  const at = body => fromLinear({ ...linearComment, data: { ...linearComment.data, body, issue: { identifier: 'ENG-12' } } }, { db: open(':memory:') });
+  assert.equal(await at('[outcome-factory] Go on?'), null);
+  assert.equal((await at('> [outcome-factory] Go on?\n\nyes')).type, 'note');
+});
