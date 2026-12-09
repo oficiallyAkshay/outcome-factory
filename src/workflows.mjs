@@ -136,6 +136,7 @@ export async function fileTickets(plan, { parent = null, db, adapters = {} }) {
   const order = fileOrder(files);
   const ids = {};
   if (!order.length) return ids;
+  if (typeof adapters.tracker?.create !== 'function') throw new Error('no tracker with a create call');
   screenChildren(db, adapters, parent, order.map(f => ({ title: f.title, body: f.text ?? null })));
   for (const f of order) ids[f.key] = await fileChild(db, adapters, parent, { title: f.title, body: f.text ?? null, blockers: (f.blockedBy ?? []).map(b => ids[b]), job: f.runbook ?? null, key: `file:${parent ?? ''}:${f.key}` });
   return ids;
