@@ -371,9 +371,9 @@ for (const [name, make] of Object.entries(hides)) {
 
 test('outbound-screen-new-host-sees-a-login, an address, an ssh url and the scp form', async () => {
   const stops = async text => (await screenDiff(diffOf('a.js', [`+${text}`]), {}, async () => false)).map(s => s.rule);
-  for (const text of ['fetch("https://u@evil.example/x")', 'get http://203.0.113.5/x', 'get https://[2001:db8::1]/x', 'clone ssh://git@evil.example/x', 'git remote add o git@evil.example:o/r.git'])
+  for (const text of ['fetch("https://noreply@evil.example/x")', 'get http://203.0.113.5/x', 'get https://[2001:db8::1]/x', 'clone ssh://noreply@evil.example/x', 'git remote add o noreply@evil.example:o/r.git'])
     assert.deepEqual(await stops(text), ['new-host'], text);
   // A mail address is no host; a known host is not new.
-  assert.deepEqual(await stops('write to a@evil.example please'), []);
-  assert.deepEqual(await screenDiff(diffOf('a.js', ['+https://u@evil.example/x']), { hosts: ['evil.example'] }), []);
+  assert.deepEqual(await stops('write to noreply@evil.example please'), []);
+  assert.deepEqual(await screenDiff(diffOf('a.js', ['+https://noreply@evil.example/x']), { hosts: ['evil.example'] }), []);
 });
