@@ -186,9 +186,14 @@ export async function pickGated(adapters, ticket, runbook, out = null) {
 // A step whose ticket must put its result to the owner as a pick (the ticket's role record says audit-pick or owner-review, or the
 // runbook is the audit) may not end with nothing to ask. This is the check of that rule: true when the role record says so. A role
 // read that fails is not a pick need (the ticket may be any build); a result that carries findings is still asked (pickGated).
+// 'must': the runbook is the audit or says `asks: true`, or the ticket has the role audit-pick: no question and no plain "no findings" fails the step.
+// 'should': the ticket has the role owner-review (a build for his look may end with nothing to ask): the run goes on, and the ticket says why it asked nothing.
 export async function pickRequired(adapters, ticket, runbook) {
-  if (runbook?.id === 'audit') return true;
-  try { return isPickGated(await adapters?.tracker?.roles?.(ticket.id)); } catch { return false; }
+  if (runbook?.id === 'audit' || runbook?.asks === true) return 'must';
+  try {
+    const roles = (await adapters?.tracker?.roles?.(ticket.id)) ?? [];
+    return roles.includes('audit-pick') ? 'must' : isPickGated(roles) ? 'should' : false;
+  } catch { return false; }
 }
 
 // Does the result say, in so many words, that there is nothing to pick? An empty `findings` list, or text that says "no finding(s)" /
