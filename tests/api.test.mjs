@@ -708,7 +708,7 @@ test('the API answers a non-object body, an oversize body and a bad path escape 
   srv.close();
 });
 
-test('a ticket reads the same in the list, the detail and the stream: lane is the computed lane, run_lane the run stamp', async () => {
+test('a ticket reads the same in the list and the detail: lane is the computed lane', async () => {
   const db = open();
   db.upsertTicket({ id: 'ABC-1', source: 'x', title: 't', repo: 'web-app', team: 'ABC', lane: 'stamp' });
   const { srv, base } = await serve(db, LANES);
@@ -716,12 +716,11 @@ test('a ticket reads the same in the list, the detail and the stream: lane is th
     const list = (await (await fetch(`${base}/api/tickets`)).json()).find(t => t.id === 'ABC-1');
     const one = await (await fetch(`${base}/api/tickets/ABC-1`)).json();
     assert.equal(list.lane, 'web');
-    assert.equal(list.run_lane, 'stamp');
-    for (const k of ['lane', 'run_lane', 'order', 'explain']) assert.deepEqual(one[k], list[k], k);
+    for (const k of ['lane', 'order', 'explain']) assert.deepEqual(one[k], list[k], k);
   } finally { srv.close(); }
 });
 
-test('the restart and goal replies read as the same ticket view: lane computed, run_lane the stamp, with explain and lines', async () => {
+test('the restart and goal replies read as the same ticket view: lane computed, with explain and lines', async () => {
   const db = open();
   db.upsertTicket({ id: 'S-9', source: 't', job: 'build', repo: 'web-app', team: 'ABC', lane: 'stamp' });
   db.startRun({ id: 'S-9#1', ticket: 'S-9', job: 'build' });
@@ -734,12 +733,11 @@ test('the restart and goal replies read as the same ticket view: lane computed, 
     await apply(db);
     const after = await (await fetch(`${base}/api/tickets`)).json();
     // A goal the controller has not read yet has no lane or place: its reply has the same fields, the lane and order still to come.
-    for (const [name, got, list, same] of [['restart', r, before, ['lane', 'run_lane', 'order', 'explain']], ['goal', g, after, ['run_lane']]]) {
+    for (const [name, got, list, same] of [['restart', r, before, ['lane', 'order', 'explain']], ['goal', g, after, []]]) {
       const ref = list.find(t => t.id === got.id);
-      for (const k of ['lane', 'run_lane', 'explain', 'lines']) assert.ok(k in got, `${name} has ${k}`);
+      for (const k of ['lane', 'explain', 'lines']) assert.ok(k in got, `${name} has ${k}`);
       for (const k of same) assert.deepEqual(got[k], ref[k], `${name} ${k}`);
     }
-    assert.equal(r.run_lane, 'stamp');
   } finally { srv.close(); }
 });
 

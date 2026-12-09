@@ -24,7 +24,7 @@ export function integrations({ run = exec, os = process.platform } = {}) {
   const has = (t, { signal } = {}) => run(t.cmd, t.args ?? ['--version'], { timeout: 15_000, signal }).then(() => true, () => false);
   const shape = async (t, o) => {
     const installed = await has(t, o);
-    return { id: t.id, name: t.name, role: t.role, description: t.description, repo: t.repo, installed, on: installed, installable: !!t.install,
+    return { id: t.id, name: t.name, role: t.role, description: t.description, repo: t.repo, installed, installable: !!t.install,
       command: t.install ? t.install.map(([c, a]) => [c, ...a].join(' ')).join(' && ') : null };
   };
   return {

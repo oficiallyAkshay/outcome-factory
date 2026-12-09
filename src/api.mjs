@@ -206,9 +206,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   };
   const placed = (tickets, { B, isHead, why } = placeCtx()) => {
     return tickets.map(t => {
-      const { lane: run_lane, ...rest } = t;
       const p = B.place.get(outcomeKey(t));
-      const out = { ...rest, run_lane, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id) };
+      const out = { ...t, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id) };
       if (!isHead(t)) return out;
       return p ? { ...out, order: p.pos } : out;
     });
@@ -337,9 +336,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
-    { method: 'GET', path: '/api/stream', handler: ({ req, res }) => {
+    { method: 'GET', path: '/api/stream', handler: ({ req, res, url }) => {
       if (watcher.full()) throw httpError(503, 'too many stream clients');
-      const last = req.headers['last-event-id'] || new URL(req.url, 'http://x').searchParams.get('since') || null;
+      const last = req.headers['last-event-id'] || url.searchParams.get('since') || null;
       if (last !== null && (!/^\d+$/.test(last))) throw httpError(400, 'Last-Event-ID and since must be a change number, 0 or more');
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
       res.write('retry: 2000\n\n');
@@ -455,10 +454,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (typeof ev.key !== 'string' || !ev.key) throw httpError(400, 'key is required');
       const p = ev.payload;
       if (ev.type === 'ticket.upsert') {
-        if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.id !== 'string' || !p.id) throw httpError(400, 'payload.id is required');
+        if (!p || typeof p !== 'object' || Array.isArray(p)) throw httpError(400, 'payload must be an object');
         const bad = Object.keys(p).filter(k => !UI_TICKET_FIELDS.includes(k));
         if (bad.length) throw httpError(400, `payload may not set: ${bad.join(', ')}`);
-        if (p.intent !== undefined && !['open', 'held', 'closed', 'cancelled'].includes(p.intent)) throw httpError(400, 'intent must be one of: open, held, closed, cancelled');
         try { assertValid('ticket', { ...p, source: 'ui' }); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
         // A ticket a tracker (or any other source) owns is that source's truth: this door only makes and edits the app's own.
         const own = db.ticket(p.id);
