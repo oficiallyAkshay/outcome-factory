@@ -2,6 +2,8 @@
 
 ## Next
 
+- A database from v0.3.1 to v0.3.5 (schema 33) now climbs by itself at the first open, with a snapshot first: it takes the columns that chain lacked (`tickets.labels`, `alarms.until`) and this build's triggers, and keeps every row. Only a database from an unreleased in-between build is still refused.
+- An Urgent ticket under a blocked outcome lifts that outcome's blockers first. `doctor`, `tick`, `learn` and `webhooks` read the tracker key from the macOS Keychain as `serve` does. The `doctor` read of the work database closes its file.
 - API 0.9.0 (was 0.7.2). A smaller engine that keeps every feature of the plan: 6,610 source lines (`src`, `adapters`, `bin`) in 49 files, down from 7,497 in 50. What an operator must know comes first.
 - Breaking, routes: removed `GET /api/questions`, `GET /api/alarms`, `GET /api/outcomes` and `GET /api/outcomes/:id` (the stream, the ticket and the cancel answer carry the same data). Added `POST /api/lessons` (`text`, optional `scope`, `status`, `source`; the same text again answers the stored lesson). Lists no longer take `?since=` or `?after=`; a ticket's detail returns every entry and run, with no paging or count headers; `PUT /api/outcomes/:id/place` takes only `{ order }` and answers `{ id, lane, order }`; a repeat of a client key never answers `409`; `POST /api/events` refuses `stage`, `updated` and `change` as input (state a ticket by `intent`); an answer drives a run only when it names one offered choice exactly, and any other words are kept as a note.
 - Breaking, stream: no `alarm` or `lesson` messages, no client cap and no slow-client close.

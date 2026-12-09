@@ -10,6 +10,7 @@ import { open, snapshots, SCHEMA_VERSION } from '../src/db.mjs';
 import { plan } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { v030 } from './fixtures/v030-db.mjs';
+import { v035 } from './fixtures/v035-db.mjs';
 
 const DAY = 86_400_000;
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-db-'));
@@ -428,6 +429,28 @@ test('a v0.3.0 database climbs to the shape a new one has and keeps its rows, wi
     assert.equal(db.run('C-1#2').end_reason, 'withdrawn');
     assert.throws(() => db.raw.exec(`UPDATE runs SET state='nowhere' WHERE id='C-1#3'`), /not known/);
     db.close(); fresh.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a v0.3.5 database (schema 33) climbs to the shape a new one has and keeps its rows', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'board.db'), fresh = join(dir, 'fresh.db');
+    v035(path, `INSERT INTO tickets (id,source,updated,intent) VALUES ('kept','test',1,'open');
+      INSERT INTO runs (id,ticket,job,state,started) VALUES ('kept#1','kept','build','running',1);
+      INSERT INTO steps (run,id,state,output,at) VALUES ('kept#1','pr','done','"https://example.invalid/o/r/pull/12"',1)`);
+    open(fresh).close();
+    const db = open(path);
+    assert.equal(db.ticket('kept').id, 'kept');
+    db.upsertTicket({ id: 'new', source: 'test', labels: ['x'] });
+    db.close();
+    const shape = f => { const d = new DatabaseSync(f, { readOnly: true }); const o = d.prepare(`SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name`).all()
+      .map(r => r.type === 'table' ? [r.name, d.prepare(`SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info('${r.name}') ORDER BY name`).all()] : [r.name, r.sql.replace(/\s+/g, ' ')]);
+      const meta = k => d.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value; const out = [o, meta('version'), meta('pr:kept#1')]; d.close(); return out; };
+    const [was, version, pr] = shape(path), [want] = shape(fresh);
+    assert.deepEqual(was, want);
+    assert.deepEqual([version, pr], ['7', '12']);
+    assert.equal(readdirSync(`${path}.snapshots`).length, 1, 'a copy was taken before the climb');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
