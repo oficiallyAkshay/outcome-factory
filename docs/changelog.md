@@ -2,6 +2,7 @@
 
 ## Next
 
+- A blocked outcome holds all work under it, however deep: a ticket is not ready while an outcome above it has an open blocker (`its outcome <id> is blocked by <ids>`). Before, only the outcome's own review waited and its children started out of order. A blocker that is the ticket itself or on its path up is its own work and never holds it.
 - `serve` reads `LINEAR_API_KEY` from the macOS Keychain (service `outcome-factory`) when the environment has none, so an engine the Mac app starts pulls from Linear with the key the app stored there. Its job processes inherit it.
 - API 0.7.2 (was 0.7.1). The first open after 0.7.1 reads the Done-when lines again from each stored ticket text that has lines (once, kept in `meta` as `detailBackfill`), so `detail` fills in for text no tracker pull has changed. Titles are unchanged, so no line's state moves.
 - API 0.7.1 (was 0.7.0). A Done-when line has a title and a description: `detail` on every line (`Line` schema; schema migration 33; null when none), on `lines` of tickets and outcomes and on the stream's `line` messages. In the ticket text the list item is the title (`text`, what the review checks and the tick lands on) and the indented rows directly under it are the description (several join with a space). A change to the description alone keeps the line's state; a change to the title reopens it, as before.
