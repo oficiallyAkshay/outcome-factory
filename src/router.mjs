@@ -203,10 +203,9 @@ export function inMode(L, m) {
   return { ...L, lanes: only(L.lanes), pools: only(L.pools) };
 }
 
-// What the engine starts now, in one place for the controller and the API. live: the picks that start (none while
-// paused or busy); planOnly: the picks a plan-only lane only records.
+// What the engine starts now, in one place for the controller and the API: none while paused or busy.
 export function schedule(db, L, { paused = false, busy = false } = {}) {
-  return { live: paused || busy ? [] : plan(db, inMode(L, 'live')), planOnly: paused ? [] : plan(db, inMode(L, 'plan-only')) };
+  return paused || busy ? [] : plan(db, inMode(L, 'live'));
 }
 
 // The builds that should run now if nothing ran: every working build competes again with every ready ticket.

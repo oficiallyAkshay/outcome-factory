@@ -3,11 +3,9 @@
 // An outcome lives in one lane; its build tickets run there, its pool jobs run in their pool. The machine total is
 // the sum of all slots.
 //
-// Lane modes, for moving work from another worker one lane at a time.
-// live: the engine starts work. plan-only: it plans and records what it would start, and starts nothing. off: neither.
-// A lane (or pool) without a mode is live. Going back is one setting: of lane <id> <mode>.
+// A lane (or pool) is live (the engine starts its work) or off (it starts nothing); without a mode it is live.
 
-export const MODES = ['live', 'plan-only', 'off'];
+export const MODES = ['live', 'off'];
 export const modeOf = l => l.mode ?? 'live';
 export const KEYS = ['repo', 'team'];
 

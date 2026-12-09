@@ -8,12 +8,10 @@
   "finding":{"type":"object","properties":{"error":{"type":"string"},"text":{"type":"string"},"by":{"type":"string"},"kind":{"type":"string"},"class":{"type":"string"},"repo":{"type":["string","null"]}}},
   "proof":{"type":"object"},
   "stage":{"type":"object","additionalProperties":false,"required":["stage"],"properties":{"stage":{"$ref":"ticket#/$defs/stage"}}},
-  "plan":{"type":"object","additionalProperties":false,"required":["lane"],"properties":{"lane":{"type":"string"},"job":{"type":["string","null"]},"rank":{"type":["number","null"]}}},
   "made":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},
   "withdrawn":{"type":"object","additionalProperties":false,"required":["run"],"properties":{"run":{"type":"string"},"paused":{"type":"boolean"}}},
   "released":{"type":"object","additionalProperties":false,"required":["blocker","ticket"],"properties":{"blocker":{"type":"string"},"ticket":{"type":"string"}}},
   "ticked":{"type":"object","additionalProperties":false,"required":["line"],"properties":{"line":{"type":"integer"}}},
-  "cutover":{"type":"object","required":["lane","decision"],"properties":{"lane":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"by":{"type":"string"},"decision":{"type":"string"},"ok":{"type":"boolean"},"why":{"type":"array","items":{"type":"string"}}}},
   "ci":{"type":"object","additionalProperties":false,"required":["run","pr","head"],"properties":{"run":{"type":"string"},"pr":{"type":"integer"},"head":{"type":"string"},"minutes":{"type":["number","null"]},"cost":{"type":["number","null"]}}}},
  "properties":{
  "ticket":{"$ref":"ticket#/$defs/id"},

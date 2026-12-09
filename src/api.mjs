@@ -7,7 +7,6 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, normalize, relative, isAbsolute, sep } from 'node:path';
 import { schedule, explain, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
-import { decideLaneMode } from './compare.mjs';
 import { createHooks, trackerHealth, readRaw } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { reviewRounds, planGoal, REVIEW_JOB } from './outcomes.mjs';
@@ -169,7 +168,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw Object.assign(new Error('bad request target'), { status: 400 }); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), cutover = {}, stream = {}, limits = {}, paused = () => false, onSettings = () => {} } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, limits = {}, paused = () => false, onSettings = () => {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
@@ -332,16 +331,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       watcher.config();
       json(res, 200, laneView());
     } },
-    // Set one lane's or pool's mode (live, plan-only, off) in the config file. Body: { mode, force? }.
-    // Going live from another mode needs the lane's cutover gate met, or force: true (recorded as an override).
+    // Set one lane's or pool's mode (live or off) in the config file. Body: { mode }.
     { method: 'POST', path: '/api/lanes/:id', handler: async ({ params, req, res }) => {
-      const { mode, force } = await body(req);
+      const { mode } = await body(req);
       if (!MODES.includes(mode)) throw httpError(400, `mode must be one of ${MODES.join(', ')}`);
       const lane = [...L.lanes, ...L.pools].find(l => l.id === params.id);
       if (!lane) throw httpError(404, 'no lane or pool');
       if (!configFile) throw httpError(409, 'no config file');
-      const d = decideLaneMode(db, lane, mode, { cutover, force: force === true, by: 'api' });
-      if (!d.ok) throw httpError(409, `lane ${lane.id} has not met its cutover gate: ${d.gate.why.join('; ')}`, { code: 'cutover_gate', details: d.gate });
       lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       watcher.config();
       json(res, 200, laneView());
@@ -375,7 +371,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/next', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 1000);
-      const all = schedule(db, L, { paused: isPaused() }).live.map(x => ({ ticket: x.ticket.id, lane: x.lane }));
+      const all = schedule(db, L, { paused: isPaused() }).map(x => ({ ticket: x.ticket.id, lane: x.lane }));
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },

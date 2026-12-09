@@ -214,11 +214,10 @@ export function createController(db, cfg) {
     if (held !== adoptedAwake) { adoptedAwake = held; held ? awake?.acquire() : awake?.release(); }
   }
 
-  // Each mode plans on its own: lanes and pools in another mode keep their tickets but get no slot.
-  // A plan-only lane records each pick once and starts nothing, so it takes no slot from a live lane.
+  // Only live lanes and pools get slots: those that are off keep their tickets but get none.
   const inMode = m => modeLayout(layoutOf(lanes, slots, pools), m);
 
-  // After a change the owner makes (the tracker stops a ticket, a lane goes off or plan-only) the builds that may no
+  // After a change the owner makes (the tracker stops a ticket, a lane goes off) the builds that may no
   // longer move stop at once and go back to ready; a build the tracker stopped stays stopped. A build that other work
   // merely outranks finishes. A waiting run is left alone: it holds no slot and its pull request may still merge.
   // Why the disk holds new runs, or null when it has room.
@@ -456,9 +455,7 @@ export function createController(db, cfg) {
     const room = load?.busy ? null : roomOnDisk();
     if (room) log(`${room}, no new slots`);
     db.setGuardReason(load?.busy ? `busy: ${load.reason}` : room);
-    const { live: picks, planOnly } = schedule(db, layoutOf(lanes, slots, pools), { busy: load?.busy || !!room || outage });
-    for (const { ticket, lane } of planOnly)
-      db.addEntry({ ticket: ticket.id, kind: 'plan', body: { lane, job: ticket.job, rank: ticket.rank }, key: `plan:${lane}:${ticket.id}` });
+    const picks = schedule(db, layoutOf(lanes, slots, pools), { busy: load?.busy || !!room || outage });
     for (const { ticket, lane } of picks) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       // One transaction: the run starts and the ticket takes its lane.

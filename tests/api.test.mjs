@@ -300,43 +300,13 @@ test('GET /api/lanes gives the key, each lane and pool, its slots and how many r
   } finally { srv.close(); }
 });
 
-test('PUT /api/lanes starts a new or renamed lane plan-only, so it cannot skip the cutover gate', async () => {
+test('PUT /api/lanes refuses a file with a lane by outcomes', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
   const file = join(dir, 'outcome-factory.json');
-  writeFileSync(file, JSON.stringify({ slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }] }));
+  writeFileSync(file, JSON.stringify({ lanes: [{ id: 'ops', outcomes: ['G-1'], slots: 1 }, { id: 'rest', catchAll: true, slots: 1 }] }));
   const { srv, base } = await serve(open(), { ...LANES, configFile: file });
   try {
-    const r = await put(base, '/api/lanes', { key: 'repo', lanes: [{ id: 'web2', values: ['web-app'], slots: 2 }, { id: 'rest', values: [], slots: 1, catchAll: true }] });
-    assert.equal(r.status, 200);
-    const saved = JSON.parse(readFileSync(file, 'utf8'));
-    assert.equal(saved.lanes.find(l => l.id === 'web2').mode, 'plan-only');
-    assert.equal(saved.lanes.find(l => l.id === 'rest').mode, undefined);
-  } finally { srv.close(); }
-});
-
-test('PUT /api/lanes refuses a value or job that moves into a live lane or pool, and a file with a lane by outcomes', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
-  const file = join(dir, 'outcome-factory.json');
-  const cfg = { lanes: [{ id: 'main', key: 'repo', values: ['api'], slots: 2 }, { id: 'web', key: 'repo', values: ['web-app'], slots: 1, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }],
-    pools: [{ id: 'checks', jobs: ['review'], slots: 1 }, { id: 'tri', jobs: [], slots: 1, mode: 'plan-only' }] };
-  writeFileSync(file, JSON.stringify(cfg));
-  const { srv, base } = await serve(open(), { ...LANES, configFile: file });
-  try {
-    const row = (id, values, slots = 1) => ({ id, values, slots });
-    const lanes = main => [row('main', main), row('web', main.includes('web-app') ? [] : ['web-app']), { id: 'rest', values: [], slots: 1, catchAll: true }];
-    const pools = (a, b) => [{ id: 'checks', jobs: a, slots: 1 }, { id: 'tri', jobs: b, slots: 1 }];
-    const moved = await put(base, '/api/lanes', { key: 'repo', lanes: lanes(['api', 'web-app']), pools: pools(['review'], []) });
-    assert.equal(moved.status, 409);
-    const j = await moved.json();
-    assert.equal(j.code, 'cutover_gate');
-    assert.match(j.error, /web-app joins live lane main/);
-    const job = await put(base, '/api/lanes', { key: 'repo', lanes: lanes(['api']), pools: pools(['review', 'triage'], []) });
-    assert.equal(job.status, 409);
-    assert.match((await job.json()).error, /job triage joins live pool checks/);
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes, cfg.lanes); // nothing written
-    assert.equal((await put(base, '/api/lanes', { key: 'repo', lanes: lanes(['api']), pools: pools(['review'], ['triage']) })).status, 200); // into a plan-only pool is fine
-    writeFileSync(file, JSON.stringify({ lanes: [{ id: 'ops', outcomes: ['G-1'], slots: 1 }, { id: 'rest', catchAll: true, slots: 1 }] }));
-    const lost = await put(base, '/api/lanes', { key: 'repo', lanes: [row('ops', []), { id: 'rest', values: [], slots: 1, catchAll: true }] });
+    const lost = await put(base, '/api/lanes', { key: 'repo', lanes: [{ id: 'ops', values: [], slots: 1 }, { id: 'rest', values: [], slots: 1, catchAll: true }] });
     assert.equal(lost.status, 400);
     assert.match((await lost.json()).error, /lane ops is a lane by outcomes/);
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes[0].outcomes, ['G-1']);
@@ -346,7 +316,7 @@ test('PUT /api/lanes refuses a value or job that moves into a live lane or pool,
 test('PUT /api/lanes saves the config file, keeps a lane mode, and refuses a duplicate value or mixed key kinds', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
   const file = join(dir, 'outcome-factory.json');
-  writeFileSync(file, JSON.stringify({ slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }] }));
+  writeFileSync(file, JSON.stringify({ slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2, mode: 'off' }, { id: 'rest', catchAll: true, slots: 1 }] }));
   const { srv, base } = await serve(open(), { ...LANES, configFile: file });
   try {
     const body = { key: 'team', lanes: [{ id: 'web', values: ['ABC'], slots: 3 }, { id: 'rest', values: [], slots: 1, catchAll: true }], pools: [{ id: 'checks', jobs: ['review', 'triage'], slots: 2 }] };
@@ -354,8 +324,8 @@ test('PUT /api/lanes saves the config file, keeps a lane mode, and refuses a dup
     assert.equal(r.status, 200);
     assert.equal((await r.json()).key, 'team');
     const saved = JSON.parse(readFileSync(file, 'utf8'));
-    assert.deepEqual(saved.lanes, [{ id: 'web', key: 'team', values: ['ABC'], slots: 3, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }]);
-    assert.deepEqual(saved.pools, [{ id: 'checks', jobs: ['review', 'triage'], slots: 2, mode: 'plan-only' }]); // a new pool id starts plan-only
+    assert.deepEqual(saved.lanes, [{ id: 'web', key: 'team', values: ['ABC'], slots: 3, mode: 'off' }, { id: 'rest', catchAll: true, slots: 1 }]);
+    assert.deepEqual(saved.pools, [{ id: 'checks', jobs: ['review', 'triage'], slots: 2 }]);
     assert.equal(saved.slots, undefined);
     assert.deepEqual((await (await fetch(`${base}/api/lanes`)).json()).lanes.map(l => l.id), ['web', 'rest']);
     const dup = await put(base, '/api/lanes', { key: 'team', lanes: [{ id: 'a', values: ['ABC'], slots: 1 }, { id: 'b', values: ['ABC'], slots: 1 }] });
@@ -541,7 +511,7 @@ test('the app sets a lane mode: POST /api/lanes/:id writes it to the config file
   } finally { srv.close(); }
 });
 
-test('/api/next and /why follow the controller: a lane that is off, plan-only or paused starts nothing', async () => {
+test('/api/next and /why follow the controller: a lane that is off or paused starts nothing', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-sched-'));
   const file = join(dir, 'outcome-factory.json');
   const cfg = { slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }] };
@@ -552,16 +522,13 @@ test('/api/next and /why follow the controller: a lane that is off, plan-only or
   const { srv, base } = await serve(db, { ...JSON.parse(JSON.stringify(cfg)), configFile: file, paused: () => paused });
   const next = async () => (await (await fetch(`${base}/api/next`)).json()).map(x => x.ticket);
   const why = async () => (await (await fetch(`${base}/api/tickets/ABC-1/why`)).json()).why;
-  // Going live from another mode needs the cutover gate; this config has no incumbent file, so the way back to live is forced.
-  const setLane = mode => fetch(`${base}/api/lanes/web`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode, ...(mode === 'live' ? { force: true } : {}) }) });
+  const setLane = mode => fetch(`${base}/api/lanes/web`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }) });
   try {
     assert.deepEqual(await next(), ['ABC-1']);
     assert.match(await why(), /starts next in web/);
-    for (const mode of ['plan-only', 'off']) {
-      assert.equal((await setLane(mode)).status, 200);
-      assert.deepEqual(await next(), []);
-      assert.match(await why(), new RegExp(`web is ${mode}`));
-    }
+    assert.equal((await setLane('off')).status, 200);
+    assert.deepEqual(await next(), []);
+    assert.match(await why(), /web is off/);
     assert.equal((await setLane('live')).status, 200);
     paused = true;
     assert.deepEqual(await next(), []);

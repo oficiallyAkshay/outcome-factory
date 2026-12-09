@@ -4,7 +4,7 @@ import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync, statS
 import { join, dirname, resolve, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { assertValid, SCHEMAS } from './schema.mjs';
-import { layoutOf, checkLanes, KEYS, MODES, modeOf } from './lanes.mjs';
+import { layoutOf, checkLanes, KEYS, MODES } from './lanes.mjs';
 import { resolvePolicy } from './policy.mjs';
 
 // The app's pages: an app-managed engine (OF_ENGINE_HOME) serves the page build the app installs beside it.
@@ -61,7 +61,7 @@ export function loadConfig(file, { job = false } = {}) {
   }
   // A value in two lanes or mixed key kinds refuse the file.
   const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? DEFAULTS.slots, cfg.pools ?? []);
-  return { text, base, db: join(base, cfg.db ?? 'state/work.db'), snapshotCopyTo: cfg.snapshots?.copyTo ? resolve(base, cfg.snapshots.copyTo) : null, slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: portOf(cfg), web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, minFreeGb: cfg.minFreeGb, adapters: resolveAdapterPaths(cfg.adapters, base), companions: cfg.companions ?? {}, guard: cfg.guard, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {}, pullEverySeconds: cfg.pullEverySeconds, pullBackoffSeconds: cfg.pullBackoffSeconds, pullBackoffMaxMinutes: cfg.pullBackoffMaxMinutes, cors: cfg.cors ?? [], classes: cfg.classes, webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows, policy: resolvePolicy(cfg.limits), apiLimits: apiLimits(cfg.api) };
+  return { text, base, db: join(base, cfg.db ?? 'state/work.db'), snapshotCopyTo: cfg.snapshots?.copyTo ? resolve(base, cfg.snapshots.copyTo) : null, slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: portOf(cfg), web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, minFreeGb: cfg.minFreeGb, adapters: resolveAdapterPaths(cfg.adapters, base), companions: cfg.companions ?? {}, guard: cfg.guard, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {}, pullEverySeconds: cfg.pullEverySeconds, pullBackoffSeconds: cfg.pullBackoffSeconds, pullBackoffMaxMinutes: cfg.pullBackoffMaxMinutes, cors: cfg.cors ?? [], classes: cfg.classes, webhooks: cfg.webhooks ?? {}, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows, policy: resolvePolicy(cfg.limits), apiLimits: apiLimits(cfg.api) };
 }
 
 // The settings the app's page reads and writes: paused and the companions (the helper program chosen for each
@@ -139,7 +139,7 @@ export function setLaneMode(file, id, mode) {
 }
 
 // Save lanes and pools to the config file (the page's lane editor). body: { key, lanes: [{ id, values, slots, catchAll? }],
-// pools: [{ id, jobs, slots }] }. A lane or pool keeps its mode, description and abilities; a new id starts plan-only. Checked before it is written; written whole.
+// pools: [{ id, jobs, slots }] }. A lane or pool keeps its mode, description and abilities. Checked before it is written; written whole.
 export function saveLanes(file, body) {
   const bad = (m, details) => { throw Object.assign(new Error(m), { status: 400 }, details ? { details } : {}); };
   if (!body || typeof body !== 'object') bad('body must be an object');
@@ -152,11 +152,7 @@ export function saveLanes(file, body) {
   const old = Object.fromEntries([...(raw.lanes ?? []), ...(raw.pools ?? [])].map(x => [x.id, x]));
   // A lane by outcomes cannot be written as a row without losing its outcomes, rank, min and jobs, and its outcomes would have no lane.
   for (const l of raw.lanes ?? []) if (l.outcomes?.length) bad(`lane ${l.id} is a lane by outcomes: edit the config file, this editor would drop its outcomes`);
-  // A lane or pool id the file does not hold yet (a new row or a rename) starts plan-only, so this door cannot skip the cutover
-  // gate; going live is POST /api/lanes/:id. A file with no lanes yet (first setup) has nothing to gate.
-  const fresh = id => !old[id] && Object.keys(old).length > 0;
-  const keep = id => ({ ...Object.fromEntries(['description', 'abilities'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]])),
-    ...(old[id]?.mode !== undefined ? { mode: old[id].mode } : fresh(id) ? { mode: 'plan-only' } : {}) });
+  const keep = id => Object.fromEntries(['description', 'abilities', 'mode'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
   const lanes = body.lanes.map(l => {
     if (!l || typeof l.id !== 'string' || !l.id) bad('each lane needs an id');
     if (l.catchAll) return { id: l.id, catchAll: true, slots: l.slots, ...keep(l.id) };
@@ -171,26 +167,6 @@ export function saveLanes(file, body) {
   });
   const problems = checkLanes(lanes, pools);
   if (problems.length) bad(problems.join('; '), problems);
-  // The cutover gate (rule 8): a value or pool job that joins a lane or pool already live, and was not in a live one before, goes
-  // live at once with no measured comparison. Refuse it: set the target plan-only first, then go live with POST /api/lanes/:id.
-  const liveOld = new Set(), liveJobs = new Set();
-  for (const l of raw.lanes ?? []) if (!l.catchAll && modeOf(l) === 'live' && l.key === key) for (const v of l.values ?? []) liveOld.add(v);
-  for (const p of raw.pools ?? []) if (modeOf(p) === 'live') for (const j of p.jobs ?? []) liveJobs.add(j);
-  if (Object.keys(old).length > 0) {
-    const gate = [];
-    for (const l of lanes) if (!l.catchAll && modeOf(l) === 'live') for (const v of l.values) if (!liveOld.has(v)) gate.push(`value ${v} joins live lane ${l.id}`);
-    for (const p of pools) if (modeOf(p) === 'live') for (const j of p.jobs) if (!liveJobs.has(j)) gate.push(`job ${j} joins live pool ${p.id}`);
-    // The other way in: a value or job that leaves a plan-only or off lane or pool (or one that is removed) falls to the live
-    // catch-all lane, or runs live in the outcome's lane. Its effective mode goes live with no measured comparison. Refuse it too.
-    const effValue = (ls, v) => { const l = ls.find(x => !x.catchAll && x.key === key && (x.values ?? []).includes(v)) ?? ls.find(x => x.catchAll); return l ? modeOf(l) : 'off'; };
-    const effJob = (ps, j) => { const p = ps.find(x => (x.jobs ?? []).includes(j)); return p ? modeOf(p) : 'live'; };
-    const values = new Set([...(raw.lanes ?? []), ...lanes].flatMap(l => (l.catchAll ? [] : l.values ?? [])));
-    const jobs = new Set([...(raw.pools ?? []), ...pools].flatMap(p => p.jobs ?? []));
-    for (const v of values) if (effValue(lanes, v) === 'live' && effValue(raw.lanes ?? [], v) !== 'live') gate.push(`value ${v} falls to a live lane`);
-    for (const j of jobs) if (effJob(pools, j) === 'live' && effJob(raw.pools ?? [], j) !== 'live') gate.push(`job ${j} runs live`);
-    if (gate.length) throw Object.assign(new Error(`cutover gate: ${gate.join('; ')}; set the lane or pool to plan-only first, then go live with POST /api/lanes/:id`),
-      { status: 409, code: 'cutover_gate', details: gate });
-  }
   if (path) {
     raw.lanes = lanes;
     raw.pools = pools;
@@ -216,9 +192,9 @@ export function restartKeys(before, after, levels = ['job', 'boot']) {
 }
 
 // The loaded-config fields that come from a boot key (x-reload boot). A reload keeps these at the values the engine
-// booted with, so the controller, the stray sweep, the pull cadence and the cutover gate agree with the running jobs
+// booted with, so the controller, the stray sweep and the pull cadence agree with the running jobs
 // until a restart. (The runbooks folder name is a boot key too, but the runbook files in it are live, so it is not pinned.)
-const BOOT_FIELDS = ['adapters', 'webhooks', 'cutover', 'cors', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
+const BOOT_FIELDS = ['adapters', 'webhooks', 'cors', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
 export function bootView(pinned, next) {
   const out = { ...next };
   for (const k of BOOT_FIELDS) if (k in pinned) out[k] = pinned[k]; else delete out[k];

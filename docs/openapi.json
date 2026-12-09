@@ -19,28 +19,6 @@
       }
     },
     "schemas": {
-      "Gate": {
-        "type": "object",
-        "description": "A lane's cutover gate: the engine's and the incumbent's numbers, and why it is not met. It sits in details of the Error body.",
-        "properties": {
-          "lane": { "type": "string" },
-          "engine": { "$ref": "#/components/schemas/GateSide" },
-          "incumbent": { "$ref": "#/components/schemas/GateSide" },
-          "minDone": { "type": "integer" },
-          "ok": { "type": "boolean" },
-          "why": { "type": "array", "items": { "type": "string" } }
-        }
-      },
-      "GateSide": {
-        "type": "object",
-        "properties": {
-          "done": { "type": "integer" },
-          "stopped": { "type": "integer" },
-          "stopsPer100Done": { "type": ["number", "null"] },
-          "medianMergeMs": { "type": ["number", "null"] },
-          "failures": { "type": "object", "additionalProperties": { "type": "integer" } }
-        }
-      },
       "Error": {
         "type": "object",
         "required": [
@@ -53,10 +31,10 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, idempotency_conflict, answer_conflict, ticket_owned, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, idempotency_conflict, answer_conflict, ticket_owned, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
-            "description": "Extra fields where a route has them (the cutover gate is a Gate)."
+            "description": "Extra fields where a route has them."
           }
         }
       },
@@ -556,8 +534,8 @@
       },
       "Mode": {
         "type": "string",
-        "enum": ["live", "plan-only", "off"],
-        "description": "live: the engine starts work. plan-only: it records what it would start and starts nothing. off: neither."
+        "enum": ["live", "off"],
+        "description": "live: the engine starts work. off: it starts nothing."
       },
       "LanesInput": {
         "type": "object",
@@ -1605,7 +1583,7 @@
         }
       },
       "put": {
-        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. A new or renamed lane or pool id starts plan-only; go live with POST /api/lanes/{id}. A value or pool job that joins a live lane or pool answers 409 cutover_gate. A file with a lane by outcomes answers 400.",
+        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. A file with a lane by outcomes answers 400.",
         "security": [
           {
             "bearer": []
@@ -1657,18 +1635,18 @@
     },
     "/api/lanes/{id}": {
       "post": {
-        "summary": "Set one lane's or pool's mode in the config file. Body: { mode, force? }. With cutover.incumbent in the config, going live needs the lane's cutover gate met, or force: true.",
+        "summary": "Set one lane's or pool's mode in the config file. Body: { mode }.",
         "security": [{ "bearer": [] }],
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "required": ["mode"], "properties": { "mode": { "$ref": "#/components/schemas/Mode" }, "force": { "type": "boolean", "description": "Go live even when the cutover gate is not met." } } } } }
+          "content": { "application/json": { "schema": { "type": "object", "required": ["mode"], "properties": { "mode": { "$ref": "#/components/schemas/Mode" } } } } }
         },
         "responses": {
           "200": { "description": "The lanes and pools, with the new mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lanes" } } } },
           "400": { "description": "Not a mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No lane or pool with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "The engine runs with no config file, or the lane's cutover gate is not met: details carries both sides' gates (code cutover_gate).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "409": { "description": "The engine runs with no config file.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

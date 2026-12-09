@@ -4,7 +4,7 @@
  "values":{"type":"array","items":{"type":"string","minLength":1,"maxLength":200}},
  "catchAll":{"type":"boolean"},
  "slots":{"type":"integer","minimum":0,"maximum":1000},
- "mode":{"type":"string","enum":["live","plan-only","off"]},
+ "mode":{"type":"string","enum":["live","off"]},
  "description":{"type":"string","maxLength":2000},
  "abilities":{"type":"array","items":{"type":"string","minLength":1,"maxLength":300}},
  "outcomes":{"type":"array","items":{"type":"string","minLength":1,"maxLength":200}},
