@@ -51,13 +51,13 @@ export function bundleOf(runbooks, job) {
 }
 
 // A call that never settles must not hold its lane slot for ever (the heartbeat keeps its claim alive): past `limit` ms
-// it fails with a transient error, so the step waits and tries again. No limit (0 or none) leaves the call as it is.
-async function withDeadline(call, limit, what, onLate) {
+// it fails with an error of `kind` (transient: the step waits and tries again). No limit (0 or none) leaves the call as it is.
+async function withDeadline(call, limit, what, onLate, kind = 'transient') {
   if (!(limit > 0)) return call();
   limit = Math.min(limit, 2 ** 31 - 1); // a larger timer delay fires after 1 ms
   let stuck;
   try {
-    return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => { onLate?.(); no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind: 'transient' })); }, limit); })]);
+    return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => { onLate?.(); no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind })); }, limit); })]);
   } finally { clearTimeout(stuck); }
 }
 // The runner's last bound on an agent step is the limit the adapter reports for it (agent.limitMs(step)) plus two kill
@@ -150,12 +150,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // fails after its own `timeout` or the policy's step timeout. A step with a command has its own kill at
           // that time, so this runs a little later.
           const limit = step.timeout ? step.timeout * 1000 : policy.stepTimeout;
-          let stuck;
-          try {
-            out = await (limit > 0
-              ? Promise.race([fn(ctx), new Promise((_, no) => { stuck = setTimeout(() => no(new Error(`step ${step.id} did not finish within ${Math.round(limit / 1000)} s`)), limit + (step.command ? Math.min(limit, 10_000) : 0)); })])
-              : fn(ctx));
-          } finally { clearTimeout(stuck); }
+          out = await withDeadline(() => fn(ctx), limit > 0 ? limit + (step.command ? Math.min(limit, 10_000) : 0) : 0, `step ${step.id}`, undefined, 'fatal');
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
           const taken = [];

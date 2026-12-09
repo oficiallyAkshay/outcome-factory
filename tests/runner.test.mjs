@@ -489,6 +489,15 @@ test('every write a job makes through its handle is refused once its run was tak
   assert.notEqual(db.ticket('z').title, 'late');
 });
 
+test('a code step that never answers ends at the step timeout and fails, with no wait to try again', async () => {
+  const db = open(':memory:');
+  const runbook = { id: 'b', steps: [{ id: 'c', kind: 'code', run: 'hang' }] };
+  const res = await runJob(db, { run: 'r', runbook, ticket: T('a', 'b'), code: { hang: () => new Promise(() => {}) }, policy: { stepTimeout: 50 } });
+  assert.equal(res.state, 'failed');
+  assert.match(db.step('r', 'b/c').output.error, /step c did not finish within/);
+  db.close();
+});
+
 test('a wait check that never answers ends at the step timeout and the step waits to try again', async () => {
   const db = open(':memory:');
   const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'hang' }] };
