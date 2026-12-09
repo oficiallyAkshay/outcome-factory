@@ -80,6 +80,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   // No gh or git call waits the exec default of 30 minutes: reads stop after 2 minutes, a push after 5. A call that
   // timed out is a short fault (see errorKind), so the step waits and tries again.
   const run = (cmd, args, opts) => runWith(cmd, args, { timeout: cmd === 'git' && args[0] === 'push' ? pushMs : callMs, ...(grace != null && { grace }), ...opts });
+  const fetchBase = (base, dir, remote) => run('git', ['fetch', '--quiet', remote, `+${base === 'HEAD' ? 'HEAD' : `refs/heads/${base}`}:refs/remotes/${remote}/${base}`], dir ? { cwd: dir } : undefined);
   const gh = async (...a) => {
     await guard.before(run);
     // gh api takes the repository in its path, never as --repo.
@@ -106,10 +107,11 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // replaced only if it is still the value read; no remote branch must still be none. Same tip: nothing to push.
     // Pushes the named local branch, never HEAD: the checkout this runs in may sit on main while the run's work
     // lives on its own branch (a worktree shares the branch refs).
-    async push({ branch, cwd: dir = cwd, remote = cfgRemote }) {
+    // commit: the exact commit the outbound screen read (tip); the push sends it, never what the branch name points at now.
+    async push({ branch, commit, cwd: dir = cwd, remote = cfgRemote }) {
       const git = (...a) => run('git', a, dir ? { cwd: dir } : undefined);
       const ref = `refs/heads/${branch}`;
-      const ours = String(await git('rev-parse', '--verify', ref)).trim();
+      const ours = commit ?? String(await git('rev-parse', '--verify', ref)).trim();
       let theirs;
       try { theirs = String(await git('ls-remote', remote, ref)).trim().split(/\s+/)[0] || null; }
       catch (e) { throw pushError(e, branch); }
@@ -118,19 +120,26 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (theirs) {
         try { await git('fetch', '--quiet', remote, `+${ref}:refs/remotes/${remote}/${branch}`); }
         catch (e) { throw pushError(e, branch); }
-        const ahead = await git('merge-base', '--is-ancestor', theirs, ref).then(() => true, () => false);
+        const ahead = await git('merge-base', '--is-ancestor', theirs, ours).then(() => true, () => false);
         lease = ahead ? null : `--force-with-lease=${ref}:${theirs}`;
       }
-      try { await git('push', ...(lease ? [lease] : []), remote, `${ref}:${ref}`); }
+      try { await git('push', ...(lease ? [lease] : []), remote, `${ours}:${ref}`); }
       catch (e) { throw pushError(e, branch); }
       return branch;
     },
-    // Every commit the branch adds to the base (the remote's default branch unless named), message and patch, for the
+    // The commit a branch points at now: the one the screen reads and the push then sends.
+    async tip({ branch, cwd: dir = cwd }) {
+      return String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], dir ? { cwd: dir } : undefined)).trim();
+    },
+    // Every commit the branch (or the commit) adds to the base (the remote's default branch unless named), message and patch, for the
     // outbound screen (a push sends each commit, not only their net change), and whether the base already names a text (a host the repository used before).
-    async diff({ branch, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
-      return String(await run('git', ['-c', 'core.quotePath=false', 'log', '-p', '--cc', '--text', '--reverse', '--no-color', '--no-ext-diff', '--no-textconv', '-M', '-U0', '--format=%x00%B%n%x00%x00', `${remote}/${base}..refs/heads/${branch}`], dir ? { cwd: dir } : undefined));
+    // The base is fetched first, never trusted from a local ref the agent could move; a fetch or a read that fails, or a diff too long to read whole, throws.
+    async diff({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
+      await fetchBase(base, dir, remote);
+      return String(await run('git', ['-c', 'core.quotePath=false', 'log', '-p', '--cc', '--text', '--reverse', '--no-color', '--no-ext-diff', '--no-textconv', '-M', '-U0', '--format=%x00%B%n%x00%x00', `${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), whole: true }));
     },
     async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
+      await fetchBase(base, dir, remote);
       return run('git', ['grep', '-q', '-F', '-e', text, `${remote}/${base}`], dir ? { cwd: dir } : undefined).then(() => true, () => false);
     },
     async findPr(branch) {

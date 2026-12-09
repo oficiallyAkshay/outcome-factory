@@ -100,7 +100,7 @@ export function screenState(screen = {}) {
 // file names hold a private word, as { commit, where }. With no word list it refuses: an empty answer would mean clean.
 export async function screenHistory(repo, words, run) {
   if (!words.length) throw refusal('no private word list is set (screen.wordsFile)');
-  const log = String(await run('git', ['-C', repo, '-c', 'core.quotePath=false', 'log', '--all', '-p', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--format=%x00%H%n%B%n%x00%x00']));
+  const log = String(await run('git', ['-C', repo, '-c', 'core.quotePath=false', 'log', '--all', '-p', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--format=%x00%H%n%B%n%x00%x00'], { whole: true }));
   const hit = s => words.some(w => w.test(s));
   const out = [];
   for (const chunk of log.split(/^\0(?!\0)/m).slice(1)) {

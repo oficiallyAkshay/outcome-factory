@@ -4,6 +4,7 @@
 // stopped the same way, and its error is of kind 'silent' (a hung run, not a slow one). The child gets the engine's
 // environment plus `env`; with bare it gets `env` alone.
 // Each stream keeps at most its last KEEP characters, so a command that prints for ever cannot exhaust the job's memory.
+// whole: a command whose output passes KEEP rejects instead of returning the cut tail (a caller that must read it all).
 import { spawn } from 'node:child_process';
 import { trackGroup } from './group-track.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
@@ -23,13 +24,13 @@ function digest(cmd, code, out, err) {
   return `${cmd} exited ${code}: ${head}${all.slice(-2000)}`;
 }
 
-export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30 * 60_000, silent = 0, grace = 5000, onStdout, signal, explain = stderrTail } = {}) {
+export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30 * 60_000, silent = 0, grace = 5000, onStdout, signal, whole = false, explain = stderrTail } = {}) {
   timeout = Math.min(timeout, MAX_TIMER); silent = Math.min(silent, MAX_TIMER); grace = Math.min(grace, MAX_TIMER);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd} aborted`), { aborted: true }));
     const p = spawn(cmd, args, { cwd, env: { ...(bare ? {} : process.env), ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     trackGroup(p); // a kill of the job group, or the job's death, must reach this group too
-    let out = '', err = '', settled = false, fault, quiet, hard;
+    let out = '', err = '', settled = false, cut = false, fault, quiet, hard;
     const group = sig => { try { process.kill(-p.pid, sig); } catch {} };
     const settle = (fn, v) => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(hard); clearTimeout(quiet); signal?.removeEventListener('abort', onAbort); fn(v); };
     const fail = e => settle(reject, Object.assign(e, { out: out.slice(-KEEP), err: err.slice(-KEEP) }));
@@ -46,12 +47,14 @@ export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30
     signal?.addEventListener('abort', onAbort, { once: true });
     heard();
     // The text is cut to its tail only when it passes twice the limit, so the cut copies rarely.
-    p.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) out = out.slice(-KEEP); heard(); onStdout?.(d); });
+    p.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) { out = out.slice(-KEEP); cut = true; } heard(); onStdout?.(d); });
     p.stderr.on('data', d => { err += d; if (err.length > 2 * KEEP) err = err.slice(-KEEP); heard(); });
     p.on('error', e => settle(reject, e));
     p.on('close', code => {
       if (fault) { group('SIGKILL'); return fail(fault); }
+      if (out.length > KEEP) cut = true;
       out = out.slice(-KEEP); err = err.slice(-KEEP);
+      if (whole && cut) return settle(reject, Object.assign(new Error(`${cmd} printed more than ${KEEP} characters`), { code, out, err }));
       code === 0 ? settle(resolve, out) : settle(reject, Object.assign(new Error(explain(cmd, code, out, err)), { code, out, err }));
     });
     p.stdin.on('error', () => {}); // a command may exit before it reads its input (EPIPE); its exit code decides
