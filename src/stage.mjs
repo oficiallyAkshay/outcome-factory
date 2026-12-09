@@ -70,8 +70,7 @@ export function stageFacts(raw, ids = null) {
 // The Done-when lines of a ticket's text: the list items under a "Done when" heading, up to the next heading or a
 // blank line after the list, with any checkbox taken off. The text is the tracker's; a tick on it is not a result.
 // An indented row under an item that is not itself an item is that item's description (several join with a space).
-// doneWhen is the titles; doneWhenDetail is { text, detail } with detail null when the item has none.
-export const doneWhen = body => items(String(body ?? '').split('\n')).map(x => x.text);
+// doneWhenDetail is { text, detail } with detail null when the item has none.
 export const doneWhenDetail = body => items(String(body ?? '').split('\n')).map(x => ({ text: x.text, detail: x.detail }));
 function items(rows) {
   const at = rows.findIndex(l => /^\s*(#+\s*)?(done when|kept true when)\b/i.test(l));

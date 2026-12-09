@@ -431,22 +431,6 @@ test('a v0.3.0 database climbs to the shape a new one has and keeps its rows, wi
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a database made by the earlier 37-step chain is refused with the one step that sets its number', () => {
-  const dir = tmp();
-  try {
-    const path = join(dir, 'board.db');
-    open(path).close();
-    const raw = new DatabaseSync(path);
-    raw.exec(`UPDATE meta SET value='37' WHERE key='version'`);
-    raw.close();
-    assert.throws(() => open(path), /UPDATE meta SET value='7' WHERE key='version'/);
-    const sql = new DatabaseSync(path);
-    sql.exec(`UPDATE meta SET value='7' WHERE key='version'`);
-    sql.close();
-    open(path).close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
 test('opening a database again reads no ticket text and writes nothing, even for a ticket whose text names Done when without a list', () => {
   const dir = tmp();
   try {

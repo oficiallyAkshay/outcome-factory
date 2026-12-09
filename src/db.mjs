@@ -170,12 +170,8 @@ function checkWhole(db, path, existed) {
 function migrate(db, path) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const at = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0);
-  if (at() > SCHEMA_VERSION) {
-    // A database from the earlier 37-step chain has this shape already; only its number differs.
-    const hand = at() === 37
-      ? `; this one has the shape already: stop every process that uses it, then run once: ALTER TABLE tickets ADD COLUMN line INTEGER; UPDATE meta SET value='7' WHERE key='version'` : '';
-    throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION})${hand}`);
-  }
+  if (at() > SCHEMA_VERSION)
+    throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION}) or from another build of it: restore a snapshot or start a new database`);
   if (at() === SCHEMA_VERSION) return;
   // A copy before the climb, so a bad step can be undone by a restore. A climb that fails drops its copy and prunes nothing,
   // so a boot that fails again and again never rotates the good copies away.
