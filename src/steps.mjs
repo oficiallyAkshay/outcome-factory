@@ -2,7 +2,6 @@
 import { exec } from '../adapters/exec.mjs';
 import { raise } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { openQuestion } from './router.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -60,7 +59,6 @@ export function builtins(adapters, rules = {}) {
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
   const waits = {
-    'question.answered': ({ db, ticket }) => openQuestion(db, ticket.id) === null,
     // A merge is armed once the checks pass, so a finished check wakes the merge wait too.
     'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], patient(async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
