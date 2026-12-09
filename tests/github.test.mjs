@@ -31,7 +31,7 @@ const gh = (replies, opts = {}) => {
 };
 
 test('the GitHub adapter pushes a branch with git', async () => {
-  const { g, calls } = gh([]);
+  const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n']]);
   await g.push({ branch: 'of/T-1' });
   // No remote branch yet: the lease says it must still not exist.
   assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/T-1', 'git ls-remote origin refs/heads/of/T-1', 'git push --force-with-lease=refs/heads/of/T-1: origin abc:refs/heads/of/T-1']);
