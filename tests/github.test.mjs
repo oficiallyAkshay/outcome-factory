@@ -156,11 +156,9 @@ const ctx = (extra = {}) => { const db = open(':memory:'); db.setPr('T-1#1', 9);
 const view = (over = {}) => ({ state: 'open', conflicting: false, behind: false, checks: { failing: [], pending: [], cancelled: [] }, ...over });
 const fakeHub = (over = {}) => ({ checks: async () => ({ state: 'pass', failing: [], pending: [] }), conflicts: async () => false, pr: async () => view(), ...over });
 
-test('the github waits fail on a merge conflict and wait while rate limited', async () => {
+test('the github wait fails on a merge conflict', async () => {
   const conflictedPr = builtins({ github: fakeHub({ pr: async () => view({ conflicting: true }) }) });
   await assert.rejects(conflictedPr.waits['github.pr.merged'](ctx()), /merge conflict/);
-  const limited = builtins({ github: fakeHub({ pr: async () => { throw new RateLimited(1); } }) });
-  assert.equal(await limited.waits['github.pr.merged'](ctx()), false);
 });
 
 test('the github.pr.merged wait fails when the pull request closes unmerged', async () => {

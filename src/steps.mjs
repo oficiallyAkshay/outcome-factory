@@ -60,7 +60,7 @@ export function builtins(adapters, rules = {}) {
   };
   const waits = {
     // A merge is armed once the checks pass, so a finished check wakes the merge wait too.
-    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], patient(async ({ db, run, ticket, outputs }) => {
+    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const n = pullOf(db, run);
       const { state, conflicting, behind, checks, branch, head } = await hub(ticket).pr(n);
@@ -98,14 +98,14 @@ export function builtins(adapters, rules = {}) {
       // Armed by hand (the repo has no auto-merge): merge once the checks pass; armMerge waits again while they run.
       if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n);
       return false;
-    })),
+    }),
     // After the merge: held until the repository's named deploy of the merged commit is done; met at once with none named.
-    'github.deploy.done': patient(async ({ db, run, ticket, outputs }) => {
+    'github.deploy.done': async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const state = await hub(ticket).deploy?.(pullOf(db, run));
       if (state === 'failure') throw Object.assign(new Error(`the deploy of pull request ${pullOf(db, run)} failed`), { kind: 'fatal' });
       return state == null || state === 'success';
-    }),
+    },
   };
   return { code, waits };
 }
@@ -165,13 +165,6 @@ async function noteCi(db, run, ticket, hub, n) {
 
 // The event types (webhook events on the ticket) that make a wait check worth running again.
 const wakesOn = (wake, check) => Object.assign(check, { wake });
-
-// A rate-limited wait check is simply not met yet. Any other short fault goes to the runner with its kind
-// (transient), and the runner makes the step wait and try again with a backoff.
-const patient = check => async ctx => {
-  try { return await check(ctx); }
-  catch (e) { if (e.rateLimited) return false; throw e; }
-};
 
 // With no branch named, the ticket's own branch: the agent adapter's prefix, as its worktrees and the stray sweep use.
 function branchOf(ticket, outputs, step, prefix) {

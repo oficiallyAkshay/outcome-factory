@@ -187,11 +187,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       } catch (e) {
         if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
         noteProof(db, ticket, `${run}:${step.id}`, e?.proof);
-        // A rate limit is not a failure: the step waits for the reset, then runs again; earlier steps stay done.
-        if (e?.rateLimited || e?.retryAt) {
-          db.setStep(run, sid, 'waiting', { retryAt: e.retryAt ?? null, error: String(e.message ?? e) });
-          return { state: 'waiting', step: sid, retryAt: e.retryAt ?? null };
-        }
         // A blocked agent is not a failure: it asks its question the way a review does (tracker and chat) and the
         // run waits for the answer.
         if (e?.blocked && e.question?.text) {
@@ -232,17 +227,20 @@ function noteProof(db, ticket, at, proof) {
   if (proof) db.addEntry({ ticket: ticket.id, kind: 'proof', body: proof, key: `proof:${at}:${proof.sessionId}` });
 }
 
-// True while the step may wait out one more short fault in a row (limits.transientTries counts them). An outage (the
-// network or the service is down) is no count: the step keeps waiting, with the capped back-off, until it ends.
+// An outage (the network or the service is down) and a rate limit or a reset time the error names are no count: the step
+// keeps waiting, with the capped back-off, until it ends.
+const charged = e => !(isServerFault(e) || e?.rateLimited || e?.retryAt);
+
+// True while the step may wait out one more short fault in a row (limits.transientTries counts them).
 function transientLeft(prior, policy = {}, e) {
-  return isServerFault(e) || (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1;
+  return !charged(e) || (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1;
 }
 
 // The step waits out a short fault: the controller resumes the run once retryAt has passed. `faults` grows the back-off
 // with every fault in a row; `tries` counts only the faults that are no outage.
 function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const was = prior?.state === 'waiting' ? prior.output ?? {} : {};
-  const faults = (was.faults ?? was.tries ?? 0) + 1, tries = (was.tries ?? 0) + (isServerFault(e) ? 0 : 1);
+  const faults = (was.faults ?? was.tries ?? 0) + 1, tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
   const retryAt = e?.retryAt ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
   db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
@@ -305,16 +303,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     else if (!raw.renewClaim(runId, epoch, ttl)) { if (!lost) { lost = true; try { onLost(); } catch {} } } // another controller took this run: stop, write nothing more
   };
   check();
-  // A beat that cannot reach the database (busy, locked) is not a lost claim yet; one that stays failed for a whole ttl
-  // is: by then the claim has lapsed and another controller may hold the run.
-  let failedSince = null;
-  const timer = setInterval(() => {
-    try { check(); failedSince = null; }
-    catch {
-      failedSince ??= Date.now();
-      if (!lost && Date.now() - failedSince > ttl) { lost = true; try { onLost(); } catch {} }
-    }
-  }, beat);
+  const timer = setInterval(() => { try { check(); } catch {} }, beat); // a beat the database refuses (busy, locked) is tried again
   timer.unref?.();
   let res;
   try {
