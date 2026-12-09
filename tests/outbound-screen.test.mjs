@@ -11,6 +11,7 @@ import { answer, takeNote } from '../src/questions.mjs';
 import { open } from '../src/db.mjs';
 import { github } from '../adapters/github.mjs';
 import { exec } from '../adapters/exec.mjs';
+import { linear } from '../adapters/tracker/linear.mjs';
 import { screenDiff, screenState } from '../src/screen.mjs';
 import { replyJob } from '../src/questions.mjs';
 
@@ -286,4 +287,21 @@ test('outbound-screen-state-says-whether-private-words-are-screened', () => {
   const bad = screenState({ wordsFile: join(dir(), 'gone.txt') });
   assert.equal(bad.ok, false);
   assert.match(bad.detail, /cannot be read/);
+});
+
+test('outbound-screen-the-stop-comment-of-the-tracker-push-is-screened', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build', intent: 'cancelled' });
+  const sent = [];
+  const fetchImpl = async (u, init) => {
+    const b = JSON.parse(init.body);
+    if (/commentCreate/.test(b.query)) sent.push(b.variables.b);
+    const data = /commentCreate/.test(b.query) ? { commentCreate: { success: true } } : /workflowStates/.test(b.query) ? { workflowStates: { nodes: [] } } : {};
+    return new Response(JSON.stringify({ data }), { status: 200, headers: new Headers({ 'x-ratelimit-requests-remaining': '1000' }) });
+  };
+  const out = screened({ tracker: linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { stopped: null } } }) }, { screen: { wordsFile: wordsFile('secret project') }, db });
+  db.addEntry({ ticket: 'T-1', kind: 'finding', body: { kind: 'fatal', error: 'ENOENT the Secret Project file' }, key: 'f1' });
+  db.addEntry({ ticket: 'T-1', kind: 'stage', body: { stage: 'stopped' }, key: 'stage:T-1:stopped:1' });
+  await assert.rejects(out.tracker.push(db), /outbound screen stopped/);
+  assert.deepEqual(sent, []);
 });
