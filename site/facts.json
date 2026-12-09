@@ -1,7 +1,7 @@
 {
  "date": "2026-12-09",
- "lines": 7573,
- "files": 51,
+ "lines": 7592,
+ "files": 50,
  "dependencies": 0,
  "node": "22.13",
  "license": "MIT",
@@ -16,19 +16,19 @@
   },
   {
    "file": "src/controller.mjs",
-   "lines": 559
+   "lines": 557
   },
   {
    "file": "bin/of.mjs",
    "lines": 380
   },
   {
-   "file": "src/runner.mjs",
-   "lines": 372
+   "file": "adapters/github.mjs",
+   "lines": 373
   },
   {
-   "file": "adapters/github.mjs",
-   "lines": 363
+   "file": "src/runner.mjs",
+   "lines": 373
   },
   {
    "file": "adapters/tracker/linear.mjs",
@@ -52,7 +52,7 @@
   },
   {
    "file": "src/questions.mjs",
-   "lines": 196
+   "lines": 197
   },
   {
    "file": "src/steps.mjs",
@@ -80,7 +80,7 @@
   },
   {
    "file": "src/setup.mjs",
-   "lines": 139
+   "lines": 138
   },
   {
    "file": "src/schema.mjs",
@@ -91,12 +91,12 @@
    "lines": 128
   },
   {
-   "file": "src/update.mjs",
+   "file": "src/screen.mjs",
    "lines": 124
   },
   {
-   "file": "src/screen.mjs",
-   "lines": 114
+   "file": "src/update.mjs",
+   "lines": 124
   },
   {
    "file": "src/outcomes.mjs",
@@ -128,7 +128,7 @@
   },
   {
    "file": "adapters/exec.mjs",
-   "lines": 62
+   "lines": 65
   },
   {
    "file": "src/lanes.mjs",
@@ -205,10 +205,6 @@
   {
    "file": "src/http-error.mjs",
    "lines": 4
-  },
-  {
-   "file": "src/key-shapes.mjs",
-   "lines": 3
   }
  ]
 }
