@@ -2,6 +2,7 @@
 // read its checks, spot a merge conflict, merge or arm auto-merge, and cut a release.
 // Every gh call passes a shared rate guard first, so many jobs on one token back off together.
 import { exec } from './exec.mjs';
+import { logArgs } from '../src/screen.mjs';
 import { classify as classifyError, isRateFault, isServerFault } from '../src/error-kind.mjs';
 
 export class RateLimited extends Error {
@@ -136,7 +137,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // The base is fetched first, never trusted from a local ref the agent could move; a fetch or a read that fails, or a diff too long to read whole, throws.
     async diff({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       await fetchBase(base, dir, remote);
-      return String(await run('git', ['-c', 'core.quotePath=false', 'log', '-p', '--cc', '--text', '--reverse', '--no-color', '--no-ext-diff', '--no-textconv', '-M', '-U0', '--format=%x00%B%n%x00%x00', `${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), whole: true }));
+      return String(await run('git', [...logArgs(), '--reverse', '-M', `${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), whole: true }));
     },
     async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
       await fetchBase(base, dir, remote);

@@ -1,0 +1,52 @@
+// How the outbound screen reads a diff: lines that look like headers, hosts that hide behind a login, and what a question may quote.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { screenDiff, screenHistory } from '../src/screen.mjs';
+import { cleared } from '../src/questions.mjs';
+import { github } from '../adapters/github.mjs';
+import { exec } from '../adapters/exec.mjs';
+import { open } from '../src/db.mjs';
+
+const tok = `ghp_${'a1B2c3D4e5F6g7H8i9J0k1L2'}`;
+const diffOf = (path, lines) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n${lines.join('\n')}\n`;
+const rules = async (d, o = {}) => (await screenDiff(d, o)).map(s => s.rule);
+
+test('an added line that starts with two plus signs is read as a line, not a file header', async () => {
+  assert.deepEqual(await rules(diffOf('a.md', ['+++ https://evil.example.org/x'])), ['new-host']);
+  assert.deepEqual(await rules(diffOf('a.md', [`+++ ${tok}`])), ['secret']);
+  const gone = Array.from({ length: 400 }, () => '--- row');
+  assert.deepEqual(await rules(diffOf('a.md', gone)), ['deletions']);
+});
+
+test('a host behind a login trick, a bare double slash or a non-ASCII name is a new host', async () => {
+  for (const url of ['https://evil.com#@good.com', 'https://evil.com?x=@good.com/', 'https://evil.com\\@good.com', '//cdn.evil.com/a.js', 'https://bücher.de/x'])
+    assert.deepEqual(await rules(diffOf('a.md', [`+${url}`]), { hosts: ['good.com'] }), ['new-host'], url);
+  for (const url of ['https://user:pw@good.com/x', 'https://good.com/x', 'see dir//file.js']) assert.deepEqual(await rules(diffOf('a.md', [`+${url}`]), { hosts: ['good.com'] }), [], url);
+});
+
+test('a question never quotes a line that looks like a credential, under any rule', async () => {
+  const cases = [[diffOf('app.js', [`+fetch("https://user:${tok}@evil.example.com/x")`]), {}], [diffOf('.env', [`+GH=${tok}`]), { protected: ['.env'] }]];
+  for (const [d, o] of cases) {
+    const stops = await screenDiff(d, o);
+    assert.ok(stops.length > 1);
+    try { cleared(open(':memory:'), 'T', stops); assert.fail('no question'); } catch (e) { assert.match(e.question.text, /looks like a credential/); assert.doesNotMatch(e.question.text, /ghp_/); }
+  }
+});
+
+test('the author and the committer of a commit are screened, in the diff and in the history', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'of-who-')), remote = join(root, 'remote.git'), repo = join(root, 'repo');
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'init.defaultBranch=main', ...a], { stdio: 'pipe' }).toString().trim();
+  g('init', '-q', '--bare', remote); g('clone', '-q', remote, repo);
+  writeFileSync(join(repo, 'a'), 'x\n'); g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'base'); g('-C', repo, 'push', '-q', 'origin', 'HEAD:main'); g('-C', repo, 'remote', 'set-head', 'origin', 'main');
+  g('-C', repo, 'checkout', '-qb', 'of/T-1'); writeFileSync(join(repo, 'b'), 'y\n'); g('-C', repo, 'add', '.');
+  g('-C', repo, 'commit', '-qm', 'work', '--author', 'Secretword Corp <x@example.invalid>');
+  const words = [/secretword/i];
+  const hub = github({ cwd: repo, run: exec, guard: { before: async () => {}, exhausted() {} } });
+  assert.deepEqual((await screenDiff(await hub.diff({ branch: 'of/T-1' }), { words })).map(s => s.rule), ['private-words']);
+  assert.equal((await screenHistory(repo, words, exec)).length, 1);
+  rmSync(root, { recursive: true, force: true });
+});

@@ -8,7 +8,14 @@
 // the owner's choice of none: screenState says so, and the other rules run.
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { KEY_SHAPES } from './key-shapes.mjs';
+
+// What a credential looks like: a service token (sk, ghp, gho, lin_api, xox) or a private key header.
+// The screen (an added line stops the push, a question never quotes one) and the leak scan (a tracked file fails the check) read this one list.
+export const KEY_SHAPES = [/\b(sk|ghp|gho|lin_api|xox[bp])[_-][A-Za-z0-9]{16,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/];
+
+// The git log both screens read, so they cannot read different things: each commit with its author, committer and
+// message, then its patch. lead: text before the author line (the history screen names the commit there).
+export const logArgs = (lead = '') => ['-c', 'core.quotePath=false', 'log', '-p', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', `--format=%x00${lead}%an <%ae>%n%cn <%ce>%n%B%n%x00%x00`];
 
 const MAX_DELETIONS = 150; // net removed lines a change may carry without an approval
 
@@ -23,8 +30,9 @@ export function privateWords(file) {
 
 export const refusal = reason => Object.assign(new Error(`outbound screen refused: ${reason}`), { kind: 'refused' });
 const glob = g => new RegExp(`^${g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\/?|\*|\?/g, m => ({ '?': '[^/]', '*': '[^/]*', '**/': '(.*/)?' })[m] ?? '.*')}$`);
-// A host: after a scheme (and a login), or in the scp form user@host:path; a name, an IPv4 address or a bracketed IPv6 one.
-const HOST = /(?:\b(?:https?|wss?|ftp|sftp|ssh|git):\/\/(?:[^/\s@]*@)?|\b[\w.-]+@(?=[^\s@]+:))([a-z0-9.-]+\.[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\])/gi;
+// A host: after a scheme (or a bare //) and a login, or in the scp form user@host:path; a name, an IPv4 address or a
+// bracketed IPv6 one. The login stops at ? # and a backslash, where a browser starts the path: the host is the one before them.
+const HOST = /(?:(?:\b(?:https?|wss?|ftp|sftp|ssh|git):\/\/|(?<![\w:/.])\/\/)(?:[^/\s@?#\\]*@)?|\b[\w.-]+@(?=[^\s@]+:))([\p{L}\p{N}.-]+\.\p{L}{2,}|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\])/giu;
 const hostsOf = text => [...text.matchAll(HOST)].map(m => m[1].toLowerCase());
 
 // What a unified diff changes: { lines, paths }. lines: { path, sign, text } for each added (+) or removed (-) line.
@@ -33,12 +41,14 @@ const hostsOf = text => [...text.matchAll(HOST)].map(m => m[1].toLowerCase());
 const unquote = p => (p.startsWith('"') ? p.replace(/^"|"$/g, '').replace(/\\(["\\])/g, '$1') : p);
 function changes(diff) {
   const lines = [], paths = new Set();
-  let from = null, path = null, msg = false;
+  let from = null, path = null, msg = false, hunk = false; // hunk: inside a patch's lines, where "+++ " is an added line, not a file header
   for (let line of String(diff).split('\n')) {
     // A commit of a log: \0, its message, then \0\0. A message holds no NUL and a diff line never starts with one.
     if (line.startsWith('\0\0')) { msg = false; continue; }
-    if (line.startsWith('\0')) { path = null; msg = true; line = line.slice(1); }
+    if (line.startsWith('\0')) { path = null; hunk = false; msg = true; line = line.slice(1); }
     if (msg) { lines.push({ path: '(commit message)', sign: 'm', text: line }); continue; }
+    if (line.startsWith('diff ')) hunk = false;
+    else if (line.startsWith('@@')) { hunk = true; continue; }
     const cc = /^diff --cc (.+)$/.exec(line); // a merge's own changes
     if (cc) { path = null; paths.add(unquote(cc[1])); continue; }
     const head = /^diff --git (.+)$/.exec(line);
@@ -52,8 +62,8 @@ function changes(diff) {
     }
     const move = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
     if (move) { paths.add(unquote(move[1])); continue; }
-    if (line.startsWith('--- ')) { from = unquote(line.slice(4)).replace(/^a\//, ''); continue; }
-    if (line.startsWith('+++ ')) { const to = unquote(line.slice(4)).replace(/^b\//, ''); path = to === '/dev/null' ? from : to; if (path) paths.add(path); continue; }
+    if (!hunk && line.startsWith('--- ')) { from = unquote(line.slice(4)).replace(/^a\//, ''); continue; }
+    if (!hunk && line.startsWith('+++ ')) { const to = unquote(line.slice(4)).replace(/^b\//, ''); path = to === '/dev/null' ? from : to; if (path) paths.add(path); continue; }
     if (path && /^[+-]/.test(line)) lines.push({ path, sign: line[0], text: line.slice(1) });
   }
   return { lines, paths: [...paths] };
@@ -100,7 +110,7 @@ export function screenState(screen = {}) {
 // file names hold a private word, as { commit, where }. With no word list it refuses: an empty answer would mean clean.
 export async function screenHistory(repo, words, run) {
   if (!words.length) throw refusal('no private word list is set (screen.wordsFile)');
-  const log = String(await run('git', ['-C', repo, '-c', 'core.quotePath=false', 'log', '--all', '-p', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--format=%x00%H%n%B%n%x00%x00'], { whole: true }));
+  const log = String(await run('git', ['-C', repo, ...logArgs('%H%n'), '--all'], { whole: true }));
   const hit = s => words.some(w => w.test(s));
   const out = [];
   for (const chunk of log.split(/^\0(?!\0)/m).slice(1)) {
