@@ -249,6 +249,20 @@ test('a step restart after a wait or a redo does not count as a crash cut-off', 
   assert.equal(db.step('r', 's').attempts, 2);
 });
 
+test('the count of crash cut-offs of a step stays across a wait or a planned stop, and a redo starts it again', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'a', source: 'test', job: 'build', outcome: 'x' });
+  db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100 });
+  db.setStep('r', 's', 'running'); db.setStep('r', 's', 'running'); db.setStep('r', 's', 'running'); // two crashes
+  assert.equal(db.step('r', 's').attempts, 3);
+  db.setStep('r', 's', 'waiting', { retryAt: 1 }); db.setStep('r', 's', 'running');
+  assert.equal(db.step('r', 's').attempts, 3, 'a wait does not forget the crashes');
+  db.interruptSteps('r'); db.setStep('r', 's', 'running');
+  assert.equal(db.step('r', 's').attempts, 3, 'a planned stop neither adds nor forgets');
+  db.setStep('r', 's', 'redo'); db.setStep('r', 's', 'running');
+  assert.equal(db.step('r', 's').attempts, 1, 'a redo is a new round');
+});
+
 test('tx keeps the original error when SQLite already rolled the transaction back', () => {
   const db = open();
   const boom = new Error('disk full');
