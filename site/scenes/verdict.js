@@ -36,7 +36,21 @@
     });
     cv.add(n, CARD.x, CARD.y);
     var scan = el('div', 'vdscan'); n.el.appendChild(scan);
-    S = { cv: cv, n: n, scan: scan, ev: null, extra: [] };
+    S = { cv: cv, n: n, scan: scan, ev: null, extra: [], words: ['', '', ''] };
+    // The kit's line has only "No ticket yet" / "Met at review" in the state slot; write our own word in the same element.
+    S.sync = function () {
+      var rs = n.oc.querySelectorAll('.oc-row');
+      for (var i = 0; i < 3; i++) {
+        var no = rs[i] && rs[i].querySelector('.oc-none');
+        if (!no) continue;
+        var w = S.words[i];
+        if (no.textContent !== w) no.textContent = w;
+        if (no.dataset.w !== w) no.dataset.w = w;
+        if (no.hasAttribute('title')) no.removeAttribute('title');
+      }
+    };
+    if (window.MutationObserver) new MutationObserver(S.sync).observe(n.oc, { childList: true, subtree: true });
+    S.sync();
     requestAnimationFrame(function () { cv.el.classList.add('in'); });
     return S;
   }
@@ -82,7 +96,7 @@
   // The finished still: the end of the verdict beat.
   function still() {
     build(); S.cv.el.classList.add('in');
-    var n = S.n; n.setRunning(false); n.setLine(0, 'met'); n.setLine(1, ['r']); n.setLine(2, ['r']); n.setQuestionPill(1);
+    var n = S.n; S.words[0] = 'Passed'; n.setRunning(false); n.setLine(0, 'met'); n.setLine(1, ['r']); n.setLine(2, ['r']); n.setQuestionPill(1);
     var a = mkTicket(0, 'OF-41', 'Cut the trailer to 30 seconds'), b = mkTicket(1, 'OF-42', 'Fix the crash on older iPhones');
     a.el.classList.remove('vdhide'); b.el.classList.remove('vdhide');
     var r2 = rowW(1), r3 = rowW(2);
@@ -98,85 +112,96 @@
 
   async function run(ok) {
     while (ok()) {
-      build(); setTurn(1); setCap('The last ticket finishes. Time to check.', true);
-      var n = S.n, cv = S.cv, rw, i;
-      if (!await sleep(700, ok)) return;
-      n.setLineTicket(0, 0, 'd');                                   // the last running ticket is done
-      if (!await sleep(600, ok)) return;
-      n.setRunning(false); n.setBadge('review');
-      if (!await sleep(600, ok)) return;
+      build(); setTurn(1); setCap('The turn ends. Now it checks every line.', true);
+      var n = S.n, cv = S.cv, cx = CARD.x + 420;
+      var Z = function (ms) { return sleep(ms, ok); };
+      if (!await Z(800)) return;
+      n.setLineTicket(0, 3, 'd');                                   // the last running ticket is done
+      if (!await Z(1200)) return;
+      n.setRunning(false); n.setBadge('review');                      // the badge, alone
+      if (!await Z(1700)) return;
+      // judge line 1: passed
       n.setReviewStep('Reading line 1'); scanTo(0);
-      if (!await sleep(550, ok)) return;
-      n.setLine(0, 'met'); evShow(0, 'met', 'Evidence.', '8 of 8 levels finished');
-      if (!await sleep(700, ok)) return;
-      n.setReviewStep('Reading line 2'); scanTo(1); evHide();
-      if (!await sleep(500, ok)) return;
-      evShow(1, 'gap', 'Gap.', 'No ticket works on this line yet.');
-      if (!await sleep(650, ok)) return;
-      n.setReviewStep('Reading line 3'); scanTo(2); evHide();
-      if (!await sleep(500, ok)) return;
-      evShow(2, 'gap', 'Gap.', 'No ticket works on this line yet.');
-      if (!await sleep(650, ok)) return;
+      if (!await Z(700)) return;
+      S.words[0] = 'Passed'; n.setLine(0, 'met'); evShow(0, 'met', 'Evidence.', '8 of 8 levels finished');
+      if (!await Z(1400)) return;
+      // line 2: not passed, and why
+      evHide(); n.setReviewStep('Reading line 2'); scanTo(1);
+      if (!await Z(700)) return;
+      S.words[1] = 'Not passed'; S.sync(); evShow(1, 'gap', 'Why.', 'Apple sent the store page back: age rating missing');
+      if (!await Z(1500)) return;
+      // line 3: not passed, and why
+      evHide(); n.setReviewStep('Reading line 3'); scanTo(2);
+      if (!await Z(700)) return;
+      S.words[2] = 'Not passed'; S.sync(); evShow(2, 'gap', 'Why.', 'Only 12 of 20 players finished: crash on older iPhones');
+      if (!await Z(1500)) return;
       evHide(); S.scan.style.opacity = 0;
-      n.setReviewStep('3 things still missing');
-      if (!await sleep(900, ok)) return;                              // the pause
-      // the verdict: three items peel off the card
+      n.setReviewStep('1 passed. 2 not passed.');
+      setCap('One line passed. Two did not.');
+      if (!await Z(1500)) return;                                     // the pause on the verdict
+      n.setReviewStep('Filing what is missing');
+      if (!await Z(700)) return;
+      var items = [
+        { text: 'Fix the crash on older iPhones', row: 2, slot: 1, id: 'OF-42', line: 2 },
+        { text: 'Cut the trailer to 30 seconds', row: 1, slot: 0, id: 'OF-41', line: 1 },
+        { text: 'Pick an age rating', row: 1, ask: true }
+      ];
+      var tix = {};
+      for (var k = 0; k < items.length; k++) {
+        var it = items[k], r = rowW(it.row), ch;
+        scanTo(it.row);                                               // the source line lights
+        if (!await Z(400)) return;
+        var tk = null, w = null;
+        if (!it.ask) { tk = mkTicket(it.slot, it.id, it.text); w = cv.wire({ el: n.el, portY: r.y - CARD.y }, tk, {}); w.draw(900); }
+        ch = el('div', 'vdchip' + (it.ask ? ' ask' : ''), it.text); cv.world.appendChild(ch);
+        await fly(ch, cx + 6, r.y, it.ask ? QP.x : TK[it.slot].x, (it.ask ? QP.y : TK[it.slot].y) + 13, 1000, ok);
+        if (!ok()) return;
+        if (tk) { tk.el.classList.remove('vdhide'); n.setLine(it.line, ['r']); tix[it.id] = tk; }
+        else {
+          n.setQuestionPill(1);
+          var q = mkQuestion(false); S.q = q; cv.add(q.el, QP.x, QP.y);
+          var p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('class', 'askw vdask'); p.style.opacity = 0;
+          p.setAttribute('d', U.curveD(cx, r.y, QP.x, QP.y + 13)); cv.svg.appendChild(p); S.askw = p; requestAnimationFrame(function () { p.style.opacity = 1; });
+        }
+        ch.classList.add('gone');
+        if (!await Z(500)) return;
+      }
+      S.scan.style.opacity = 0; n.setBadge(null);
       setCap('Filed 2 itself. Asked you 1.');
-      var r2 = rowW(1), r3 = rowW(2), cx = CARD.x + 420;
-      var ta = mkTicket(0, 'OF-41', 'Cut the trailer to 30 seconds'), tb = mkTicket(1, 'OF-42', 'Fix the crash on older iPhones');
-      var wa = cv.wire({ el: n.el, portY: r2.y - CARD.y }, ta, {}), wb = cv.wire({ el: n.el, portY: r3.y - CARD.y }, tb, {});
-      wa.draw(850); wb.draw(850);
-      var chips = [['Cut the trailer to 30 seconds', 0, r2.y, TK[0].x, TK[0].y + 13, ta, ''], ['Fix the crash on older iPhones', 1, r3.y, TK[1].x, TK[1].y + 13, tb, ''], ['Pick an age rating', 2, r2.y, QP.x, QP.y + 13, null, 'ask']];
-      var flights = chips.map(function (c, k) {
-        return sleep(k * 130, ok).then(function (go) {
-          if (!go) return;
-          var ch = el('div', 'vdchip ' + c[6], c[0]); cv.world.appendChild(ch);
-          return fly(ch, CARD.x + 20, c[2], c[3], c[4], 900, ok).then(function () {
-            if (!ok()) return;
-            if (c[5]) { c[5].el.classList.remove('vdhide'); n.setLine(c[1] === 0 ? 1 : 2, ['r']); }
-            else {
-              n.setQuestionPill(1);
-              var q = mkQuestion(false); S.q = q; cv.add(q.el, QP.x, QP.y);
-              var p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('class', 'askw vdask'); p.style.opacity = 0;
-              p.setAttribute('d', U.curveD(cx, r2.y, QP.x, QP.y + 13)); cv.svg.appendChild(p); S.askw = p; requestAnimationFrame(function () { p.style.opacity = 1; });
-            }
-            ch.classList.add('gone');
-          });
-        });
-      });
-      await Promise.all(flights); if (!ok()) return;
-      n.setBadge(null);
-      if (!await sleep(2400, ok)) return;                             // hold: filed 2, asked 1
+      if (!await Z(2200)) return;                                     // hold
       S.q.pick('9+');
-      if (!await sleep(900, ok)) return;
+      if (!await Z(1000)) return;
       S.q.pressSend();
-      if (!await sleep(450, ok)) return;
+      if (!await Z(500)) return;
       S.q.el.classList.add('vdleave'); S.askw.style.opacity = 0;
-      if (!await sleep(350, ok)) return;
+      if (!await Z(400)) return;
       S.q.el.parentNode && S.q.el.parentNode.removeChild(S.q.el); n.setQuestionPill(0);
-      if (!await sleep(500, ok)) return;
+      if (!await Z(600)) return;
       setTurn(2); setCap('Next turn. The new tickets finish.');
-      if (!await sleep(700, ok)) return;
-      ta.setState('d'); n.setLineTicket(1, 0, 'd');
-      if (!await sleep(450, ok)) return;
-      tb.setState('d'); n.setLineTicket(2, 0, 'd');
-      if (!await sleep(600, ok)) return;
-      n.setBadge('review'); n.setReviewStep('Reading line 2'); scanTo(1);
-      if (!await sleep(450, ok)) return;
-      n.setLine(1, 'met'); evShow(1, 'met', 'Evidence.', 'Approved on the App Store');
-      if (!await sleep(650, ok)) return;
-      n.setReviewStep('Reading line 3'); scanTo(2);
-      if (!await sleep(450, ok)) return;
-      n.setLine(2, 'met'); evShow(2, 'met', 'Evidence.', '20 of 20 players finished level one');
-      if (!await sleep(750, ok)) return;
+      if (!await Z(800)) return;
+      tix['OF-41'].setState('d'); n.setLineTicket(1, 0, 'd');
+      if (!await Z(500)) return;
+      tix['OF-42'].setState('d'); n.setLineTicket(2, 0, 'd');
+      if (!await Z(700)) return;
+      n.setBadge('review'); n.setReviewStep('Checking the done-when lines');
+      if (!await Z(900)) return;
+      n.setReviewStep('Reading line 2'); scanTo(1);
+      if (!await Z(550)) return;
+      S.words[1] = 'Passed'; n.setLine(1, 'met'); evShow(1, 'met', 'Evidence.', 'Approved on the App Store');
+      if (!await Z(900)) return;
+      evHide(); n.setReviewStep('Reading line 3'); scanTo(2);
+      if (!await Z(550)) return;
+      S.words[2] = 'Passed'; n.setLine(2, 'met'); evShow(2, 'met', 'Evidence.', '20 of 20 players finished level one');
+      if (!await Z(1100)) return;
       evHide(); S.scan.style.opacity = 0; n.setBadge(null);
       n.setReached('Reached just now'); n.setOpen(true);
-      setCap('All three lines met. Closed.');
-      if (!await sleep(3400, ok)) return;
+      setCap('All three lines passed. Closed.');
+      if (!await Z(3400)) return;
       cv.el.classList.remove('in');
-      if (!await sleep(600, ok)) return;
+      if (!await Z(600)) return;
     }
   }
+
 
   if (reduced) { still(); return; }
   new IntersectionObserver(function (es) {

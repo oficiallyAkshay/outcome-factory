@@ -1,190 +1,191 @@
-/* Hero scene: one continuous pull-back on the app's real graph canvas (AppUI). Prefix cp. */
+/* Hero scene: one move, repeated until the visitor predicts it.
+   Several small things finish, fold into one, and that one is now one of several small things. Prefix cp. */
 (function () {
   'use strict';
   var root = document.querySelector('.compound');
   if (!root || !window.AppUI) return;
-  var U = AppUI, stageEl = root.querySelector('.cp-stage'), capEl = root.querySelector('.cp-cap');
-  var railLi = [].slice.call(root.querySelectorAll('.cp-rail li')), counter = railLi[4].querySelector('small');
+  var U = AppUI, stage = root.querySelector('.cp-stage'), capEl = root.querySelector('.cp-cap');
+  var rail = [].slice.call(root.querySelectorAll('.cp-rail li')), counter = rail[4].querySelector('small');
   var reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var STILL = 'Tickets add up to lines. Lines to outcomes. Outcomes to bigger ones. Without limit.';
+  var EASE = 'cubic-bezier(.45,0,.2,1)';
 
-  var cv = U.canvas({ view: { x: 0, y: 0, k: 1 } });
-  stageEl.appendChild(cv.el);
-  var world = cv.world;
-  var TITLES = { 5: 'The studio pays for itself', 6: 'Five games in five years', 7: "A life's work", 8: 'Whatever you dream next' };
-  var LINES = ['Every part is done', 'It pays its own way', 'It runs without you'];
+  var cv = U.canvas({});
+  stage.appendChild(cv.el);
+  var host = cv.world; host.classList.add('cp-fadeall');
+  var lab = document.createElement('div'); lab.className = 'cp-lab';
+  var labB = document.createElement('b'), labS = document.createElement('span'), labI = document.createElement('i');
+  lab.appendChild(labB); lab.appendChild(labS); lab.appendChild(labI); stage.appendChild(lab);
+  var hist = document.createElement('div'); hist.className = 'appui oc cp-hist'; stage.appendChild(hist);
 
-  // ---- world (the cluster), natural px --------------------------------------------------------------------------------
-  var O1 = U.outcomeNode({ id: 'OF-12', title: 'The game is live on the App Store', open: true, width: 420,
-    lines: [{ text: 'The game plays start to end' }, { text: 'The store page is ready for Apple', tickets: ['r', 'r', 'r'] }, { text: 'Twenty players finished level one' }] });
-  var O2 = U.outcomeNode({ id: 'OF-13', title: 'The game is live on Google Play', lines: [{ text: 'It plays on phones' }], tickets: ['o', 'o'] });
-  var O3 = U.outcomeNode({ id: 'OF-14', title: 'A website that sells the game', lines: [{ text: 'The page loads fast' }], tickets: ['o', 'o'] });
-  function kids() { return [{ id: 'OF-12', title: 'The game is live on the App Store' }, { id: 'OF-13', title: 'The game is live on Google Play' }, { id: 'OF-14', title: 'A website that sells the game' }]; }
-  var C = U.outcomeNode({ id: 'OF-11', title: 'The game is out everywhere', kids: kids() });
-  var tk = U.ticketCard({ id: 'OF-120', title: 'Draw the app icon', state: 'r', width: 212 });
-  cv.add(C, 0, 150); cv.add(O1, 520, 0); cv.add(O2, 520, 130); cv.add(O3, 520, 250);
-  var w1 = cv.wire(C, O1), w2 = cv.wire(C, O2), w3 = cv.wire(C, O3);
-  var tkEl = tk.el; tkEl.classList.add('cp-tk'); world.appendChild(tkEl);
+  var W, H, cx, cy, Fr, Fc;
+  function size() { W = stage.clientWidth; H = stage.clientHeight; cx = W / 2; cy = Math.round(H * 0.56); Fr = Math.min(1, (W - 24) / 830); Fc = Math.min(1, (W - 24) / 500); }
+  size();
 
-  // tile layer for the endless zoom: a pool of three cards + the compound card
-  var layer = document.createElement('div'); layer.className = 'cp-layer appui'; stageEl.appendChild(layer);
-  function mkTile(title, k) {
-    var n = k ? U.outcomeNode({ id: 'OF-11', title: title, kids: kids() }) : U.outcomeNode({ id: 'OF-90', title: title, open: true, lines: [{ text: LINES[0] }, { text: LINES[1], tickets: ['d', 'd', 'd'] }, { text: LINES[2] }].map(function (l, i) { return Object.assign({ met: true }, l); }) });
-    n.el.classList.add('cp-tile'); layer.appendChild(n.el); n.el.style.display = 'none'; return n;
+  // ---- items: a real component in a wrapper we move with the Web Animations API ---------------------------------------
+  function tf(it, x, y, s) { return 'translate(' + x + 'px,' + y + 'px) scale(' + s + ') translate(-50%,-50%)'; }
+  function mk(node, x, y, s, o) {
+    var d = document.createElement('div'); d.className = 'cp-it'; d.appendChild(node.el); host.appendChild(d);
+    var it = { d: d, n: node, cx: x, cy: y, s: s, o: o };
+    it.w = d.offsetWidth; it.h = d.offsetHeight; d.style.transform = tf(it, x, y, s); d.style.opacity = o; return it;
   }
-  var tiles = { c: mkTile('The game is out everywhere', true), p: [mkTile('', 0), mkTile('', 0), mkTile('', 0)] };
-  var tileLevel = [null, null, null];
-  var TW = 420, hC, hT, slotT, cT;
-  function rel(a, b) { var A = a.getBoundingClientRect(), B = b.getBoundingClientRect(); return { x: A.left - B.left, y: A.top - B.top, w: A.width, h: A.height }; }
-  function measure() {
-    // measure at natural scale: tiles are display:none/transform-free only when shown; show one temporarily
-    var t = tiles.p[0]; t.el.style.display = ''; t.el.style.transform = 'none'; tiles.c.el.style.display = ''; tiles.c.el.style.transform = 'none';
-    t.setTitle(TITLES[5]);
-    hT = t.el.offsetHeight; hC = tiles.c.el.offsetHeight;
-    var rows = t.el.querySelectorAll('.oc-row'), cells = rows[1] ? rows[1].querySelectorAll('.oc-tk') : [];
-    var cell = cells[2] || cells[0]; var r = rel(cell, t.el); slotT = { x: r.x + r.w / 2, y: r.y + r.h / 2, w: r.w };
-    t.el.style.display = 'none'; tiles.c.el.style.display = 'none';
-    cT = { x: TW / 2, y: hT / 2 };
+  function go(it, t, ms, delay) {
+    it.h = it.d.offsetHeight;
+    var from = { transform: tf(it, it.cx, it.cy, it.s), opacity: it.o };
+    var to = { cx: it.cx, cy: it.cy, s: it.s, o: it.o }; for (var k in t) to[k] = t[k];
+    it.cx = to.cx; it.cy = to.cy; it.s = to.s; it.o = to.o;
+    var end = { transform: tf(it, to.cx, to.cy, to.s), opacity: to.o };
+    it.d.style.transform = end.transform; it.d.style.opacity = end.opacity;
+    if (reduced || !ms) return Promise.resolve();
+    var a = it.d.animate([from, end], { duration: ms, easing: EASE, delay: delay || 0, fill: 'backwards' });
+    return a.finished.catch(function () {});
   }
-  var m = {};
-  function measureWorld() {
-    var el = O1.el, rows = el.querySelectorAll('.oc-row'), cells = rows[1].querySelectorAll('.oc-tk');
-    var o = { x: 520, y: 0 }, r0 = rel(cells[0], el), rr = rel(rows[1], el);
-    m.slot = { x: o.x + r0.x + r0.w / 2, y: o.y + r0.y + r0.h / 2, w: r0.w };
-    m.line = { x: o.x + rr.x + rr.w / 2, y: o.y + rr.y + rr.h / 2 };
-    m.o1 = { x: o.x + el.offsetWidth / 2, y: o.y + el.offsetHeight / 2 };
-    m.cluster = { x: 470, y: 185 };
-    m.cc = { x: 210, y: 150 + C.el.offsetHeight / 2 };
-    var th = tkEl.offsetHeight, rho = m.slot.w / 212; m.rho = rho;
-    tkEl.style.left = (m.slot.x - rho * 106) + 'px'; tkEl.style.top = (m.slot.y - rho * th / 2) + 'px'; tkEl.style.transform = 'scale(' + rho + ')';
-  }
-  measure(); measureWorld();
-  var R = (slotT.w || 18) / TW;
+  function rm(it) { if (it && it.d.parentNode) it.d.parentNode.removeChild(it.d); }
+  function cellsOf(it) { return [].slice.call(it.d.querySelectorAll('.oc-row .oc-tk')); }
+  function centreOf(e) { var a = e.getBoundingClientRect(), b = stage.getBoundingClientRect(); return { x: a.left - b.left + a.width / 2, y: a.top - b.top + a.height / 2, w: a.width }; }
+  function topOf(it) { return it.cy - it.h * it.s / 2; }
 
-  // ---- camera ----------------------------------------------------------------------------------------------------------
-  var KF = [null, null, null, null, null];
-  function buildKF() { KF = [{ c: m.slot, k: 29 }, { c: m.line, k: 2.4 }, { c: m.o1, k: 1.5 }, { c: m.cluster, k: 1.05 }, { c: m.cc, k: 1 }]; }
-  buildKF();
-  var W = 0, H = 0;
-  function size() { W = stageEl.clientWidth; H = stageEl.clientHeight; }
-  size(); addEventListener('resize', size);
-  function view(S) {
-    var i = Math.min(3, Math.floor(S)), e = S - i, a = KF[i], b = KF[i + 1];
-    var k = Math.exp(Math.log(a.k) + (Math.log(b.k) - Math.log(a.k)) * e);
-    var f = Math.abs(1 / a.k - 1 / b.k) < 1e-6 ? e : (1 / k - 1 / a.k) / (1 / b.k - 1 / a.k);
-    return { k: k, x: a.c.x + (b.c.x - a.c.x) * f, y: a.c.y + (b.c.y - a.c.y) * f };
+  // ---- run control -----------------------------------------------------------------------------------------------------
+  var gen = 0, STOP = {};
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, reduced ? 0 : ms); }); }
+  var myGen = 0;
+  function A(p) { return Promise.resolve(p).then(function (v) { if (myGen !== gen) throw STOP; return v; }); }
+
+  // ---- chrome: label on the canvas, rail, caption, history ------------------------------------------------------------
+  function setLabel(name, sub, topY, now) {
+    var apply = function () { labB.textContent = name; labS.textContent = sub; lab.style.top = Math.max(8, topY - 98) + 'px'; lab.classList.add('on'); };
+    if (now || reduced) { apply(); return; }
+    lab.classList.remove('on'); var g = gen; setTimeout(function () { if (g === gen) apply(); }, 230);
   }
-  function setBg(g, px, py) {
-    while (g < 14) g *= 2; while (g > 30) g /= 2;
-    cv.box.style.backgroundSize = g + 'px ' + g + 'px'; cv.box.style.backgroundPosition = px + 'px ' + py + 'px';
+  function setRail(i, level) {
+    rail.forEach(function (li, j) { li.classList.toggle('on', j === i); li.classList.toggle('lit', j < i); });
+    counter.textContent = level ? 'Level ' + level : '';
   }
-  var clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
-  function frame(S) {
-    var fr = S >= 4;
-    world.parentNode.style.visibility = fr ? 'hidden' : '';
-    layer.style.display = fr ? '' : 'none';
-    if (!fr) {
-      var v = view(S);
-      var tx = W / 2 - v.x * v.k, ty = H / 2 - v.y * v.k;
-      world.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + v.k + ')';
-      setBg(18 * v.k, tx, ty);
-      var kf = clamp((S - 3) * 2, 0, 1);
-      var ko = (1 - kf) * (clusterIn ? 1 : 0);
-      [O1, O2, O3].forEach(function (n) { n.el.style.opacity = n === O1 ? 1 - kf : ko; });
-      cv.svg.style.opacity = ko;
-      tkEl.style.opacity = clamp((v.k - 3) / 5, 0, 1);
-      C.el.style.opacity = clusterIn ? 1 : 0;
-      return;
+  function cap(t) { if (capEl.textContent !== t) capEl.textContent = t; }
+  function addSq() { if (hist.children.length < 14) hist.appendChild(U.cell('d')); }
+
+  // ---- the content -----------------------------------------------------------------------------------------------------
+  var TITLES = { 4: 'The game is out everywhere', 5: 'The studio pays for itself', 6: 'Five games in five years', 7: "A life's work", 8: 'Level 8', 9: 'Level 9' };
+  var SIBS = { 5: ['A second game is out', 'A third game is out'], 6: ['Games four and five are out', 'A fan community runs itself'], 7: ['A craft you can teach', 'A name people trust'], 8: ['Done', 'Done'], 9: ['Done', 'Done'] };
+  function compound(title, kids, holds) { return U.outcomeNode({ id: 'OF-11', title: title, kids: kids.map(function (t, i) { return { id: 'OF-' + (30 + i), title: t, holds: !!holds && i === 0 }; }) }); }
+  function reachedCard(title, id) { var n = U.outcomeNode({ id: id || 'OF-13', title: title }); n.setReached(true); return n; }
+  var LINE = function (t, st) { return { text: t, met: st === 'met', tickets: st === 'met' ? ['d', 'd', 'd'] : ['o', 'o', 'o'] }; };
+  var lineCard = function (t) { var n = U.outcomeNode({ id: 'OF-1', title: '', open: true, lines: [LINE(t, 'todo')] }); n.el.classList.add('cp-line'); return n; };
+  var ticket = function (t, st) { return U.ticketCard({ id: 'OF-' + (100 + Math.floor(Math.random() * 90)), title: t, state: st || 'n', width: 212 }); };
+
+  var firstTicket = null;
+  function clearAll() { host.replaceChildren(host.querySelector('.gwires') || document.createElement('i')); hist.replaceChildren(); lab.classList.remove('on'); }
+  function showTicketFrame() {
+    clearAll(); size(); host.style.opacity = 1;
+    firstTicket = mk(ticket('Draw the app icon', 'r'), cx, cy, 2.0 * Fr, 1);
+    setLabel('Ticket', 'one piece of work', cy - 52 * 2.0 * Fr, true); setRail(0); cap('One small piece of work.');
+  }
+  function showStill() {
+    clearAll(); size(); host.style.opacity = 1;
+    var c = mk(compound(TITLES[4], ['The game is live on the App Store', 'Live on Google Play', 'A website that sells it']), cx, cy, 1.15 * Fc, 1);
+    setLabel('Compound outcome', 'an outcome made of outcomes', topOf(c), true);
+    rail.forEach(function (li) { li.classList.add('lit'); li.classList.remove('on'); }); rail[3].classList.add('on'); counter.textContent = '';
+    cap('Tickets add up to lines. Lines to outcomes. Outcomes to bigger ones. Without limit.');
+    for (var i = 0; i < 4; i++) addSq();
+  }
+
+  async function story(first) {
+    var T1 = firstTicket, s1 = 2.0 * Fr, row = 1.15 * Fr, rs = 1.15 * Fc, ss = 1.0 * Fc;
+    // 1. TICKET
+    if (!first || !T1) { showTicketFrame(); T1 = firstTicket; T1.n.setState('n'); await A(go(T1, { o: 0, cy: cy + 24, s: s1 * .92 }, 0)); await A(go(T1, { o: 1, cy: cy, s: s1 }, 600)); }
+    setRail(0); cap('One small piece of work.');
+    setLabel('Ticket', 'one piece of work', cy - 52 * 2.0 * Fr, false);
+    await A(sleep(500)); T1.n.setState('r'); await A(sleep(1500)); T1.n.setState('d'); await A(sleep(900));
+    addSq();
+    // 2. DONE WHEN: two more tickets, then the fold into one line
+    setRail(1); cap('Pieces add up to a line: what done means.');
+    var gap = 262 * Fr, ry = cy - 52 * Fr;
+    var T2 = mk(ticket('Write the store text', 'n'), cx, ry + 24, row, 0), T3 = mk(ticket('Take the screenshots', 'n'), cx + gap, ry + 24, row, 0);
+    await A(Promise.all([go(T1, { cx: cx - gap, cy: ry, s: row }, 600), go(T2, { cx: cx, cy: ry, o: 1 }, 500, 150), go(T3, { cx: cx + gap, cy: ry, o: 1 }, 500, 300)]));
+    setLabel('Done when', 'what finished means', ry - 60 * Fr, false);
+    T2.n.setState('r'); T3.n.setState('r'); await A(sleep(650)); T2.n.setState('d'); await A(sleep(350)); T3.n.setState('d'); await A(sleep(500));
+    var L1 = mk(lineCard('The store page is ready for Apple'), cx, cy + 96 * Fc, rs, 0);
+    await A(go(L1, { o: 1 }, 350));
+    var cells = cellsOf(L1).map(centreOf), cw = cells[0].w;
+    await A(Promise.all([T1, T2, T3].map(function (t, i) { return go(t, { cx: cells[i].x, cy: cells[i].y, s: cw / 212 }, 700, i * 110); })));
+    [T1, T2, T3].forEach(rm);
+    L1.n.setLine(0, { text: 'The store page is ready for Apple', met: false, tickets: ['d', 'd', 'd'] });
+    await A(sleep(350)); L1.n.setLine(0, { text: 'The store page is ready for Apple', met: true, tickets: ['d', 'd', 'd'] });
+    addSq(); await A(sleep(500));
+    await A(go(L1, { cy: cy, s: rs }, 500)); await A(sleep(500));
+    // 3. OUTCOME: two more lines pass, three lines fold into one outcome card
+    setRail(2); cap('Lines add up to an outcome.');
+    var pitch = 78 * Fc, slot = [cy - pitch, cy, cy + pitch];
+    var L2 = mk(lineCard('The game plays start to end'), cx, slot[1] + 20, ss, 0), L3 = mk(lineCard('Twenty players finished level one'), cx, slot[2] + 20, ss, 0);
+    await A(Promise.all([go(L1, { cy: slot[0], s: ss }, 600), go(L2, { cy: slot[1], o: 1 }, 500, 200), go(L3, { cy: slot[2], o: 1 }, 500, 400)]));
+    setLabel('Done when', 'three lines, each passed', slot[0] - 36 * Fc, false);
+    await A(sleep(350)); L2.n.setLine(0, LINE('The game plays start to end', 'met')); await A(sleep(350)); L3.n.setLine(0, LINE('Twenty players finished level one', 'met')); await A(sleep(600));
+    var O = mk(U.outcomeNode({ id: 'OF-12', title: 'The game is live on the App Store', open: true, lines: [LINE('The game plays start to end', 'met'), LINE('The store page is ready for Apple', 'met'), LINE('Twenty players finished level one', 'met')] }), cx, cy, ss, 0);
+    await A(Promise.all([go(O, { o: 1 }, 600), go(L1, { cy: cy, s: .94 * Fc, o: 0 }, 600), go(L2, { cy: cy, s: .94 * Fc, o: 0 }, 600), go(L3, { cy: cy, s: .94 * Fc, o: 0 }, 600)]));
+    [L1, L2, L3].forEach(rm); addSq();
+    setLabel('Outcome', 'a goal, met', topOf(O), false);
+    O.n.setBadge('review'); await A(sleep(1000)); O.n.setBadge(null); O.n.setReached(true); O.n.setOpen(false); await A(sleep(700));
+    // 4. COMPOUND OUTCOME
+    setRail(3); cap('Outcomes add up to a bigger one.');
+    var p4 = 112 * Fc, sl = [cy - p4, cy, cy + p4];
+    var O2 = mk(U.outcomeNode({ id: 'OF-13', title: 'Live on Google Play' }), cx, sl[1] + 20, ss, 0), O3 = mk(U.outcomeNode({ id: 'OF-14', title: 'A website that sells it' }), cx, sl[2] + 20, ss, 0);
+    await A(Promise.all([go(O, { cy: sl[0] }, 600), go(O2, { cy: sl[1], o: 1 }, 500, 200), go(O3, { cy: sl[2], o: 1 }, 500, 400)]));
+    setLabel('Outcomes', 'three goals, met', sl[0] - 44 * Fc, false);
+    await A(sleep(300)); O2.n.setReached(true); await A(sleep(350)); O3.n.setReached(true); await A(sleep(650));
+    var C = mk(compound(TITLES[4], ['The game is live on the App Store', 'Live on Google Play', 'A website that sells it']), cx, cy, rs, 0);
+    await A(Promise.all([go(C, { o: 1 }, 650), go(O, { cy: cy, s: .94 * Fc, o: 0 }, 650), go(O2, { cy: cy, s: .94 * Fc, o: 0 }, 650), go(O3, { cy: cy, s: .94 * Fc, o: 0 }, 650)]));
+    [O, O2, O3].forEach(rm); addSq();
+    setLabel('Compound outcome', 'an outcome made of outcomes', topOf(C), false);
+    await A(sleep(1300));
+    // 5+. AGAIN, faster each time
+    var DUR = { 5: 3000, 6: 2000, 7: 1400, 8: 1000, 9: 800 }, prevTitle = TITLES[4];
+    var CAPS = { 5: 'That whole outcome is now one piece of a bigger one.', 6: 'And again.', 7: 'And again.', 8: 'It keeps adding up. There is no top.', 9: 'It keeps adding up. There is no top.' };
+    for (var n = 5; n <= 9; n++) {
+      var T = DUR[n], q = n === 5 ? 1 : 0.6;
+      setRail(4, n); cap(CAPS[n]);
+      var R = mk(reachedCard(prevTitle), cx, sl[0], ss, 0);
+      await A(Promise.all([go(C, { cy: sl[0], s: .5 * Fc, o: 0 }, T * .2), go(R, { o: 1 }, T * .2)]));
+      rm(C);
+      var S2 = mk(reachedCard(SIBS[n][0], 'OF-' + (50 + n)), cx, sl[1] + 20, ss, 0), S3 = mk(reachedCard(SIBS[n][1], 'OF-' + (60 + n)), cx, sl[2] + 20, ss, 0);
+      setLabel('Compound outcome', 'level ' + n, sl[0] - 44 * Fc, n <= 6 ? false : true);
+      await A(Promise.all([go(S2, { cy: sl[1], o: 1 }, T * .2), go(S3, { cy: sl[2], o: 1 }, T * .2, T * .08)]));
+      await A(sleep(T * .12));
+      var kids = [prevTitle, SIBS[n][0], SIBS[n][1]], nt = TITLES[n];
+      C = mk(compound(nt, kids, true), cx, cy, rs, 0);
+      await A(Promise.all([go(C, { o: 1 }, T * .26), go(R, { cy: cy, s: .94 * Fc, o: 0 }, T * .26), go(S2, { cy: cy, s: .94 * Fc, o: 0 }, T * .26), go(S3, { cy: cy, s: .94 * Fc, o: 0 }, T * .26)]));
+      [R, S2, S3].forEach(rm); addSq();
+      setLabel('Compound outcome', 'level ' + n, topOf(C), n > 6);
+      prevTitle = nt;
+      await A(sleep(T * .12));
     }
-    var f = S - 4, n = Math.floor(f), u = f - n;
-    var cn = n === 0 ? { x: TW / 2, y: hC / 2 } : cT;
-    var ps = { x: (slotT.x - R * cn.x) / (1 - R), y: (slotT.y - R * cn.y) / (1 - R) };
-    var P = { x: W / 2 - (cn.x - ps.x), y: H / 2 - (cn.y - ps.y) };
-    var sc = [Math.pow(R, u), Math.pow(R, u - 1)];
-    setBg(18 * sc[0], P.x - ps.x * sc[0], P.y - ps.y * sc[0]);
-    for (var q = 0; q < 2; q++) {
-      var j = n + q, el;
-      if (j === 0) el = tiles.c; else {
-        var idx = j % 3; el = tiles.p[idx];
-        if (tileLevel[idx] !== j) { tileLevel[idx] = j; el.setTitle(TITLES[4 + j] || TITLES[5 + ((j - 1) % 4)]); }
-      }
-      var c = j === 0 ? { x: TW / 2, y: hC / 2 } : cT, s = sc[q];
-      var X = P.x + s * (c.x - ps.x) - s * c.x, Y = P.y + s * (c.y - ps.y) - s * c.y;
-      el.el.style.display = ''; el.el.style.transform = 'translate(' + X + 'px,' + Y + 'px) scale(' + s + ')';
-      el.el.style.opacity = q === 0 ? clamp((s - 0.045) / 0.07, 0, 1) : clamp((3.2 - s) / 1.4, 0, 1);
-      el.el.style.zIndex = q === 0 ? 2 : 1;
+    // 6. step back: the whole history is one square on one card
+    setRail(4, 10); cap('It keeps adding up. There is no top.');
+    var F = mk(U.outcomeNode({ id: 'OF-1', title: 'Whatever you dream next', open: true, lines: [{ text: 'Everything so far is one piece of it', tickets: ['o', 'd', 'd'] }] }), cx, cy, rs, 0);
+    await A(go(F, { o: 1 }, 500));
+    var fc = centreOf(cellsOf(F)[0]);
+    setLabel('And again', 'no top', topOf(F), false);
+    await A(go(C, { cx: fc.x, cy: fc.y, s: fc.w / 420, o: 1 }, 1000));
+    F.n.setLine(0, { text: 'Everything so far is one piece of it', met: false, tickets: ['d', 'd', 'd'] }); rm(C);
+    hist.style.transition = 'opacity .5s'; hist.style.opacity = 0;
+    await A(sleep(2200));
+    host.style.opacity = 0; lab.classList.remove('on'); await A(sleep(450));
+  }
+
+  async function loop() {
+    var first = true;
+    while (true) {
+      myGen = gen;
+      try { await story(first); } catch (e) { if (e !== STOP) { console.error(e); } return; }
+      first = false; hist.style.opacity = 1; hist.style.transition = '';
+      clearAll(); host.style.opacity = 1; firstTicket = null; size();
     }
-    // hide pool tiles not in use
-    tiles.p.forEach(function (t, i) { var used = [n, n + 1].some(function (j) { return j > 0 && j % 3 === i; }); if (!used) t.el.style.display = 'none'; });
-    if (n + 1 > 0 && n > 0) {} 
-    if (n > 0) tiles.c.el.style.display = 'none';
   }
 
-  // ---- story state (a pure function of the clock) ---------------------------------------------------------------------
-  var clusterIn = false, cache = {};
-  function once(key, val, fn) { if (cache[key] !== val) { cache[key] = val; fn(val); } }
-  function state(T, fin) {
-    var F = fin || (T >= 15.35);
-    var tkd = fin || (T >= 1.45 && T < 15.35), allD = fin || (T >= 2.6 && T < 15.35), l1 = fin || (T >= 2.95 && T < 15.35);
-    var l0 = fin || (T >= 3.9 && T < 15.35), l2 = fin || (T >= 4.2 && T < 15.35), rev = !fin && T >= 4.5 && T < 15.35, reach = fin || (T >= 5.1 && T < 15.35);
-    var cl = fin || (T >= 5.3 && T < 15.35);
-    if (T >= 15.35 && !fin) { tkd = allD = l1 = l0 = l2 = rev = reach = cl = false; }
-    once('tk', tkd, function (d) { tk.setState(d ? 'd' : 'r'); });
-    var key = [allD, l1, l0, l2, rev, reach].join();
-    once('o1', key, function () {
-      O1.setLine(0, l0 ? 'met' : 'none'); O1.setLine(1, { text: 'The store page is ready for Apple', met: l1, tickets: allD ? ['d', 'd', 'd'] : ['r', 'r', 'r'] });
-      O1.setLine(2, l2 ? 'met' : 'none');
-      O1.setBadge(rev ? 'review' : null); O1.setReached(reach); O1.setOpen(!reach);
-    });
-    if (cl && !clusterIn) { clusterIn = true; [w1, w2, w3].forEach(function (w, i) { setTimeout(function () { w.draw(700); }, i * 140); }); }
-    if (!cl) clusterIn = false;
-  }
-
-  // ---- rail and caption ------------------------------------------------------------------------------------------------
-  var CAPS = ['One small piece of work.', 'Pieces add up to a line: what done means.', 'Lines add up to an outcome.', 'Outcomes add up to a bigger one.', 'It keeps adding up. There is no top.'];
-  function chrome(S, diving) {
-    var i = S < 0.6 ? 0 : S < 1.6 ? 1 : S < 2.6 ? 2 : S < 3.7 ? 3 : 4;
-    railLi.forEach(function (li, j) { li.classList.toggle('on', j === i); li.classList.toggle('lit', j < i); });
-    if (capEl.textContent !== CAPS[i]) capEl.textContent = CAPS[i];
-    counter.textContent = i === 4 && !diving ? 'Level ' + Math.round(S) : '';
-  }
-  function stillChrome() {
-    railLi.forEach(function (li) { li.classList.add('lit'); li.classList.remove('on'); }); railLi[3].classList.add('on'); capEl.textContent = STILL; counter.textContent = '';
-  }
-
-  // ---- timeline --------------------------------------------------------------------------------------------------------
-  var TL = [[0, 0], [1.9, 0], [2.9, 1], [3.4, 1], [4.3, 2], [4.9, 2], [5.9, 3], [6.8, 3], [7.6, 4], [9.0, 5], [9.3, 5], [10.7, 6], [11.0, 6], [12.4, 7], [12.7, 7], [14.1, 8], [15.3, 8], [16.3, 0]];
-  var LOOP = 16.3, PRE = 0.9;
-  var cub = function (x) { return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
-  var sm = function (x) { return x * x * (3 - 2 * x); };
-  function Sat(T) {
-    for (var i = 0; i < TL.length - 1; i++) {
-      var a = TL[i], b = TL[i + 1];
-      if (T <= b[0]) {
-        var u = (T - a[0]) / (b[0] - a[0]);
-        var e = a[1] >= 4 && b[1] >= 5 ? 0.35 * u + 0.65 * sm(u) : cub(u);
-        return a[1] + (b[1] - a[1]) * e;
-      }
-    }
-    return 0;
-  }
-  var raf = 0, live = false, t0 = 0;
-  function tick(now) {
-    if (!live) return;
-    var tt = (now - t0) / 1000, S, T, fin = false, dive;
-    if (tt < PRE) { S = 3 * (1 - cub(tt / PRE)); T = 0; fin = tt < 0.35; dive = false; if (tt < 0.35) { S = 3; } }
-    else { T = (tt - PRE) % LOOP; S = Sat(T); dive = T > 15.3; }
-    state(T, fin); frame(S); chrome(S, dive);
-    if (tt >= PRE && tt - PRE >= LOOP) { t0 = now - PRE * 1000; }
-    raf = requestAnimationFrame(tick);
-  }
-  function still() { state(0, true); frame(3); stillChrome(); }
-  still();
-  if (!reduced) {
-    new IntersectionObserver(function (es) {
-      var on = es[0].isIntersecting;
-      if (on && !live) { live = true; cache = {}; t0 = performance.now(); raf = requestAnimationFrame(tick); }
-      else if (!on && live) { live = false; cancelAnimationFrame(raf); still(); }
-    }, { threshold: 0.3 }).observe(root);
-  }
+  // ---- start / stop with the screen -----------------------------------------------------------------------------------
+  if (reduced) { showStill(); return; }
+  showTicketFrame();
+  new IntersectionObserver(function (es) {
+    if (es[0].isIntersecting) { gen++; myGen = gen; setTimeout(function () { loop(); }, 400); }
+    else { gen++; showTicketFrame(); }
+  }, { threshold: 0.3 }).observe(root);
+  var rz; addEventListener('resize', function () { clearTimeout(rz); rz = setTimeout(function () { gen++; size(); showTicketFrame(); setTimeout(function () { var r = root.getBoundingClientRect(); if (r.top < innerHeight && r.bottom > 0) { gen++; myGen = gen; loop(); } }, 100); }, 250); });
 })();

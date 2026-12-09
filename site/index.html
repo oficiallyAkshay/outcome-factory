@@ -7,13 +7,13 @@
 <meta name="description" content="More ideas than hours. Outcome Factory breaks each goal down, works on its own, and asks you only what only you can decide. Open source.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Ctitle%3EOutcome%20Factory%3C%2Ftitle%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%23050505%22%2F%3E%3Ctext%20x%3D%2216%22%20y%3D%2223%22%20font-family%3D%22Helvetica%2CArial%2Csans-serif%22%20font-size%3D%2220%22%20font-weight%3D%22700%22%20text-anchor%3D%22middle%22%20fill%3D%22%238fd08e%22%3EO%3C%2Ftext%3E%3C%2Fsvg%3E">
 <link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="appui.css">
-<link rel="stylesheet" href="scenes/breakdown.css">
-<link rel="stylesheet" href="scenes/asking.css">
-<link rel="stylesheet" href="scenes/workgraph.css">
-<link rel="stylesheet" href="scenes/verdict.css">
-<link rel="stylesheet" href="scenes/nochat.css">
-<link rel="stylesheet" href="scenes/compound.css">
+<link rel="stylesheet" href="appui.css?v=2">
+<link rel="stylesheet" href="scenes/breakdown.css?v=2">
+<link rel="stylesheet" href="scenes/asking.css?v=2">
+<link rel="stylesheet" href="scenes/workgraph.css?v=2">
+<link rel="stylesheet" href="scenes/verdict.css?v=2">
+<link rel="stylesheet" href="scenes/nochat.css?v=2">
+<link rel="stylesheet" href="scenes/compound.css?v=2">
 <!--SCENE-CSS-->
 </head>
 <body>
@@ -44,8 +44,22 @@
 
   <!-- 1. Imagine it: one sentence broken down into lines, tickets, their order -->
   <section class="scene dark tall" id="imagine">
-    <h2 class="big">Imagine it.<br>Then it is <span class="hl k1">real</span>.</h2>
-    <div class="breakdown" aria-label="One sentence broken down into done-when lines, tickets and their order"></div>
+  <h2 class="big">Imagine it.<br>Then it is <span class="hl k1">real</span>.</h2>
+  <div class="breakdown" aria-label="One sentence broken down into done-when lines, tickets and their order"></div>
+</section>
+
+  <section class="scene dark tall" id="nochat">
+  <h2 class="big">Close the chat.<br><span class="hl k1">Keep the work</span>.</h2>
+  <div class="nochat" role="img" aria-label="A long chat window is closed and becomes a map of five outcomes. Days pass on the map with nobody there. One question appears, is answered, and the work goes on."></div>
+</section>
+
+  <section class="scene dark tall" id="asks">
+    <h2 class="big">It asks<br>when it <span class="hl amber">needs you</span>.</h2>
+    <div class="asking" aria-label="Work runs, a question opens with options, a person answers, and the plan changes because of the answer">
+      <div class="ak-fit"><div class="ak-stage"></div></div>
+      <p class="ak-cap"></p>
+      <p class="ak-tally"></p>
+    </div>
   </section>
 
   <section class="scene dark tall" id="judge">
@@ -54,13 +68,8 @@
 </section>
 
   <section class="scene dark tall" id="graph">
-  <h2 class="big">Write the order<br><span class="hl k2">once</span>.</h2>
-  <div class="workgraph" aria-label="A four line plan becomes six outcomes and thirty-nine tickets, which run in order over fourteen days"></div>
-</section>
-
-  <section class="scene dark tall" id="nochat">
-  <h2 class="big">Close the chat.<br><span class="hl k1">Keep the work</span>.</h2>
-  <div class="nochat" role="img" aria-label="A long chat window is closed and becomes a map of five outcomes. Days pass on the map with nobody there. One question appears, is answered, and the work goes on."></div>
+  <h2 class="big">One graph, one sitting.<br><span class="hl k2">Chain them</span> without end.</h2>
+  <div class="workgraph" aria-label="A short work graph runs to the end, hands off to the next one, and graphs chain on without end"></div>
 </section>
 
   <!-- 2. Your order holds: what runs next is your order, and only what it needs jumps the line -->
@@ -90,18 +99,6 @@
     <div class="days" aria-label="A run over nine days: each stop, and where it picked up">
       <div class="dtrack"></div>
       <div class="dcount"><div><b class="cOnce">0</b><span>steps done</span></div><div><b class="cStops">0</b><span>stops along the way</span></div><div><b class="cTwice">0</b><span>steps run twice</span></div></div>
-    </div>
-  </section>
-
-  <section class="scene dark tall" id="asks">
-    <h2 class="big">It asks until<br>it is <span class="hl amber">clear</span>.</h2>
-    <div class="asking" aria-label="Seven kinds of question on one wall, each answered, while the goal gets sharp">
-      <div class="ak-fit"><div class="ak-stage appui">
-        <div class="ak-goal"><div class="ak-gl"><span>Goal</span><span class="pill warn ak-gpill"><i></i>0 of 7 answered</span></div><p class="ak-gs"></p></div>
-        <div class="ak-wall"></div>
-        <div class="ak-strip"><b class="ak-cnt">0</b><span>decisions it made without you</span><div class="ak-cells"></div></div>
-      </div></div>
-      <p class="ak-cap">Seven questions, seven shapes. Everything else it worked out itself.</p>
     </div>
   </section>
 
@@ -159,13 +156,13 @@
 
 <script src="story.js"></script>
 <script src="scenes.js"></script>
-<script src="appui.js"></script>
-<script src="scenes/breakdown.js"></script>
-<script src="scenes/asking.js"></script>
-<script src="scenes/workgraph.js"></script>
-<script src="scenes/verdict.js"></script>
-<script src="scenes/nochat.js"></script>
-<script src="scenes/compound.js"></script>
+<script src="appui.js?v=2"></script>
+<script src="scenes/breakdown.js?v=2"></script>
+<script src="scenes/asking.js?v=2"></script>
+<script src="scenes/workgraph.js?v=2"></script>
+<script src="scenes/verdict.js?v=2"></script>
+<script src="scenes/nochat.js?v=2"></script>
+<script src="scenes/compound.js?v=2"></script>
 <!--SCENE-JS-->
 </body>
 </html>

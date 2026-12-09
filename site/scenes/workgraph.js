@@ -1,4 +1,4 @@
-// Work graph scene: four plain lines become six outcomes and 39 tickets, then run in order over fourteen days.
+// Work graph scene: one short graph runs to its end, hands off to the next, and graphs chain on without end.
 // Built from the real app kit (window.AppUI). Loops only while on screen; one finished still under reduced motion.
 (function () {
   'use strict';
@@ -9,23 +9,31 @@
   var el = function (t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
   var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
 
-  var PLAN = ['Make the game fun', 'then the store page, the trailer and the playtest, together', 'then send it to Apple', 'then tell everyone'];
-  var STEP = [1, 2, 2, 2, 3, 4];
-  // [id, title, [line, line], [tickets on line 1, tickets on line 2], world x, y]
-  var N = [
-    ['OF-11', 'Make the game fun', ['Strangers play it and ask for another go', 'Jump and fall feel right on a phone'], [4, 4], 340, 170],
-    ['OF-12', 'The store page', ['Screenshots and words say what it is', 'Price and age rating are filled in'], [3, 3], 790, 0],
-    ['OF-13', 'The trailer', ['A 30 second trailer shows the best moment', 'It plays with the sound off'], [3, 2], 790, 170],
-    ['OF-14', 'The playtest', ['Twenty people finish a level', 'Every crash they find is fixed'], [4, 3], 790, 340],
-    ['OF-15', 'Send it to Apple', ['The build passes Apple’s checks', 'Apple approves it'], [3, 3], 1240, 170],
-    ['OF-16', 'Tell everyone', ['The launch note reaches your list', 'The first posts are live'], [4, 3], 1690, 170]
+  // Each graph: columns left to right; a column is nodes that run in parallel. Node: [id, title, [two lines], [tickets on each line]]
+  var G = [
+    { name: 'The game works', cols: [
+      [['OF-21', 'Make the game fun', ['Strangers play it and ask for another go', 'Jump and fall feel right on a phone'], [3, 2]]],
+      [['OF-22', 'Levels that get harder', ['Ten levels, each a little harder', 'No level is passed by luck'], [3, 2]], ['OF-23', 'Sound and music', ['Every jump and fall has a sound', 'The music loops with no gap'], [2, 2]]],
+      [['OF-24', 'The playtest', ['Twenty people finish a level', 'What they say is written down'], [3, 2]]],
+      [['OF-25', 'Fix what they found', ['Every crash they found is fixed', 'The fun parts stay as they were'], [2, 2]]]] },
+    { name: 'The store page', cols: [
+      [['OF-31', 'Screenshots and words', ['Five screenshots tell the story', 'The words say what it is'], [2, 2]]],
+      [['OF-32', 'The trailer', ['A 30 second trailer, best moment first', 'It plays with the sound off'], [2, 2]], ['OF-33', 'Price and age rating', ['The price is set', 'The age rating is filled in'], [1, 2]]],
+      [['OF-34', 'The page is ready', ['Every field is complete', 'It reads well on a phone'], [2, 2]]]] },
+    { name: 'Launch day', cols: [
+      [['OF-41', 'Send it to Apple', ['The build passes Apple’s checks', 'Apple has it for review'], [2, 2]]],
+      [['OF-42', 'Apple approves it', ['Apple’s questions are answered', 'The game is approved'], [2, 2]]],
+      [['OF-43', 'Tell everyone', ['The launch note reaches your list', 'The first posts are live'], [2, 2]]]] }
   ];
-  var W_NODE = 360, WORLD_W = 2050;
-  var DAYS = [[1, 'Day 1'], [4, 'Day 4'], [7, 'Day 7'], [10, 'Day 10'], [14, 'Day 14']];
-  var CAP_RUN = 'Four lines from you. Thirty-nine tickets from it. Fourteen days, start to end.';
-  var CAP_STILL = 'You write the order. It works out the steps and gets through them.';
+  var SIMPLE = ['Work graph 4 · Google Play', 'Work graph 5 · The second game', 'Work graph 6', 'Work graph 7'];
+  var CW = 300, PITCH = 360, FH = 416, FGAP = 180, SW = 520;
+  var CAP1 = 'One work graph. Small enough to get through in one sitting.';
+  var CAP2 = 'When one ends, the next begins. You chained them once.';
+  var CAP3 = 'Each one is short. The chain can be as long as the work.';
 
-  var stage, cap, c; // c = the current build
+  var stage, cap, c;
+  var tix = function (g) { var t = 0; g.cols.forEach(function (col) { col.forEach(function (n) { t += n[3][0] + n[3][1]; }); }); return t; };
+  var fw = function (g) { return 60 + g.cols.length * CW + (g.cols.length - 1) * 60; };
 
   function build() {
     stage = el('div', 'wkstage appui');
@@ -33,198 +41,203 @@
     root.replaceChildren(stage, cap);
     var cv = U.canvas({ width: '100%', height: '100%' });
     stage.appendChild(cv.el);
-    var tb = cv.toolbar({ title: 'The Climb', bits: ['0 lines from you', '0 outcomes', '0 tickets'], needs: 0 });
-    tb.setNeeds(0);
-    var ruler = el('div', 'wkruler'); ruler.setAttribute('aria-hidden', 'true');
-    ruler.appendChild(el('i')); var prog = el('s'); ruler.appendChild(prog);
-    var labs = DAYS.map(function (d) { var e = el('em', null, d[1]); e.style.left = ((d[0] - 1) / 13 * 100) + '%'; ruler.appendChild(e); return e; });
-    var stop = el('div', 'wkstop', 'Laptop closed');
-    stage.appendChild(ruler); stage.appendChild(stop);
+    var tb = cv.toolbar({ title: 'The Climb', bits: ['1 work graph chained'], needs: 0 }); tb.setNeeds(0);
+    stage.appendChild(el('div', 'wkedge')); stage.appendChild(el('div', 'wkdots', '…'));
     cv.minimap(true);
+    var chip = el('div', 'wkhand'); cv.add({ el: chip }, 0, 0);
+    c = { cv: cv, tb: tb, frames: [], counts: { g: 1, t: 0 }, chip: chip, going: false };
+  }
+  function bits() {
+    var b = [c.counts.g + (c.counts.g === 1 ? ' work graph' : ' work graphs chained'), c.counts.t + ' tickets'];
+    if (c.going) b.push('still going');
+    c.tb.setBits(b);
+  }
+  function setCap(t, instant) {
+    if (instant) { cap.textContent = t; cap.classList.remove('off'); return Promise.resolve(); }
+    cap.classList.add('off');
+    return wait(450).then(function () { cap.textContent = t; cap.classList.remove('off'); });
+  }
+  function cam(x0, k, ms) {
+    var H = stage.clientHeight, top = 84;
+    var y = top + ((H - top - 18) - FH * k) / 2;
+    c.cv.setView({ x: 24 - x0 * k, y: y, k: k }, ms || 0);
+  }
+  var kFor = function (wid) { return Math.min(.8, (stage.clientWidth - 48) / wid); };
+  function anchor(x, y) { var a = el('div', 'wkanchor'); c.cv.add({ el: a, portY: 1 }, x, y); return { el: a, portY: 1 }; }
+  var lit = function (w) { w.el.classList.add('wkwire-done'); };
+  var IT = 56; // inner top inside a frame
 
-    var plan = el('div', 'wkplan'); plan.appendChild(el('b', null, 'Your plan'));
-    var rows = PLAN.map(function (t, i) { var r = el('div', 'wkrow'); r.appendChild(el('span', 'nw-n', String(i + 1))); r.appendChild(el('span', null, '')); plan.appendChild(r); return r; });
-    var planNode = { el: plan, portY: 20 };
-    cv.add(planNode, 0, 170);
+  function makeFrame(gi, x, label, w) {
+    var fr = el('div', 'wkframe'); fr.style.width = w + 'px'; fr.style.height = FH + 'px';
+    fr.appendChild(el('div', 'wkflab', label));
+    c.cv.add({ el: fr }, x, 0);
+    var yc = IT + 110 - 1;
+    var f = { el: fr, x: x, w: w, gi: gi, inA: anchor(x, yc), outA: anchor(x + w, yc), nodes: [], cols: [], wires: [] };
+    c.frames[gi] = f; return f;
+  }
+  function placeTop(col, i) { return col.length === 1 ? IT + 90 : IT + i * 180; }
 
-    var nodes = N.map(function (d, i) {
-      var n = U.outcomeNode({ id: d[0], title: d[1], width: W_NODE, lines: [] });
-      n.i = i; n.flat = []; n.lineOf = [];
-      return n;
-    });
-    var chip = el('div', 'wkwait', 'Waits for 3');
-    chip.style.left = (N[4][4] + 8) + 'px'; chip.style.top = (N[4][5] - 36) + 'px';
-    c = { cv: cv, tb: tb, ruler: ruler, prog: prog, labs: labs, stop: stop, plan: planNode, rows: rows, nodes: nodes, chip: chip, wires: [], counts: { l: 0, o: 0, t: 0 }, day: 1, paused: null };
-    return c;
-  }
-
-  function bits() { c.tb.setBits([c.counts.l + (c.counts.l === 1 ? ' line from you' : ' lines from you'), c.counts.o + ' outcomes', c.counts.t + ' tickets']); }
-  function setDay(d) {
-    c.day = d; c.prog.style.width = ((d - 1) / 13 * 100) + '%';
-    c.labs.forEach(function (e, i) { e.classList.toggle('on', d >= DAYS[i][0]); });
-  }
-  function cam(fx, k, ms) {
-    var W = stage.clientWidth, H = stage.clientHeight;
-    k = k == null ? Math.max(.4, Math.min(.82, W / 1380)) : k;
-    var top = W < 760 ? 120 : 70;
-    var y = top + ((H - top - 14) - 500 * k) / 2;
-    c.cv.setView({ x: W / 2 - fx * k, y: y, k: k }, ms || 0);
-  }
-  function fit(ms) { var W = stage.clientWidth; cam(WORLD_W / 2, Math.min(.9, (W - 30) / WORLD_W), ms); }
-
-  function appear(i, animate) {
-    var n = c.nodes[i], e = n.el;
-    if (animate) { e.style.opacity = '0'; e.style.transition = 'opacity .45s, left 0s, top 0s'; }
-    c.cv.add(n, N[i][4], N[i][5]);
-    var from = i === 0 ? c.plan : i <= 3 ? c.nodes[0] : i === 4 ? null : c.nodes[4];
-    var froms = i === 4 ? [c.nodes[1], c.nodes[2], c.nodes[3]] : [from];
-    froms.forEach(function (f, j) { var w = c.cv.wire(f, n); w.to = n; c.wires.push({ w: w, from: f, to: n, idx: j }); if (animate) w.draw(650); });
-    if (animate) requestAnimationFrame(function () { e.style.opacity = '1'; });
-    c.counts.o++; bits();
-  }
-  function wireTo(i) { return c.wires.filter(function (x) { return x.to === c.nodes[i]; }); }
-  function wireDone(x) { x.w.el.classList.add('wkwire-done'); }
-
-  function fillNode(i) {
-    var n = c.nodes[i], d = N[i];
-    d[2].forEach(function (t) { n.addLine(t); });
-    n.flat = [];
-    return n;
-  }
-  function fillTickets(i) {
-    var n = c.nodes[i], d = N[i];
-    d[3].forEach(function (cnt, l) {
-      var arr = []; for (var j = 0; j < cnt; j++) arr.push({ state: 'todo', place: STEP[i] });
-      n.setLine(l, arr);
-      for (var k = 0; k < cnt; k++) n.flat.push([l, k]);
-    });
-    if (i === 4) { n.setStage('held'); n.el.classList.add('wkheld'); }
-  }
-  function countTo(target, ms) {
-    var from = c.counts.t, t0 = performance.now(), cc = c;
-    (function step(now) {
-      if (cc !== c) return;
-      var p = Math.min(1, (now - t0) / ms); c.counts.t = Math.round(from + (target - from) * (1 - Math.pow(1 - p, 3))); bits();
-      if (p < 1) requestAnimationFrame(step);
-    })(t0);
-  }
-
-  async function type(i, ok) {
-    var r = c.rows[i], sp = r.lastChild, t = PLAN[i], per = Math.max(7, Math.min(22, 380 / t.length));
-    c.rows.forEach(function (x) { x.classList.remove('cur'); }); r.classList.add('cur');
-    for (var k = 1; k <= t.length && ok(); k++) { sp.textContent = t.slice(0, k); await wait(per); }
-    c.counts.l = i + 1; bits();
-    r.classList.remove('cur');
+  // draw a real graph into its frame: nodes by column, wires between columns, then the steps nobody typed
+  async function showGraph(gi, ok, quick) {
+    var g = G[gi], x = gi === 0 ? 0 : c.frames[gi - 1].x + c.frames[gi - 1].w + FGAP;
+    var f = makeFrame(gi, x, 'Work graph ' + (gi + 1) + ' · ' + g.name, fw(g));
+    requestAnimationFrame(function () { f.el.classList.add('in'); });
+    await wait(quick ? 0 : 700); if (!ok()) return f;
+    g.cols.forEach(function (col, j) { f.cols[j] = []; });
+    for (var j = 0; j < g.cols.length; j++) {
+      g.cols[j].forEach(function (d, i) {
+        var n = U.outcomeNode({ id: d[0], title: d[1], width: CW, lines: [] });
+        n.col = j; n.flat = []; n.spec = d; n.el.style.opacity = '0'; n.el.style.transition = 'opacity .5s, left 0s, top 0s';
+        c.cv.add(n, x + 30 + j * PITCH, placeTop(g.cols[j], i));
+        f.cols[j].push(n); f.nodes.push(n);
+        if (j) f.cols[j - 1].forEach(function (p) { var w = c.cv.wire(p, n); w.draw(quick ? 0 : 700); f.wires.push({ w: w, from: p, to: n }); });
+        requestAnimationFrame(function () { n.el.style.opacity = '1'; });
+      });
+      await wait(quick ? 0 : 520); if (!ok()) return f;
+    }
+    await wait(quick ? 0 : 300);
+    for (j = 0; j < f.nodes.length; j++) { var n2 = f.nodes[j]; n2.spec[2].forEach(function (t) { n2.addLine(t); }); if (!quick) await wait(110); }
+    for (j = 0; j < f.nodes.length; j++) {
+      var n3 = f.nodes[j];
+      n3.spec[3].forEach(function (cnt, l) {
+        var arr = []; for (var k = 0; k < cnt; k++) arr.push({ state: 'todo', place: n3.col + 1 });
+        n3.setLine(l, arr); for (k = 0; k < cnt; k++) n3.flat.push([l, k]);
+      });
+      if (!quick) await wait(150);
+    }
+    var t0 = c.counts.t, add = tix(g), t1 = performance.now(), cc = c;
+    (function step(now) { if (cc !== c) return; var p = Math.min(1, (now - t1) / 900); c.counts.t = Math.round(t0 + add * p); bits(); if (p < 1) requestAnimationFrame(step); })(t1);
+    c.cv.redraw();
+    return f;
   }
 
-  // one node runs, one ticket after another; stops wherever the laptop closes and picks up on the same square
-  async function run(i, ms, ok) {
-    var n = c.nodes[i], cc = c;
-    n.setStage('working'); n.setRunning(true); n.el.classList.remove('wkheld');
-    var perLine = [N[i][3][0], N[i][3][1]], done = [0, 0];
+  async function runNode(n, ms, ok) {
+    var cc = c, done = [0, 0];
+    n.setStage('working'); n.setRunning(true);
     for (var s = 0; s < n.flat.length; s++) {
       var f = n.flat[s];
-      n.setLineTicket(f[0], f[1], 'running');
-      c.cv.redraw();
-      await wait(ms);
-      while (c.paused && ok()) await c.paused;
-      if (!ok() || cc !== c) return;
+      n.setLineTicket(f[0], f[1], 'running'); c.cv.redraw();
+      await wait(ms); if (!ok() || cc !== c) return;
       n.setLineTicket(f[0], f[1], 'done');
-      if (++done[f[0]] === perLine[f[0]]) n.setLine(f[0], { met: true });
+      if (++done[f[0]] === n.spec[3][f[0]]) n.setLine(f[0], { met: true });
     }
+    n.setRunning(false); n.setStage('done'); n.setReached('Reached just now'); c.cv.redraw();
   }
-  function reach(i, day) {
-    var n = c.nodes[i];
-    n.setRunning(false); n.setStage('done'); n.setReached('Reached on day ' + day); setDay(day);
+  async function runGraph(f, ms, ok, skipFirstWake) {
+    f.el.classList.add('run');
+    for (var j = 0; j < f.cols.length; j++) {
+      await Promise.all(f.cols[j].map(function (n) { return runNode(n, ms, ok); }));
+      if (!ok()) return;
+      f.wires.forEach(function (x) { if (x.from.col === j) lit(x.w); });
+      await wait(450); if (!ok()) return;
+    }
+    f.el.classList.remove('run'); f.el.classList.add('done');
+  }
+  function chipAt(x, y, text, go) {
+    c.chip.style.left = x + 'px'; c.chip.style.top = y + 'px'; c.chip.textContent = text;
+    c.chip.classList.toggle('go', !!go); c.chip.classList.add('on');
+  }
+
+  // the hand-off: the last node's wire lights, crosses the gap, and the next graph's first node wakes
+  async function handoff(gi, ok) {
+    var prev = c.frames[gi - 1], last = prev.cols[prev.cols.length - 1][0];
+    var yc = IT + 110 - 1, midx = prev.x + prev.w + FGAP / 2;
+    var w1 = c.cv.wire(last, prev.outA); w1.draw(700);
+    chipAt(midx, yc - 52, 'Graph ' + gi + ' is done', false);
+    await wait(800); if (!ok()) return; lit(w1);
+    var k = kFor(420 + FGAP + 100 + fw(G[gi]));
+    cam(prev.x + prev.w - 420, k, 2400);
+    var shown = showGraph(gi, ok, false);
+    var nf = c.frames[gi];
+    await wait(900); if (!ok()) return;
+    nf = c.frames[gi];
+    var w2 = c.cv.wire(prev.outA, nf.inA); w2.draw(1500);
+    await wait(1600); if (!ok()) return; lit(w2);
+    chipAt(midx, yc - 52, 'Graph ' + (gi + 1) + ' starts', true);
+    nf = await shown; if (!ok()) return;
+    await wait(500);
+    var first = nf.cols[0][0];
+    var w3 = c.cv.wire(nf.inA, first); w3.draw(600);
+    await wait(650); lit(w3);
+    c.counts.g = gi + 1; bits();
+    c.chip.classList.remove('on');
+    cam(nf.x, kFor(nf.w + 40), 1600);
+    return nf;
+  }
+
+  function squares(f, n) {
+    var box = el('div', 'wkcells'); f.sq = [];
+    for (var i = 0; i < n; i++) { var s = el('i', 'wksq'); box.appendChild(s); f.sq.push(s); }
+    f.el.appendChild(box);
+  }
+  function fillSq(f, state) { if (f.sq) f.sq.forEach(function (s, i) { s.style.transitionDelay = (i * 10) + 'ms'; s.className = 'wksq ' + state; }); }
+
+  async function arrive(i, prev, ok) {
+    var x = prev.x + prev.w + (i === 0 ? FGAP : 120);
+    var f = makeFrame(4 + i, x, SIMPLE[i], SW); squares(f, 90); fillSq(f, '');
+    var w = c.cv.wire(prev.outA, f.inA); w.draw(700);
+    requestAnimationFrame(function () { f.el.classList.add('in', 'run'); });
+    fillSq(prev, 'd'); prev.el.classList.remove('run'); prev.el.classList.add('done'); lit(w);
+    c.counts.g++; var t0 = c.counts.t, t1 = performance.now(), cc = c, add = 40;
+    (function step(now) { if (cc !== c) return; var p = Math.min(1, (now - t1) / 700); c.counts.t = Math.round(t0 + add * p); bits(); if (p < 1) requestAnimationFrame(step); })(t1);
     c.cv.redraw();
+    return f;
   }
 
   async function play(ok) {
-    build(); setDay(1);
-    cam((stage.clientWidth / 2) / .82 - 24, .82, 0);
-    await wait(250); if (!ok()) return;
-    await type(0, ok); appear(0, true); await wait(300); if (!ok()) return;
-    await type(1, ok); await wait(100);
-    for (var i = 1; i <= 3; i++) { appear(i, true); await wait(140); }
-    if (!ok()) return;
-    await wait(250); fit(1100);
-    await type(2, ok); c.cv.add({ el: c.chip }, N[4][4] + 8, N[4][5] - 36); appear(4, true);
-    await type(3, ok); appear(5, true);
-    await wait(300); if (!ok()) return;
-    // the steps nobody typed
-    for (var j = 0; j < 6; j++) { fillNode(j); await wait(110); if (!ok()) return; }
-    countTo(39, 1200);
-    for (j = 0; j < 6; j++) { fillTickets(j); await wait(170); if (!ok()) return; }
-    c.cv.redraw();
-    await wait(900); if (!ok()) return;
-    // the run
-    cam(520, null, 1000);
-    await wait(600);
-    var n1 = run(0, 190, ok);
-    await wait(1400);
-    cam(930, null, 1400);
-    await n1; if (!ok()) return;
-    reach(0, 3); wireTo(1).concat(wireTo(2), wireTo(3)).forEach(function (x) { x.w.el.classList.add('wkwire-done'); });
-    c.cv.setView({}, 0);
-    await wait(250);
-    cam(1060, null, 1500);
-    var p = [run(1, 300, ok), run(2, 300, ok), run(3, 300, ok)];
-    await wait(950); if (!ok()) return;
-    // the laptop closes
-    var release; c.paused = new Promise(function (r) { release = r; });
-    stage.classList.add('wkdim'); c.stop.classList.add('on');
-    await wait(1300);
-    c.stop.classList.remove('on'); stage.classList.remove('wkdim');
-    c.paused = null; release();
-    var left = 3;
-    var land = function (i, day, k) {
-      return p[i - 1].then(function () {
-        if (!ok()) return;
-        reach(i, day); wireDone(wireTo(4)[i - 1]);
-        left--; c.chip.textContent = left ? 'Waits for ' + left : 'Woke up'; c.chip.classList.toggle('go', !left);
-        if (!left) { c.nodes[4].setStage('working'); }
-      });
-    };
-    await Promise.all([land(1, 7), land(2, 8), land(3, 9)]); if (!ok()) return;
-    // wakes the instant the last one lands
-    var n5 = run(4, 220, ok);
+    build(); cam(0, kFor(fw(G[0]) + 20), 0);
+    await setCap(CAP1, true); bits();
+    await wait(300);
+    var f1 = await showGraph(0, ok, false); if (!ok()) return;
+    await wait(1200); if (!ok()) return;
+    await runGraph(f1, 520, ok); if (!ok()) return;
+    // chain
+    await setCap(CAP2);
+    var f2 = await handoff(1, ok); if (!ok()) return;
+    await runGraph(f2, 430, ok); if (!ok()) return;
+    var f3 = await handoff(2, ok); if (!ok()) return;
+    await runGraph(f3, 430, ok); if (!ok()) return;
+    f3.el.classList.add('done');
+    // the long horizon
     await wait(500);
-    cam(1500, null, 1300);
-    await n5; if (!ok()) return;
-    reach(4, 11); wireDone(wireTo(5)[0]);
-    c.chip.style.opacity = '0';
-    var n6 = run(5, 200, ok);
-    await wait(500); cam(1700, null, 1000);
-    await n6; if (!ok()) return;
-    reach(5, 14);
-    await wait(400);
-    fit(1200);
-    await wait(900); cap.textContent = CAP_RUN; cap.classList.remove('off');
-    await wait(3400);
-    cap.classList.add('off'); await wait(600);
+    await setCap(CAP3);
+    var prev = f3, wTot = f3.x + f3.w;
+    cam(0, (stage.clientWidth - 48) / (wTot + 60), 2200);
+    await wait(2000); if (!ok()) return;
+    c.going = true;
+    for (var i = 0; i < SIMPLE.length; i++) {
+      prev = await arrive(i, prev, ok);
+      var span = prev.x + prev.w + (i < 3 ? 140 : -SW * .45);
+      cam(0, (stage.clientWidth - 48) / span, 1100);
+      if (i === 1) stage.classList.add('far');
+      await wait(900); if (!ok()) return;
+    }
+    stage.classList.add('far');
+    var t0 = c.counts.t, t1 = performance.now(), cc = c;
+    (function step(now) { if (cc !== c) return; var p = Math.min(1, (now - t1) / 1200); c.counts.t = Math.round(t0 + (212 - t0) * p); bits(); if (p < 1) requestAnimationFrame(step); })(t1);
+    await wait(4200);
+    cap.classList.add('off'); await wait(700);
   }
 
-  function still() {
+  async function still() {
+    var ok = function () { return true; };
     build(); stage.classList.add('wk-still');
-    c.plan.el.style.left = '0px';
-    PLAN.forEach(function (t, i) { c.rows[i].lastChild.textContent = t; });
-    for (var i = 0; i < 6; i++) { appear(i, false); fillNode(i); fillTickets(i); }
-    c.counts.l = 4; c.counts.t = 39; bits();
-    for (i = 0; i < 4; i++) {
-      var n = c.nodes[i];
-      n.flat.forEach(function (f) { n.setLineTicket(f[0], f[1], 'done'); });
-      n.setLine(0, { met: true }); n.setLine(1, { met: true });
-      n.setReached('Reached on day ' + [3, 7, 8, 9][i]);
-    }
-    var n5 = c.nodes[4]; n5.setStage('working'); n5.setRunning(true); n5.el.classList.remove('wkheld');
-    n5.setLineTicket(0, 0, 'done'); n5.setLineTicket(0, 1, 'done'); n5.setLineTicket(0, 2, 'running');
-    c.wires.forEach(function (x) { if (x.to !== c.nodes[5]) wireDone(x); });
-    setDay(11); fit(0); c.cv.redraw();
-    cap.textContent = CAP_STILL; cap.classList.remove('off');
+    var f1 = await showGraph(0, ok, true), f2 = await showGraph(1, ok, true), f3 = await showGraph(2, ok, true);
+    f1.nodes.forEach(function (n) { n.flat.forEach(function (f) { n.setLineTicket(f[0], f[1], 'done'); }); n.setLine(0, { met: true }); n.setLine(1, { met: true }); n.setReached('Reached just now'); });
+    f1.el.classList.add('in', 'done'); f2.el.classList.add('in', 'run'); f3.el.classList.add('in');
+    f1.wires.forEach(function (x) { lit(x.w); });
+    var a = f2.cols[0][0]; a.setStage('working'); a.setRunning(true); a.setLineTicket(0, 0, 'done'); a.setLineTicket(0, 1, 'running');
+    var w1 = c.cv.wire(f1.cols[3][0], f1.outA); lit(w1);
+    var w2 = c.cv.wire(f1.outA, f2.inA); lit(w2);
+    var w3 = c.cv.wire(f2.inA, a); lit(w3);
+    c.cv.wire(f2.cols[2][0], f2.outA); c.cv.wire(f2.outA, f3.inA); c.cv.wire(f3.inA, f3.cols[0][0]);
+    c.counts.g = 3; c.counts.t = tix(G[0]) + tix(G[1]) + tix(G[2]); bits();
+    cam(0, (stage.clientWidth - 48) / (f3.x + f3.w + 40), 0);
+    c.cv.redraw(); setCap(CAP3, true);
   }
 
   if (reduced) { still(); return; }
-  build(); setDay(1); fit(0);
+  build(); cam(0, kFor(fw(G[0]) + 20), 0);
   var gen = 0, live = false;
   new IntersectionObserver(function (es) {
     var e = es[0];
