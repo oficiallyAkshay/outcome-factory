@@ -291,7 +291,7 @@ test('GET /api/lanes gives the key, each lane and pool, its slots and how many r
   const db = open();
   db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app' });
   db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1' });
-  db.startRun({ id: 'r1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setStage('ABC-2', 'running');
+  db.startRun({ id: 'r1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setIntent('ABC-2', 'open');
   const { srv, base } = await serve(db, LANES);
   try {
     assert.deepEqual(await (await fetch(`${base}/api/lanes`)).json(), { key: 'repo',
@@ -436,7 +436,7 @@ test('POST /api/tickets/:id/restart makes a stopped ticket ready; 409 when it is
   await apply(db);
   assert.equal(db.ticket('S-1').stage, 'ready');
   assert.equal((await post('S-1')).status, 200, 'a retried restart is the same success');
-  db.setStage('S-1', 'done');
+  db.setIntent('S-1', 'closed');
   assert.equal((await post('S-1')).status, 409, 'a done ticket is not restarted');
   assert.equal((await post('NO')).status, 404);
   srv.close();
@@ -986,7 +986,7 @@ test('real replies match the response schemas in docs/openapi.json, so a shape c
   const db = open();
   db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app', title: 'Outcome' });
   db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1', repo: 'web-app' });
-  db.startRun({ id: 'r1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setStep('r1', 's1', 'running'); db.setStage('ABC-2', 'running');
+  db.startRun({ id: 'r1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setStep('r1', 's1', 'running'); db.setIntent('ABC-2', 'open');
   const { srv, base } = await serve(db, { ...LANES, configFile: file });
   try {
     for (const path of ['/api/version', '/api/tickets', '/api/tickets/ABC-2', '/api/tickets/ABC-2/why', '/api/runs',

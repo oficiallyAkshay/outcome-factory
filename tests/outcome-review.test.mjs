@@ -37,7 +37,7 @@ test('a parent with open children is not ready; once they settle it is', () => {
   db.upsertTicket({ id: 'C1', source: 's', parent: 'G', job: 'build', intent: 'open' });
   db.upsertTicket({ id: 'C2', source: 's', parent: 'G', job: 'build', intent: 'closed' });
   assert.equal(isReady(db, db.ticket('G')), false);
-  db.setStage('C1', 'stopped');
+  db.setIntent('C1', 'cancelled');
   assert.equal(isReady(db, db.ticket('G')), true);
 });
 

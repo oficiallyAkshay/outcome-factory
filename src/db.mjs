@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync } from 'node:fs';
 import { dirname, basename, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
-import { stageOf, stageFacts, openQuestionRows, intentOfStage, doneWhen, OPEN_RUN } from './stage.mjs';
+import { stageOf, stageFacts, openQuestionRows, doneWhen, OPEN_RUN } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 
 
@@ -488,11 +488,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         st(`UPDATE tickets SET intent=CASE intent WHEN 'cancelled' THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(now(), id);
         return api.refreshStage(id);
       });
-    },
-    // A ticket stated by a stage name (done, stopped, or open), then its stage refreshed. lane: the lane it runs in.
-    setStage(id, stage, extra = {}) {
-      const t = api.ticket(id);
-      if (t) api.upsertTicket({ id, source: t.source, ...extra, intent: intentOfStage(stage) });
     },
     // An outcome's Done-when lines in order: { line, text, state, value, evidence, run, at }. line counts from 1.
     lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),

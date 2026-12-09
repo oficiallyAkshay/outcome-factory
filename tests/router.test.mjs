@@ -70,7 +70,7 @@ test('an outcome never waits on another outcome in its lane except through a blo
   // No wave holds ABC-6 back: it starts beside ABC-2 while ABC-1 and ABC-3 are still open.
   assert.deepEqual(ids(plan(db, L())), ['ABC-2@web', 'ABC-6@web', 'XYZ-2@api']);
   assert.equal(explain(db, 'ABC-4', L()), 'Blocked by ABC-2');
-  db.setStage('ABC-2', 'done');
+  db.setIntent('ABC-2', 'closed');
   assert.ok(ids(plan(db, L())).includes('ABC-4@web'));
 });
 
@@ -78,7 +78,7 @@ test('a reached outcome is done even with tickets still open', () => {
   const db = fresh();
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1');
   goal(db, 'ABC-3', { repo: 'web-app' }); kid(db, 'ABC-4', 'ABC-3');
-  db.setStage('ABC-1', 'done');
+  db.setIntent('ABC-1', 'closed');
   assert.ok(board(db, L()).place.get('ABC-1').done);
   assert.ok(ids(plan(db, L())).includes('ABC-4@web'));
 });
@@ -116,7 +116,7 @@ test('a ticket on a blocker or a question holds no slot; blockers cross lanes', 
 test('a running ticket takes a slot of the lane it routes to', () => {
   const db = fresh();
   goal(db, 'ABC-1', { repo: 'web-app' }); for (const n of [2, 3, 4]) kid(db, `ABC-${n}`, 'ABC-1');
-  db.startRun({ id: 'ABC-2#1', ticket: 'ABC-2', job: 'build', lane: 'old-lane' }); db.setStage('ABC-2', 'running');
+  db.startRun({ id: 'ABC-2#1', ticket: 'ABC-2', job: 'build', lane: 'old-lane' }); db.setIntent('ABC-2', 'open');
   assert.deepEqual(ids(plan(db, L())), ['ABC-3@web']);
   assert.equal(explain(db, 'ABC-4', L()), '2nd in web, 2 slots');
   assert.equal(explain(db, 'ABC-2', L()), 'running now');
@@ -140,7 +140,7 @@ test('explain says when the ticket waits for an answer', () => {
   ask(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'which?' });
   db.addEntry({ ticket: 'a', kind: 'answer', round: 1, body: { text: 'this' } });
   ask(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'and?' });
-  db.setStage('a', 'ready');
+  db.setIntent('a', 'open');
   assert.equal(explain(db, 'a', ALL, 1), 'Waits for your answer');
 });
 
@@ -204,7 +204,7 @@ test('random boards keep the router invariants', () => {
       blockers: kids.filter(o => o !== k && r() < 0.1) });
     const B0 = board(db, lay);
     for (const k of kids) if (r() < 0.15 && !['done', 'stopped'].includes(db.ticket(k).stage) && B0.route(db.ticket(k))) {
-      db.startRun({ id: `${k}#r`, ticket: k, job: 'build', lane: B0.route(db.ticket(k)) }); db.setStage(k, 'running');
+      db.startRun({ id: `${k}#r`, ticket: k, job: 'build', lane: B0.route(db.ticket(k)) }); db.setIntent(k, 'open');
     }
     const ctx = `seed ${seed}`;
     const B = board(db, lay);
@@ -263,7 +263,7 @@ test('a fresh plan: work placed ahead takes the slot, equal work never swaps, a 
   const db = fresh();
   const lay = layoutOf([{ id: 'all', catchAll: true, slots: 1 }], 0, []);
   db.upsertTicket(T('low', { outcome: 'b' }));
-  db.startRun({ id: 'low#1', ticket: 'low', job: 'build', ttl: 1000 }); db.setStage('low', 'running');
+  db.startRun({ id: 'low#1', ticket: 'low', job: 'build', ttl: 1000 }); db.setIntent('low', 'open');
   db.upsertTicket(T('peer', { outcome: 'b' }));
   assert.deepEqual(ideal(db, lay).map(p => p.ticket.id), ['low'], 'at a tie the running build stays');
   db.upsertTicket(T('high', { outcome: 'a' }));
@@ -272,7 +272,7 @@ test('a fresh plan: work placed ahead takes the slot, equal work never swaps, a 
   assert.deepEqual(ideal(db, lay).map(p => p.ticket.id), ['high'], 'work placed ahead takes the slot');
   db.setStep('low#1', 'pr', 'done', 'https://example.invalid/o/r/pull/1'); // the build opened its pull request
   db.setPr('low#1', 1);
-  db.setStage('low', 'done');
+  db.setIntent('low', 'closed');
   assert.deepEqual(ideal(db, lay), [], 'a build whose ticket the tracker closed keeps its slot');
 });
 
@@ -312,6 +312,6 @@ test('a blocker borrows the rank of the higher lane it holds up', () => {
   goal(db, 'M-1'); kid(db, 'M-2', 'M-1');
   goal(db, 'L-1'); kid(db, 'L-2', 'L-1');
   assert.deepEqual(ids(plan(db, lanes)), ['L-2@low'], 'the blocker of a top-lane ticket goes before the mid lane');
-  db.setStage('L-2', 'done');
+  db.setIntent('L-2', 'closed');
   assert.deepEqual(ids(plan(db, lanes)), ['A-2@top']);
 });

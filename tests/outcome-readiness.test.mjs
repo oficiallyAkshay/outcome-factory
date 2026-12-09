@@ -68,7 +68,7 @@ test('an outcome review waits while a work child is open, and starts when its wo
   db.upsertTicket({ id: 'X', source: 's', parent: 'G', kind: 'gate', intent: 'open' });
   assert.equal(isReady(db, db.ticket('G')), false);
   assert.equal(explain(db, 'G', LANES, 2), 'waits for 1 open child ticket');
-  db.setStage('W1', 'stopped');
+  db.setIntent('W1', 'cancelled');
   assert.equal(isReady(db, db.ticket('G')), true);
 });
 
@@ -153,7 +153,7 @@ test('one create verb makes every outcome reviewable', () => {
 test('the create verb keeps the stage of an outcome it updates', () => {
   const db = open(':memory:');
   createOutcome(db, { id: 'O-1', source: 'ui', title: 'An outcome' });
-  db.setStage('O-1', 'done');
+  db.setIntent('O-1', 'closed');
   assert.equal(createOutcome(db, { id: 'O-1', source: 'ui', title: 'Renamed' }).stage, 'done');
 });
 

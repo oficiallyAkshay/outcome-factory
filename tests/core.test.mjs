@@ -29,7 +29,7 @@ test('a ticket with an open blocker is not ready', () => {
   db.upsertTicket(T('b'));
   db.upsertTicket(T('a', { blockers: ['b'] }));
   assert.equal(isReady(db, db.ticket('a')), false);
-  db.setStage('b', 'done');
+  db.setIntent('b', 'closed');
   assert.equal(isReady(db, db.ticket('a')), true);
 });
 
