@@ -178,3 +178,43 @@ test('findings given to the repair are used when the last run holds none', async
   assert.equal(r.added, true);
   assert.equal(db.openQuestion('OSS-9').body.choices[0].label, 'A');
 });
+
+// The lost audits (owner, 2026-12-09): the result held a numbered "1. Title. Current: ..." list after "Findings for the owner to pick:", the strict
+// reader found none, and the ticket went to done with no question.
+const NUMBERED = 'CI now: 25 s. Findings for the owner to pick:\n1. Run CI as one job. Current: six jobs each start a runner. Result: six billed minutes. Expected: one job.\n2. Remove the lint job. Current: it checks nothing. Result: one billed minute. Expected: no lint job.\nNo finding: no shards to balance. Nothing filed: waiting for the owner\'s pick.';
+
+test('an audit-pick job whose result lists numbered findings asks the owner and never goes to done', async () => {
+  const { db, go, reported } = setup({ status: 'done', result: NUMBERED });
+  const res = await go();
+  assert.equal(res.state, 'waiting', res.error);
+  const q = db.openQuestion('OSS-2');
+  assert.ok(q, 'a pick question is open');
+  assert.equal(q.body.picks.length, 2);
+  assert.equal(reported.length, 0);
+  assert.notEqual(db.ticket('OSS-2').stage, 'done');
+});
+
+test('an audit-pick job that ends with no readable findings and no "no findings" fails and never goes to done', async () => {
+  const { db, go, reported } = setup({ status: 'done', result: 'I looked at the CI and it is slow in places; see the repository for details.' });
+  const res = await go();
+  assert.equal(res.state, 'failed');
+  assert.match(res.error, /no question for the owner/);
+  assert.equal(db.openQuestion('OSS-2'), null);
+  assert.equal(reported.length, 0);
+  assert.notEqual(db.ticket('OSS-2').stage, 'done');
+});
+
+test('an audit-pick job with one numbered finding among "No finding:" lines is not read as no findings', async () => {
+  const { go, db } = setup({ status: 'done', result: 'Findings: 1. Remove the lint job. Current: it checks nothing. No finding: no shards.' });
+  const res = await go();
+  assert.equal(res.state, 'failed');
+  assert.equal(db.openQuestion('OSS-2'), null);
+});
+
+test('a build job with no pick role and an unreadable numbered result still finishes', async () => {
+  const { db, go, reported } = setup({ status: 'done', result: NUMBERED });
+  db.upsertTicket({ id: 'OSS-2', source: 'test', title: 'Ensemble: build', parent: 'OSS-1', job: 'build', intent: 'open', labels: [] });
+  const res = await go();
+  assert.equal(res.state, 'done');
+  assert.equal(reported.length, 1);
+});
