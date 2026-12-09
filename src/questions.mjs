@@ -1,7 +1,6 @@
 // Questions over many rounds. An answer is a choice, free text, or both. Words are never matched to the offered choices:
 // an answer names a choice only when it is that choice exactly (its label); any other words are a free-text answer.
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
-import { openQuestion } from './router.mjs';
 import { approvalKey, refusal, KEY_SHAPES } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 
@@ -17,7 +16,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
   const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c));
   // The open-question check and the new question are one transaction: two asks at once make one question.
   return db.tx(() => {
-    const open = openQuestion(db, ticket);
+    const open = db.openQuestion(ticket);
     if (open) return open.round;
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
@@ -31,10 +30,10 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
 // A new question goes to the tracker and to chat; one channel failing does not stop the other.
 // base: the engine's address, which attachment links point at.
 export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', classes } = {}) {
-  const before = openQuestion(db, ticket);
+  const before = db.openQuestion(ticket);
   const round = ask(db, ticket, { classes, ...q });
   if (before) return round;
-  const text = questionText(ticket, round, openQuestion(db, ticket).body, base);
+  const text = questionText(ticket, round, db.openQuestion(ticket).body, base);
   await Promise.allSettled([
     toTracker(db, ticket, round, { tracker, base }),
     chat?.post?.(`${ticket}: ${text}`),
@@ -49,7 +48,7 @@ export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', 
 async function toTracker(db, ticket, round, { tracker, base = '' }) {
   if (!tracker?.comment) return;
   try {
-    await tracker.comment(ticket, questionText(ticket, round, openQuestion(db, ticket).body, base), `q:${ticket}:${round}`);
+    await tracker.comment(ticket, questionText(ticket, round, db.openQuestion(ticket).body, base), `q:${ticket}:${round}`);
     db.addEntry({ ticket, kind: 'note', round, body: { posted: 'tracker' }, key: `qt:${ticket}:${round}` });
     db.clearAlarm(`question:${ticket}:${round}`);
   } catch (e) {
@@ -62,7 +61,7 @@ async function toTracker(db, ticket, round, { tracker, base = '' }) {
 export async function repost(db, adapters, { base = '' } = {}) {
   if (!adapters?.tracker?.comment) return;
   for (const ticket of db.openQuestionIds()) {
-    const round = openQuestion(db, ticket)?.round;
+    const round = db.openQuestion(ticket)?.round;
     if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, { tracker: adapters.tracker, base });
   }
 }
@@ -90,7 +89,7 @@ export const answerInstruction = (question, choice, text) =>
 // A typed answer, with no agent in between. Only the open round takes one; false means it took none and the caller keeps the words as a note.
 export function answer(db, ticket, { round, choice = null, text = '', note }) {
   const added = db.tx(() => {
-    const q = openQuestion(db, ticket);
+    const q = db.openQuestion(ticket);
     if (q?.round !== round) return false;
     const named = choiceOf(q.body, { choice, text });
     db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice: named ?? choice, text } : { choice: named ?? choice, text, note }, key: `a:${ticket}:${round}` });
@@ -105,7 +104,7 @@ export function answer(db, ticket, { round, choice = null, text = '', note }) {
 
 // interpret(note, question) -> { kind: 'answer' | 'question' | 'instruction', text }; the fallback treats every note as an answer.
 export async function takeNote(db, ticket, note, { interpret = async n => ({ kind: 'answer', text: n.text }), reply } = {}) {
-  const q = openQuestion(db, ticket);
+  const q = db.openQuestion(ticket);
   // A reader that fails (an agent that is down, a prompt too large) never loses the owner's words: with a
   // question open the note is taken as its answer, as written; otherwise it is kept as a note.
   let read;
@@ -133,7 +132,7 @@ export async function replyJob(db, ticket, note, { agent, tracker, chat } = {}) 
   if (db.entries(ticket, 'reply').some(e => e.key === key)) return null;
   if (!agent) return null;
   const t = db.ticket(ticket) ?? { id: ticket };
-  const question = openQuestion(db, ticket)?.body ?? null;
+  const question = db.openQuestion(ticket)?.body ?? null;
   const text = agent.reply
     ? await agent.reply({ ticket: t, text: note.text, question })
     : (await agent.run({ index: null, ticket: t, run: key, outputs: {}, instructions: [`Answer this question in a few lines: ${note.text}`] }))?.result;

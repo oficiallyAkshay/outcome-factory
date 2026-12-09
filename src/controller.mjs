@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { schedule, inMode as modeLayout, ideal, openQuestion, hasPr, board, mayMove } from './router.mjs';
+import { schedule, inMode as modeLayout, ideal, board, mayMove } from './router.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer } from './questions.mjs';
@@ -86,7 +86,7 @@ export function createController(db, cfg) {
     if (ev.type === 'goal') addGoal(db, p, { id: ev.ticket, job: adapters.tracker?.parentJob });
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own), and not when the
     // intake marked it untrusted (its author may not drive a run): every other note is kept as it is. A read costs an agent call.
-    const worked = t => openQuestion(db, t) || db.runsOf(t).length > 0;
+    const worked = t => db.openQuestion(t) || db.runsOf(t).length > 0;
     if (ev.type === 'note' && ev.ticket && ev.source !== 'chat' && (p.untrusted || !worked(ev.ticket))) {
       db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` });
       return null;
@@ -225,7 +225,7 @@ export function createController(db, cfg) {
   // and the stop of a running one. A closed ticket still finishes a waiting run, and a running one that has a pull request.
   const mover = () => {
     const L = layoutOf(lanes, slots, pools), B = board(db, L);
-    return r => { const t = db.ticket(r.ticket); return !!t && (mayMove(t, B, L) || (t.stage === 'done' && (r.state === 'waiting' || hasPr(db, r.id)))); };
+    return r => { const t = db.ticket(r.ticket); return !!t && (mayMove(t, B, L) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null))); };
   };
 
   // Only the owner stops work that has begun: the tracker stopping the ticket, or the lane going off or plan-only; the
@@ -237,7 +237,7 @@ export function createController(db, cfg) {
     const moves = mover();
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
-      if (!t || checking.has(r.id) || (t.stage === 'done' && hasPr(db, r.id)) || keep.has(t.id)) continue;
+      if (!t || checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null) || keep.has(t.id)) continue;
       if (moves(r) && db.runSteps(r.id).length) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
@@ -418,7 +418,7 @@ export function createController(db, cfg) {
     } else if (said) db.clearAlarm('engine:outage');
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it
     for (const r of db.runsIn('waiting')) {
-      if (openQuestion(db, r.ticket) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
+      if (db.openQuestion(r.ticket) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       if (held?.output?.kind === 'transient') outage = true;
       // No step left to wait on (a redo after failed checks): the run goes back to agent work, which needs a slot.
@@ -490,7 +490,7 @@ export function createController(db, cfg) {
     let wanted;
     const moves = mover();
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
-      if (openQuestion(db, r.ticket) || !moves(r)) continue;
+      if (db.openQuestion(r.ticket) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
       // A run with no step left to wait on resumes only when the planner picks its ticket (as tick does).
       if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) continue;

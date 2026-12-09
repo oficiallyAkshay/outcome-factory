@@ -1,15 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { plan, ideal, isReady, explain, blockerCycles, billingHold, board, outcomeKey } from '../src/router.mjs';
+import { plan, ideal, blockerCycles, billingHold, board, outcomeKey } from '../src/router.mjs';
 import { layoutOf, checkLanes } from '../src/lanes.mjs';
+import { isReady, explain } from './fixtures/router-view.mjs';
 import { ask } from '../src/questions.mjs';
 import { createApi } from '../src/api.mjs';
 
 const clock = (start = 1000) => { let t = start; const f = () => ++t; f.jump = ms => (t += ms); return f; };
 const fresh = () => open(':memory:', { now: clock() });
 const T = (id, o = {}) => ({ id, source: 'test', job: 'build', outcome: 'a', ...o });
-const ALL = [{ id: 'all', catchAll: true, slots: 1 }];
+const ALL = n => layoutOf([{ id: 'all', catchAll: true, slots: 1 }], n, []);
 
 // Lanes by repository: web and api, a catch-all, and a review pool.
 const BY_REPO = { lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'api', key: 'repo', values: ['api-svc'], slots: 1 }, { id: 'rest', catchAll: true, slots: 1 }],
@@ -131,7 +132,7 @@ test('outcomeKey: the outcome, else the parent, else the ticket', () => {
 test('explain names the open blocker', () => {
   const db = fresh();
   db.upsertTicket(T('b')); db.upsertTicket(T('a', { blockers: ['b'] }));
-  assert.equal(explain(db, 'a', ALL, 1), 'Blocked by b');
+  assert.equal(explain(db, 'a', ALL(1)), 'Blocked by b');
 });
 
 test('explain says when the ticket waits for an answer', () => {
@@ -141,24 +142,24 @@ test('explain says when the ticket waits for an answer', () => {
   db.addEntry({ ticket: 'a', kind: 'answer', round: 1, body: { text: 'this' } });
   ask(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'and?' });
   db.setIntent('a', 'open');
-  assert.equal(explain(db, 'a', ALL, 1), 'Waits for your answer');
+  assert.equal(explain(db, 'a', ALL(1)), 'Waits for your answer');
 });
 
 test('explain says when the ticket has no job', () => {
   const db = fresh();
   db.upsertTicket(T('a', { job: null }));
-  assert.equal(explain(db, 'a', ALL, 1), 'no job is set');
+  assert.equal(explain(db, 'a', ALL(1)), 'no job is set');
 });
 
 test('explain says a picked ticket starts next, and a later one waits its turn', () => {
   const db = fresh();
   db.upsertTicket(T('a', { rank: 2 })); db.upsertTicket(T('b', { rank: 1 }));
-  assert.equal(explain(db, 'a', ALL, 1), 'starts next in all');
-  assert.equal(explain(db, 'b', ALL, 1), '2nd in all, 1 slot');
+  assert.equal(explain(db, 'a', ALL(1)), 'starts next in all');
+  assert.equal(explain(db, 'b', ALL(1)), '2nd in all, 1 slot');
 });
 
 test('explain says a missing ticket is missing', () => {
-  assert.equal(explain(fresh(), 'nope', ALL, 1), 'no ticket nope');
+  assert.equal(explain(fresh(), 'nope', ALL(1)), 'no ticket nope');
 });
 
 test('a blocker cycle is reported and never loops', () => {
@@ -168,15 +169,15 @@ test('a blocker cycle is reported and never loops', () => {
   const cycles = blockerCycles(db);
   assert.equal(cycles.length, 1);
   assert.deepEqual([...cycles[0]].sort(), ['a', 'b', 'c']);
-  assert.deepEqual(plan(db, ALL, 5), []);
-  assert.match(explain(db, 'a', ALL, 1), /^blocker cycle: a → b → c → a$/);
-  assert.equal(explain(db, 'd', ALL, 1), 'Blocked by a');
+  assert.deepEqual(plan(db, ALL(5)), []);
+  assert.match(explain(db, 'a', ALL(1)), /^blocker cycle: a → b → c → a$/);
+  assert.equal(explain(db, 'd', ALL(1)), 'Blocked by a');
 });
 
 test('GET /api/tickets/:id/why returns the plain reason', async () => {
   const db = fresh();
   db.upsertTicket(T('b')); db.upsertTicket(T('a', { blockers: ['b'] }));
-  const srv = createApi(db, { lanes: ALL, slots: 1 }).listen(0);
+  const srv = createApi(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1 }).listen(0);
   await new Promise(r => srv.once('listening', r));
   try {
     const res = await fetch(`http://127.0.0.1:${srv.address().port}/api/tickets/a/why`);
@@ -242,10 +243,10 @@ test('a run that only re-checks its wait holds no slot, and a run that works doe
   db.startRun({ id: 'w#1', ticket: 'w', job: 'build', ttl: 1000 });
   db.setStep('w#1', 'build/make', 'done', 'ok');
   db.setStep('w#1', 'build/merged', 'waiting');
-  assert.deepEqual(plan(db, ALL, 1).map(p => p.ticket.id), ['x']);
+  assert.deepEqual(plan(db, ALL(1)).map(p => p.ticket.id), ['x']);
   // Once the wait has passed and a later step works, the run holds its slot again.
   db.setStep('w#1', 'build/merged', 'done', true);
-  assert.deepEqual(plan(db, ALL, 1), []);
+  assert.deepEqual(plan(db, ALL(1)), []);
 });
 
 test('a ticket with an open run is never started twice', () => {
@@ -255,7 +256,7 @@ test('a ticket with an open run is never started twice', () => {
     db.startRun({ id: 'r#1', ticket: 'r', job: 'build', ttl: 1000 });
     db.moveRun('r#1', ['running'], state);
     if (state === 'running') db.setStep('r#1', 'build/merged', 'waiting'); // a wait re-check: no slot, and still not started again
-    assert.deepEqual(plan(db, ALL, 2).map(p => p.ticket.id), ['x'], state);
+    assert.deepEqual(plan(db, ALL(2)).map(p => p.ticket.id), ['x'], state);
   }
 });
 
@@ -283,8 +284,8 @@ test('explain names a held intent and an open billing question, never a queue po
   db.upsertTicket(T('A-1', { repo: 'api-svc', intent: 'cancelled' }));
   db.addEntry({ ticket: 'A-1', kind: 'finding', key: 'billing:api-svc:1', body: { repo: 'api-svc', round: 1, error: 'billing' } });
   const lx = L();
-  assert.match(explain(db, 'H-1', lx.lanes, 1, lx.pools), /held/);
-  assert.match(explain(db, 'B-1', lx.lanes, 1, lx.pools), /billing/);
+  assert.match(explain(db, 'H-1', lx), /held/);
+  assert.match(explain(db, 'B-1', lx), /billing/);
   assert.equal(isReady(db, db.ticket('B-1')), false);
 });
 

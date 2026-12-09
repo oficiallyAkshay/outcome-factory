@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { isReady } from '../src/router.mjs';
+import { isReady } from './fixtures/router-view.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { takeNote } from '../src/questions.mjs';
