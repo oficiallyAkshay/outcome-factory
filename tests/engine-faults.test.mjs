@@ -80,6 +80,25 @@ test('status and doctor read a failed boot from the file beside the database, wi
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('status and doctor list every live alarm, a tracker one once (tracker health shows it), and status says when the engine is paused', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-faults-'));
+  try {
+    const cfg = join(dir, 'outcome-factory.json');
+    const db = open(join(dir, 'work.db'));
+    db.alarm({ key: 'event:e1', text: 'event note failed 5 times and was dropped' });
+    db.alarm({ key: 'disarm:r1:a', text: 'gave up disarming the merge' });
+    db.alarm({ key: 'tracker:pull', text: 'the tracker pull failed 5 times in a row' });
+    db.close();
+    const listed = engineFaults(join(dir, 'work.db'));
+    assert.deepEqual(listed.map(f => f.replace(/ \(x\d+\)$/, '')).sort(), ['event note failed 5 times and was dropped', 'gave up disarming the merge']);
+    writeFileSync(cfg, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1, mode: 'live' }], port: 47312, paused: true, db: 'work.db' }));
+    const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'of.mjs');
+    const out = spawnSync(process.execPath, ['--no-warnings', bin, 'status', '--config', cfg], { encoding: 'utf8', env: { ...process.env, OF_HOME: dir } }).stdout;
+    assert.match(out, /paused/);
+    assert.match(out, /fault: gave up disarming the merge/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('an engine that fails to boot exits with its reason in the file, and status prints it', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-faults-'));
   try {
