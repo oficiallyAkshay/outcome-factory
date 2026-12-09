@@ -11,7 +11,8 @@ import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
 import { buildEngine } from '../src/engine.mjs';
 import { doctor } from '../src/setup.mjs';
-import { local, addGoal } from '../adapters/tracker/local.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { addGoal } from '../src/outcomes.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const bin = join(root, 'bin/of.mjs');
@@ -192,8 +193,8 @@ test('a restart and a goal each add their own wake event, once', () => {
 
 test('attachment links use the public address when one is set, else the local one', async () => {
   const db = open();
-  assert.equal((await buildEngine({ ...cfgOf(), webhooks: { publicUrl: 'https://engine.example/' } }, { db })).adapters.base, 'https://engine.example');
-  assert.equal((await buildEngine({ ...cfgOf(), port: 7999 }, { db })).adapters.base, 'http://127.0.0.1:7999');
+  assert.equal((await buildEngine({ ...cfgOf(), webhooks: { publicUrl: 'https://engine.example/' } }, { db })).rules.base, 'https://engine.example');
+  assert.equal((await buildEngine({ ...cfgOf(), port: 7999 }, { db })).rules.base, 'http://127.0.0.1:7999');
 });
 
 test('a retried child filing with the same key makes one child and one made record', async () => {

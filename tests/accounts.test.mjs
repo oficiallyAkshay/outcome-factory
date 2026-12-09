@@ -12,14 +12,14 @@ const ACCOUNTS = [
 ];
 
 test('the pool refuses an account without a name, kind or limit', () => {
-  assert.throws(() => accountPool({ accounts: [{ name: 'x', kind: 'other', limit: 1 }] }), /kind/);
-  assert.throws(() => accountPool({ accounts: [{ kind: 'api-key', keyEnv: 'K', limit: 1 }] }), /name/);
-  assert.throws(() => accountPool({ accounts: [{ name: 'x', kind: 'api-key', keyEnv: 'K' }] }), /limit/);
+  assert.throws(() => accountPool({ accounts: [{ name: 'x', kind: 'other', limit: 1 }], db: open(':memory:') }), /kind/);
+  assert.throws(() => accountPool({ accounts: [{ kind: 'api-key', keyEnv: 'K', limit: 1 }], db: open(':memory:') }), /name/);
+  assert.throws(() => accountPool({ accounts: [{ name: 'x', kind: 'api-key', keyEnv: 'K' }], db: open(':memory:') }), /limit/);
 });
 
 test('the pool picks the account with the most headroom', () => {
   const now = clock();
-  const pool = accountPool({ accounts: ACCOUNTS, now });
+  const pool = accountPool({ accounts: ACCOUNTS, now, db: open(':memory:', { now }) });
   assert.equal(pool.pick().name, 'a'); // equal headroom: by name
   pool.record('a', 3);
   assert.equal(pool.pick().name, 'b');
@@ -31,13 +31,13 @@ test('the pool picks the account with the most headroom', () => {
 });
 
 test('an account selects itself by config dir or by key env', () => {
-  const pool = accountPool({ accounts: ACCOUNTS, environ: { KEY_B: 'secret-b' } });
+  const pool = accountPool({ accounts: ACCOUNTS, db: open(':memory:'), environ: { KEY_B: 'secret-b' } });
   assert.deepEqual(pool.envFor('a'), { CLAUDE_CONFIG_DIR: '/cfg/a' });
   assert.deepEqual(pool.envFor('b'), { ANTHROPIC_API_KEY: 'secret-b' });
 });
 
 test('a run records usage from the proof entry, else one run', async () => {
-  const pool = accountPool({ accounts: [{ name: 'a', kind: 'subscription', configDir: '/a', limit: 1000, unit: 'tokens' }, { name: 'r', kind: 'subscription', configDir: '/r', limit: 5 }] });
+  const pool = accountPool({ accounts: [{ name: 'a', kind: 'subscription', configDir: '/a', limit: 1000, unit: 'tokens' }, { name: 'r', kind: 'subscription', configDir: '/r', limit: 5 }], db: open(':memory:') });
   await pool.env(async env => { assert.equal(env.CLAUDE_CONFIG_DIR, '/a'); return { result: 'x', proof: { usage: { tokens: 400 } } }; });
   assert.equal(pool.status().find(s => s.name === 'a').used, 400);
   // a has 600 tokens left of 1000 (60%), r has 5 of 5 runs (100%): r goes next, and a run counts one.
@@ -46,7 +46,7 @@ test('a run records usage from the proof entry, else one run', async () => {
 });
 
 test('a limit error marks the account exhausted and the call retries on another', async () => {
-  const pool = accountPool({ accounts: ACCOUNTS, environ: { KEY_B: 'k' } });
+  const pool = accountPool({ accounts: ACCOUNTS, db: open(':memory:'), environ: { KEY_B: 'k' } });
   const seen = [];
   const out = await pool.env(async env => {
     seen.push(env.CLAUDE_CONFIG_DIR ?? env.ANTHROPIC_API_KEY);

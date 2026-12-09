@@ -20,7 +20,7 @@ const hubWith = (diff, known = []) => {
   return { pushed, diff: async () => diff, named: async h => known.includes(h), push: async a => { pushed.push(a.branch); return a.branch; }, openPr: async () => 'https://github.com/o/r/pull/1' };
 };
 const push = async (hub, screen = {}, { db = open(':memory:'), branch = 'of/T-1' } = {}) => {
-  const { code } = builtins({ github: hub, screen });
+  const { code } = builtins({ github: hub }, { screen });
   return code['github.push']({ db, ticket: { id: 'T-1' }, outputs: {}, step: { branch } });
 };
 const stopOf = async p => { try { await p; } catch (e) { return e; } assert.fail('the screen let it through'); };
@@ -84,7 +84,7 @@ test('outbound-screen-private-word-in-public-text-stops-the-write', async () => 
   const tracker = { comment: async (id, t) => posted.push(t), create: async t => { made.push(t); return { id: `N-${made.length}` }; } };
   const opened = [];
   const hub = { openPr: async a => { opened.push(a); return 'https://github.com/o/r/pull/1'; } };
-  const { code } = builtins({ github: hub, tracker, screen: { wordsFile: words } });
+  const { code } = builtins({ github: hub, tracker }, { screen: { wordsFile: words } });
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
   const ctx = x => ({ db, run: 'r1', ticket: { id: 'T-1', title: 'Fix the page' }, outputs: {}, step: {}, ...x });
@@ -120,7 +120,7 @@ test('outbound-screen-approval-is-bound-to-the-changed-lines', async () => {
   db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
   let diff = diffOf('deploy/a.conf', ['+a = 1']);
   const hub = { ...hubWith(''), diff: async () => diff };
-  const { code } = builtins({ github: hub, screen: { protected: ['deploy/**'] } });
+  const { code } = builtins({ github: hub }, { screen: { protected: ['deploy/**'] } });
   const runbook = { id: 'ship', steps: [{ id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-1' } }] };
   const go = run => runJob(db, { run, runbook, ticket: { id: 'T-1' }, code });
   // The stop is a typed question that carries the key of its lines.
@@ -197,7 +197,7 @@ test('outbound-screen-a-typed-approval-clears-the-stop', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
   const hub = { ...hubWith(''), diff: async () => diffOf('deploy/a.conf', ['+a = 1']) };
-  const { code } = builtins({ github: hub, screen: { protected: ['deploy/**'] } });
+  const { code } = builtins({ github: hub }, { screen: { protected: ['deploy/**'] } });
   const runbook = { id: 'ship', steps: [{ id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-1' } }] };
   const go = run => runJob(db, { run, runbook, ticket: { id: 'T-1' }, code });
   assert.equal((await go('r1')).state, 'waiting');

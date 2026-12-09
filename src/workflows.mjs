@@ -131,13 +131,13 @@ function fileOrder(files) {
 
 // File a plan's tickets under the running ticket, through the shared child filing: the outbound screen,
 // one upsert, and a record on the parent. Returns { key: ticket id }.
-export async function fileTickets(plan, { parent = null, db, adapters = {} }) {
+export async function fileTickets(plan, { parent = null, db, adapters = {}, screen }) {
   const files = plan.files.map((f, i) => ({ ...f, key: keyOf(f, i) }));
   const order = fileOrder(files);
   const ids = {};
   if (!order.length) return ids;
   if (typeof adapters.tracker?.create !== 'function') throw new Error('no tracker with a create call');
-  screenChildren(db, adapters, parent, order.map(f => ({ title: f.title, body: f.text ?? null })));
+  screenChildren(db, screen, parent, order.map(f => ({ title: f.title, body: f.text ?? null })));
   for (const f of order) ids[f.key] = await fileChild(db, adapters, parent, { title: f.title, body: f.text ?? null, blockers: (f.blockedBy ?? []).map(b => ids[b]), job: f.runbook ?? null, key: `file:${parent ?? ''}:${f.key}` });
   return ids;
 }
@@ -148,7 +148,7 @@ export function workflowSteps(adapters, cfg) {
   return {
     'workflow.file': async ({ step, ticket, db }) => {
       const plan = planWorkflow(step.with?.workflow ?? step.workflow, { runbooks: cfg.runbooks, workflows: cfg.workflows, params: ticket.params ?? {}, strict: false });
-      return fileTickets(plan, { parent: ticket.id, db, adapters });
+      return fileTickets(plan, { parent: ticket.id, db, adapters, screen: cfg.screen });
     },
   };
 }

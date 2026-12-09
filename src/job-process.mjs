@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // One job in its own process: node src/job-process.mjs --db <file> --run <id> --engine <module> [--config <file>] [--ttl <ms>]
-// The engine module's default export takes { config, db } and gives { runbooks, code, waits, adapters }.
+// The engine module's default export takes { config, db } and gives { runbooks, code, waits, adapters, rules, policy }.
 // SIGTERM lets the running step finish, then records the run for resume. A kill leaves the step 'running';
 // the claim then runs out and the controller resumes the run at that step.
 import { parseArgs } from 'node:util';

@@ -5,11 +5,11 @@
 //   comment keeps the engine's report on the ticket as a finding entry.
 //   unblock takes a blocker off a ticket (a closed outcome releases the tickets it held).
 //   tick    ticks a met Done-when line in the ticket's text.
-//   pull    has nothing to bring in: a person adds work with addGoal (the goal command or POST /api/goals).
-import { createOutcome, tickLine } from '../../src/outcomes.mjs';
+//   pull    has nothing to bring in: a person adds work with addGoal (src/outcomes.mjs: the goal command or POST /api/goals).
+import { tickLine } from '../../src/stage.mjs';
 
 // The next free id of the form <prefix>-<n>, counting the tickets already under that prefix.
-function nextId(db, prefix, taken = () => false) {
+export function nextId(db, prefix, taken = () => false) {
   let n = db.raw.prepare(`SELECT count(*) n FROM tickets WHERE id GLOB ? AND id NOT GLOB ?`).get(`${prefix}-[0-9]*`, `${prefix}-[0-9]*-*`).n + 1;
   while (db.ticket(`${prefix}-${n}`) || taken(`${prefix}-${n}`)) n++;
   return `${prefix}-${n}`;
@@ -46,22 +46,4 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
       if (body !== null) db.upsertTicket({ ...t, body });
     },
   };
-}
-
-// A typed goal: a parent ticket G-<n> that runs the outcome review. Its first line is the title; the whole text is the body.
-// repos: the config's adapters.repos. With one repo the goal takes it; with several the goal must name one.
-export function addGoal(db, { text, repo = null } = {}, { repos = null, source = 'cli', key = null, job = undefined } = {}) {
-  if (typeof text !== 'string' || !text.trim()) throw Object.assign(new Error('text is required: what the goal is and when it is done'), { status: 400 });
-  const names = Object.keys(repos ?? {});
-  if (repo && names.length && !names.includes(repo)) throw Object.assign(new Error(`no repo ${repo}; known: ${names.join(', ')}`), { status: 400 });
-  if (!repo && names.length > 1) throw Object.assign(new Error(`name a repo with --repo: ${names.join(', ')}`), { status: 400 });
-  const body = text.trim();
-  const title = body.split('\n')[0].trim().slice(0, 200);
-  // The id is read and written in one transaction (BEGIN IMMEDIATE takes the write lock first), so two processes on one database cannot pick the same G-n.
-  // The goal and its keyed event are one transaction: a retry finds both or neither. The payload keeps the request, so a reused key can be told from a replay.
-  return db.tx(() => {
-    const t = createOutcome(db, { id: nextId(db, 'G'), source: 'local', title, body, blockers: [], stage: 'ready', repo: repo ?? names[0] ?? null }, { job });
-    db.addEvent({ key: key ?? `goal:${t.id}`, source, type: 'goal', ticket: t.id, payload: { text: body, repo: repo ?? null } }); // wakes the controller
-    return t;
-  });
 }

@@ -3,8 +3,7 @@
 // comments (each one marked, so a pull never reads them as notes) and, if configured, state moves.
 // The interface every tracker adapter follows is in README.md next to this file.
 import { createHash } from 'node:crypto';
-import { intentOf as intentOfState } from '../../src/stage.mjs';
-import { tickLine } from '../../src/outcomes.mjs';
+import { intentOf as intentOfState, tickLine } from '../../src/stage.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';

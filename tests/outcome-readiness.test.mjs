@@ -13,9 +13,9 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { takeNote } from '../src/questions.mjs';
 import { fromLinear } from '../src/intake.mjs';
-import { createOutcome, REVIEW_JOB } from '../src/outcomes.mjs';
+import { createOutcome, addGoal, REVIEW_JOB } from '../src/outcomes.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
-import { local, addGoal } from '../adapters/tracker/local.mjs';
+import { local } from '../adapters/tracker/local.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },

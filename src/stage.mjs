@@ -3,6 +3,7 @@
 // and questions. The stage is a function of both, and stageOf below is the only place it is computed. The stored
 // tickets.stage column is a cache that db.refreshStage writes from it.
 // The tracker never says 'running' or 'waiting': only a run does.
+// The Done-when lines of a ticket's text are read here too, so the kernel and the adapters share one reader.
 
 // Runs that are still open: a job holds them, or they wait. A cancelling run still works until its job stops.
 export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
@@ -72,4 +73,31 @@ export function stageFacts(raw, ids = null) {
     of(r.ticket).last = { ...r, keepOpen: !!r.keepOpen, withdrawn: !!r.withdrawn };
   for (const q of openQuestionRows(raw, ids)) of(q.ticket).asked = true;
   return facts;
+}
+
+// The Done-when lines of a ticket's text: the list items under a "Done when" heading, up to the next heading or a
+// blank line after the list, with any checkbox taken off. The text is the tracker's; a tick on it is not a result.
+export const doneWhen = body => items(String(body ?? '').split('\n')).map(x => x.text);
+function items(rows) {
+  const at = rows.findIndex(l => /^\s*(#+\s*)?(done when|kept true when)\b/i.test(l));
+  const out = [];
+  if (at < 0) return out;
+  for (let i = at + 1; i < rows.length; i++) {
+    if (/^\s*#/.test(rows[i]) || (out.length && !rows[i].trim())) break;
+    const m = rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?(.+?)\s*$/);
+    if (m) out.push({ i, text: m[2] });
+  }
+  return out;
+}
+
+// The text with Done-when line `line` ticked, when that line still reads `text` and has an open checkbox; else null.
+// Nothing else in the text changes.
+export function tickLine(body, line, text) {
+  const rows = String(body ?? '').split('\n');
+  const it = items(rows)[line - 1];
+  if (it?.text !== text) return null;
+  const ticked = rows[it.i].replace(/^(\s*[-*]\s*)\[ \]/, '$1[x]');
+  if (ticked === rows[it.i]) return null;
+  rows[it.i] = ticked;
+  return rows.join('\n');
 }

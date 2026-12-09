@@ -249,7 +249,7 @@ test('a question is a typed record: choices by label, attachments as blob links,
   const f = fakes();
   const hash = db.putBlob(Buffer.from('picture bytes'), 'image/png');
   await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Which logo?', choices: ['Round', { label: 'Square', description: 'sharp corners' }],
-    attachments: [{ hash, name: 'logo.png', type: 'image/png' }] }, { ...f, base: 'http://engine.test' });
+    attachments: [{ hash, name: 'logo.png', type: 'image/png' }] }, f, { base: 'http://engine.test' });
   const q = db.entries('a', 'question')[0].body;
   assert.deepEqual(q.choices, [{ label: 'Round' }, { label: 'Square', description: 'sharp corners' }]);
   assert.deepEqual(q.attachments, [{ hash, name: 'logo.png', type: 'image/png' }]);
@@ -303,7 +303,7 @@ test('a blocked agent result carries attachments as worktree file paths, and the
   const run = async () => 'RESULT: {"status":"blocked","result":"Does it look right?","suggestion":"Yes","evidence":"a test","choices":["Yes","Fix it"],"attachments":["shot.png","../outside.txt"]}';
   const agent = cliAgent({ preset: 'codex', run, cwd: dir });
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
-  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, base: 'http://engine.test' } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker }, rules: { base: 'http://engine.test' } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
   const hash = createHash('sha256').update('png bytes').digest('hex');

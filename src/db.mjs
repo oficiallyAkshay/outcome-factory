@@ -7,8 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync } from 'node:fs';
 import { dirname, basename, join } from 'node:path';
 import { assertValid } from './schema.mjs';
-import { stageOf, stageFacts, openQuestionRows, intentOfStage, OPEN_RUN } from './stage.mjs';
-import { doneWhen } from './outcomes.mjs';
+import { stageOf, stageFacts, openQuestionRows, intentOfStage, doneWhen, OPEN_RUN } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 
 

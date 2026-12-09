@@ -18,8 +18,8 @@ test('a port override reaches the loaded config and the links the engine posts',
     process.env.OF_PORT = '7611';
     const cfg = loadConfig(f);
     assert.equal(cfg.port, 7611);
-    const { adapters } = await buildEngine(cfg, { db: open(':memory:') });
-    assert.equal(adapters.base, 'http://127.0.0.1:7611');
+    const { rules } = await buildEngine(cfg, { db: open(':memory:') });
+    assert.equal(rules.base, 'http://127.0.0.1:7611');
   } finally { saved === undefined ? delete process.env.OF_PORT : (process.env.OF_PORT = saved); }
 });
 

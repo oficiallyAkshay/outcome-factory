@@ -60,11 +60,10 @@ test('the default agent runs claude with stream-json, max turns and permission m
   assert.equal(out.branch, 'of/T-1');
   assert.equal(out.proof.usage.tokens, 2102 + 1294 + 40211 + 5310);
   assert.equal(out.proof.usage.cost_usd, 0.1874);
-  const proof = db.entries('T-1', 'proof');
-  assert.equal(proof.length, 1);
-  assert.equal(proof[0].body.costUsd, 0.1874);
-  assert.equal(proof[0].body.usage.cacheRead, 40211);
-  assert.equal(proof[0].body.step, 'build');
+  assert.equal(out.proof.costUsd, 0.1874);
+  assert.equal(out.proof.usage.cacheRead, 40211);
+  assert.equal(out.proof.step, 'build');
+  assert.equal(db.entries('T-1', 'proof').length, 0, 'the adapter returns its proof; the runner writes the entry');
 });
 
 test('a blocked or failed RESULT fails the step', async () => {
@@ -76,8 +75,7 @@ test('an error result still records proof, then fails', async () => {
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
   const err = '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":12,"session_id":"s","total_cost_usd":0.5,"usage":{"input_tokens":1,"output_tokens":2}}';
-  await assert.rejects(cliAgent({ run: async () => err }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), /error_max_turns/);
-  assert.equal(db.entries('T-1', 'proof')[0].body.costUsd, 0.5);
+  await assert.rejects(cliAgent({ run: async () => err }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), e => /error_max_turns/.test(e.message) && e.proof.costUsd === 0.5);
 });
 
 test('the other presets are data only and build their own command lines', async () => {
@@ -175,6 +173,23 @@ test('the runner hands the agent the database and the step; the controller finis
   assert.equal(finished.length, 1);
 });
 
+test('the runner writes the proof entry of an agent step, once per session, whether the step finished or failed', async () => {
+  const { runJob } = await import('../src/runner.mjs');
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
+  const runbook = { id: 'b', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] };
+  const proof = { sessionId: 's1', costUsd: 1 };
+  const agent = { run: async () => ({ status: 'done', result: 'x', proof }) };
+  await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), adapters: { agent } });
+  assert.deepEqual(db.entries('T-1', 'proof').map(e => e.body), [proof]);
+  db.startRun({ id: 'r2', ticket: 'T-1', job: 'build' });
+  const failing = { run: async () => { throw Object.assign(new Error('agent stopped'), { proof: { sessionId: 's2', costUsd: 2 } }); } };
+  const res = await runJob(db, { run: 'r2', runbook, ticket: db.ticket('T-1'), adapters: { agent: failing } });
+  assert.equal(res.state, 'failed');
+  assert.deepEqual(db.entries('T-1', 'proof').map(e => e.body.costUsd).sort(), [1, 2]);
+});
+
 test('the account pool env hook sets the variables and sees the proof usage', async () => {
   let vars, seenOut;
   const env = async go => { const out = await go({ CLAUDE_CONFIG_DIR: '/acct' }); seenOut = out; return out; };
@@ -188,8 +203,7 @@ test('an agent CLI that exits non-zero with a result on stdout reports that resu
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
   const out = '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":81,"session_id":"s","total_cost_usd":4.1,"usage":{"input_tokens":1,"output_tokens":2}}';
   const run = async () => { throw Object.assign(new Error('claude exited 1: '), { code: 1, out, err: '' }); };
-  await assert.rejects(cliAgent({ run }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), /error_max_turns/);
-  assert.equal(db.entries('T-1', 'proof')[0].body.turns, 81);
+  await assert.rejects(cliAgent({ run }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), e => /error_max_turns/.test(e.message) && e.proof.turns === 81);
 });
 
 test('the agent output names the branch of its run worktree, so the push finds the work the agent committed', async () => {
