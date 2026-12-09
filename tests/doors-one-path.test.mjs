@@ -86,7 +86,7 @@ test('no GET route writes: every table reads the same after every route has answ
   const before = dump();
   const paths = srv.routes.filter(r => r.method === 'GET' && !r.path.startsWith('/hooks') && r.path !== '/api/stream').map(r => r.path
     .replace(':id', 'G-1').replace(':hash', 'abc')).map(p => (p === '/api/metrics' ? '/api/metrics?ticket=G-1' : p));
-  for (const p of [...paths, '/api/tickets/G-1-1', '/api/tickets/G-1-1/why', '/api/outcomes/G-1']) await (await fetch(`${base}${p}`, { headers: { authorization: 'Bearer s' } })).text();
+  for (const p of [...paths, '/api/tickets/G-1-1', '/api/tickets/G-1-1/why']) await (await fetch(`${base}${p}`, { headers: { authorization: 'Bearer s' } })).text();
   assert.equal(dump(), before);
   srv.close();
 });
