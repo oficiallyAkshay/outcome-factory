@@ -1,6 +1,6 @@
 {
- "date": "2026-12-08",
- "lines": 7395,
+ "date": "2026-12-09",
+ "lines": 7497,
  "files": 50,
  "dependencies": 0,
  "node": "22.13",
@@ -8,11 +8,11 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 770
+   "lines": 810
   },
   {
    "file": "src/api.mjs",
-   "lines": 677
+   "lines": 726
   },
   {
    "file": "src/controller.mjs",
@@ -59,12 +59,12 @@
    "lines": 189
   },
   {
-   "file": "src/intake.mjs",
-   "lines": 187
+   "file": "src/questions.mjs",
+   "lines": 188
   },
   {
-   "file": "src/questions.mjs",
-   "lines": 181
+   "file": "src/intake.mjs",
+   "lines": 187
   },
   {
    "file": "src/planner.mjs",
@@ -167,6 +167,10 @@
    "lines": 34
   },
   {
+   "file": "src/child.mjs",
+   "lines": 29
+  },
+  {
    "file": "src/webhooks.mjs",
    "lines": 29
   },
@@ -176,10 +180,6 @@
   },
   {
    "file": "adapters/chat.mjs",
-   "lines": 23
-  },
-  {
-   "file": "src/child.mjs",
    "lines": 23
   },
   {

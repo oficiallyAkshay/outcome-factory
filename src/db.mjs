@@ -225,6 +225,7 @@ const MIGRATIONS = [
   // 32: the Done-when line (from 1) of its outcome that a ticket serves, or null; the review that files it says which.
   `ALTER TABLE tickets ADD COLUMN line INTEGER;`,
 ];
+const PENDING_LINE_MS = 7 * 24 * 3600 * 1000;
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
 // Snapshots: the work database holds the only copy of the decision records, so a copy (VACUUM INTO) is kept beside it
@@ -276,7 +277,7 @@ function migrate(db, path) {
 
 const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the controller across processes
 
-export function open(path = ':memory:', { now = () => Date.now() } = {}) {
+export function open(path = ':memory:', { now = () => Date.now(), log = m => console.error(m) } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
   let db;
@@ -379,6 +380,17 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated`)
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, (t.line === undefined ? cur.line : t.line) ?? null, now());
       if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
+      // A line asked for before the ticket was known (see setLine) lands when the ticket first arrives, if its outcome has that line.
+      if (!cur.id) {
+        const pend = api.pendingLine(t.id);
+        if (pend) {
+          api.dropPendingLine(t.id);
+          const o = m.outcome ?? m.parent;
+          if (t.line !== undefined) { /* the write names its own line */ }
+          else if (o && api.lines(o).some(l => l.line === pend.line)) st('UPDATE tickets SET line=? WHERE id=?').run(pend.line, t.id);
+          else log(`dropped the pending line ${pend.line} for ${t.id}: its outcome has no such Done-when line`);
+        }
+      }
       api.refreshStage(t.id);
       // A new outcome takes the next order, so outcomes start in the order they were made.
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
@@ -456,6 +468,31 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     // An outcome's Done-when lines in order: { line, text, state, value, evidence, run, at }. line counts from 1.
     lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
+    // The Done-when line a ticket serves (a whole number from 1, or null for none), whatever its source: the field is the engine's, and a tracker pull never clears it.
+    setLine(id, line) {
+      if (line !== null && !(Number.isInteger(line) && line >= 1)) throw new Error('line must be a whole number from 1, or null');
+      return api.tx(() => {
+        if (!api.ticket(id)) return null;
+        st('UPDATE tickets SET line=?, updated=? WHERE id=?').run(line, now(), id);
+        changed('ticket');
+        return api.ticket(id);
+      });
+    },
+    // A line asked for on a ticket the engine does not know yet (a filer made it in the tracker and calls before the next
+    // pull): kept 7 days under intake `pendingLine:<id>`, applied when the ticket first arrives. { line, at } or null.
+    setPendingLine(id, line) {
+      api.prunePendingLines();
+      if (line === null) api.dropPendingLine(id); else api.kv(`pendingLine:${id}`, JSON.stringify({ line, at: now() }));
+    },
+    pendingLine(id) {
+      const v = api.kv(`pendingLine:${id}`);
+      if (v === null) return null;
+      const p = JSON.parse(v);
+      if (now() - p.at > PENDING_LINE_MS) { api.dropPendingLine(id); return null; }
+      return p;
+    },
+    dropPendingLine: id => api.kvDelete(`pendingLine:${id}`),
+    prunePendingLines() { for (const k of api.kvKeys('pendingLine:')) api.pendingLine(k.slice('pendingLine:'.length)); },
     // The line texts as the tracker has them: a new or changed text is an open line, a line past the end is gone.
     readLines(outcome, texts) {
       api.tx(() => {
