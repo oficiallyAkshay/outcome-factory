@@ -36,7 +36,7 @@ test('the review records a verdict for each line with its value, evidence and ru
   db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
   const review = { verdict: 'more', tickets: [{ title: 'Find more people' }],
     lines: [{ line: 1, met: true, value: 'loads in 1s', evidence: 'opened the page' }, { line: 2, met: false, value: '3' }, { line: 3, met: true }] };
-  await apply()({ db, run: 'r1', ticket: db.ticket('G'), outputs: { review }, step: {} });
+  await apply({ tracker: local({ db }) })({ db, run: 'r1', ticket: db.ticket('G'), outputs: { review }, step: {} });
   assert.deepEqual(db.lines('G').map(l => [l.state, l.value, l.evidence, l.run]),
     [['met', 'loads in 1s', 'opened the page', 'r1'], ['not met', '3', null, 'r1'], ['met', null, null, 'r1']]);
 });
