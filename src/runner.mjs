@@ -233,6 +233,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (step.kind === 'agent' && out?.status === 'done' && !found.length && !(runbook.steps ?? []).slice(runbook.steps.indexOf(step) + 1).some(x => x.kind === 'agent')) {
           required = await pickRequired(adapters, ticket, runbook);
           if (required) found = findingsOf(out, { loose: true });
+          if (required === 'should' && !found.length) {
+            db.addEntry({ ticket: ticket.id, kind: 'note', key: `no-question:${run}`, body: { text: `Ended with no question for the owner (its role is owner-review). ${String(out?.result ?? '').replace(/\s+/g, ' ').slice(0, 400)}`.trim() } });
+            required = false;
+          }
           if (required && !found.length && !declaresNoFindings(out))
             return failStep(db, run, sid, Object.assign(new Error(`the audit ended with no question for the owner: its result holds no findings list the engine can read and does not say there are no findings. Start of the result: ${String(out?.result ?? '').slice(0, 300)}`), { kind: 'fatal' }), rules.classes);
         }
