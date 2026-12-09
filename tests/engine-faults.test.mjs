@@ -130,3 +130,10 @@ test('reading the engine faults never migrates or snapshots the database', () =>
     assert.equal(existsSync(`${path}.snapshots`), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a database still at the v0.3.0 schema is no fault: the engine migrates it at its next start', async () => {
+  const { v030 } = await import('./fixtures/v030-db.mjs');
+  const path = join(mkdtempSync(join(tmpdir(), 'of-old-')), 'work.db');
+  v030(path);
+  assert.deepEqual(engineFaults(path), []);
+});
