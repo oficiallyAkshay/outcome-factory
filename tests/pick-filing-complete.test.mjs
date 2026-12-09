@@ -25,14 +25,14 @@ function setup({ findings = FINDINGS, headBody = HEAD_BODY, rules = {}, repo = '
   const code = { report: () => 'ok' };
   const go = () => runJob(db, { run: 'OF-2#1', runbook: RB, ticket: db.ticket('OF-2'), adapters, code, rules });
   const pick = async text => { await go(); answer(db, 'OF-2', { round: db.openQuestion('OF-2').round, text }); return go(); };
-  return { db, go, pick, filed: () => db.tickets().filter(t => t.id !== 'OF-1' && t.id !== 'OF-2') };
+  return { db, go, pick, heads: () => db.children('OF-1').filter(t => t.id !== 'OF-2'), filed: () => db.children('OF-1').filter(t => t.id !== 'OF-2').flatMap(h => db.children(h.id)) };
 }
 
 test('a filed pick is titled with the finding sentence, and the key is only the idempotency key', async () => {
   const { db, pick, filed } = setup();
   assert.equal((await pick('leakgate-ci-x')).state, 'done');
   assert.deepEqual(filed().map(t => t.title), ['The leak check does not run in CI']);
-  assert.ok(db.entries('OF-1', 'made').some(e => e.key === 'pick:OF-2:1:leakgate-ci-x'));
+  assert.ok(db.entries(db.children('OF-1').find(t => t.id !== 'OF-2').id, 'made').some(e => e.key === 'pick:OF-2:1:leakgate-ci-x'));
 });
 
 test('a filed pick body holds a Done-when section from the finding, else the fallback line', async () => {
@@ -44,23 +44,27 @@ test('a filed pick body holds a Done-when section from the finding, else the fal
   assert.deepEqual(doneWhenDetail(by['The repository has no SECURITY.md'].body).map(l => l.text), ['The problem described above no longer occurs, and a check proves it']);
 });
 
-test('a pick is filed under the audit parent when it is an outcome head, with the line it serves', async () => {
-  const { pick, filed } = setup();
+test('picks are filed as one compound outcome under the audit conductor, each serving a line of it', async () => {
+  const { pick, filed, heads } = setup();
   await pick('leakgate-ci-x; no-security-policy');
-  const by = Object.fromEntries(filed().map(t => [t.title, t]));
-  assert.equal(by['The leak check does not run in CI'].parent, 'OF-1');
-  assert.equal(by['The leak check does not run in CI'].line, 2, 'the line the finding names');
-  assert.equal(by['The repository has no SECURITY.md'].line, 1, 'else the line the audit serves');
+  assert.equal(heads().length, 1, 'one head, not loose siblings');
+  const [h] = heads();
+  assert.equal(h.parent, 'OF-1');
+  assert.equal(h.job, 'review', 'the head runs the outcome review');
+  assert.equal(h.intent, 'held');
+  assert.equal(h.line, 2, 'the head serves the line the finding names');
+  assert.deepEqual(doneWhenDetail(h.body).map(l => l.text), ['Fixed: The leak check does not run in CI', 'Fixed: The repository has no SECURITY.md']);
+  assert.deepEqual(filed().map(t => [t.title, t.parent, t.line]), [['The leak check does not run in CI', h.id, 1], ['The repository has no SECURITY.md', h.id, 2]]);
 });
 
 test('a named line that the head does not have is not used: the audit\'s own line serves, else none', async () => {
-  const { pick, filed } = setup({ findings: [{ ...FINDINGS[0], line: 9 }], headBody: 'Head.\n\n## Done when\n- One only\n' });
+  const { pick, heads } = setup({ findings: [{ ...FINDINGS[0], line: 9 }], headBody: 'Head.\n\n## Done when\n- One only\n' });
   await pick('leakgate-ci-x');
-  assert.equal(filed()[0].line, 1);
+  assert.equal(heads()[0].line, 1);
   const bare = setup({ findings: [{ ...FINDINGS[0], line: 9 }], headBody: 'Head.\n\n## Done when\n- One only\n' });
   bare.db.upsertTicket({ id: 'OF-2', source: 'test', line: null });
   await bare.pick('leakgate-ci-x');
-  assert.equal(bare.filed()[0].line, null);
+  assert.equal(bare.heads()[0].line, null);
 });
 
 test('the repository label of a finding is filed when the repository is in the config', async () => {
@@ -101,13 +105,15 @@ test('several picks of one repository get no blockers', async () => {
 });
 
 test('filed picks are Backlog tickets with the default job, recorded as made, and a repeat files nothing', async () => {
-  const { db, go, pick, filed } = setup();
+  const { db, go, pick, filed, heads } = setup();
   await pick('leakgate-ci-x; no-security-policy');
   assert.ok(filed().every(t => t.intent === 'held' && t.job === 'build'));
-  assert.equal(db.entries('OF-1', 'made').length, 2);
+  assert.equal(db.entries('OF-1', 'made').length, 1, 'the head is recorded on the conductor');
+  assert.equal(db.entries(heads()[0].id, 'made').length, 2, 'each pick is recorded on the head');
   await go();
   assert.equal(filed().length, 2);
-  assert.equal(db.entries('OF-1', 'made').length, 2);
+  assert.equal(heads().length, 1);
+  assert.equal(db.entries('OF-1', 'made').length, 1);
 });
 
 test('findingsOf and pickQuestion carry the optional done list and line', () => {

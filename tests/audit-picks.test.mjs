@@ -7,6 +7,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { findingsOf, picksOf, NONE, ELSE } from '../src/picks.mjs';
 
 const COMMENT = 'Full audit, no break found: all green. Four findings for the owner to pick: (1) codeql-misses-javascript-and-python: the code scan reads only Swift; the website is never scanned. (2) no-security-policy: the repository has no SECURITY.md. (3) pip-without-require-hashes: the window tree installs without hashes. (4) stale-pull-request-105: an open pull request is three weeks old. Nothing filed until the owner picks.';
+const picked = (db, conductor, audit) => db.children(conductor).filter(t => t.id !== audit).flatMap(h => db.children(h.id)); // the picks sit under the one outcome head filed for them
 const AUDIT = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 
 function setup(out) {
@@ -63,14 +64,14 @@ test('the answer files only the picked findings as tickets under the conductor, 
   assert.ok(answer(db, 'OSS-2', { round, choice: null, text: 'no-security-policy, stale-pull-request-105' }));
   const res = await go();
   assert.equal(res.state, 'done');
-  const kids = db.children('OSS-1').filter(t => t.id !== 'OSS-2');
+  const kids = picked(db, 'OSS-1', 'OSS-2');
   assert.equal(kids.length, 2);
   assert.deepEqual(kids.map(k => k.title).sort(), ['no-security-policy', 'stale-pull-request-105']);
   assert.ok(kids.every(k => k.intent === 'held'), 'filed in Backlog: held, not started');
   assert.equal(reported.length, 1);
   // The same answer read again files nothing more.
   await go();
-  assert.equal(db.children('OSS-1').filter(t => t.id !== 'OSS-2').length, 2);
+  assert.equal(picked(db, 'OSS-1', 'OSS-2').length, 2);
 });
 
 test('"None of these" files nothing and the ticket finishes', async () => {
@@ -79,7 +80,7 @@ test('"None of these" files nothing and the ticket finishes', async () => {
   answer(db, 'OSS-2', { round: db.openQuestion('OSS-2').round, choice: NONE, text: '' });
   const res = await go();
   assert.equal(res.state, 'done');
-  assert.equal(db.children('OSS-1').filter(t => t.id !== 'OSS-2').length, 0);
+  assert.equal(picked(db, 'OSS-1', 'OSS-2').length, 0);
 });
 
 test('"Something else" with words files one ticket from those words', async () => {
@@ -88,7 +89,7 @@ test('"Something else" with words files one ticket from those words', async () =
   answer(db, 'OSS-2', { round: db.openQuestion('OSS-2').round, choice: ELSE, text: 'Check the release notes too' });
   const res = await go();
   assert.equal(res.state, 'done');
-  assert.deepEqual(db.children('OSS-1').filter(t => t.id !== 'OSS-2').map(t => t.title), ['Check the release notes too']);
+  assert.deepEqual(picked(db, 'OSS-1', 'OSS-2').map(t => t.title), ['Check the release notes too']);
 });
 
 test('picksOf reads labels in the choice or in the text, one or many, and ignores other words', () => {
@@ -152,7 +153,7 @@ test('an answer to a taken-back ticket files its picks and the run ends done', a
   const AUDIT_RB = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
   const res = await runJob(db, { run: r.run, runbook: AUDIT_RB, ticket: db.ticket('OSS-2'), adapters: { ...adapters, agent: { run: async () => { throw new Error('the agent must not run again'); } } }, code: { report: () => { throw new Error('the report must not run again'); } } });
   assert.equal(res.state, 'done');
-  assert.deepEqual(db.children('OSS-1').filter(t => t.id !== 'OSS-2').map(t => t.title), ['no-security-policy']);
+  assert.deepEqual(picked(db, 'OSS-1', 'OSS-2').map(t => t.title), ['no-security-policy']);
 });
 
 test('free-form numbered lists of finished audits are read: "1) Title. Current: ...", "1. **Title**", "(1) Title: ..."', () => {

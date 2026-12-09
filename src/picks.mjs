@@ -3,7 +3,7 @@
 // picked findings as Backlog tickets under the ticket's conductor, and only then does the step end (owner, 2026-12-09).
 // Findings come from the result's `findings` list ({ key, title, problem, evidence, done, line, repo }); the older comment form
 // "Four findings for the owner to pick: (1) name: text (2) name: text" is read when there is no list.
-import { fileChild, screenChildren } from './child.mjs';
+import { fileOutcome } from './outcome-file.mjs';
 import { doneWhenDetail } from './stage.mjs';
 import { ask } from './questions.mjs';
 import { isPickGated } from './roles.mjs';
@@ -42,7 +42,6 @@ function looseFindings(text) {
 
 // A finding's optional `done` (a list of checkable lines, or one line) and `line` (the Done-when line of the outcome it serves).
 const doneOf = d => (Array.isArray(d) ? d : typeof d === 'string' ? [d] : []).map(x => String(x ?? '').trim()).filter(Boolean);
-const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
 
 export function findingsOf(out, { loose = false } = {}) {
   if (Array.isArray(out?.findings)) {
@@ -101,42 +100,40 @@ export async function pickGated(adapters, ticket, runbook, out = null) {
   try { return isPickGated(await adapters?.tracker?.roles?.(ticket.id)); } catch { return true; }
 }
 
-// The ticket text of a pick: the finding, then a Done-when section the tracker and the outcome review read as checkable lines.
-const bodyOf = (text, done) => `${String(text).trim()}\n\n## Done when\n${(done?.length ? done : [FALLBACK_DONE]).map(d => `- ${d}`).join('\n')}\n`;
-
-// Where a pick goes: under the audit ticket's own parent when that parent is an outcome head (it has Done-when lines), else
-// as before (the parent, or the ticket). line: the Done-when line of the head that the pick serves, when the head has it.
+// Where the picks go: the audit's conductor (its parent; the audit itself when it has none). line: the Done-when line of that
+// conductor the new outcome serves, when the conductor has it: the finding's named line, else the audit's own.
 function placeOf(db, ticket, wanted) {
-  const p = ticket.parent ? db.ticket(ticket.parent) : null;
-  const n = db.lines(p?.id ?? '').length || doneWhenDetail(p?.body).length;
-  if (!p || !n) return { parent: ticket.parent ?? ticket.id, line: null };
+  const parent = ticket.parent ?? ticket.id;
+  const p = db.ticket(parent);
+  const n = db.lines(parent).length || doneWhenDetail(p?.body).length;
   const mine = [ticket.line].flat().find(x => Number.isInteger(x) && x >= 1) ?? null;
-  const line = [wanted, mine].find(x => Number.isInteger(x) && x >= 1 && x <= n) ?? null;
-  return { parent: p.id, line };
+  return { parent, line: n ? [wanted, mine].find(x => Number.isInteger(x) && x >= 1 && x <= n) ?? null : null };
 }
 
-// File each pick once (the key makes a repeat find its ticket). The text is screened first, like any filed work.
-// repos: the repository names the config lists (rules.repos), when it lists any; a finding that names another repository is not
-// filed unasked: it throws { needRepo: { key, title, repo } } and the caller asks "file under which repository?". chosen holds the
-// owner's answers, by pick key.
+// File the picks once, as one compound outcome under the audit's conductor (owner, 2026-12-09): a head that holds the goal and one
+// Done-when line per pick, and each picked finding as a child that serves its line. The text is screened first, like any filed work.
+// The key makes a repeat find its tickets. rules.repos: the repository names the config lists, when it lists any; a finding that
+// names another repository is not filed unasked: it throws { needRepo: { key, title, repo } } and the caller asks "file under which
+// repository?". chosen holds the owner's answers, by pick key.
 export async function filePicks(db, adapters, rules, ticket, round, question, a, chosen = {}) {
   const { keys, other } = picksOf(question, a);
   const by = new Map((question.picks ?? []).map(p => [p.key, p]));
   const known = Array.isArray(rules?.repos) ? rules.repos : null;
-  const specs = keys.map(k => by.get(k)).filter(Boolean).map(p => {
+  const children = keys.map(k => by.get(k)).filter(Boolean).map(p => {
     const repo = chosen[p.key] ?? p.repo ?? ticket.repo ?? null; // the owner's answer, else the finding's own repository, else the ticket's
     if (known && p.repo && !chosen[p.key] && !known.includes(p.repo)) throw Object.assign(new Error(`file under which repository? ${p.repo} is not in the config`), { needRepo: { key: p.key, title: p.title || p.key, repo: p.repo, known } });
-    return { key: `pick:${ticket.id}:${round}:${p.key}`, title: p.title || p.key, body: bodyOf(p.text, p.done), repo, want: p.line };
+    return { key: p.key, title: p.title || p.key, body: p.text, done: p.done, repo };
   });
-  if (other) specs.push({ key: `pick:${ticket.id}:${round}:else`, title: clip(other.split('\n')[0], 100), body: bodyOf(other), repo: ticket.repo ?? null });
-  if (!specs.length) return [];
-  screenChildren(db, rules?.screen, ticket.id, specs);
-  const ids = [];
-  for (const { want, ...s } of specs) {
-    const { parent, line } = placeOf(db, ticket, want);
-    ids.push(await fileChild(db, adapters, parent, { ...s, line, blockers: [], job: adapters.tracker?.defaultJob ?? 'build', backlog: true }));
-  }
-  return ids;
+  if (other) children.push({ key: 'else', title: clip(other.split('\n')[0], 100), body: other, repo: ticket.repo ?? null });
+  if (!children.length) return [];
+  const wanted = keys.map(k => by.get(k)?.line).find(Number.isInteger);
+  const { parent, line } = placeOf(db, ticket, wanted);
+  children.forEach((c, i) => { c.line = i + 1; });
+  const answerText = [a?.choice, a?.text].filter(Boolean).join('; ');
+  const r = await fileOutcome(db, adapters, rules, { key: `pick:${ticket.id}:${round}`, parent, line, source: ticket.id, answer: answerText,
+    title: `Fix what the audit found: ${ticket.title ?? ticket.id}`, why: `The owner picked ${children.length} finding${children.length === 1 ? '' : 's'} of ${ticket.title ?? ticket.id} to fix. Each is one ticket below; this outcome is done when every one is fixed.`,
+    lines: children.map(c => `Fixed: ${c.title}`), children });
+  return r.children;
 }
 
 // Take back a ticket that finished with findings and never asked the owner (the engine before this change did that). It opens

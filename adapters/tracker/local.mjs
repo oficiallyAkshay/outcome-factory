@@ -2,7 +2,7 @@
 // config names none (or names kind "local"). A child is filed as <parent>-<n> with the parent's repo, and is a gate when it
 // says so (kind 'gate') or its title matches one of gateTitles. pull brings nothing in: a person adds work with addGoal
 // (src/outcomes.mjs: the goal command or POST /api/goals).
-import { tickLine } from '../../src/stage.mjs';
+import { tickLine, doneWhenDetail } from '../../src/stage.mjs';
 
 export function nextId(db, prefix, taken = () => false) {
   const mine = t => t.id.startsWith(`${prefix}-`) && /^\d[^-]*$/.test(t.id.slice(prefix.length + 1));
@@ -14,7 +14,8 @@ export function nextId(db, prefix, taken = () => false) {
 function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work', backlog = false, repo = null }) {
   const p = parent ? db.ticket(parent) : null;
   return { id: nextId(db, parent ?? 'T'), source: 'local', title, body: body ?? null, parent: parent ?? null, blockers,
-    job: kind === 'gate' ? null : job, kind, outcome: p?.outcome ?? parent ?? null, repo: repo ?? p?.repo ?? null, ...(backlog ? { intent: 'held' } : {}) }; // backlog: filed, not started
+    job: kind === 'gate' ? null : job, kind, outcome: p?.parent && doneWhenDetail(p.body).length ? parent : p?.outcome ?? parent ?? null, // a child of a nested outcome head belongs to that head, whose lines it serves
+    repo: repo ?? p?.repo ?? null, ...(backlog ? { intent: 'held' } : {}) }; // backlog: filed, not started
 }
 
 export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 'build' }) {
