@@ -196,13 +196,14 @@ test('attachment links use the public address when one is set, else the local on
   assert.equal((await buildEngine({ ...cfgOf(), port: 7999 }, { db })).adapters.base, 'http://127.0.0.1:7999');
 });
 
-test('a retried create with the same key makes one child, even when the made record was lost', async () => {
+test('a retried child filing with the same key makes one child and one made record', async () => {
+  const { fileChild } = await import('../src/child.mjs');
   const db = open();
   db.upsertTicket({ id: 'G-1', source: 'local', title: 'goal', stage: 'ready' });
-  const board = local({ db });
-  const a = await board.create({ title: 'piece', parent: 'G-1', key: 'made:r1:0' });
-  const b = await board.create({ title: 'piece', parent: 'G-1', key: 'made:r1:0' });
-  assert.equal(b.id, a.id);
+  const adapters = { tracker: local({ db }) };
+  const a = await fileChild(db, adapters, 'G-1', { title: 'piece', key: 'made:r1:0' });
+  const b = await fileChild(db, adapters, 'G-1', { title: 'piece', key: 'made:r1:0' });
+  assert.equal(b, a);
   assert.equal(db.entries('G-1', 'made').length, 1);
   assert.equal(db.raw.prepare(`SELECT count(*) n FROM tickets WHERE parent='G-1'`).get().n, 1);
 });
