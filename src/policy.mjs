@@ -31,17 +31,19 @@ export const PUSH_TRIES = 3;
 // The API's model-call deadline unless api.modelSeconds sets one: the route and the planner's own call (20 s shorter) both read it.
 export const MODEL_MS = 200_000;
 
+// Every limit, with its unit taken off the name and turned into milliseconds; a count passes as it is.
+const UNIT = { Seconds: 1000, Minutes: 60_000, Hours: 3600_000 };
+const RENAME = { call: 'callTimeout', push: 'pushTimeout' };
+
 // The one resolved default policy: code that runs without a policy object reads this, never a literal of its own.
 export const DEFAULT_POLICY = resolvePolicy(DEFAULT_LIMITS);
 
 export function resolvePolicy(limits = {}) {
-  const l = { ...DEFAULT_LIMITS, ...limits };
-  return Object.freeze({
-    claimTtl: l.claimTtlSeconds * 1000, outputCap: l.outputCap, resumes: l.resumes, transientTries: l.transientTries,
-    recheck: l.recheckMinutes * 60_000, grace: l.graceSeconds * 1000, reviewRounds: l.reviewRounds, stepTimeout: l.stepTimeoutMinutes * 60_000,
-    eventTries: l.eventTries, eventRetry: Object.freeze(l.eventRetrySeconds.map(s => s * 1000)), stepBackoff: l.stepBackoffSeconds * 1000,
-    stepBackoffMax: l.stepBackoffMaxMinutes * 60_000, startFails: l.startFails, sweepLookback: l.sweepLookbackHours * 3600_000, cancelKill: l.cancelKillSeconds * 1000, jobKill: l.jobKillSeconds * 1000,
-    callTimeout: l.callSeconds * 1000, pushTimeout: l.pushSeconds * 1000, killGrace: l.killGraceSeconds * 1000, clockJump: l.clockJumpSeconds * 1000,
-    pullBackoff: l.pullBackoffSeconds * 1000, pullBackoffMax: l.pullBackoffMaxMinutes * 60_000, webhookFallback: l.webhookFallbackMinutes * 60_000,
-  });
+  const out = {};
+  for (const [key, value] of Object.entries({ ...DEFAULT_LIMITS, ...limits })) {
+    const [, name, unit] = /^(.+?)(Seconds|Minutes|Hours)?$/.exec(key);
+    const ms = x => (unit ? x * UNIT[unit] : x);
+    out[RENAME[name] ?? name] = Array.isArray(value) ? Object.freeze(value.map(ms)) : ms(value);
+  }
+  return Object.freeze(out);
 }

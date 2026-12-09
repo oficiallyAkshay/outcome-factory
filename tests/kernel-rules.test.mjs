@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { ask } from '../src/questions.mjs';
+import { v030 } from './fixtures/v030-db.mjs';
 
 const T = (id, o = {}) => ({ id, source: 'test', job: 'build', ...o });
 
@@ -73,13 +74,8 @@ test('a database with two open runs of one ticket migrates: the newer stays open
   const dir = mkdtempSync(join(tmpdir(), 'of-kernel-'));
   try {
     const file = join(dir, 'w.db');
-    const db = open(file); db.upsertTicket(T('K-5')); db.close();
-    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
-    const raw = new DatabaseSync(file);
-    raw.exec(`ALTER TABLE runs DROP COLUMN end_reason;DROP TRIGGER IF EXISTS runs_state_known; DROP TRIGGER IF EXISTS runs_state_known_update; DROP TRIGGER IF EXISTS steps_state_known; DROP TRIGGER IF EXISTS steps_state_known_update; DROP TRIGGER IF EXISTS tickets_intent_known; DROP TRIGGER IF EXISTS tickets_intent_known_update; DROP TRIGGER IF EXISTS entries_kind_known; DROP TRIGGER IF EXISTS entries_decision_kept; DROP TRIGGER IF EXISTS entries_decision_never_deleted; ALTER TABLE runs DROP COLUMN job_pid; ALTER TABLE runs DROP COLUMN job_started; DROP TRIGGER lessons_change_insert; DROP TRIGGER lessons_change_update; DROP INDEX lessons_change; ALTER TABLE lessons DROP COLUMN change;  DROP TRIGGER runs_end_once; DROP TRIGGER events_append_only; DROP TRIGGER events_never_deleted; DROP INDEX runs_one_open; DROP TRIGGER tickets_change_insert; DROP TRIGGER tickets_change_update; DROP TRIGGER runs_change_insert; DROP TRIGGER runs_change_update; DROP INDEX tickets_change; DROP INDEX runs_change; ALTER TABLE tickets DROP COLUMN change; ALTER TABLE runs DROP COLUMN change; ALTER TABLE tickets DROP COLUMN labels; ALTER TABLE tickets DROP COLUMN seen; ALTER TABLE tickets DROP COLUMN priority; DROP TABLE run_inputs; ALTER TABLE runs DROP COLUMN model; ALTER TABLE runs DROP COLUMN account; ALTER TABLE runs DROP COLUMN cost; ALTER TABLE runs DROP COLUMN tokens; ALTER TABLE runs DROP COLUMN ci_minutes; ALTER TABLE runs DROP COLUMN ci_cost; ALTER TABLE runs DROP COLUMN repo_commit; 
-      DROP TRIGGER steps_run_open; DROP TRIGGER steps_done_final; DROP TRIGGER steps_run_open_update; DROP TRIGGER steps_change_insert; DROP TRIGGER steps_change_update; DROP INDEX steps_change; ALTER TABLE steps DROP COLUMN change; DROP TRIGGER entries_change_insert; DROP TRIGGER entries_change_update; DROP INDEX entries_change; ALTER TABLE entries DROP COLUMN change; DROP TRIGGER outcomes_change_insert; DROP TRIGGER outcomes_change_update; DROP INDEX outcomes_change; ALTER TABLE outcomes DROP COLUMN change; DROP TRIGGER lines_change_insert; DROP TRIGGER lines_change_update; DROP INDEX lines_change; ALTER TABLE lines DROP COLUMN change; DROP TRIGGER alarms_change_insert; DROP TRIGGER alarms_change_update; DROP INDEX alarms_change; ALTER TABLE alarms DROP COLUMN change; ALTER TABLE runs DROP COLUMN epoch; ALTER TABLE runs DROP COLUMN runbook_hash; ALTER TABLE events DROP COLUMN attempts; ALTER TABLE events DROP COLUMN retry_at; DROP TABLE account_usage; DROP TABLE account_state; UPDATE meta SET value='10' WHERE key='version';
+    v030(file, `INSERT INTO tickets (id,source,updated) VALUES ('K-5','test',1);
       INSERT INTO runs (id,ticket,job,state,started) VALUES ('K-5#old','K-5','build','waiting',1), ('K-5#new','K-5','build','running',2);`);
-    raw.close();
     const again = open(file);
     assert.equal(again.run('K-5#new').state, 'running');
     assert.equal(again.run('K-5#old').state, 'cancelled');
@@ -91,11 +87,7 @@ test('an old paused run ends as superseded at the climb, and the kernel refuses 
   const dir = mkdtempSync(join(tmpdir(), 'of-kernel-'));
   try {
     const file = join(dir, 'w.db');
-    const db = open(file); db.upsertTicket(T('K-5p')); db.close();
-    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
-    const raw = new DatabaseSync(file);
-    raw.exec(`DROP TRIGGER runs_state_known; INSERT INTO runs (id,ticket,job,state,started) VALUES ('K-5p#1','K-5p','build','paused',1); UPDATE meta SET value='33' WHERE key='version';`);
-    raw.close();
+    v030(file, `INSERT INTO tickets (id,source,updated) VALUES ('K-5p','test',1); INSERT INTO runs (id,ticket,job,state,started) VALUES ('K-5p#1','K-5p','build','paused',1);`);
     const again = open(file);
     assert.equal(again.run('K-5p#1').state, 'superseded');
     assert.throws(() => again.raw.exec(`UPDATE runs SET state='paused' WHERE id='K-5p#1'`), /not known/);

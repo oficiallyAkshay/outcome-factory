@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { open, snapshots, SCHEMA_VERSION } from '../src/db.mjs';
 import { plan } from '../src/router.mjs';
+import { v030 } from './fixtures/v030-db.mjs';
 
 const DAY = 86_400_000;
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-db-'));
@@ -192,18 +193,9 @@ test('a new database has the intake table, and the cursor reads and writes it', 
 test('migrations give every outcome an order, in the order its tickets came, and no wave', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-mig6-'));
   const file = join(dir, 'w.db');
-  const raw = new DatabaseSync(file);
-  raw.exec(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('version','5');
-    CREATE TABLE tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT, parent TEXT, blockers TEXT NOT NULL DEFAULT '[]',
-      rank REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT 'new', lane TEXT, job TEXT, updated INTEGER NOT NULL, body TEXT, repo TEXT);
-    CREATE TABLE entries (key TEXT PRIMARY KEY, ticket TEXT NOT NULL, kind TEXT NOT NULL, round INTEGER, body TEXT NOT NULL, at INTEGER NOT NULL);
-    CREATE TABLE runs (id TEXT PRIMARY KEY, ticket TEXT NOT NULL, job TEXT NOT NULL, lane TEXT, state TEXT NOT NULL, claim_until INTEGER, started INTEGER NOT NULL, ended INTEGER, owner TEXT);
-    CREATE TABLE steps (run TEXT NOT NULL, id TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, output TEXT, at INTEGER NOT NULL, PRIMARY KEY (run, id));
-    CREATE TABLE events (key TEXT PRIMARY KEY, source TEXT NOT NULL, type TEXT NOT NULL, ticket TEXT, payload TEXT NOT NULL DEFAULT '{}', at INTEGER NOT NULL, handled INTEGER NOT NULL DEFAULT 0);
-    INSERT INTO tickets (id, source, updated) VALUES ('XYZ-1', 't', 5);
+  v030(file, `INSERT INTO tickets (id, source, updated) VALUES ('XYZ-1', 't', 5);
     INSERT INTO tickets (id, source, parent, outcome, updated) VALUES ('XYZ-2', 't', 'XYZ-1', 'XYZ-1', 6);
     INSERT INTO tickets (id, source, updated) VALUES ('ABC-1', 't', 7);`);
-  raw.close();
   const db = open(file);
   try {
     assert.deepEqual(db.outcomes().map(o => [o.id, o.order]), [['XYZ-1', 1], ['ABC-1', 2]]);
@@ -262,10 +254,7 @@ test('a snapshot is kept before a migration climb and the newest few are kept', 
   const dir = tmp();
   try {
     const path = join(dir, 'old.db');
-    const first = open(path);
-    first.upsertTicket({ id: 'kept', source: 'test' });
-    first.raw.exec(`DROP TRIGGER IF EXISTS runs_state_known; DROP TRIGGER IF EXISTS runs_state_known_update; DROP TRIGGER IF EXISTS steps_state_known; DROP TRIGGER IF EXISTS steps_state_known_update; DROP TRIGGER IF EXISTS tickets_intent_known; DROP TRIGGER IF EXISTS tickets_intent_known_update; DROP TRIGGER IF EXISTS entries_kind_known; DROP TRIGGER IF EXISTS entries_decision_kept; DROP TRIGGER IF EXISTS entries_decision_never_deleted; ALTER TABLE tickets DROP COLUMN labels; UPDATE meta SET value='30' WHERE key='version'`);
-    first.close();
+    v030(path, `INSERT INTO tickets (id,source,updated) VALUES ('kept','test',1)`);
     assert.equal(snapshots(path).length, 0);
     const db = open(path);
     const snaps = snapshots(path);
@@ -290,13 +279,13 @@ test('pruning keeps the newest 5, the newest pre-migration copy and the newest c
     const day = 86_400_000, today = Math.floor(Date.now() / day);
     const at = (d, h) => (today - d) * day + h * 3_600_000; // d days ago, at hour h (UTC) of that day
     const put = (t, v) => writeFileSync(join(folder, `${String(t).padStart(15, '0')}-v${v}.db`), 'x');
-    put(at(40, 12), 10); put(at(30, 12), 11); // the later of the two is the newest pre-migration copy
+    put(at(40, 12), 3); put(at(30, 12), 4); // the later of the two is the newest pre-migration copy
     for (let d = 1; d <= 9; d++) { put(at(d, 12), SCHEMA_VERSION); put(at(d, 13), SCHEMA_VERSION); } // two a day
     db.snapshot();
     const kept = snapshots(path).map(f => f.slice(f.lastIndexOf('/') + 1).replace(/^0*(\d+)-v(\d+)\.db$/, '$1:$2'));
     const old = kept.filter(n => Number(n.split(':')[0]) < at(0, 0)); // the copy this call took is from today
     assert.equal(kept.length, old.length + 1);
-    assert.deepEqual(old.sort(), [`${at(30, 12)}:11`, ...[[1, 12], [1, 13], [2, 12], [2, 13], [3, 13], [4, 13], [5, 13], [6, 13]].map(([d, h]) => `${at(d, h)}:${SCHEMA_VERSION}`)].sort());
+    assert.deepEqual(old.sort(), [`${at(30, 12)}:4`, ...[[1, 12], [1, 13], [2, 12], [2, 13], [3, 13], [4, 13], [5, 13], [6, 13]].map(([d, h]) => `${at(d, h)}:${SCHEMA_VERSION}`)].sort());
     db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -336,25 +325,12 @@ test('a boot whose migration fails again and again leaves the good snapshots as 
     const path = join(dir, 'bad.db');
     const first = open(path);
     for (let i = 0; i < 3; i++) { first.snapshot(); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3); }
-    first.raw.exec(`UPDATE meta SET value='32' WHERE key='version'`); // the last step adds a column that is already there: it fails
+    first.raw.exec(`UPDATE meta SET value='6' WHERE key='version'`); // step 7 adds a column that is already there: it fails
     first.close();
     const before = snapshots(path);
     assert.equal(before.length, 3);
     for (let i = 0; i < 8; i++) assert.throws(() => open(path), /duplicate column/);
     assert.deepEqual(snapshots(path), before);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('a database from before the entry list moved to the schema loses the trigger that held a second copy', () => {
-  const dir = tmp();
-  try {
-    const path = join(dir, 'old.db');
-    const first = open(path);
-    first.raw.exec(`CREATE TRIGGER entries_kind_known BEFORE INSERT ON entries WHEN NEW.kind NOT IN ('note') BEGIN SELECT RAISE(ABORT, 'an entry kind is not known'); END; ALTER TABLE tickets DROP COLUMN labels; UPDATE meta SET value='31' WHERE key='version'`);
-    first.close();
-    const db = open(path);
-    assert.equal(db.raw.prepare(`SELECT count(*) n FROM sqlite_master WHERE name='entries_kind_known'`).get().n, 0);
-    db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -394,18 +370,15 @@ test('a transaction inside a transaction is a savepoint: a caught inner error un
   assert.deepEqual(db.entries('N-1', 'note').map(e => e.key).sort(), ['n:after', 'n:outer']);
 });
 
-test('a run that has not ended keeps its pull request across an update from the old shape, which recorded it only in a step output', () => {
+test('a run that has not ended keeps its pull request across the climb from v0.3.0, which recorded it only in a step output', () => {
   const dir = tmp();
   try {
     const path = join(dir, 'old.db');
-    const first = open(path);
-    for (const id of ['live', 'over']) { first.upsertTicket({ id: `T-${id}`, source: 'test', job: 'build', intent: 'open' }); first.startRun({ id, ticket: `T-${id}`, job: 'build' }); }
-    first.setStep('live', 'make', 'done', { result: 'see https://github.com/o/r/pull/3' });
-    first.setStep('live', 'open', 'done', 'https://github.com/o/r/pull/7');
-    first.setStep('over', 'open', 'done', 'https://github.com/o/r/pull/9');
-    first.moveRun('over', ['running'], 'done');
-    first.raw.exec(`DELETE FROM meta WHERE key LIKE 'pr:%'; UPDATE meta SET value='35' WHERE key='version'`);
-    first.close();
+    v030(path, `INSERT INTO tickets (id,source,updated) VALUES ('T-live','test',1), ('T-over','test',1);
+      INSERT INTO runs (id,ticket,job,state,started) VALUES ('live','T-live','build','running',1);
+      INSERT INTO runs (id,ticket,job,state,started,ended) VALUES ('over','T-over','build','done',1,2);
+      INSERT INTO steps (run,id,state,output,at) VALUES ('live','make','done','{"result":"see https://github.com/o/r/pull/3"}',1),
+        ('live','open','done','"https://github.com/o/r/pull/7"',1), ('over','open','done','"https://github.com/o/r/pull/9"',1);`);
     const db = open(path);
     assert.equal(db.pr('live'), 7);
     assert.equal(db.pr('over'), null);
@@ -426,5 +399,62 @@ test('a snapshot that was cut off leaves no half-written copy or journal behind:
     assert.deepEqual(readdirSync(folder).filter(f => f.includes('.part')), []);
     assert.ok(snapshots(path).length >= 1);
     db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a v0.3.0 database climbs to the shape a new one has and keeps its rows, with the outcomes, intents and lines the release lacked', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'old.db');
+    v030(path, `INSERT INTO tickets (id,source,stage,updated,body) VALUES ('A-1','test','done',1,'Done when
+- the page loads
+- the log is clean'), ('B-1','test','stopped',2,NULL), ('B-2','test','stopped',3,NULL), ('C-1','test','running',4,NULL);
+      INSERT INTO runs (id,ticket,job,state,started,ended) VALUES ('B-2#1','B-2','build','failed',1,2), ('C-1#1','C-1','build','paused',1,NULL),
+        ('C-1#2','C-1','build','running',2,NULL), ('C-1#3','C-1','build','waiting',3,NULL);
+      INSERT INTO steps (run,id,state,output,at) VALUES ('C-1#1','review','done','{"keepOpen":true}',1);
+      INSERT INTO entries (key,ticket,kind,body,at) VALUES ('withdrawn:C-1#2','C-1','withdrawn','{}',1);`);
+    const db = open(path), fresh = open();
+    const shape = d => d.raw.prepare(`SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name`).all().map(r => ({ ...r }));
+    const columns = d => d.raw.prepare(`SELECT m.name t, c.name, c.type, c."notnull", c.dflt_value FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.type='table' ORDER BY 1, c.cid`).all().map(r => ({ ...r }));
+    assert.deepEqual(shape(db), shape(fresh));
+    assert.deepEqual(columns(db), columns(fresh));
+    assert.equal(version(db), SCHEMA_VERSION);
+    assert.deepEqual(db.outcomes().map(o => o.id), ['A-1', 'B-1', 'B-2', 'C-1']);
+    assert.deepEqual(['A-1', 'B-1', 'B-2'].map(id => db.ticket(id).intent), ['closed', 'cancelled', 'open']);
+    assert.deepEqual(db.lines('A-1').map(l => l.text), ['the page loads', 'the log is clean']);
+    assert.deepEqual(['C-1#1', 'C-1#2', 'C-1#3'].map(id => db.run(id).state), ['superseded', 'cancelled', 'waiting'], 'one open run per ticket: the newest');
+    assert.equal(db.run('C-1#1').end_reason, 'keep_open');
+    assert.equal(db.run('C-1#2').end_reason, 'withdrawn');
+    assert.throws(() => db.raw.exec(`UPDATE runs SET state='nowhere' WHERE id='C-1#3'`), /not known/);
+    db.close(); fresh.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a database made by the earlier 37-step chain is refused with the one step that sets its number', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'board.db');
+    open(path).close();
+    const raw = new DatabaseSync(path);
+    raw.exec(`UPDATE meta SET value='37' WHERE key='version'`);
+    raw.close();
+    assert.throws(() => open(path), /UPDATE meta SET value='7' WHERE key='version'/);
+    const sql = new DatabaseSync(path);
+    sql.exec(`UPDATE meta SET value='7' WHERE key='version'`);
+    sql.close();
+    open(path).close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('opening a database again reads no ticket text and writes nothing, even for a ticket whose text names Done when without a list', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'w.db');
+    const first = open(path);
+    first.upsertTicket({ id: 'N-1', source: 'test', body: 'This is done when the owner is happy.' });
+    first.close();
+    rmSync(`${path}.wake`, { force: true });
+    open(path).close();
+    assert.equal(existsSync(`${path}.wake`), false, 'the second open made a write');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -3,23 +3,18 @@
 // and questions. The stage is a function of both, and stageOf below is the only place it is computed. The stored
 // tickets.stage column is a cache that db.refreshStage writes from it.
 // The tracker never says 'running' or 'waiting': only a run does.
-// The Done-when lines of a ticket's text are read here too, so the kernel and the adapters share one reader.
 
-// Runs that are still open: a job holds them, or they wait. A cancelling run still works until its job stops.
+// A cancelling run still works until its job stops.
 export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
 
-// The intent a stage name stands for, for callers that still state a ticket by stage (the app, the command line,
-// an older config's state map). 'running' and 'waiting' are only an open ticket: a run, not the tracker, makes them.
-// The intents a tracker may state: the ticket is open (buildable), held, closed or cancelled.
 const INTENTS = ['open', 'held', 'closed', 'cancelled'];
-
-// The stage names a state map may use (an older config states a ticket by stage).
 const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
 
-// The intent a tracker's state value stands for: an intent passes through; a stage name maps by intentOfStage. A
-// word that is neither (a typo) is held, never the most permissive intent: a held ticket is not built.
+// An intent passes through; a stage name (an older config states a ticket by stage) maps by intentOfStage. A word that is
+// neither (a typo) is held, never the most permissive intent: a held ticket is not built.
 export const intentOf = v => (INTENTS.includes(v) ? v : STAGES.includes(v) ? intentOfStage(v) : 'held');
 
+// 'running' and 'waiting' are only an open ticket: a run, not the tracker, makes them.
 export function intentOfStage(stage) {
   if (stage === 'done') return 'closed';
   if (stage === 'stopped') return 'cancelled';
@@ -45,7 +40,7 @@ export function stageOf(ticket, { open = null, last = null, asked = false } = {}
 }
 
 // The one definition of an open question: a ticket's question of its highest round (the latest one written if a round
-// repeats) that has no answer of the same round. Rows are the entries, oldest first; ids = null reads every ticket.
+// repeats) that has no answer of the same round. ids = null reads every ticket.
 export function openQuestionRows(raw, ids = null) {
   const only = ids ? `AND q.ticket IN (${ids.map(() => '?').join(',')})` : '';
   return raw.prepare(`SELECT q.* FROM entries q WHERE q.kind='question' ${only}
@@ -54,7 +49,6 @@ export function openQuestionRows(raw, ids = null) {
     ORDER BY q.at, q.rowid`).all(...(ids ?? []));
 }
 
-// The facts stageOf needs, for one ticket (ids = [id]) or for all (ids = null), in a few queries.
 export function stageFacts(raw, ids = null) {
   const only = ids ? `AND ticket IN (${ids.map(() => '?').join(',')})` : '';
   const args = ids ?? [];
@@ -66,7 +60,6 @@ export function stageFacts(raw, ids = null) {
     // A working run counts before one that waits: the ticket shows what it does now.
     if (!f.open || f.open.state === 'waiting') f.open = r;
   }
-  // The latest run that ended.
   for (const r of raw.prepare(`SELECT r.ticket, r.id, r.state, r.ended,
       r.end_reason='keep_open' keepOpen, r.end_reason='withdrawn' withdrawn
     FROM runs r WHERE r.rowid IN (SELECT max(rowid) FROM runs WHERE state IN ('done','failed','cancelled') ${only} GROUP BY ticket)`).all(...args))
