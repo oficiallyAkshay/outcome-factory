@@ -1533,7 +1533,8 @@
                         "key": { "type": "string" },
                         "title": { "type": "string" },
                         "problem": { "type": "string" },
-                        "evidence": { "type": "string" }
+                        "evidence": { "type": "string" },
+                        "repo": { "type": "string", "description": "The repository the finding's ticket belongs to, when it is not the ticket's own." }
                       }
                     }
                   }

@@ -5,6 +5,7 @@
 // "Four findings for the owner to pick: (1) name: text (2) name: text" is read when there is no list.
 import { fileChild, screenChildren } from './child.mjs';
 import { ask } from './questions.mjs';
+import { isPickGated } from './roles.mjs';
 
 export const NONE = 'None of these';
 export const ELSE = 'Something else';
@@ -40,7 +41,7 @@ function looseFindings(text) {
 export function findingsOf(out, { loose = false } = {}) {
   if (Array.isArray(out?.findings)) {
     return out.findings.filter(f => f && typeof f === 'object').map((f, i) => ({
-      key: slug(f.key ?? f.title) || `finding-${i + 1}`, title: String(f.title ?? f.key ?? '').trim(),
+      key: slug(f.key ?? f.title) || `finding-${i + 1}`, title: String(f.title ?? f.key ?? '').trim(), ...(typeof f.repo === 'string' && f.repo.trim() ? { repo: f.repo.trim() } : {}),
       text: [f.problem, f.evidence && `Evidence: ${f.evidence}`].filter(Boolean).join(' ').trim() || String(f.title ?? '').trim() })).filter(f => f.key);
   }
   const m = /for the owner to pick:\s*([\s\S]*)$/i.exec(typeof out?.result === 'string' ? out.result : '');
@@ -58,35 +59,46 @@ export function findingsOf(out, { loose = false } = {}) {
 }
 
 // The question the findings make. Keys are the labels (an answer must name them exactly); the description of each is its text.
-export function pickQuestion(findings) {
+// again: the owner's last answer named no finding, so the same question is asked once more and says so.
+export function pickQuestion(findings, { again = false } = {}) {
   const seen = new Set();
   const list = findings.map(f => { let k = f.key, n = 2; while (seen.has(k)) k = `${f.key}-${n++}`; seen.add(k); return { ...f, key: k }; });
   return {
-    text: `The audit found ${list.length} thing${list.length === 1 ? '' : 's'}. Pick each one to file as a ticket, or pick none.`,
+    text: `${again ? 'Your answer did not match a finding. ' : ''}The audit found ${list.length} thing${list.length === 1 ? '' : 's'}. Pick each one to file as a ticket, or pick none.`,
     choices: [...list.map(f => ({ label: f.key, description: clip(f.text, 300) })), { label: NONE }, { label: ELSE, description: 'Type what to file instead' }],
     multi: true, class: 'other', suggestion: list[0].key,
     evidence: list.map(f => `${f.key}: ${clip(f.text, 200)}`),
-    picks: list.map(({ key, title, text }) => ({ key, title, text })),
+    picks: list.map(({ key, title, text, repo }) => ({ key, title, text, ...(repo ? { repo } : {}) })),
   };
 }
 
 // Which findings an answer picked. Words other than a label name nothing; "None of these" wins over any label.
+// none: the owner said "None of these". unread: the answer named no finding and no words to file, so nothing is decided yet.
 export function picksOf(question, a) {
   const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean);
   const find = v => labels.find(l => l.toLowerCase() === String(v ?? '').toLowerCase().trim());
   const tokens = [a?.choice, a?.text].flatMap(v => String(v ?? '').split(/[;\n,]+/)).map(find).filter(Boolean);
-  if (tokens.includes(NONE)) return { keys: [], other: '' };
+  if (tokens.includes(NONE)) return { keys: [], other: '', none: true, unread: false };
   const keys = [...new Set(tokens.filter(l => l !== ELSE))];
   const other = tokens.includes(ELSE) ? String(a?.text ?? '').replace(new RegExp(ELSE, 'ig'), '').trim() : '';
-  return { keys, other };
+  return { keys, other, none: false, unread: !keys.length && !other };
+}
+
+// Is this step's result put to the owner as a pick? The ticket's role record says so: audit-pick or owner-review (the tracker reads it
+// from the role links), and the audit runbook always does. A role read that fails counts as gated: findings are never filed or dropped
+// unasked, and the owner can answer "None of these".
+export async function pickGated(adapters, ticket, runbook) {
+  if (runbook?.id === 'audit') return true;
+  try { return isPickGated(await adapters?.tracker?.roles?.(ticket.id)); } catch { return true; }
 }
 
 // File each pick once (the key makes a repeat find its ticket). The text is screened first, like any filed work.
 export async function filePicks(db, adapters, rules, ticket, round, question, a) {
   const { keys, other } = picksOf(question, a);
   const by = new Map((question.picks ?? []).map(p => [p.key, p]));
-  const specs = keys.map(k => by.get(k)).filter(Boolean).map(p => ({ key: `pick:${ticket.id}:${round}:${p.key}`, title: p.key, body: p.text }));
-  if (other) specs.push({ key: `pick:${ticket.id}:${round}:else`, title: clip(other.split('\n')[0], 100), body: other });
+  const repo = f => f ?? ticket.repo ?? null; // a finding's own repository, else the ticket's
+  const specs = keys.map(k => by.get(k)).filter(Boolean).map(p => ({ key: `pick:${ticket.id}:${round}:${p.key}`, title: p.key, body: p.text, repo: repo(p.repo) }));
+  if (other) specs.push({ key: `pick:${ticket.id}:${round}:else`, title: clip(other.split('\n')[0], 100), body: other, repo: repo() });
   if (!specs.length) return [];
   const parent = ticket.parent ?? ticket.id;
   screenChildren(db, rules?.screen, ticket.id, specs);

@@ -11,10 +11,10 @@ export function nextId(db, prefix, taken = () => false) {
   return `${prefix}-${n}`;
 }
 
-function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work', backlog = false }) {
+function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work', backlog = false, repo = null }) {
   const p = parent ? db.ticket(parent) : null;
   return { id: nextId(db, parent ?? 'T'), source: 'local', title, body: body ?? null, parent: parent ?? null, blockers,
-    job: kind === 'gate' ? null : job, kind, outcome: p?.outcome ?? parent ?? null, repo: p?.repo ?? null, ...(backlog ? { intent: 'held' } : {}) }; // backlog: filed, not started
+    job: kind === 'gate' ? null : job, kind, outcome: p?.outcome ?? parent ?? null, repo: repo ?? p?.repo ?? null, ...(backlog ? { intent: 'held' } : {}) }; // backlog: filed, not started
 }
 
 export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 'build' }) {
@@ -31,6 +31,8 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
       const kind = t.kind === 'gate' || gates.some(r => r.test(t.title ?? '')) ? 'gate' : 'work';
       return db.upsertTicket(childTicket(db, { job: defaultJob, ...t, kind })); // fileChild keeps the key's 'made' record
     },
+    // The roles of a ticket: the `role:` labels it carries (a tracker with role records reads them from the tracker).
+    async roles(id) { return (db.ticket(id)?.labels ?? []).filter(l => String(l).startsWith('role:')).map(l => String(l).slice(5)); },
     async block(blocker, id) {
       const t = db.ticket(id);
       if (t && !t.blockers.includes(blocker)) db.upsertTicket({ ...t, blockers: [...t.blockers, blocker] });

@@ -4,7 +4,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
-import { findingsOf, pickQuestion, filePicks } from './picks.mjs';
+import { findingsOf, pickQuestion, filePicks, picksOf, pickGated } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
@@ -118,9 +118,27 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === round);
       if (!a) return { state: 'waiting', step: sid, asked: round };
       const q = db.entries(ticket.id, 'question').find(x => x.round === round)?.body;
+      // The answer is read here, so it is not also handed to a later agent step as an instruction.
+      giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${round}`]);
+      // An answer that names no finding decides nothing (and a round that was not our question has no picks): ask once more.
+      const found = q?.picks ?? findingsOf(made);
+      if (found.length && (!q?.picks || picksOf(q, a.body ?? {}).unread)) {
+        const again = await raise(db, ticket.id, pickQuestion(found, { again: true }), adapters, rules);
+        db.setStep(run, sid, 'waiting', { picks: { round: again, out: made } });
+        return { state: 'waiting', step: sid, asked: again };
+      }
       let filed;
       try { filed = await filePicks(db, adapters, rules, db.ticket(ticket.id) ?? ticket, round, q, a.body ?? {}); }
-      catch (e) { if (isLocalFault(e)) throw e; return failStep(db, run, sid, e, rules.classes); }
+      catch (e) {
+        if (isLocalFault(e)) throw e;
+        // A stop of the outbound screen on a filed text is the owner's to answer, like any step's: its question opens and this step waits.
+        if (e?.blocked && e.question?.text) {
+          const stop = await raise(db, ticket.id, e.question, adapters, rules);
+          db.setStep(run, sid, 'waiting', { picks: { round, out: made }, asked: stop, error: String(e.message ?? e) });
+          return { state: 'waiting', step: sid, asked: stop };
+        }
+        return failStep(db, run, sid, e, rules.classes);
+      }
       const out = { ...made, picked: filed };
       db.setStep(run, sid, 'done', out); outputs[step.id] = out; continue;
     }
@@ -181,14 +199,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           out = res.outputs;
         }
         noteProof(db, ticket, `${run}:${step.id}`, out?.proof);
+        // The findings are read before the output is cut to its cap: the question holds their full text.
+        const found = step.kind === 'agent' && out?.status === 'done' ? findingsOf(out) : [];
         out = capOutput(out, cap);
-        if (step.kind === 'agent' && out?.status === 'done') {
-          const found = findingsOf(out);
-          if (found.length) {
-            const round = await raise(db, ticket.id, pickQuestion(found), adapters, rules);
-            db.setStep(run, sid, 'waiting', { picks: { round, out } });
-            return { state: 'waiting', step: sid, asked: round };
-          }
+        if (found.length && await pickGated(adapters, ticket, runbook)) {
+          const round = await raise(db, ticket.id, pickQuestion(found), adapters, rules);
+          db.setStep(run, sid, 'waiting', { picks: { round, out } });
+          return { state: 'waiting', step: sid, asked: round };
         }
         db.setStep(run, sid, 'done', out);
         outputs[step.id] = out;
