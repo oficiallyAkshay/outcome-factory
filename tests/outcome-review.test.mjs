@@ -145,12 +145,14 @@ test('Linear: a parent gets parentJob, and create makes an issue under its paren
   };
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl, parentJob: 'review', outcomeFrom: 'parent' });
   assert.equal(t.toTicket({ ...node, identifier: 'T-1', parent: null, children: { nodes: [{ id: 'x' }] }, inverseRelations: { nodes: [] } }).job, 'review');
-  const made = await t.create({ title: 'A', body: 'b', parent: 'T-1', blockers: ['T-2'] });
+  const made = await t.create({ title: 'A', body: 'b', parent: 'T-1', blockers: ['T-2'], key: 'child:T-1:1' }); // the engine's one caller always sends a key
   assert.deepEqual([made.id, made.parent, made.blockers, made.job, made.outcome], ['T-9', 'T-1', ['T-2'], 'build', 'T-1']);
   const create = calls.find(c => /issueCreate/.test(c.query));
-  assert.deepEqual(create.variables.input, { teamId: 'team-uuid', title: 'A', description: 'b', parentId: 'uuid-T-1' });
+  const { id, ...input } = create.variables.input;
+  assert.match(id, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(input, { teamId: 'team-uuid', title: 'A', description: 'b', parentId: 'uuid-T-1' });
   const rel = calls.find(c => /issueRelationCreate/.test(c.query));
-  assert.deepEqual(rel.variables, { a: 'uuid-T-2', b: 'uuid-new' });
+  assert.deepEqual({ a: rel.variables.a, b: rel.variables.b }, { a: 'uuid-T-2', b: 'uuid-new' });
 });
 
 test('each engine fault is one keyed alarm that counts up, and the outcome review reads it', async () => {
