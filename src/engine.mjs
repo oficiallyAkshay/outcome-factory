@@ -11,7 +11,7 @@ import { linear } from '../adapters/tracker/linear.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { github } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
-import { privateWords, screenText, screenDiff, refusal } from './screen.mjs';
+import { privateWords, screenText, screenDiff, refusal, generalize } from './screen.mjs';
 import { cleared, backfillQuestionViews } from './questions.mjs';
 import { backfillPickLabels } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
@@ -78,13 +78,16 @@ export function screened(adapters, { screen = {}, db } = {}) {
     if (!db || !ticket) throw refusal(`${stops.map(s => s.rule).join(', ')}; there is no ticket to ask`);
     cleared(db, ticket, stops);
   };
+  const closed = async g => (await g.visibility?.()) === 'private'; // the destination repository is private
   const say = (ticket, texts) => gate(ticket, screenText(texts, privateWords(screen.wordsFile)));
   const wrap = (obj, fns) => obj && { ...obj, ...Object.fromEntries(Object.keys(fns).filter(k => obj[k]).map(k => [k, (...a) => fns[k](obj[k].bind(obj), ...a)])) };
   const made = new WeakMap(); // one screened wrapper for each adapter, so a hub stays one object
   const code = g => g && (made.get(g) ?? made.set(g, wrapCode(g)).get(g));
   const wrapCode = g => wrap(g, {
+    // A private repository is no public place: its text and diff are not read for private words (the other rules still run).
+    // A public one is: its pull request and release text is written again with a generic phrase before the screen reads it.
     async push(go, a) {
-      const words = privateWords(screen.wordsFile), stops = screenText({ branch: a.branch }, words);
+      const words = await closed(g) ? [] : privateWords(screen.wordsFile), stops = screenText({ branch: a.branch }, words);
       if (g.diff) {
         let diff;
         try { a = { ...a, commit: await g.tip?.(a) }; diff = await g.diff(a); }
@@ -98,8 +101,18 @@ export function screened(adapters, { screen = {}, db } = {}) {
       if (screen.status && g.status) await g.status({ ...a, context: screen.status, state: 'success', description: 'clean (Outcome Factory outbound screen)' });
       return pushed;
     },
-    async openPr(go, a) { say(a.ticket, { branch: a.branch, title: a.title, body: a.body }); return go(a); },
-    async release(go, a) { say(a.ticket, { tag: a.tag, title: a.title, notes: a.notes }); return go(a); },
+    async openPr(go, a) {
+      if (await closed(g)) return go(a);
+      const w = privateWords(screen.wordsFile), clean = { ...a, title: generalize(a.title, w), body: generalize(a.body, w) };
+      say(a.ticket, { branch: a.branch, title: clean.title, body: clean.body });
+      return go(clean);
+    },
+    async release(go, a) {
+      if (await closed(g)) return go(a);
+      const w = privateWords(screen.wordsFile), clean = { ...a, title: generalize(a.title, w), ...(a.notes != null && { notes: generalize(a.notes, w) }) };
+      say(a.ticket, { tag: a.tag, title: clean.title, notes: clean.notes });
+      return go(clean);
+    },
   });
   return {
     ...adapters,

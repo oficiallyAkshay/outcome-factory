@@ -90,6 +90,11 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   }, e => { if (isRateFault(e)) throw e; return METHODS; });
   return {
     name: 'github',
+    // 'private' or 'public'; null when GitHub cannot say (the screen then treats the repository as public).
+    async visibility() {
+      if (!repo) return null;
+      try { return (await json('api', api)).private === true ? 'private' : 'public'; } catch (e) { if (isRateFault(e) || e.rateLimited) throw e; return null; }
+    },
     // Idempotent: read the remote branch, then push with that value as the lease, so a branch that moved since the read
     // is refused; a branch that is not there yet must still not be. Same tip: nothing to push.
     // Pushes the screened commit to the named branch, never HEAD or what the branch name points at now.
