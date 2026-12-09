@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 7406,
+ "lines": 7268,
  "files": 50,
  "dependencies": 0,
  "node": "22.13",
@@ -8,19 +8,15 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 684
-  },
-  {
-   "file": "src/api.mjs",
-   "lines": 639
+   "lines": 671
   },
   {
    "file": "src/controller.mjs",
    "lines": 557
   },
   {
-   "file": "bin/of.mjs",
-   "lines": 380
+   "file": "src/api.mjs",
+   "lines": 533
   },
   {
    "file": "adapters/github.mjs",
@@ -29,6 +25,10 @@
   {
    "file": "src/runner.mjs",
    "lines": 373
+  },
+  {
+   "file": "bin/of.mjs",
+   "lines": 371
   },
   {
    "file": "adapters/tracker/linear.mjs",
@@ -71,16 +71,16 @@
    "lines": 156
   },
   {
-   "file": "src/engine.mjs",
-   "lines": 148
-  },
-  {
    "file": "src/intake.mjs",
    "lines": 148
   },
   {
+   "file": "src/engine.mjs",
+   "lines": 142
+  },
+  {
    "file": "src/setup.mjs",
-   "lines": 138
+   "lines": 135
   },
   {
    "file": "src/compare.mjs",
@@ -124,7 +124,7 @@
   },
   {
    "file": "src/integrations.mjs",
-   "lines": 74
+   "lines": 73
   },
   {
    "file": "adapters/exec.mjs",
