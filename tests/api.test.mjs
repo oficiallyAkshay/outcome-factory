@@ -964,7 +964,7 @@ test('real replies match the response schemas in docs/openapi.json, so a shape c
   const { srv, base } = await serve(db, { ...LANES, configFile: file });
   try {
     for (const path of ['/api/version', '/api/tickets', '/api/tickets/ABC-2', '/api/tickets/ABC-2/why', '/api/runs',
-      '/api/lanes', '/api/next', '/api/stats', '/api/lessons', '/api/config', '/api/metrics?ticket=ABC-1']) {
+      '/api/lanes', '/api/next', '/api/stats', '/api/lessons', '/api/config', '/api/roles', '/api/metrics?ticket=ABC-1']) {
       const r = await fetch(`${base}${path}`);
       assert.equal(r.status, 200, path);
       const op = spec.paths[path.split('?')[0].replace(/\/(ABC-2|r1)/g, (m, id) => m === '/r1' ? '/{id}' : '/{id}')]?.get;

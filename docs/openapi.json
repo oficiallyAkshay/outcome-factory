@@ -2181,6 +2181,66 @@
         }
       }
     },
+    "/api/planner/stream": {
+      "post": {
+        "summary": "The intake chat of the New outcome page, answered as an AI SDK UI message stream (protocol v1): a text part, then an askQuestion tool part ({ question, choices }) or a proposeOutcome tool part ({ title, lines, plan }).",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "messages"
+                ],
+                "properties": {
+                  "outcome": {
+                    "type": "object",
+                    "description": "The outcome so far: title and lines."
+                  },
+                  "messages": {
+                    "type": "array",
+                    "description": "The chat so far as AI SDK UI messages ({ id, role, parts }). At least one user message.",
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A UI message stream: server-sent events of JSON chunks (start, text-start, text-delta, text-end, tool-input-available, finish, or error), then data: [DONE].",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No user message."
+          },
+          "501": {
+            "description": "No agent configured."
+          },
+          "504": {
+            "description": "The agent did not answer before the deadline."
+          },
+          "429": {
+            "description": "Too many model or process calls are running."
+          }
+        }
+      }
+    },
     "/api/lessons": {
       "get": {
         "summary": "Lessons, newest first, filtered by scope and status.",
@@ -2411,6 +2471,78 @@
           },
           "400": {
             "description": "An unknown key, or a value the config schema refuses. Nothing is written."
+          },
+          "409": {
+            "description": "The engine runs without a config file."
+          }
+        }
+      }
+    },
+    "/api/roles": {
+      "get": {
+        "summary": "The companion roles (agent, logins, cleanup, resources): each one's question, the tools that can fill it (the engine's own and the config's tools file entries that name the role), whether each is installed, and the one chosen.",
+        "responses": {
+          "200": {
+            "description": "The roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Role"
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The engine runs without a config file."
+          }
+        }
+      }
+    },
+    "/api/roles/{role}": {
+      "post": {
+        "summary": "Record the tool chosen for a role ({ tool }, null clears it) in the config's companions.",
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": ["agent", "logins", "cleanup", "resources"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tool": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The role with its new choice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Role"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The tool is not one this role offers."
+          },
+          "404": {
+            "description": "No such role."
           },
           "409": {
             "description": "The engine runs without a config file."
