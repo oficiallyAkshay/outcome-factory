@@ -118,11 +118,11 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // that fails, or a diff too long to read whole, throws.
     async diff({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       await fetchBase(base, dir, remote);
-      return String(await run('git', [...logArgs(), '--reverse', '-M', `${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), whole: true }));
+      return String(await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), whole: true }));
     },
     async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
       await fetchBase(base, dir, remote);
-      return run('git', ['grep', '-q', '-F', '-e', text, `${remote}/${base}`], dir ? { cwd: dir } : undefined).then(() => true, () => false);
+      return run('git', ['grep', '-q', '-F', '-e', text, `refs/remotes/${remote}/${base}`], dir ? { cwd: dir } : undefined).then(() => true, () => false);
     },
     async findPr(branch) {
       return (await json('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url', '--limit', '1'))?.[0] ?? null;
