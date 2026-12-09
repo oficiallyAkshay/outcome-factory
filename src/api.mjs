@@ -3,8 +3,8 @@
 // Routes live in one table (method, path, handler); docs/openapi.json describes the same table, and a test keeps them equal.
 import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { join, extname, normalize, relative, isAbsolute, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { join, extname, relative, isAbsolute, sep } from 'node:path';
 import { schedule, explain, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { decideLaneMode } from './compare.mjs';
@@ -140,7 +140,7 @@ function createWatcher(db, { view = rows => rows, maxReplay = 5000, log = () => 
 }
 
 function parseUrl(target) {
-  try { return new URL(target, 'http://x'); } catch { throw Object.assign(new Error('bad request target'), { status: 400 }); }
+  try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
 export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), cutover = {}, stream = {}, limits = {}, paused = () => false, onSettings = () => {} } = {}) {
@@ -491,12 +491,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     if (!origin) return null;
     return origin === `http://${host}` || cors.includes(origin) || cors.includes('*') ? origin : null;
   }
-  // Constant-time compare, so the reply time does not leak the token.
-  function tokenOk(header) {
-    const want = Buffer.from(`Bearer ${token}`), got = Buffer.from(String(header ?? ''));
-    return got.length === want.length && timingSafeEqual(got, want);
-  }
-
   const server = createServer(async (req, res) => {
     let p = '';
     try {
@@ -527,7 +521,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         // A write from a page on another origin is refused, not only unanswered: CORS hides the reply, the request would still run.
         if (req.method !== 'GET' && req.headers.origin && !origin) return fail(res, httpError(403, 'origin not allowed'));
         // With a token set, every /api/ route needs it, reads included; only the version probe and a blob are open.
-        if (token && !(blob || (req.method === 'GET' && p === '/api/version')) && !tokenOk(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : ''))) return fail(res, httpError(401, 'token missing or wrong'));
+        if (token && !(blob || (req.method === 'GET' && p === '/api/version')) && (req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : '')) !== `Bearer ${token}`) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeParam(v)]));
         const guard = guards.get(`${hit.r.method} ${hit.r.path}`);
         return await (guard ? guarded(guard, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params }));
@@ -535,10 +529,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!web) return fail(res, httpError(404, 'no web'));
       if (p === '/' || !root) root = await realpath(web);
       const inside = f => { const rel = relative(root, f); return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel); };
-      const want = normalize(join(root, p === '/' ? 'index.html' : p));
-      if (!inside(want)) return fail(res, httpError(403, 'path outside the web folder'));
       // The real path, so a symlink inside the web folder cannot reach outside it; a folder is not a file.
-      const file = await realpath(want).catch(e => { throw e.code === 'ENOENT' ? httpError(404, 'no such file') : e; });
+      const file = await realpath(join(root, p === '/' ? 'index.html' : p)).catch(e => { throw e.code === 'ENOENT' ? httpError(404, 'no such file') : e; });
       if (!inside(file)) return fail(res, httpError(403, 'path outside the web folder'));
       if (!(await stat(file)).isFile()) return fail(res, httpError(404, 'no such file'));
       let data = await readFile(file);
