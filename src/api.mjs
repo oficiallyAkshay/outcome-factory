@@ -238,8 +238,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     if (!p) return null;
     const head = p.tickets.find(t => ctx.isHead(t) && outcomeKey(t) === key) ?? null;
     const kids = head ? db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE parent=?').all(head.id) : p.tickets.filter(t => t.id !== key).map(t => ({ id: t.id, stage: t.stage }));
-    return { id: key, head: head?.id ?? null, lane: p.lane ?? null, order: p.pos ?? 0, members: p.tickets.length, done: p.done,
-      ...(head ? placed([head], ctx)[0] : {}), id: key, lane: p.lane ?? null, order: p.pos ?? 0,
+    return { ...(head ? placed([head], ctx)[0] : {}), id: key, head: head?.id ?? null, lane: p.lane ?? null, order: p.pos ?? 0, members: p.tickets.length, done: p.done,
       lines: head ? db.lines(head.id) : [], rounds: head ? reviewRounds(db, head.id, null) : 0, released: head ? db.entries(head.id, 'released').map(e => e.body) : [],
       children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
   };
@@ -301,8 +300,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (added) return json(res, 201, { round, added });
       // The round has its answer: the same request is a replay (200, with the stored answer); another answer is 409, not dropped in silence.
       const a = db.entries(params.id, 'answer').find(e => e.round === round);
-      if (a && (a.body.choice ?? null) !== choice) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: { choice: a.body.choice ?? null, text: a.body.text ?? '' } } });
-      if (a && (a.body.text ?? '') !== text) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: { choice: a.body.choice ?? null, text: a.body.text ?? '' } } });
+      if (a && ((a.body.choice ?? null) !== choice || (a.body.text ?? '') !== text)) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: { choice: a.body.choice ?? null, text: a.body.text ?? '' } } });
       json(res, 200, { round, added, answer: a ? { choice: a.body.choice ?? null, text: a.body.text ?? '', at: a.at } : null });
     } },
     { method: 'GET', path: '/api/blobs/:hash', handler: ({ params, res }) => {
