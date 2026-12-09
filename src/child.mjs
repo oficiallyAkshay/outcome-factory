@@ -1,6 +1,7 @@
 // One way to file a child ticket, for a review that wants more work and for a workflow that files tickets:
 // the outbound screen, the tracker's create, one upsert into the db, and a 'made' record.
-import { privateWords, screenText, cleared } from './screen.mjs';
+import { privateWords, screenText } from './screen.mjs';
+import { cleared } from './questions.mjs';
 
 // Screen the texts of a set of child tickets ({ title, body }) in one pass; a stop raises its question on the parent.
 export function screenChildren(db, screen, parent, specs) {

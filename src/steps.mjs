@@ -6,7 +6,6 @@ import { NO_CHANGE, MERGE_LATER, summarizeChecks } from '../adapters/github.mjs'
 import { screenChildren, fileChild } from './child.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
-import { privateWords, screenDiff, screenText, cleared } from './screen.mjs';
 
 // The run's pull request number, the one fact the open step recorded.
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -17,11 +16,6 @@ const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
 export function builtins(adapters, rules = {}) {
   // One install may span many repositories: the ticket's repo picks its GitHub adapter.
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
-  // The outbound screen (src/screen.mjs) with the install's settings; the word list is read at each use, so an
-  // edit of the file needs no restart and a file gone refuses.
-  const screen = rules.screen ?? {};
-  const words = () => privateWords(screen.wordsFile);
-  const say = (db, ticket, texts) => cleared(db, ticket.id, screenText(texts, words()));
   // A step's own `timeout` (seconds) wins over the policy's step timeout.
   const timeoutOf = step => step.timeout ? step.timeout * 1000 : rules.policy?.stepTimeout;
   // The output of the work's own command is content, not a fault of the transport: its text (a test that prints
@@ -37,28 +31,15 @@ export function builtins(adapters, rules = {}) {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim().slice(-2000);
     },
-    'tracker.comment': async ({ db, run, ticket, outputs, step }) => {
+    'tracker.comment': async ({ run, ticket, outputs, step }) => {
       const text = report(outputs);
-      say(db, ticket, { comment: text });
       return adapters.tracker?.comment?.(ticket.id, text, `report:${run}${step?.id ? `:${step.id}` : ''}`);
     },
-    // A push passes the screen first: the branch name, and the diff against the base.
-    'github.push': async ({ db, ticket, outputs, step }) => {
-      const h = hub(ticket), branch = branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), at = { branch, base: step.base, cwd: step.cwd };
-      const w = words(), stops = screenText({ branch }, w);
-      if (h.diff) {
-        let diff;
-        try { diff = await h.diff(at); }
-        catch (e) { throw Object.assign(new Error(`outbound screen refused: the diff cannot be read: ${e.message}`), { kind: 'refused' }); }
-        stops.push(...await screenDiff(diff, { ...screen, words: w }, host => h.named(host, at)));
-      }
-      cleared(db, ticket.id, stops);
-      return h.push({ branch, cwd: step.cwd });
-    },
+    // The push, the pull request and the release name their ticket: the engine's outbound screen (src/engine.mjs) reads them.
+    'github.push': async ({ ticket, outputs, step }) => hub(ticket).push({ branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), base: step.base, cwd: step.cwd, ticket: ticket.id }),
     'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
-      say(db, ticket, { branch: pr.branch, title: pr.title, body: pr.body });
-      const url = await hub(ticket).openPr(pr);
+      const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       db.setPr(run, prNumber({ url })); // the run's one pull request fact: later steps and the controller read it, never an output
       return url;
     },
@@ -75,7 +56,7 @@ export function builtins(adapters, rules = {}) {
     },
     // with.rounds: the review rounds that may write work before the outcome asks its owner (default 3).
     'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS }),
-    'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
+    'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
   const waits = {
     'question.answered': ({ db, ticket }) => openQuestion(db, ticket.id) === null,

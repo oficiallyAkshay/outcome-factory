@@ -11,6 +11,7 @@ import { PRESETS } from '../adapters/agent/cli.mjs';
 import * as platform from '../adapters/platform/index.mjs';
 import { loadConfig, DEFAULTS } from './config.mjs';
 import { checkConfig } from './workflows.mjs';
+import { screenState } from './screen.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isUrl = s => /^(\w+:\/\/|git@)/.test(s) || s.endsWith('.git');
@@ -104,6 +105,7 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
     line('config', !problems.length, problems.length ? problems.join('; ') : `${cfg.lanes.length} lanes, ${Object.keys(cfg.runbooks).length} runbooks`,
       'add the index files and clone the repos, or fix the "index" of those agent steps and the paths in adapters.repos');
   }
+  if (cfg) { const st = screenState(cfg.screen); line('outbound screen', st.ok, st.detail, 'fix screen.wordsFile in the config: the list is a file of one pattern a line'); }
   const port = cfg?.port ?? DEFAULTS.port;
   line('port', await portFree(port), `127.0.0.1:${port}`, `stop what holds port ${port}, or set "port" to a free one`);
   return { ok: lines.every(l => l.ok), lines };

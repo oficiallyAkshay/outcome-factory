@@ -127,7 +127,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // The branch's changed lines against the base (the remote's default branch unless named), for the outbound
     // screen, and whether the base already names a text (a host the repository used before).
     async diff({ branch, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
-      return String(await run('git', ['diff', '--no-color', '--no-ext-diff', '-U0', `${remote}/${base}...refs/heads/${branch}`], dir ? { cwd: dir } : undefined));
+      return String(await run('git', ['diff', '--no-color', '--no-ext-diff', '-M', '-U0', `${remote}/${base}...refs/heads/${branch}`], dir ? { cwd: dir } : undefined));
     },
     async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
       return run('git', ['grep', '-q', '-F', '-e', text, `${remote}/${base}`], dir ? { cwd: dir } : undefined).then(() => true, () => false);
