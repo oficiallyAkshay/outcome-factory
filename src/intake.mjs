@@ -154,7 +154,8 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { 
   const wait = pull?.failures ? backoff(pull.failures + 1, cfg.pullBackoffSeconds != null ? cfg.pullBackoffSeconds * 1000 : DEFAULT_POLICY.pullBackoff, cfg.pullBackoffMaxMinutes != null ? cfg.pullBackoffMaxMinutes * 60_000 : DEFAULT_POLICY.pullBackoffMax) : 0;
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
   if (pulls && adapters.tracker && due && !backedOff) {
-    try { const evs = await adapters.tracker.pull(db); db.tx(() => { for (const ev of evs) db.addEvent(ev); }); evs.commit?.(); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
+    // The read position moves in the transaction that stores the events, so a crash between the two replays or loses none.
+    try { const evs = await adapters.tracker.pull(db); db.tx(() => { for (const ev of evs) db.addEvent(ev); evs.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
   const started = await ctl.tick();
   if (adapters.tracker?.push) {
