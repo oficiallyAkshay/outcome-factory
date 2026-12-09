@@ -57,3 +57,14 @@ test('an open question asked with slug labels gets a readable view at start; a r
   assert.deepEqual(picksOf(body, { choice: 'Make the required check run on the tree that lands' }).keys, [REAL[1][0]]);
   assert.equal(backfillPickLabels(db), 0);
 });
+
+test('an open question with the old wording gets the new wording in its view; the label-only case is still skipped', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'A-2', source: 'test', title: 'Audit', job: 'build', intent: 'open' });
+  const q = pickQuestion(findings);
+  ask(db, 'A-2', { ...q, text: q.text.replace('Pick the ones to fix; the review groups them into tickets. Or pick none.', 'Pick each one to file as a ticket, or pick none.') });
+  assert.match(db.openQuestion('A-2').body.text, /Pick each one to file as a ticket/);
+  assert.equal(backfillPickLabels(db), 1);
+  assert.match(db.openQuestion('A-2').body.text, /^The audit found 8 things\. Pick the ones to fix; the review groups them into tickets\. Or pick none\.$/);
+  assert.equal(backfillPickLabels(db), 0);
+});

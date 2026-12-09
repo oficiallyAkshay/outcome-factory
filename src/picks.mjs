@@ -138,9 +138,12 @@ export function backfillPickLabels(db) {
   let made = 0;
   for (const r of db.raw.prepare(`SELECT ticket, round FROM entries WHERE kind='question' AND body LIKE '%"picks"%'`).all()) {
     const open = db.openQuestion(r.ticket);
-    if (!open || open.round !== r.round || !Array.isArray(open.body.picks) || !open.body.picks.length || open.body.picks.every(p => p.label)) continue;
+    if (!open || open.round !== r.round || !Array.isArray(open.body.picks) || !open.body.picks.length) continue;
+    const oldText = / Pick each one to file as a ticket, or pick none\.$/.test(open.body.text ?? ''); // the wording before the review grouped the picks
+    if (open.body.picks.every(p => p.label) && !oldText) continue;
     const view = pickQuestion(open.body.picks);
-    db.setQuestionView(r.ticket, r.round, { ...(db.questionView(r.ticket, r.round) ?? {}), choices: view.choices, suggestion: view.suggestion, evidence: view.evidence, picks: view.picks });
+    const text = oldText ? open.body.text.replace(/ Pick each one to file as a ticket, or pick none\.$/, ' Pick the ones to fix; the review groups them into tickets. Or pick none.') : open.body.text;
+    db.setQuestionView(r.ticket, r.round, { ...(db.questionView(r.ticket, r.round) ?? {}), text, choices: view.choices, suggestion: view.suggestion, evidence: view.evidence, picks: view.picks });
     made++;
   }
   return made;
