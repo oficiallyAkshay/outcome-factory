@@ -11,7 +11,7 @@ const SERVER_TEXT = /something went wrong while executing your query|HTTP 50[023
 const NETWORK_TEXT = /error connecting to|could not resolve host|dial tcp|connection (refused|timed out)|network is unreachable|unable to access|remote end hung up|early EOF|fetch failed|network error|socket hang up|temporary failure|HTTP 5\d\d|\b(ECONN\w+|ETIMEDOUT)\b/i;
 // Git's words for a lock another git process holds: runs of one repo contend for ref and config locks, and a retry clears it.
 export const GIT_LOCK_TEXT = /cannot lock ref|could not lock config file|Unable to create '[^']*\.lock': File exists|Another git process seems to be running/i;
-const RATE_TEXT = /rate limit/i;
+const RATE_TEXT = /rate limit|\bHTTP 429\b|too many requests/i; // a 429 may carry no word of a limit in its body
 
 const msg = e => String(e?.message ?? e);
 const chain = e => { const out = []; for (let x = e, i = 0; x && typeof x === 'object' && i < 3; x = x.cause, i++) out.push(x); return out; };
@@ -31,10 +31,10 @@ function isNetworkFault(e) {
 const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !/could not resolve to|not found|not exist|forbidden|unauthori[sz]ed|permission|invalid|validation/i.test(msg(e));
 
 // True when the error text or code names a short fault, with no flag read.
-export const isShortFault = e => !!e && (!!e.timedOut || RATE_TEXT.test(msg(e)) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
+export const isShortFault = e => !!e && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
 
 // The text of a rate limit fault, and of a server fault, with no flag read.
-export const isRateFault = e => RATE_TEXT.test(msg(e));
+export const isRateFault = e => RATE_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
 
 // The one list of error kinds, and the one ladder that sorts an error into them. A kind set on the error wins; the
