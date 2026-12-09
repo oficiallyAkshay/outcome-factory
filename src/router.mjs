@@ -231,7 +231,12 @@ function planState(db, L, { fresh = false } = {}) {
   const rank = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.rank ?? 0]));
   const min = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.min ?? 0]));
   const turn = byTurn(B, inc);
-  const ready = all.filter(t => can(t) && B.route(t)).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rank[B.route(b)] - rank[B.route(a)] || turn(a, b));
+  // A ticket that holds up work in a higher lane borrows that lane's rank, so a blocker never starves in a slow lane.
+  const lent = new Map();
+  const lend = (t, r) => { for (const b of t.blockers ?? []) { const bt = ctx.byId.get(b); if (bt && !settled(bt) && !(lent.get(b) >= r)) { lent.set(b, r); lend(bt, r); } } };
+  for (const t of all) if (!settled(t) && B.route(t)) lend(t, rank[B.route(t)]);
+  const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
+  const ready = all.filter(t => can(t) && B.route(t)).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   let room = shared ? L.total - Object.values(used).reduce((n, x) => n + x, 0) : Infinity;

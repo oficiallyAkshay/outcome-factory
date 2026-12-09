@@ -303,3 +303,15 @@ test('a billing hold lifts once the owner answers, and planning writes nothing',
   assert.equal(billingHold(db, 'api-svc'), null, 'answered: the hold lifts');
   assert.deepEqual(seen, [], 'a read of the plan writes nothing');
 });
+
+test('a blocker borrows the rank of the higher lane it holds up', () => {
+  const db = fresh();
+  // Lanes by outcomes share one machine slot: a lane's rank orders the picks.
+  const lanes = layoutOf([{ id: 'top', outcomes: ['A-1'], slots: 1, rank: 10 }, { id: 'mid', outcomes: ['M-1'], slots: 1, rank: 5 }, { id: 'low', outcomes: ['L-1'], slots: 1, rank: 0 }], 1);
+  goal(db, 'A-1'); kid(db, 'A-2', 'A-1', { blockers: ['L-2'] });
+  goal(db, 'M-1'); kid(db, 'M-2', 'M-1');
+  goal(db, 'L-1'); kid(db, 'L-2', 'L-1');
+  assert.deepEqual(ids(plan(db, lanes)), ['L-2@low'], 'the blocker of a top-lane ticket goes before the mid lane');
+  db.setStage('L-2', 'done');
+  assert.deepEqual(ids(plan(db, lanes)), ['A-2@top']);
+});
