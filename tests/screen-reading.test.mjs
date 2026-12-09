@@ -25,7 +25,7 @@ test('an added line that starts with two plus signs is read as a line, not a fil
 test('a host behind a login trick, a bare double slash or a non-ASCII name is a new host', async () => {
   for (const url of ['https://evil.com#@good.com', 'https://evil.com?x=@good.com/', 'https://evil.com\\@good.com', '//cdn.evil.com/a.js', 'https://bücher.de/x'])
     assert.deepEqual(await rules(diffOf('a.md', [`+${url}`]), { hosts: ['good.com'] }), ['new-host'], url);
-  for (const url of ['https://user:pw@good.com/x', 'https://good.com/x', 'see dir//file.js']) assert.deepEqual(await rules(diffOf('a.md', [`+${url}`]), { hosts: ['good.com'] }), [], url);
+  for (const url of ['https://user:pw' + '@good.com/x', 'https://good.com/x', 'see dir//file.js']) assert.deepEqual(await rules(diffOf('a.md', [`+${url}`]), { hosts: ['good.com'] }), [], url);
 });
 
 test('a question never quotes a line that looks like a credential, under any rule', async () => {
@@ -43,7 +43,7 @@ test('the author and the committer of a commit are screened, in the diff and in 
   g('init', '-q', '--bare', remote); g('clone', '-q', remote, repo);
   writeFileSync(join(repo, 'a'), 'x\n'); g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'base'); g('-C', repo, 'push', '-q', 'origin', 'HEAD:main'); g('-C', repo, 'remote', 'set-head', 'origin', 'main');
   g('-C', repo, 'checkout', '-qb', 'of/T-1'); writeFileSync(join(repo, 'b'), 'y\n'); g('-C', repo, 'add', '.');
-  g('-C', repo, 'commit', '-qm', 'work', '--author', 'Secretword Corp <x@example.invalid>');
+  g('-C', repo, 'commit', '-qm', 'work', '--author', 'Secretword Corp <x' + '@example.invalid>');
   const words = [/secretword/i];
   const hub = github({ cwd: repo, run: exec, guard: { before: async () => {}, exhausted() {} } });
   assert.deepEqual((await screenDiff(await hub.diff({ branch: 'of/T-1' }), { words })).map(s => s.rule), ['private-words']);
