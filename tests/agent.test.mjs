@@ -142,6 +142,15 @@ test("making a run's worktree runs none of the repository's checkout hooks (an i
   assert.ok(!existsSync(mark));
 });
 
+test("closing a run whose worktree lost its admin folder removes the folder, as opening one does", async () => {
+  const { repo } = gitRepo();
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
+  const p = await wt.open('run/gone');
+  rmSync(join(repo, '.git', 'worktrees'), { recursive: true, force: true });
+  await wt.close('run/gone');
+  assert.ok(!existsSync(p));
+});
+
 test('a resumed run starts with no index.lock left by the killed job, so its first git add works', async () => {
   const { repo, g } = gitRepo();
   const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });

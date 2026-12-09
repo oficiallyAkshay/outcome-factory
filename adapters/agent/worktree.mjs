@@ -172,7 +172,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         if (!done && b) {
           await commitWip(path);
         }
-        await git('worktree', 'remove', '--force', '--force', path);
+        await git('worktree', 'remove', '--force', '--force', path).catch(() => rmSync(path, { recursive: true, force: true }));
         await git('worktree', 'prune');
       }
       b ??= branch(id, ticket);
