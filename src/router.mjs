@@ -51,55 +51,18 @@ export function billingHold(db, repo) {
   return a && !db.entries(a.ticket, 'answer').some(x => x.round === a.body.round) ? a : null;
 }
 
-export function blockerCycles(db) {
-  const open = Object.fromEntries(db.tickets().filter(t => t.stage !== 'done').map(t => [t.id, t]));
-  const edges = id => (open[id].blockers ?? []).filter(b => b in open);
-  // Tarjan's strongly connected components, iterative so a long chain never overflows the stack.
-  let n = 0;
-  const index = {}, low = {}, on = new Set(), stack = [], out = [];
-  for (const root of Object.keys(open)) {
-    if (root in index) continue;
-    const work = [[root, 0]];
-    index[root] = low[root] = n++; stack.push(root); on.add(root);
-    while (work.length) {
-      const top = work.at(-1);
-      const [v, i] = top;
-      const es = edges(v);
-      if (i < es.length) {
-        top[1]++;
-        const w = es[i];
-        if (!(w in index)) { index[w] = low[w] = n++; stack.push(w); on.add(w); work.push([w, 0]); }
-        else if (on.has(w)) low[v] = Math.min(low[v], index[w]);
-        continue;
-      }
-      work.pop();
-      if (work.length) { const u = work.at(-1)[0]; low[u] = Math.min(low[u], low[v]); }
-      if (low[v] === index[v]) {
-        const comp = [];
-        let w;
-        do { w = stack.pop(); on.delete(w); comp.push(w); } while (w !== v);
-        if (comp.length > 1 || edges(v).includes(v)) out.push(comp.reverse());
-      }
-    }
-  }
-  return out;
-}
-
-function cyclePath(db, id, members) {
-  const inCycle = new Set(members);
+// The shortest loop of open blockers that leads from a ticket back to itself, or null.
+function cycleOf(byId, id) {
   const prev = { [id]: null };
-  const q = [id];
-  while (q.length) {
+  for (const q = [id]; q.length;) {
     const v = q.shift();
-    for (const b of db.ticket(v)?.blockers ?? []) {
-      if (!inCycle.has(b)) continue;
+    for (const b of byId.get(v)?.blockers ?? []) {
       if (b === id) { const path = [id]; for (let x = v; x !== id; x = prev[x]) path.splice(1, 0, x); return [...path, id]; }
-      if (!(b in prev)) { prev[b] = v; q.push(b); }
+      if (!(b in prev) && byId.get(b) && byId.get(b).stage !== 'done') { prev[b] = v; q.push(b); }
     }
   }
-  return [id, id];
+  return null;
 }
-
 
 export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
 export const settled = t => ['done', 'stopped'].includes(t.stage);
@@ -235,7 +198,7 @@ const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 export function explainer(db, L, { paused = false } = {}) {
-  let s, cycles;
+  let s, byId;
   const state = () => (s ??= planState(db, inMode(L, 'live')));
   return t => {
     if (t.stage === 'done') return 'done';
@@ -243,9 +206,8 @@ export function explainer(db, L, { paused = false } = {}) {
     if (db.openQuestion(t.id)) return 'Waits for your answer';
     const hold = holdReason(db, t);
     if (hold && hold.code !== 'blocked') return hold.text;
-    cycles ??= blockerCycles(db);
-    const cycle = cycles.find(c => c.includes(t.id));
-    if (cycle) return `blocker cycle: ${cyclePath(db, t.id, cycle).join(' → ')}`;
+    const cycle = cycleOf(byId ??= new Map(db.tickets().map(x => [x.id, x])), t.id);
+    if (cycle) return `blocker cycle: ${cycle.join(' → ')}`;
     if (hold) return hold.text;
     const st = state();
     const at = st.B.route(t);
