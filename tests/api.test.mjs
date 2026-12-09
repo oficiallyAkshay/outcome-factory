@@ -688,6 +688,17 @@ test('a request whose Host is not a loopback name is refused, so DNS rebinding r
   });
   assert.equal(r, 403);
   assert.equal((await fetch(`${base}/api/tickets`, { headers: { authorization: 'Bearer s' } })).status, 200);
+  // A blob is the one exception: its hash is the capability, and a link in a tracker comment carries the public address.
+  srv.close();
+});
+
+test('a blob link answers on the public address, with no token, while every other route still refuses that address', async () => {
+  const db = open(), hash = db.putBlob(Buffer.from('hello'), 'image/png');
+  const { srv } = await serve(db, { token: 's' });
+  const port = srv.address().port;
+  const status = path => new Promise(ok => { const q = httpRequest({ port, host: '127.0.0.1', path, headers: { host: 'abc.example.net' } }, res => { res.resume(); ok(res.statusCode); }); q.end(); });
+  assert.equal(await status(`/api/blobs/${hash}`), 200);
+  assert.equal(await status('/api/version'), 403);
   srv.close();
 });
 
