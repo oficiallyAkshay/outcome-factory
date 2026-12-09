@@ -197,9 +197,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // Its files (paths in its worktree) are stored as blobs; the question links them.
           const { files = [], ...q } = e.question;
           const attachments = files.map(f => ({ hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
-          // An agent may omit the recommendation or the evidence; its question is still asked, never dropped.
-          if (!q.suggestion) q.suggestion = 'The agent gave no recommendation';
-          if (!(Array.isArray(q.evidence) ? q.evidence.length : q.evidence)) q.evidence = `step ${sid}: ${q.text}`;
+          // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
+          // one retry that says what is missing; a second bare question fails the step with that reason.
+          const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
+          if (lacks) {
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-lacks:${run}:${sid}`, body: { text: `Your question left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.` } })) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}`), { kind: 'fatal' }), rules.classes);
+          }
           const round = await raise(db, ticket.id, { ...q, attachments }, adapters, rules);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };
