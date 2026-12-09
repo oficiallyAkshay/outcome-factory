@@ -1,7 +1,7 @@
 // An outcome: a head ticket that runs the outcome review, and its children. A child is work or a gate (a closing
 // ticket, a round review): work holds the review, a gate never does and closes with its outcome.
 //   createOutcome  the one create verb: a typed goal, an outcome from the app and a tracker's parent all get the review job.
-//   doneWhen       the Done-when lines of a ticket's text; tickLine and tickMet project a met line back to the tracker.
+//   doneWhen       the Done-when lines (titles) of a ticket's text, doneWhenDetail with their descriptions; tickLine and tickMet project a met line back to the tracker.
 //   closeOutcome   the review said met: close the gates and release the blocks the outcome holds on other tickets.
 //   reviewRounds   the review rounds that wrote work since the owner last said go on (the round cap counts them).
 import { isGate, settled } from './router.mjs';
@@ -31,7 +31,10 @@ export function isOutcomeHead(t, runbooks = {}) {
 
 // The Done-when lines of a ticket's text: the list items under a "Done when" heading, up to the next heading or a
 // blank line after the list, with any checkbox taken off. The text is the tracker's; a tick on it is not a result.
+// An indented row under an item that is not itself an item is that item's description (several join with a space).
+// doneWhen is the titles; doneWhenDetail is { text, detail } with detail null when the item has none.
 export const doneWhen = body => items(String(body ?? '').split('\n')).map(x => x.text);
+export const doneWhenDetail = body => items(String(body ?? '').split('\n')).map(x => ({ text: x.text, detail: x.detail }));
 function items(rows) {
   const at = rows.findIndex(l => /^\s*(#+\s*)?(done when|kept true when)\b/i.test(l));
   const out = [];
@@ -39,7 +42,11 @@ function items(rows) {
   for (let i = at + 1; i < rows.length; i++) {
     if (/^\s*#/.test(rows[i]) || (out.length && !rows[i].trim())) break;
     const m = rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?(.+?)\s*$/);
-    if (m) out.push({ i, text: m[2] });
+    if (m) out.push({ i, text: m[2], detail: null });
+    else if (out.length && /^\s+\S/.test(rows[i]) && !/^\s*\d+[.)]\s/.test(rows[i])) {
+      const last = out[out.length - 1];
+      last.detail = last.detail ? `${last.detail} ${rows[i].trim()}` : rows[i].trim();
+    }
   }
   return out;
 }
