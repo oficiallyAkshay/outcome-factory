@@ -153,6 +153,7 @@ A child ticket can itself be an outcome: a goal of goals is the same review, one
 | `workflow` | For `workflow`: the runbook id to run. |
 | `retries` | How many times to run the step again when it fails. |
 | `description` | A note on what the step does. |
+| `label` | A short line in plain present tense that the app shows while the step is the ticket's current step, such as `Writing the change` (at most 80 characters). |
 | `with` | Settings the step passes to its call or agent, as an object. |
 | `command` | For `code`: the shell command to run. |
 | `text` | For `code`: text the call uses, such as a comment body. |

@@ -9,6 +9,7 @@ export function screenChildren(db, adapters, parent, specs) {
 }
 
 // File one child under `parent`. A `key` already recorded on the parent returns its id and files nothing.
+// spec: { title, body, blockers, job, kind, line, key }.
 // The caller screens the text first (screenChildren). Returns the ticket id.
 export async function fileChild(db, adapters, parent, spec) {
   const { key, ...t } = spec;
@@ -17,7 +18,12 @@ export async function fileChild(db, adapters, parent, spec) {
   const made = adapters.tracker?.create
     ? await adapters.tracker.create({ ...t, parent, key })
     : childTicket(db, { ...t, parent });
-  if (!db.ticket(made.id)) db.upsertTicket({ stage: 'new', title: t.title, body: t.body ?? null, parent, blockers: t.blockers ?? [], job: t.job ?? null, ...made, source: adapters.tracker?.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
+  // line: the parent's Done-when line the child serves. The tracker does not keep it, so it is stored here, also on a
+  // ticket the tracker's create (or a pull that came first) already wrote.
+  const line = Number.isInteger(t.line) && t.line >= 1 ? t.line : null;
+  const stored = db.ticket(made.id);
+  if (!stored) db.upsertTicket({ stage: 'new', title: t.title, body: t.body ?? null, parent, blockers: t.blockers ?? [], job: t.job ?? null, ...made, line, source: adapters.tracker?.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
+  else if (line !== null && stored.line == null) db.upsertTicket({ ...stored, line });
   if (key && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
   return made.id;
 }

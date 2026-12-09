@@ -18,6 +18,7 @@
  "kind":{"type":"string","enum":["work","gate"]},
  "intent":{"type":"string","enum":["open","held","closed","cancelled"]},
  "opened":{"type":["integer","null"],"minimum":0},
+ "line":{"type":["integer","null"],"minimum":1,"maximum":1000},
  "seen":{"type":["string","null"],"maxLength":40},
  "updated":{"type":"integer","minimum":0},
  "change":{"type":"integer","minimum":0}}}
