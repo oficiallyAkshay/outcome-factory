@@ -8,7 +8,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'job-engine.mjs');
-const LANES = [{ id: 'all', min: 0, max: 2, rank: 1 }];
+const LANES = [{ id: 'all', catchAll: true, slots: 2 }];
 const T = (id, job) => ({ id, source: 'test', job, outcome: 'a' });
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 async function until(fn, ms = 10_000) {

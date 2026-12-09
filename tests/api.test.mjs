@@ -1372,7 +1372,7 @@ test('the events door edits and cancels a local goal and a local child, and refu
     assert.equal((await post({ key: 'e2', type: 'ticket.upsert', payload: { id: `${g.id}-1`, blockers: [] } })).status, 201, 'a filed child can be edited');
     assert.equal((await post({ key: 'e3', type: 'ticket.upsert', payload: { id: g.id, intent: 'bogus' } })).status, 400);
     assert.equal((await post({ key: 'e4', type: 'ticket.upsert', payload: { id: g.id, intent: 'cancelled' } })).status, 201, 'a goal can be cancelled before it runs');
-    const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] }, review: { id: 'review', steps: [] } } });
+    const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] }, review: { id: 'review', steps: [] } } });
     await ctl.tick(); await ctl.settle();
     assert.match(db.ticket(g.id).body, /typo/);
     assert.equal(db.ticket(g.id).intent, 'cancelled');

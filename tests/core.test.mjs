@@ -96,7 +96,7 @@ test('the controller runs a ticket from event to done', async () => {
   const db = fresh();
   const runbooks = { build: { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }, { id: 'merge', kind: 'code', run: 'merge' }] } };
   const done = [];
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 2, rank: 1 }], slots: 2, runbooks, code: { make: () => done.push('make'), merge: () => done.push('merge') } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 2 }], slots: 2, runbooks, code: { make: () => done.push('make'), merge: () => done.push('merge') } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: T('a') });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('a').stage, 'done');
@@ -109,7 +109,7 @@ test('a job waiting on a question resumes after the answer', async () => {
   const runbooks = { build: { id: 'build', steps: [{ id: 'ask', kind: 'code', run: 'ask' }, { id: 'w', kind: 'wait', until: 'answered' }, { id: 'go', kind: 'code', run: 'go' }] } };
   let went = 0;
   const c = createController(db, {
-    lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks,
+    lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks,
     code: { ask: ({ ticket }) => ask(db, ticket.id, { suggestion: 'yes', evidence: 'a test', text: 'ok?' }), go: () => ++went },
     waits: { answered: ({ ticket }) => db.entries(ticket.id, 'answer').length > 0 },
   });

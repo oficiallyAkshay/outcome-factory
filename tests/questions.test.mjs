@@ -186,7 +186,7 @@ test('the CLI agent passes instructions in its prompt and has a reply method', a
 test('a note that fails to read does not stop the tick: later events apply, work starts, and with a question open the note is taken as the answer', async () => {
   // Changed 2026-12-08: a failed read used to keep the note unread, which lost the owner's answer to an open question.
   const db = open();
-  const c = createController(db, { lanes: [{ id: 'm', min: 0, max: 2, rank: 1 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'x' }] } }, code: { x: () => 1 },
+  const c = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 2 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'x' }] } }, code: { x: () => 1 },
     adapters: { agent: { interpret: async () => { throw new Error('capacity: every account is exhausted'); } } } });
   db.upsertTicket({ id: 'A', source: 't', job: 'build' });
   ask(db, 'A', { suggestion: 'yes', evidence: 'a test', text: 'q' });
@@ -208,7 +208,7 @@ test('a blocked build agent asks its question, the run waits, and the answer rea
   const base = cliAgent({ preset: 'codex', run });
   const agent = { run: async ctx => { seen.push(ctx.instructions ?? []); return base.run(ctx); } };
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md', retries: 1 }] };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
   assert.equal(calls, 1, 'a blocked step is not retried');
@@ -268,7 +268,7 @@ test('a blocked agent asks the way a review does: its question reaches the track
   const run = async () => 'RESULT: {"status":"blocked","result":"Which colour?","suggestion":"Yes","evidence":"a test","choices":["Blue","Green"]}';
   const agent = cliAgent({ preset: 'codex', run });
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, chat: f.chat } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, chat: f.chat } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
   await c.tick(); await c.settle();
@@ -287,7 +287,7 @@ test('a typed answer reaches the blocked agent as its choice and text when the r
   const base = cliAgent({ preset: 'codex', run });
   const agent = { run: async ctx => { seen.push(ctx.instructions ?? []); return base.run(ctx); } };
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
   assert.equal(answer(db, 'L-1', { round: 1, choice: 'Green', text: 'a darker one' }), true);
@@ -305,7 +305,7 @@ test('a blocked agent result carries attachments as worktree file paths, and the
   const run = async () => 'RESULT: {"status":"blocked","result":"Does it look right?","suggestion":"Yes","evidence":"a test","choices":["Yes","Fix it"],"attachments":["shot.png","../outside.txt"]}';
   const agent = cliAgent({ preset: 'codex', run, cwd: dir });
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, base: 'http://engine.test' } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, base: 'http://engine.test' } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
   const hash = createHash('sha256').update('png bytes').digest('hex');

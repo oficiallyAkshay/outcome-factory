@@ -182,7 +182,7 @@ export function usage(db, L, B = board(db, L), runs = workingRuns(db)) {
 }
 
 // Pick the next tickets to start: each ready ticket in turn, while its lane or pool has a free slot.
-// lanes: the config's lanes (or a layout); slots: the old machine total, read only to migrate lanes by jobs.
+// lanes: the config's lanes (or a layout); slots: the machine total that lanes by outcomes share.
 export function plan(db, lanes, slots, pools) {
   return planState(db, asLayout(lanes, slots, pools)).picks;
 }

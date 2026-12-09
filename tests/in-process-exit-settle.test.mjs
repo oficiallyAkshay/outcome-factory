@@ -13,7 +13,7 @@ test('an in-process job that dies before any step wrote fails its run after a bo
   db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
   let starts = 0;
   const runbooks = { get build() { starts++; throw new Error('cannot load'); } };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, code: {} });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks, code: {} });
   for (let i = 0; i < START_FAILS + 3; i++) {
     await ctl.tick();
     await ctl.settle?.();

@@ -36,7 +36,7 @@ test('pause-ends-running-sessions-and-disarms-armed-merges', async () => {
   const disarmed = [];
   const github = { disarmMerge: async n => disarmed.push(n) };
   const agent = { run: async () => 'ok' };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 3, rank: 1 }], slots: 3, runbooks, adapters: { agent, github }, paused: true });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks, adapters: { agent, github }, paused: true });
   assert.equal(await c.tick(), 0, 'no job starts while paused');
   await c.settle();
   assert.equal(db.run('T-1#1').state, 'cancelled');
@@ -60,7 +60,7 @@ test('pause-disarms-the-merge-of-a-run-it-withdraws', async () => {
   db.moveRun('T-1#1', ['running'], 'running', { claimUntil: 0 });
   const disarmed = [];
   const github = { disarmMerge: async n => disarmed.push(n) };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 3, rank: 1 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true });
   await c.tick();
   await c.settle();
   assert.equal(db.run('T-1#1').state, 'cancelled');
@@ -87,7 +87,7 @@ test('pause-disarms-a-pull-request-whose-arm-step-holds-no-armed-record', async 
   }
   const disarmed = [];
   const github = { disarmMerge: async n => disarmed.push(n) };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 3, rank: 1 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true });
   await c.tick();
   await c.settle();
   assert.deepEqual(disarmed.sort(), [10, 20]);
@@ -116,7 +116,7 @@ const diskCase = async disk => {
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
   const logs = [];
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'ok' }] } };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, code: { ok: async () => 'ok' }, disk, minFreeGb: 5, log: m => logs.push(m) });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, code: { ok: async () => 'ok' }, disk, minFreeGb: 5, log: m => logs.push(m) });
   const started = await c.tick();
   await c.settle();
   return { started, logs: logs.join('\n') };
@@ -149,7 +149,7 @@ test('disk-guard-reads-the-worktree-volume-not-the-cwd', async () => {
     const was = process.cwd();
     process.chdir('/');
     try {
-      const c = createController(open(':memory:'), { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {}, code: {}, workDir: join(dir, 'x'), minFreeGb: 1e9, log: () => {} });
+      const c = createController(open(':memory:'), { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: {}, code: {}, workDir: join(dir, 'x'), minFreeGb: 1e9, log: () => {} });
       assert.ok(c, 'the controller takes a workDir');
     } finally { process.chdir(was); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -166,7 +166,7 @@ test('pause-disarms-an-ended-run-once-and-finds-an-object-output-pull-request', 
   db.moveRun('T-1#1', ['cancelling'], 'cancelled');
   const disarmed = [];
   const github = { disarmMerge: async n => disarmed.push(n) };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 3, rank: 1 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true });
   await c.tick();
   await c.tick();
   await c.tick();
@@ -185,7 +185,7 @@ test('a-tracker-cancel-of-a-waiting-run-disarms-its-armed-merge', async () => {
   db.setIntent('T-1', 'cancelled');
   const disarmed = [];
   const github = { disarmMerge: async n => disarmed.push(n) };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 3, rank: 1 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks, adapters: { agent: { run: async () => 'ok' }, github } });
   await c.tick();
   await c.settle();
   assert.equal(db.run('T-1#1').state, 'cancelled');
@@ -212,7 +212,7 @@ test('a-disarm-that-keeps-failing-is-given-up-after-five-tries-with-one-alarm', 
   db.moveRun('T-1#1', ['cancelling'], 'cancelled');
   let calls = 0;
   const github = { disarmMerge: async () => { calls++; throw new Error('no such repo'); } };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true, log: () => {} });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true, log: () => {} });
   for (let i = 0; i < 9; i++) await c.tick();
   await c.settle();
   assert.equal(calls, 5, 'five tries, then the run leaves the scan');
@@ -231,7 +231,7 @@ test('a-transient-disarm-fault-never-gives-up-the-merge-and-waits-for-its-retry-
   db.moveRun('T-1#1', ['cancelling'], 'cancelled');
   let calls = 0, fail = true;
   const github = { disarmMerge: async () => { calls++; if (fail) { const e = new Error('rate limit low'); e.rateLimited = true; e.retryAt = t + 60_000; throw e; } } };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true, log: () => {} });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true, log: () => {} });
   for (let i = 0; i < 12; i++) await c.tick();
   assert.equal(calls, 1, 'no try before the retry time');
   for (let i = 0; i < 12; i++) { t += 61_000; await c.tick(); }
@@ -255,7 +255,7 @@ test('a-disarm-that-succeeds-clears-its-transient-fault-count', async () => {
   db.moveRun('T-1#1', ['cancelling'], 'cancelled');
   let fail = true;
   const github = { disarmMerge: async () => { if (fail) { const e = new Error('rate limit low'); e.rateLimited = true; throw e; } } };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true, log: () => {} });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true, log: () => {} });
   for (let i = 0; i < 4; i++) { await c.tick(); t += 24 * 3600_000; }
   assert.ok(Number(db.meta('disarmtransient:T-1#1')) >= 1);
   fail = false;
@@ -273,7 +273,7 @@ test('a-live-run-disarmed-in-a-pause-is-disarmed-again-when-it-ends-cancelled', 
   db.moveRun('T-1#1', ['running'], 'waiting');
   const disarmed = [];
   const github = { disarmMerge: async n => disarmed.push(n) };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true, log: () => {} });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true, log: () => {} });
   await c.tick();
   assert.deepEqual(disarmed, [4], 'disarmed while live');
   // The job's in-flight arm lands after the disarm; the run then ends cancelled.

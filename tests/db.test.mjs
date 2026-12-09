@@ -137,7 +137,7 @@ test('plan() over 10,000 tickets with blockers does not read the database once p
     }
     for (let i = 0; i < 200; i++) db.addEntry({ ticket: `t${i * 17}`, kind: 'question', round: 1, body: { text: 'why' } });
   });
-  const lanes = [{ id: 'A', outcomes: ['a'], min: 1, max: 20, rank: 5 }, { id: 'B', outcomes: ['b'], min: 0, max: 20, rank: 3 }];
+  const lanes = [{ id: 'A', outcomes: ['a'], slots: 20, min: 1, rank: 5 }, { id: 'B', outcomes: ['b'], slots: 20, rank: 3 }];
   // Count the database reads plan() makes instead of timing it. It reads per candidate it weighs (about 200 here),
   // never per ticket: a lookup per row would make 10,000 or more. A slow shared runner cannot change the count.
   let reads = 0;

@@ -10,7 +10,7 @@ test('a load fault never fails a run, however often it repeats', async () => {
   try {
     db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
     db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'm', ttl: 60_000, owner: 'x' });
-    const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
+    const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
     for (let i = 0; i < 8; i++) ctl.settleExit('T-1#1', 0, 3, null);
     assert.equal(db.run('T-1#1').state, 'running');
     assert.equal(db.meta('startfails:T-1#1'), null);

@@ -147,7 +147,7 @@ test('a new event wakes the controller loop at once, and wakes in a burst run on
 
 test('a failing tracker pull or push still runs the tick, so a posted ui event becomes a ticket', async () => {
   const db = open(':memory:');
-  const ctl = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
+  const ctl = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
   const tracker = { pull: async () => { throw new Error('LINEAR_API_KEY is not set'); }, push: async () => { throw new Error('Linear is down'); } };
   db.addEvent({ key: 'ui:1', source: 'ui', type: 'ticket.upsert', payload: { id: 'T-1', source: 'ui', job: 'build', outcome: 'first' } });
   const warned = [];
@@ -172,7 +172,7 @@ test('a failing tracker pull or push still runs the tick, so a posted ui event b
 
 test('a failing tracker pull backs off, doubling per failure in a row, and a good pull resets it', async () => {
   const db = open(':memory:');
-  const ctl = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
+  const ctl = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
   let pulls = 0, fail = true;
   const tracker = { pull: async () => { pulls++; if (fail) throw new Error('rate limited'); return []; } };
   const run = cfg => pullAndTick({ cfg, db, adapters: { tracker }, ctl }, { warn: () => {} });

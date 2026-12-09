@@ -147,7 +147,7 @@ test('end to end: goal typed, review makes 2 children, children build, review cl
       ? { status: 'done', result: 'two pieces', verdict: 'more', tickets: [{ title: 'Write the page' }, { title: 'Link it', blockedBy: ['#1'] }] }
       : { status: 'done', result: 'every line met', verdict: 'met' };
   } };
-  const lanes = [{ id: 'main', outcomes: [], min: 1, max: 2, rank: 1 }];
+  const lanes = [{ id: 'main', catchAll: true, slots: 2 }];
   const c = createController(db, { lanes, slots: 2, runbooks, code, waits, adapters });
   const goal = addGoal(db, { text: 'Ship the help page' }, { repos: cfg.adapters.repos });
   for (let i = 0; i < 12 && db.ticket(goal.id).stage !== 'done'; i++) { await c.tick(); await c.settle(); }

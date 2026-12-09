@@ -9,7 +9,7 @@ import { restartEngine } from '../src/restart.mjs';
 test('a paused controller lists no failed-event retry, so the timer does not spin at 0 ms', () => {
   let t = 2_000_000;
   const db = open(':memory:', { now: () => t });
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {} });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: {} });
   db.addEvent({ key: 'e1', source: 'test', type: 'note', payload: {} });
   db.failEvent('e1');
   t += 60_000; // the retry time is long past
@@ -22,7 +22,7 @@ test('a paused controller lists no failed-event retry, so the timer does not spi
 test('a paused controller lists no expired running claim', () => {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, ttl: 60_000, runbooks: {} });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, ttl: 60_000, runbooks: {} });
   db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', intent: 'open' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'b', lane: 'm', ttl: 60_000, owner: 'other' });
   t += 120_000;
@@ -36,7 +36,7 @@ test('inside the clock-jump grace window an expired claim is due when the window
   const db = open(':memory:', { now: () => wall });
   db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'm', ttl: 60_000, owner: 'other' });
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, ttl: 60_000, log() {}, mono: () => mono, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, ttl: 60_000, log() {}, mono: () => mono, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
   try {
     await ctl.tick();
     wall += 300_000; mono += 30_000; // sleep
@@ -70,7 +70,7 @@ test('a restart drains the periodic work before it closes the database', async (
 test('a lapsed running claim is not due while the disk is short, since tick resumes nothing then', () => {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, ttl: 60_000, runbooks: {}, disk: () => 0 });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, ttl: 60_000, runbooks: {}, disk: () => 0 });
   db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', intent: 'open' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'b', lane: 'm', ttl: 60_000, owner: 'other' });
   t += 120_000;
@@ -80,7 +80,7 @@ test('a lapsed running claim is not due while the disk is short, since tick resu
 test('a waiting run with no held step that the planner does not pick is not due', () => {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, ttl: 60_000, runbooks: {}, disk: () => 2 ** 40 });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, ttl: 60_000, runbooks: {}, disk: () => 2 ** 40 });
   db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', intent: 'cancelled' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'b', lane: 'm', ttl: 60_000, owner: 'other' });
   db.moveRun('T-1#1', ['running'], 'waiting');

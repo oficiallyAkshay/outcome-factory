@@ -252,7 +252,7 @@ test('a paused run ends as superseded when a new run starts for its ticket, and 
   db.upsertTicket({ id: 'T-12', source: 'test', job: 'build', outcome: 'a', stage: 'stopped' });
   db.startRun({ id: 'T-12#1', ticket: 'T-12', job: 'build' });
   db.moveRun('T-12#1', ['running'], 'cancelled');
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await c.tick(); await c.settle();
   assert.equal(db.run('T-11#old').state, 'superseded');
   assert.equal(db.runs(`ticket='T-11' AND state='done'`).length, 1);
@@ -271,7 +271,7 @@ test('a worktree removal that failed is retried on a later sweep, and a done run
     db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
     db.moveRun(`${id}#1`, ['running'], state);
   }
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await c.tick(); await c.settle();
   assert.ok(calls.includes('T-22#1'), 'a done run is swept');
   fail = false;
@@ -287,7 +287,7 @@ test('the controller names the next deadline, so a retry, a lapsed claim and a p
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
   const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'pr' }] };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 600_000 });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 600_000 });
   assert.equal(ctl.nextDue(), null, 'nothing pending, no timer');
   // a run waiting out a 2 s transient retry is due in 2 s, not at the next 30 s beat
   db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', lane: 'm', rank: 1, parent: null, blockers: [] });
@@ -312,7 +312,7 @@ test('a paused controller reports no timer for a wait it will not settle, so the
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
   const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'pr' }] };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 1000 });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 1000 });
   db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', lane: 'm', rank: 1, parent: null, blockers: [] });
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'b', lane: 'm', ttl: 60_000, owner: 'o' });
   const waits = { pr: () => { throw Object.assign(new Error('x'), { kind: 'transient' }); } };
@@ -330,7 +330,7 @@ test('a paused controller reports no timer for a wait it will not settle, so the
 test("the controller's next deadline includes a failed event's retry, so a retried note does not wait for a slow poll", () => {
   let t = 2_000_000;
   const db = open(':memory:', { now: () => t });
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {}, recheck: 600_000 });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: {}, recheck: 600_000 });
   assert.equal(ctl.nextDue(), null);
   db.addEvent({ key: 'e1', source: 'test', type: 'note', payload: {} });
   db.failEvent('e1'); // first failure: retry in 5 s
@@ -392,7 +392,7 @@ test('a capacity pause lists no claim or wait deadline that its early return can
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
   const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'pr' }] };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 1000 });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 1000 });
   db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', lane: 'm', rank: 1, parent: null, blockers: [] });
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'b', lane: 'm', ttl: 60_000, owner: 'o' });
   const waits = { pr: () => { throw Object.assign(new Error('x'), { kind: 'transient' }); } };
@@ -413,7 +413,7 @@ test('a failed worktree removal, and the sweep watermark, survive an engine rest
   db.upsertTicket({ id: 'T-31', source: 'test', job: 'build', outcome: 'a', stage: 'stopped' });
   db.startRun({ id: 'T-31#1', ticket: 'T-31', job: 'build' });
   db.moveRun('T-31#1', ['running'], 'cancelled');
-  const make = () => createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent } });
+  const make = () => createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await make().tick();
   assert.ok(calls.includes('T-31#1'), 'the first sweep tries the removal');
   // The engine sleeps for three days: the run ended long before the next boot's 24 hour look-back.
