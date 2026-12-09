@@ -222,6 +222,8 @@ const MIGRATIONS = [
   CREATE TRIGGER IF NOT EXISTS entries_decision_never_deleted BEFORE DELETE ON entries
     WHEN OLD.kind IN ('question','answer')
     BEGIN SELECT RAISE(ABORT, 'a question and an answer are never deleted'); END;`,
+  // 32: the Done-when line (from 1) of its outcome that a ticket serves, or null; the review that files it says which.
+  `ALTER TABLE tickets ADD COLUMN line INTEGER;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -370,11 +372,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
       const first = cur.stage ?? stageOf({ ...m, intent, opened }, stageFacts(db, [m.id]).get(m.id));
-      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,updated)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
+      // line: a write that does not name it (a tracker pull, which never knows it) keeps the stored one.
+      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,line,updated)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
-        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, updated=excluded.updated`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, now());
+        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated`)
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, (t.line === undefined ? cur.line : t.line) ?? null, now());
       if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
       api.refreshStage(t.id);
       // A new outcome takes the next order, so outcomes start in the order they were made.
