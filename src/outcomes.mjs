@@ -9,7 +9,6 @@ import { nextId } from '../adapters/tracker/local.mjs';
 export const REVIEW_JOB = 'review';
 export const REVIEW_ROUNDS = DEFAULT_POLICY.reviewRounds; // the policy default, not a second literal
 
-// The one create verb: a typed goal, an outcome from the app and a tracker's parent all get the review job.
 export function createOutcome(db, t, { job } = {}) {
   job ||= REVIEW_JOB;
   return db.upsertTicket({ ...t, parent: null, kind: 'work', job });
@@ -81,14 +80,12 @@ export async function closeOutcome(db, outcome, { tracker } = {}) {
   return { gates: gates.map(g => g.id), released };
 }
 
-// 'Go on', 'Stop', or null (unanswered, or an answer that matches neither).
 export function capDecision(db, outcomeId) {
   const cap = db.entries(outcomeId, 'question').filter(q => q.body?.cap).at(-1);
   const a = cap && db.entries(outcomeId, 'answer').find(x => x.round === cap.round);
   return a ? choiceOf(cap.body, a.body) : null;
 }
 
-// The review runs (other than `run`) that wrote work since the owner said go on at the round cap.
 export function reviewRounds(db, outcomeId, run) {
   const cap = db.entries(outcomeId, 'question').filter(q => q.body?.cap).at(-1);
   const answered = cap && capDecision(db, outcomeId) === 'Go on';

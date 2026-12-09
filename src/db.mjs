@@ -9,7 +9,6 @@ import { stageOf, stageFacts, openQuestionRows, doneWhen, OPEN_RUN } from './sta
 import { DEFAULT_POLICY } from './policy.mjs';
 
 
-// A shipped step is never edited: the next change is the next number.
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
 const COUNTED = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
 const OPEN = `'running','waiting','interrupted','cancelling'`, ENDED = `'done','failed','cancelled','superseded'`;
@@ -21,7 +20,6 @@ const ADDED = {
   events: ['attempts INTEGER NOT NULL DEFAULT 0', 'retry_at INTEGER'],
   steps: [COUNT], entries: [COUNT],
 };
-// The kernel refuses a value it does not know in these columns.
 const KNOWN = [['runs', 'state', 'run state', `${OPEN},${ENDED}`], ['steps', 'state', 'step state', `'running','waiting','done','failed','redo','interrupted'`],
   ['tickets', 'intent', 'ticket intent', `'open','held','closed','cancelled'`]];
 const ABORT = (name, on, table, when, text) =>
@@ -110,13 +108,9 @@ const MIGRATIONS = [
   CREATE INDEX IF NOT EXISTS runs_ticket ON runs(ticket);
   CREATE INDEX IF NOT EXISTS events_handled ON events(handled, at);
   CREATE INDEX IF NOT EXISTS tickets_rank ON tickets(rank DESC, id);`,
-  // 3: the owner of a run's claim, for the compare-and-set claim.
   `ALTER TABLE runs ADD COLUMN owner TEXT;`,
-  // 4: the ticket's own text (its description), so an agent step reads what the ticket asks.
   `ALTER TABLE tickets ADD COLUMN body TEXT;`,
-  // 5: the repository a ticket's work lands in (from a repo: label), for installs that span many.
   `ALTER TABLE tickets ADD COLUMN repo TEXT;`,
-  // 6: the small key-value table for intake cursors and the Linear push cursor.
   `CREATE TABLE IF NOT EXISTS intake (name TEXT PRIMARY KEY, value TEXT NOT NULL);`,
   // 7: from a v0.3.0 database to now.
   db => {
@@ -142,7 +136,6 @@ function snapshot(db, path, version, at = Date.now()) {
   const tmp = join(dir, `${name}.part`);
   const drop = () => { rmSync(tmp, { force: true }); rmSync(`${tmp}-journal`, { force: true }); };
   drop();
-  // A copy that fails (a full disk) must not keep the last free space with its half file.
   try { db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`); } catch (e) { drop(); throw e; }
   renameSync(tmp, join(dir, name));
   return join(dir, name);
@@ -211,7 +204,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (path !== ':memory:') { checkWhole(db, path, existed); db.exec('PRAGMA journal_mode=WAL'); }
     migrate(db, path !== ':memory:' ? path : null);
   } catch (e) { try { db.close(); } catch {} throw e; }
-  // Prepared statements are reused: plan() asks thousands of small questions per pass.
   const cache = new Map();
   const st = sql => {
     let p = cache.get(sql);
@@ -264,7 +256,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'),
     now,
-    // One transaction; inside one it is a savepoint, so an inner error the caller catches undoes the inner writes only.
     tx(fn) {
       if (depth) {
         const sp = `sp${depth}`, kept = held.length;
@@ -280,7 +271,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       for (const k of kinds) changed(k);
       return out;
     },
-    // The stage is never taken from the caller: refreshStage derives it.
     upsertTicket(t) {
       assertValid('ticket', t);
       return api.tx(() => {
@@ -340,7 +330,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const rows = st(`SELECT * FROM ${table} ORDER BY ${order} LIMIT ? OFFSET ?`).all(limit, offset);
       return { rows: table === 'tickets' ? rows.map(row) : rows, total: st(`SELECT count(*) n FROM ${table}`).get().n };
     },
-    // Table names are interpolated: callers pass the engine's own literals.
     changesAfter: (table, after) => st(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`).all(after),
     topChange: table => st(`SELECT max(change) m FROM ${table}`).get().m ?? 0,
     countAfter: (table, after) => st(`SELECT count(*) n FROM ${table} WHERE change > ?`).get(after).n,
@@ -363,7 +352,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (t) api.upsertTicket({ id, source: t.source, intent });
       return api.ticket(id)?.stage ?? null;
     },
-    // Restart a stopped ticket: a cancelled one is open again, and a run that stopped before no longer stops it.
     reopen(id) {
       return api.tx(() => {
         if (api.ticket(id)?.stage !== 'stopped') return null;
@@ -397,7 +385,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     dropPendingLine: id => api.kvDelete(`pendingLine:${id}`),
     prunePendingLines() { for (const k of api.kvKeys('pendingLine:')) api.pendingLine(k.slice('pendingLine:'.length)); },
-    // The line texts as the tracker has them: a new or changed text is an open line, a line past the end is gone.
     readLines(outcome, texts) {
       api.tx(() => {
         texts.forEach((text, i) => st(`INSERT INTO lines (outcome,line,text) VALUES (?,?,?) ON CONFLICT(outcome,line) DO UPDATE
@@ -448,7 +435,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     entrySeq: key => (key === undefined ? st('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m : st('SELECT rowid FROM entries WHERE key=?').get(key)?.rowid ?? 0),
     entriesAfter: (seq, { ticket = null, kind = null, source = null } = {}) => st(`SELECT e.rowid seq, e.key, e.ticket, e.kind, e.body FROM entries e WHERE e.rowid > ?1 AND (?2 IS NULL OR e.ticket=?2) AND (?3 IS NULL OR e.kind=?3)
       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t WHERE t.id=e.ticket AND t.source=?4)) ORDER BY e.rowid`).all(seq, ticket, kind, source).map(r => ({ ...r, body: JSON.parse(r.body) })),
-    // The open question has one definition, in stage.mjs.
     openQuestion: ticket => openQuestionRows(db, [ticket]).map(r => ({ ...r, body: JSON.parse(r.body) }))[0] ?? null,
     openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
     putBlob(data, type = 'application/octet-stream') {
@@ -502,7 +488,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return false;
     },
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
-    // Start a run; its ticket's stage is written in the same transaction.
     startRun({ id, ticket, job, lane, ttl = DEFAULT_POLICY.claimTtl, owner, runbook }) {
       return api.tx(() => {
         const rbHash = runbook ? api.putBlob(JSON.stringify(runbook), 'application/json') : null;
@@ -533,19 +518,15 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
     },
     runs: () => st('SELECT * FROM runs').all(),
-    // One query, so a long history of cancelled runs costs the tick nothing.
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),
     runsOf: ticket => st('SELECT * FROM runs WHERE ticket=? ORDER BY started, id').all(ticket),
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
-    // The cursor is an end time and the row number of the last run read.
     runsEndedAfter: (since, seen, max) => st(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
       WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen, max),
     openRuns: () => st(`SELECT * FROM runs WHERE state IN (${OPEN_RUN.map(() => '?').join(',')})`).all(...OPEN_RUN),
-    // A run whose job only re-checks a wait does no work and holds no slot.
     checkingRuns: () => new Set(st(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run)),
-    // A shutdown stopped this run on purpose: its cut-off step is marked interrupted, which is not a crash.
     interruptSteps(run) {
       if (st(`UPDATE steps SET state='interrupted' WHERE run=? AND state='running'`).run(run).changes) changed('step');
     },
@@ -589,7 +570,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'startFails', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter', 'placedIn',
+        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };
       for (const m of Object.keys(api))
@@ -668,7 +649,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     kvDelete: name => st('DELETE FROM intake WHERE name=?').run(name).changes === 1,
     kvKeys: prefix => st(`SELECT name FROM intake WHERE substr(name,1,?)=? ORDER BY name`).all(prefix.length, prefix).map(x => x.name),
-    // A null value deletes the key.
     meta(name, value) {
       if (value === undefined) return st('SELECT value FROM meta WHERE key=?').get(name)?.value ?? null;
       if (value === null) st('DELETE FROM meta WHERE key=?').run(name);
@@ -686,7 +666,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The run's pull request number: one fact, written by the step that opens the pull request, never read from step outputs.
     pr: run => Number(api.meta(`pr:${run}`)) || null,
     setPr: (run, n) => api.meta(`pr:${run}`, n),
-    // The next number of the one change counter (the triggers take the same counter for rows); returns it.
     bumpChange() {
       st(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
       return Number(st(`SELECT value FROM meta WHERE key='change'`).get().value);

@@ -17,7 +17,6 @@ export const VERSION = pkg.version;
 const stamped = (() => { try { return JSON.parse(readFileSync(join(ROOT, 'release.json'), 'utf8')).repo ?? null; } catch { return null; } })();
 const REPO = process.env.OF_RELEASE_REPO || stamped;
 
-// -1, 0 or 1. Plain x.y.z; a pre-release sorts before its release.
 export function compare(a, b) {
   const p = v => String(v).replace(/^v/, '').split('-');
   const [ma, pa] = p(a), [mb, pb] = p(b);
@@ -41,7 +40,6 @@ export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
   return asset ? { version: String(rel.tag_name).replace(/^v/, ''), tarball: asset.browser_download_url, ...(/^sha256:[0-9a-f]{64}$/.test(asset.digest) && { digest: asset.digest.slice(7) }) } : null;
 }
 
-// Whether this engine runs from npm's global folder, so npm can replace it. A git checkout updates with git.
 function globalInstall({ root = ROOT, exec = spawnSync } = {}) {
   const r = exec('npm', ['root', '-g'], { encoding: 'utf8', timeout: NPM_TIMEOUT });
   if (r.status !== 0) return false;

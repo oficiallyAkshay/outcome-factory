@@ -19,7 +19,6 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
   const run = (cmd, args, o) => runRaw(cmd, args, { timeout: policy.pushTimeout, ...o });
   const root = resolve(dir ?? join(repo, '.worktrees'));
   const name = id => String(id).replace(/[^\w.-]+/g, '-');
-  // A run id is <ticket>#<time>-<n>: the ticket is the part before '#'.
   const ticketOf = id => { const s = String(id), i = s.indexOf('#'); return i >= 0 ? s.slice(0, i) : s; };
   const branch = (id, ticket) => branchFor(ticket ?? ticketOf(id), prefix);
   const git = (...a) => run('git', ['-C', repo, ...a]);
@@ -78,7 +77,6 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
   return {
     path: id => join(root, name(id)),
     branch,
-    // The branch the run's worktree is on, which the agent may have moved.
     async branchAt(id, ticket) {
       const path = join(root, name(id));
       if (!existsSync(path)) return branch(id, ticket);

@@ -91,7 +91,6 @@ export function cliAgent(cfg = {}) {
     async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], lessons = [], merges = [], signal }) {
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;
       const text = index ? indexText(index) : null;
-      // The run record keeps each input this step starts from, once by its hash, so a run can be read back.
       const merged = merges.map(m => `#${m.number} ${m.title}`).join('\n');
       const commit = db && dir && !db.run(runId)?.repo_commit ? await wt.head(runId) : null;
       const can = (db && runId && cfg.abilities?.[db.run(runId)?.lane]) ?? [];
@@ -117,7 +116,6 @@ export function cliAgent(cfg = {}) {
           if (isError) throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(apiStatus ? { status: apiStatus } : /^error_/.test(stream.subtype ?? '') ? { kind: 'fatal' } : {}) });
         }
         const r = parseResult(text);
-        // A blocked agent asks: the runner turns its result into a question for the owner. Attachments count only inside its worktree.
         if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
         // The run's worktree branch holds the commits, whatever branch the agent names: the push step reads it from here.
         // A worktree the agent moved to another branch stops the run: the engine pushes only the branch it made. With no

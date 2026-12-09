@@ -80,7 +80,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     try { return await run('gh', [...a, ...(repo && a[0] !== 'api' ? ['--repo', repo] : [])], cwd ? { cwd } : undefined); }
     catch (e) {
       if (isRateFault(e)) guard.exhausted();
-      // A server fault is not slept out here: the runner holds the step and tries again.
       throw withKind(e);
     }
   };
@@ -109,7 +108,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       catch (e) { throw pushError(e, branch); }
       return branch;
     },
-    // The commit the screen reads and the push then sends, so a branch the agent moves in between is not pushed.
     async tip({ branch, cwd: dir = cwd }) {
       return String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], dir ? { cwd: dir } : undefined)).trim();
     },
@@ -127,7 +125,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     async findPr(branch) {
       return (await json('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url', '--limit', '1'))?.[0] ?? null;
     },
-    // The open pull requests whose branch starts with prefix.
     async openPrs(prefix) {
       return ((await json('pr', 'list', '--state', 'open', '--json', 'number,headRefName', '--limit', '1000')) ?? [])
         .filter(p => p.headRefName.startsWith(prefix)).map(p => ({ number: p.number, head: p.headRefName }));
@@ -162,7 +159,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       try { await gh('api', '-X', 'DELETE', `${api}/git/refs/heads/${branch}`); }
       catch (e) { if (!/reference does not exist|HTTP 422|HTTP 404/i.test(String(e.message))) throw e; }
     },
-    // A failed check whose annotations say GitHub would not run it for billing throws a billing error.
     async checks(number) {
       const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
       const sum = summarizeChecks(rollup);
@@ -181,7 +177,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       const runs = new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean));
       for (const id of runs) await gh('run', 'rerun', id, '--failed');
     },
-    // The spend is billable minutes at minuteCost by runner OS.
     async ciUsage(number) {
       const head = (await json('pr', 'view', String(number), '--json', 'headRefOid'))?.headRefOid;
       const at = `repos/${repo ?? '{owner}/{repo}'}/actions/runs`;
@@ -211,7 +206,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       method ??= (await allowed())[0];
       const p = await json('pr', 'view', String(number), '--json', 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository');
       const refuse = (why, more = { kind: 'refused' }) => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), more); };
-      // Already merged (a run resumed after a crash between the merge and its record): the work is on the base; done.
       if (p?.state === 'MERGED') return 'merged';
       if (p?.state === 'CLOSED') refuse('it is closed');
       if (p?.isCrossRepository) refuse('it comes from a fork');
@@ -266,7 +260,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (id) await gh('run', 'rerun', id, '--failed');
     },
     async disarmMerge(number) {
-      // A pull request that is merged or closed has no armed merge: it counts as already disarmed.
       try { const pr = await this.pr(number); if (pr?.state && pr.state !== 'open') return; } catch { /* read failed: try the disarm itself */ }
       await gh('pr', 'merge', String(number), '--disable-auto');
     },

@@ -85,7 +85,6 @@ export function lock({ home = engineHome(), pid = process.pid, except = [] } = {
   return false;
 }
 
-// Removes the claim and the lock only while they still name this process, so a newer engine's files are never taken down.
 export function release({ home = engineHome(), pid = process.pid } = {}) {
   let done = false;
   if (readClaim(home)?.pid === pid) { rmSync(claimFile(home), { force: true }); done = true; }

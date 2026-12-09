@@ -14,7 +14,6 @@ const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
 // neither (a typo) is held, never the most permissive intent: a held ticket is not built.
 export const intentOf = v => (INTENTS.includes(v) ? v : STAGES.includes(v) ? intentOfStage(v) : 'held');
 
-// 'running' and 'waiting' are only an open ticket: a run, not the tracker, makes them.
 export function intentOfStage(stage) {
   if (stage === 'done') return 'closed';
   if (stage === 'stopped') return 'cancelled';

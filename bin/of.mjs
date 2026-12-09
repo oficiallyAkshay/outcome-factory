@@ -56,7 +56,6 @@ async function bootOne(cfg) {
   const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo });
   let b;
   const { adapters, rules, code, waits } = await buildEngine(cfg, { db });
-  // A runbook that names a missing step, a wait check or a fix target is refused at boot, not found by a run halfway.
   const problems = checkConfig(cfg, { code, waits });
   if (problems.length) throw new Error(`runbooks refused:\n${problems.join('\n')}`);
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
@@ -180,7 +179,6 @@ const commands = {
         console.log(`api on http://127.0.0.1:${bound}`);
       } catch (e) { fatal(e); }
     });
-    // A stray failure in an event callback is logged; the serve loop stays up.
     process.on('uncaughtException', e => console.error('uncaught:', e?.stack ?? e));
     process.on('unhandledRejection', e => console.error('unhandled rejection:', e?.stack ?? e));
     const one = serial(e => { console.error(e.message); fault(b.db, 'tick', e); }); // one tick at a time; a tick that throws leaves its reason as an alarm
@@ -201,7 +199,6 @@ const commands = {
     const wake = one(async () => { try { await pullAndTick(b, { pull: false }); tickFinished(b.db); } finally { arm(); } });
     sched.listen(b.db, 'event', wake);
     loop();
-    // The pull beat re-reads the live config each time, so a changed pullEverySeconds applies at the next beat.
     const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg) * 1000);
     beat();
     const stop = () => stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) });
@@ -232,7 +229,6 @@ const commands = {
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
     }, { paused: () => b.cfg.paused });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
-    // An hourly copy of the work database.
     sched.interval(() => { try { b.db.snapshot(); healed(b.db, 'snapshot'); } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(b.db, 'snapshot', e); } }, 3_600_000).unref();
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;

@@ -7,14 +7,12 @@ import { screenChildren, fileChild } from './child.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 
-// The run's pull request number, the one fact the open step recorded.
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
 // A build whose branch held no new commits opened no pull request: the PR steps pass through.
 const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
 
 export function builtins(adapters, rules = {}) {
-  // One install may span many repositories: the ticket's repo picks its GitHub adapter.
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
   const timeoutOf = step => step.timeout ? step.timeout * 1000 : rules.policy?.stepTimeout;
   // The output of the work's own command is content, not a fault of the transport: its text (a test that prints
@@ -24,7 +22,6 @@ export function builtins(adapters, rules = {}) {
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim(),
     'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters, rules),
-    // The repository's own check before a push (its command in the step), run in the run's worktree.
     // A failure goes back to the agent through the step's onFail, with the failure lines first.
     'repo.check': async ({ run, ticket, step }) => {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
@@ -45,7 +42,6 @@ export function builtins(adapters, rules = {}) {
     },
     'github.pr.arm': async ({ db, run, ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(pullOf(db, run))),
     'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket).merge(pullOf(db, run), { auto: !!step.auto }),
-    // The outcome review. children: what the review reads. apply: act on its verdict (met, more or ask).
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
     'outcome.children': ({ db, ticket }) => {
@@ -81,7 +77,6 @@ export function builtins(adapters, rules = {}) {
       if (again) return false;
       if (!checks.pending.length && !db.entrySeq(`ci:${run}:${head}`)) await noteCi(db, run, ticket, hub(ticket), n);
       if (checks.failing.length && !checks.pending.length) {
-        // Not discarded: the adapter's check read throws a billing error when the failure is a billing refusal.
         await hub(ticket).checks(n);
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head });
       }
@@ -95,7 +90,6 @@ export function builtins(adapters, rules = {}) {
         await hub(ticket).updateBranch?.(n);
         return false;
       }
-      // Armed by hand (the repo has no auto-merge): merge once the checks pass; armMerge waits again while they run.
       if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n);
       return false;
     }),
@@ -161,7 +155,6 @@ async function noteCi(db, run, ticket, hub, n) {
   } catch {}
 }
 
-// The event types (webhook events on the ticket) that make a wait check worth running again.
 const wakesOn = (wake, check) => Object.assign(check, { wake });
 
 // With no branch named, the ticket's own branch: the agent adapter's prefix, as its worktrees and the stray sweep use.
@@ -172,7 +165,6 @@ function branchOf(ticket, outputs, step, prefix) {
   return branchFor(ticket.id, prefix);
 }
 
-// The closing comment: what the agent says it did, and the pull request, in two plain lines.
 function report(outputs) {
   const vals = Object.values(outputs);
   const result = vals.find(v => v && typeof v.result === 'string')?.result;

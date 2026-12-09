@@ -7,10 +7,8 @@ import { backoff } from './runner.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
-// The intake key-value table: cursors and the tracker's own ids.
 export const cursor = (db, name, value) => db.kv(name, value);
 
-// HMAC SHA-256 of the exact body, hex; GitHub puts "sha256=" in front.
 export function verify(secret, raw, signature) {
   if (!secret || typeof signature !== 'string') return false;
   const got = signature.replace(/^sha256=/, '');
@@ -59,7 +57,6 @@ export function createHooks(db, { tracker, prefix, now = () => Date.now(), ...se
   }, { names: Object.keys(sources) });
 }
 
-// Run fn one at a time; calls that come while a run waits to start share it, a call during a run queues one more.
 export function serial(onError = () => {}) {
   let chain = Promise.resolve();
   return fn => {
@@ -103,7 +100,6 @@ export function trackerHealth(db) {
 // still become tickets and jobs. After a failed pull the next waits, doubling per failure in a row, so a down or
 // rate-limited tracker is not hit every tick. With webhooks registered (hooked), the pull is a slow fallback. The defaults of the three pull keys are in schemas/config.json.
 export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m), pull: pulls = true } = {}) {
-  // { pull: false } is the event wake: tick, then push at once; the pull stays on the slow beat.
   if (cfg.paused) return ctl.tick(); // paused: read and serve only
   const pull = trackerHealth(db)?.pull;
   const D = SCHEMAS.config.properties, due = !hooked || Date.now() - (pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? D.webhooks.properties.fallbackMinutes.default) * 60_000;

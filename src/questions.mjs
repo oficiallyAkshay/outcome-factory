@@ -5,7 +5,6 @@ import { openQuestion } from './router.mjs';
 import { approvalKey, refusal, KEY_SHAPES } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 
-// What a stop or a question touches; a class outside the install's list is 'other'.
 const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
 
@@ -28,7 +27,6 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
   });
 }
 
-// A new question goes to the tracker and to chat; one channel failing does not stop the other.
 // base: the engine's address, which attachment links point at.
 export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', classes } = {}) {
   const before = openQuestion(db, ticket);
@@ -88,7 +86,6 @@ export function choiceOf(question, a) {
 export const answerInstruction = (question, choice, text) =>
   `You asked: ${question ?? ''}\nThe owner answered: ${[choice, text].filter(Boolean).join(': ')}`;
 
-// A typed answer, with no agent in between. Only the open round takes one; false means it took none and the caller keeps the words as a note.
 export function answer(db, ticket, { round, choice = null, text = '', note }) {
   const added = db.tx(() => {
     const q = openQuestion(db, ticket);
@@ -104,7 +101,6 @@ export function answer(db, ticket, { round, choice = null, text = '', note }) {
   return added;
 }
 
-// interpret(note, question) -> { kind: 'answer' | 'question' | 'instruction', text }; the fallback treats every note as an answer.
 export async function takeNote(db, ticket, note, { interpret = async n => ({ kind: 'answer', text: n.text }), reply } = {}) {
   const q = openQuestion(db, ticket);
   // A reader that fails (an agent that is down, a prompt too large) never loses the owner's words: with a
@@ -128,7 +124,6 @@ export async function takeNote(db, ticket, note, { interpret = async n => ({ kin
   return taken ? { kind: read.kind, round: q.round } : { kind: 'note', round: q.round };
 }
 
-// Built in, no runbook: one agent step answers the note, once, where the note came from.
 export async function replyJob(db, ticket, note, { agent, tracker, chat } = {}) {
   const key = `r:${ticket}:${note.id}`;
   if (db.entries(ticket, 'reply').some(e => e.key === key)) return null;

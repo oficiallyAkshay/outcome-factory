@@ -34,9 +34,7 @@ export function createController(db, cfg) {
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   const bound = p => withDeadline(() => p, pol('callTimeout'), 'call');
   // Hot reload: swap lanes, pools, slots, paused and runbooks between ticks; a running job keeps what it started with.
-  // A reload (a cleared pause) wakes the tick.
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); };
-  // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
   const proc = cfg.process ?? null;
   const live = new Map(); // run id -> { done: Promise, child? }
   const chores = new Map(); // event key -> the note being read
@@ -54,7 +52,6 @@ export function createController(db, cfg) {
   const pausedUntil = () => db.capacityUntil() ?? 0;
   const gate = cfg.onGate ?? (() => {});
   db.on('change', k => { if (k === 'gate') gate(); });
-  // The runs whose worktree removal failed: kept in meta, so a restart forgets none (sweep).
   const unswept = new Set(JSON.parse(db.meta('unswept') ?? '[]'));
   const keepUnswept = () => db.meta('unswept', unswept.size ? JSON.stringify([...unswept]) : null);
   function handle(ev) {
@@ -78,10 +75,8 @@ export function createController(db, cfg) {
     }
     if (ev.type === 'ticket.done' && ev.ticket) db.setIntent(ev.ticket, 'closed');
     // The owner's commands, from the app, the command line and the stray sweep: each door appends one event, and this is where it applies.
-    // A cancel of a run that moved on meanwhile has nothing left to cancel.
     if (ev.type === 'cancel') { try { cancelRun(db, p.run); } catch (e) { if (!e.apiError) throw e; } }
     if (ev.type === 'restart') db.reopen(ev.ticket);
-    // An answer that drives nothing (a round that is not open, words that name no choice) is kept as a note.
     if (ev.type === 'answer' && !answer(db, ev.ticket, p)) db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });
     if (ev.type === 'goal') addGoal(db, p, { id: ev.ticket, job: adapters.tracker?.parentJob });
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own), and not when the
@@ -138,8 +133,6 @@ export function createController(db, cfg) {
     handle.done = done; handle.child = child; live.set(runId, handle);
   }
 
-  // One settle for a job that ended, in a child process or in this one: a cancel completes; a run left 'running'
-  // (the job died) lapses its claim so the next tick resumes it.
   function settleExit(runId, launched, code, signal) {
     const run = db.run(runId);
     if (run?.state === 'cancelling') settleCancel(run);
@@ -188,7 +181,6 @@ export function createController(db, cfg) {
   }
 
   // A run can end outside its job: a cancel of a waiting run, a job that could not load.
-  // Each such run's worktree is removed here; the runner removes the worktree of a run it ends itself.
   async function sweep() {
     if (!adapters.agent?.finish) return;
     const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')), mark = db.now();
@@ -212,10 +204,8 @@ export function createController(db, cfg) {
     if (held !== adoptedAwake) { adoptedAwake = held; held ? awake?.acquire() : awake?.release(); }
   }
 
-  // Only live lanes and pools get slots: those that are off keep their tickets but get none.
   const inMode = m => modeLayout(layoutOf(lanes, slots, pools), m);
 
-  // Why the disk holds new runs, or null when it has room.
   function roomOnDisk() {
     let free;
     try { free = disk(); } catch (e) { return `the disk could not be read: ${e.message ?? e}`; }
@@ -268,10 +258,8 @@ export function createController(db, cfg) {
   async function disarmArmed(states, why) {
     for (const { id: run, state } of db.armedRuns(...states)) {
       const live = OPEN_RUN.includes(state);
-      // Keyed by run and state: a run that moves to 'cancelled' in the pause (its in-flight arm landed after the first disarm) is disarmed again.
       const holdKey = `${run}:${state}`;
       if (disarmedHold.has(holdKey)) continue;
-      // A short fault waits out its retry time and never counts toward the give-up.
       if (Number(db.meta(`disarmwait:${run}`) ?? 0) > db.now()) continue;
       const ticket = db.ticket(db.run(run).ticket);
       const steps = db.runSteps(run);
@@ -337,7 +325,6 @@ export function createController(db, cfg) {
           : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
     } catch (e2) { log(`event ${ev.key} not recorded: ${e2.message ?? e2}`); }
   };
-  // Read the pending events. A paused engine reads only the owner's commands: none calls an agent or starts a job.
   const COMMANDS = new Set(['cancel', 'restart', 'answer', 'goal']);
   function readEvents(only = null) {
     for (const ev of db.pendingEvents()) {
@@ -369,7 +356,6 @@ export function createController(db, cfg) {
     endCancels();
     // A cancelled run must not leave its pull request armed: it would merge while the tracker says stopped.
     await disarmArmed(['cancelled'], 'cancelled');
-    // A question whose tracker post failed is posted again, paused or not: the owner still has to see it.
     await bound(repost(db, adapters, rules)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     if (stopping) return 0;
     if (db.now() < pausedUntil()) return 0;
@@ -382,7 +368,6 @@ export function createController(db, cfg) {
     lastWall = wall; lastMono = m;
     const grace = wall < graceUntil;
     let started = 0;
-    // The claim is compare-and-set, so of two controllers only one takes a run.
     // No resume while the disk is short: a job that died on a full disk would only die again.
     const resumeRoom = roomOnDisk();
     if (resumeRoom) log(`${resumeRoom}, no resumes`);
@@ -403,7 +388,6 @@ export function createController(db, cfg) {
       // The job of an earlier engine process (after a handoff or a restart) may still be alive and writing in the
       // worktree: its group stops before the new job starts.
       if (r.state === 'running' && reapJob(r)) log(`${r.id} earlier job killed on takeover`);
-      // A shutdown stopped this run on purpose (a restart, an update): its cut-off step is not counted as a crash.
       if (r.state === 'interrupted') db.interruptSteps(r.id);
       launch(r.id); started++;
     }
@@ -432,7 +416,6 @@ export function createController(db, cfg) {
         || (out.wake && db.eventSeen(r.ticket, held.at, out.wake))));
       if (!due) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
-      // The ticket keeps its stage while a wait is checked; the runner marks it running when real work starts again.
       launch(r.id); started++;
     }
     // A busy machine (CPU or memory, from the platform adapter's guard) starts no new slots this tick. A guard that hangs
@@ -460,7 +443,6 @@ export function createController(db, cfg) {
   }
 
   // When a waiting run is due on its own clock: now with no held step, else its retry time or the recheck after the step.
-  // tick adds the wake events and answers that bring a wait due earlier; nextDue arms its timer for this time.
   function waitAt(held) { return !held ? db.now() : held.output?.retryAt ?? held.at + recheck; }
 
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.
@@ -482,7 +464,6 @@ export function createController(db, cfg) {
     // window skips expired running claims the same way, so they are due when it ends.
     const idle = paused || stopping || now < held;
     const graced = t => (now < graceUntil ? Math.max(t, graceUntil + 1) : t);
-    // tick resumes nothing while the disk is short, so a lapsed claim is not due then (it would arm a 0 ms timer).
     const noRoom = !idle && roomOnDisk();
     for (const r of idle || noRoom ? [] : db.runsIn('running')) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(graced(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until));
     for (const r of db.runsIn('cancelling')) {
@@ -495,7 +476,6 @@ export function createController(db, cfg) {
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
       if (openQuestion(db, r.ticket) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
-      // A run with no step left to wait on resumes only when the planner picks its ticket (as tick does).
       if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) continue;
       at.push(waitAt(held));
     }

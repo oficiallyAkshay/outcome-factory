@@ -10,7 +10,6 @@ function closeApi(api, ms = 5000) {
   });
 }
 
-// SIGTERM / SIGINT: whatever fails or hangs, the claim is released and the process exits.
 export async function stopEngine({ sched, api, ctl, db, release, drain, supervised, err = console.error, exit, hardMs = 60_000 }) {
   const hard = setTimeout(() => { err('stop timed out; exiting'); try { release(); } catch {} exit(supervised ? 75 : 1); }, hardMs);
   hard.unref?.();

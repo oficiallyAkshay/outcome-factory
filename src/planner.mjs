@@ -56,7 +56,6 @@ export function cleanPlan(raw, { outcome = {}, jobs = [] } = {}) {
   return out;
 }
 
-// Returns { status, body } for the route to send.
 export async function plan(agent, input, { jobs = [], signal } = {}) {
   if (!agent?.complete) return { status: 501, body: { error: 'no agent configured', code: 'not_implemented' } };
   let out;

@@ -36,7 +36,6 @@ export function checkLanes(lanes = [], pools = []) {
   return out;
 }
 
-// { key, lanes, pools, total }. A bad layout throws.
 export function layoutOf(lanes = [], slots = 2, pools = []) {
   const problems = checkLanes(lanes, pools);
   if (problems.length) throw httpError(400, `lanes: ${problems.join('; ')}`, { details: problems });

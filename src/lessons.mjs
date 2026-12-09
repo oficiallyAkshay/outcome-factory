@@ -1,6 +1,5 @@
 // The learning pass over finished runs.
 
-// Why a proposed lesson is refused, or null.
 function checkLesson(db, text) {
   const id = db.lessonId(text);
   return db.lessonRefusal(text) ?? (db.lessons().some(l => l.id === id) ? 'duplicate' : null);

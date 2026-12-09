@@ -96,7 +96,6 @@ function cyclePath(db, id, members) {
 }
 
 
-// A goal is its own outcome.
 export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
 export const settled = t => ['done', 'stopped'].includes(t.stage);
 export const isGate = t => t?.kind === 'gate';
@@ -133,7 +132,6 @@ export function board(db, L, all = db.tickets()) {
     const row = rows.get(k) ?? { order: Infinity, created: 0 };
     place.set(k, { id: k, lane: laneOfOutcome.get(k) ?? (home && laneOfValue.get(home)) ?? catchAll, order: row.order, created: row.created, home, done, tickets: ts });
   }
-  // pos: the order the page shows and sets, from 0.
   const cells = new Map();
   for (const p of place.values()) { const c = p.lane ?? ''; if (!cells.has(c)) cells.set(c, []); cells.get(c).push(p); }
   for (const c of cells.values()) c.sort((a, b) => a.order - b.order || a.created - b.created || a.id.localeCompare(b.id)).forEach((p, i) => { p.pos = i; });
@@ -153,7 +151,6 @@ const byTurn = (B, keep = new Set()) => (a, b) => {
   return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || keep.has(b.id) - keep.has(a.id) || a.id.localeCompare(b.id);
 };
 
-// True when the run has opened a pull request: the one case where a closed ticket's build should finish.
 export function hasPr(db, runId) {
   return db.pr(runId) !== null;
 }
@@ -165,7 +162,6 @@ export function workingRuns(db) {
   return db.runsIn('running').filter(r => !checking.has(r.id));
 }
 
-// Counted by where each running ticket routes today.
 export function usage(db, L, B = board(db, L), runs = workingRuns(db)) {
   const used = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, 0]));
   for (const r of runs) {
@@ -176,18 +172,15 @@ export function usage(db, L, B = board(db, L), runs = workingRuns(db)) {
   return used;
 }
 
-// lanes: the config's lanes (or a layout); slots: the machine total that lanes by outcomes share.
 export function plan(db, lanes, slots, pools) {
   return planState(db, asLayout(lanes, slots, pools)).picks;
 }
 
-// Lanes and pools in another mode keep their tickets but get no slot.
 export function inMode(L, m) {
   const only = xs => xs.map(l => (modeOf(l) === m ? l : { ...l, slots: 0 }));
   return { ...L, lanes: only(L.lanes), pools: only(L.pools) };
 }
 
-// One place for the controller and the API: none start while paused or busy.
 export function schedule(db, L, { paused = false, busy = false } = {}) {
   return paused || busy ? [] : plan(db, inMode(L, 'live'));
 }
@@ -205,7 +198,6 @@ function planState(db, L, { fresh = false } = {}) {
   const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && hasPr(db, r.id)) : working;
   // A waiting run with no step left to wait on (a redo) is about to resume into agent work: it competes like a running build.
   const inc = new Set(fresh ? [...working, ...db.runsIn('interrupted', 'waiting').filter(r => r.state === 'interrupted' || !db.waitingStep(r.id))].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
-  // A ticket whose run is still open (a wait re-check, a resume) is never started twice.
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.openQuestionIds()) };
@@ -252,7 +244,6 @@ export function explain(db, ticketId, lanes = [], slots = 1, pools = [], opts) {
   return t ? explainer(db, asLayout(lanes, slots, pools), opts)(t) : `no ticket ${ticketId}`;
 }
 
-// The plan, cycles and children are read once for many tickets.
 export function explainer(db, L, { paused = false } = {}) {
   let s, cycles;
   const state = () => (s ??= planState(db, inMode(L, 'live')));

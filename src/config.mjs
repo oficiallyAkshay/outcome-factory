@@ -10,7 +10,6 @@ import { httpError } from './http-error.mjs';
 // An app-managed engine (OF_ENGINE_HOME) serves the page build the app installs beside it.
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
 
-// Defaults live once, in the config schema.
 export const DEFAULTS = Object.fromEntries(['port', 'slots'].map(k => [k, SCHEMAS.config.properties[k].default]));
 
 // OF_PORT (set by `serve --port` too, so job processes see it) wins over the file.
@@ -102,7 +101,6 @@ export function prunePins(file, keep) {
   } catch {}
 }
 
-// What the app's page reads and writes: paused, and the companion (helper program) chosen for each role, or null.
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
@@ -127,7 +125,6 @@ function writeConfig(file, raw) {
   renameSync(tmp, resolve(file));
 }
 
-// In the milliseconds createApi takes; a key left out keeps createApi's default.
 function apiLimits(a = {}) {
   const l = {};
   if (a.modelSeconds != null) l.model = a.modelSeconds * 1000;
@@ -148,7 +145,6 @@ export function setLaneMode(file, id, mode) {
   return lane;
 }
 
-// The page's lane editor. body: { key, lanes: [{ id, values, slots, catchAll? }], pools: [{ id, jobs, slots }] }.
 // A lane or pool keeps its mode, description and abilities.
 export function saveLanes(file, body) {
   const path = resolve(file);

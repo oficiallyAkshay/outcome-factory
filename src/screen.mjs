@@ -90,10 +90,8 @@ export function screenText(texts, words = []) {
   return hit.length ? [{ rule: 'private-words', lines: hit }] : [];
 }
 
-// A hash of every stopped line, exactly.
 export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => [l.path, l.sign, l.text])]))).digest('hex');
 
-// For doctor and status. A list that cannot be read means every outbound push and text refuses.
 export function screenState(screen = {}) {
   let words;
   try { words = screen.wordsFile ? `${privateWords(screen.wordsFile).length} private word patterns` : 'no private word list set, so private words are not screened'; }
