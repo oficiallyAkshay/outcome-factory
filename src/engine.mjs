@@ -27,6 +27,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   // A question stored in the older wording gets its plain view at start (the entry itself never changes).
   if (db?.questionsWithoutView) backfillQuestionViews(db, { words: () => privateWords(cfg.screen?.wordsFile) });
   if (db?.raw) backfillPickLabels(db);
+  db?.refreshStages?.();
   rescanOnce(db, 3); // a derived job, a cancelled issue and a parent change the older pull skipped: read the whole tracker once
   const a = { ...cfg.adapters, ...(!cfg.adapters?.agent && Object.hasOwn(PRESETS, co.agent) && { agent: { preset: co.agent } }) };
   const swap = !co.logins || co.logins === 'claude-swap';
