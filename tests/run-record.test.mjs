@@ -101,6 +101,19 @@ test('run-package-carries-recent-merges: the prompt names the merges on the name
   assert.equal(m.hash, sha('#11 Change the parser'));
 });
 
+test('run-package-carries-labels: the tracker labels of the ticket are stored with it, named in the prompt and recorded as an input', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', job: 'build', labels: ['bug', 'job:build'] });
+  db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it again' });
+  assert.deepEqual(db.ticket('T-1').labels, ['bug', 'job:build'], 'an update that names no labels keeps them');
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  let prompt;
+  const agent = cliAgent({ run: async (cmd, args, o) => { prompt = o.input; return sample; } });
+  await agent.run({ db, run: 'T-1#1', runbook, step: runbook.steps[0], ticket: db.ticket('T-1'), outputs: {} });
+  assert.match(prompt, /Labels on the ticket: bug, job:build/);
+  assert.equal(db.runInputs('T-1#1').find(i => i.role === 'labels').hash, sha('bug\njob:build'));
+});
+
 test('supplied-commands-fingerprinted: a code step records the hash of its command as an input', async () => {
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', job: 'build' });

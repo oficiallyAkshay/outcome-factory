@@ -433,3 +433,8 @@ test('an archived Linear issue is pulled and becomes a cancelled ticket', async 
   assert.deepEqual(by, { 'T-1': 'open', 'T-2': 'cancelled' });
   assert.ok(f.calls.some(c => /includeArchived:true/.test(c.query)));
 });
+
+test('a Linear ticket carries the names of its labels', () => {
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}) });
+  assert.deepEqual(t.toTicket(issue('T-9', { labels: { nodes: [{ name: 'bug' }, { name: 'repo:web' }] } })).labels, ['bug', 'repo:web']);
+});
