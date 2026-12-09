@@ -19,6 +19,7 @@ const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'd
 const idOf = key => { const h = createHash('sha256').update(key).digest('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${'89ab'[parseInt(h[16], 16) & 3]}${h.slice(17, 20)}-${h.slice(20, 32)}`; };
 const intentOf = v => (v === 'new' ? 'held' : intentOfState(v));
 
+const RESCAN = 1, RESCAN_HOURS = 72;
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
   jobLabels = {}, defaultJob = 'build', parentJob = 'review', // parentJob: the job a parent ticket runs (the outcome review), so every outcome is reviewable
@@ -146,8 +147,13 @@ export function linear({
     // never trusts a file left beside it. With no database (or no position yet) the pull is a full pull.
     async pull(db) {
       const events = [];
-      const since = db?.kv('linear:since') ?? null;
-      let after = null, newest = since;
+      let since = db?.kv('linear:since') ?? null;
+      // A change in Linear that the pull skipped (the issue was out of scope then) is behind the read position for good. Once per rescan
+      // version the pull looks back RESCAN_HOURS, so the engine takes every parent and title change it missed; the events' keys make a repeat harmless.
+      const rescan = !!(db && since && db.kv(`linear:rescan:${RESCAN}`) == null);
+      const cursor = since;
+      if (rescan) { const back = new Date(Date.now() - RESCAN_HOURS * 3600_000).toISOString(); if (back < since) since = back; }
+      let after = null, newest = cursor;
       do {
         const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };
         const { issues } = await gql(ISSUES, { filter, after });
@@ -170,6 +176,7 @@ export function linear({
       // and the store reads them again; their keys make a repeat harmless.
       events.commit = () => {
         if (db && newest && newest !== db.kv('linear:since')) db.kv('linear:since', newest);
+        if (rescan) db.kv(`linear:rescan:${RESCAN}`, new Date().toISOString());
       };
       return events;
     },
