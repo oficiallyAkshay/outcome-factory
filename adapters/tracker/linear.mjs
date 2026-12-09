@@ -143,7 +143,7 @@ export function linear({
       const bareHead = !i.children?.nodes?.length && !gate && /^\s*parent:/i.test(i.title ?? '') && /^\s*(#+\s*)?done when\b/im.test(i.description ?? '');
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, labels: (i.labels?.nodes ?? []).map(l => l.name), rank: -i.sortOrder, priority: i.priority ?? 0,
         outcome: outcomeFor(i), job: i.children?.nodes?.length || bareHead ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
-        ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
+        ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: i.state?.type === 'canceled' ? 'cancelled' /* Canceled and Duplicate: closed for good, whatever the config maps them to */ : stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
     },
     // The read position lives in the work database, beside the push cursor, so a restored or recreated database
     // never trusts a file left beside it. With no database (or no position yet) the pull is a full pull.
@@ -155,7 +155,8 @@ export function linear({
         const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };
         const { issues } = await gql(ISSUES, { filter, after });
         for (const i of issues.nodes) {
-          if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type))) continue;
+          // A full read leaves out a cancelled or archived issue the engine never held; one it holds is read, so it closes here too.
+          if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type)) && !known(db, i.identifier)) continue;
           // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work.
           // An Urgent issue (priority 1) needs no outcome: it always comes in.
           if (outcomes && i.priority !== 1 && !(await inScope(i.identifier, i.parent?.identifier, db))) continue;
