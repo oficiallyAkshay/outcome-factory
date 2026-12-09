@@ -99,9 +99,8 @@ export function builtins(adapters, rules = {}) {
   return { code, waits };
 }
 
-// met: the outcome closes, with its gates, and the blocks it holds on other tickets are released. ask: the question
-// goes on the outcome. more: each ticket is made once per run (a retry reuses what it made), under the outcome, with
-// its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner instead of writing more.
+// met: the outcome closes, with its gates, and the blocks it holds are released. ask: the question goes on the outcome. more: each ticket
+// is made once per run, under the outcome, with its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner.
 async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds = REVIEW_ROUNDS } = {}) {
   const r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.

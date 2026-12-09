@@ -62,10 +62,9 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   return { runbooks: cfg.runbooks, adapters: out, rules, code, waits, policy: pol };
 }
 
-// The outbound screen (src/screen.mjs), applied once, here: every adapter method that sends text or code out of the
-// engine (tracker comment, chat post, code-host push, pull request, release) runs it first. A stop with a ticket
-// asks the owner (a typed question tied to the exact lines); with no ticket or no database it refuses. A push or
-// pull request names its ticket in its arguments. The screen reads the push's diff and changed paths itself.
+// The outbound screen (src/screen.mjs), applied once, here: every adapter method that sends text or code out of the engine runs it
+// first. A stop with a ticket asks the owner (a typed question tied to the exact lines); with no ticket or no database it refuses.
+// A push or pull request names its ticket in its arguments. The screen reads the push's diff and changed paths itself.
 export function screened(adapters, { screen = {}, db } = {}) {
   const gate = (ticket, stops) => {
     if (!stops.length) return;

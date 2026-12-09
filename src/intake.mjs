@@ -94,10 +94,9 @@ export function trackerHealth(db) {
   return Object.keys(out).length ? out : null;
 }
 
-// One loop turn: pull from the tracker, tick the controller, push back. A failing pull or push (no LINEAR_API_KEY, Linear
-// down) logs one line, is recorded for status and /api/stats, and never stops the tick, so events posted to /api/events
-// still become tickets and jobs. After a failed pull the next waits, doubling per failure in a row, so a down or
-// rate-limited tracker is not hit every tick. With webhooks registered (hooked), the pull is a slow fallback. The defaults of the three pull keys are in schemas/config.json.
+// One loop turn: pull from the tracker, tick the controller, push back. A failing pull or push logs one line, is recorded for status
+// and /api/stats, and never stops the tick, so events posted to /api/events still become tickets and jobs. After a failed pull the
+// next waits, doubling per failure in a row. With webhooks registered (hooked), the pull is a slow fallback.
 export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m), pull: pulls = true } = {}) {
   if (cfg.paused) return ctl.tick(); // paused: read and serve only
   const pull = trackerHealth(db)?.pull;

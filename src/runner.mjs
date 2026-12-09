@@ -17,10 +17,9 @@ const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
   .map(w => w.replace(/[.:]+$/, '')).filter(w => !w.includes('://') && /^[\w.-]+(\/[\w.-]*)*$/.test(w) && (w.includes('/') || /\w\.[a-z]{1,5}$/i.test(w))))];
 
 
-// The kind of a step's error decides retry or stop: transient (the step waits and tries again), conflict and checks-failed
-// (the run goes back to fix them), billing (the run stops and its repository takes no new work until the owner answers),
-// refused (a push the remote turned away), silent (no output past its limit: stopped as hung), or fatal. An adapter sets
-// the kind on its error; an error with none is fatal.
+// The kind of a step's error decides retry or stop: transient (the step waits and tries again), conflict and checks-failed (the run goes
+// back to fix them), billing (the repository takes no new work until the owner answers), refused (a push the remote turned away),
+// silent (hung) or fatal. An adapter sets the kind on its error; an error with none is fatal.
 export const kindOf = classify;
 
 export const backoff = (n, base = DEFAULT_POLICY.stepBackoff, max = DEFAULT_POLICY.stepBackoffMax) => Math.min(base * 2 ** Math.max(0, n - 1), max);
@@ -238,9 +237,8 @@ function failStep(db, run, sid, e, classes) {
   return { state: 'failed', step: sid, error, kind, class: cls };
 }
 
-// Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the
-// same worktree. maxRedo (default 2) bounds the redos each step asks for in a run (a refused push and failed
-// checks each have their own); null once it is used up.
+// Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the same worktree.
+// maxRedo (default 2) bounds the redos each step asks for in a run; null once it is used up.
 function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head }) {
   const target = runbook.steps.findIndex(s => s.id === to);
   const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
@@ -254,10 +252,8 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head 
   return { state: 'waiting', step: sid, redo: to };
 }
 
-// Move a run that is still live to its end state, and its ticket's stage with it in one transaction, so no reader
-// sees the run ended with the ticket's stage from before. A run already cancelled keeps that state.
-// Only a cancel ends as cancelled: the move to any other state applies to a running run, in the same statement, so a
-// cancel that lands after the last check is never turned back into waiting, done or failed.
+// Move a run that is still live to its end state, and its ticket's stage with it in one transaction. Only a cancel ends as cancelled:
+// any other move applies to a running run in the same statement, so a cancel that lands after the last check is never turned back.
 export function finishRun(db, id, state) {
   const keepOpen = state === 'done' && db.runSteps(id).some(s => s.output?.keepOpen === true);
   if (state === 'cancelled') return db.moveRun(id, ['running', 'cancelling'], state);

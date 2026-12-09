@@ -216,10 +216,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
 
   let depth = 0;
-  // 'event' wakes the controller; 'change' fires on each committed write (its kind), so the app stream pushes it. A write inside a
-  // transaction is published when it commits, never when it rolls back.
-  // A process that does not listen (a job, the command line) appends the kind to the wake file beside the database on each committed
-  // write; the listening process (the engine) watches it. The engine never touches it, so its own writes do not wake it twice.
+  // 'event' wakes the controller; 'change' fires on each committed write (its kind), so the app stream pushes it; inside a transaction,
+  // when it commits. A process that does not listen (a job, the command line) appends the kind to the wake file beside the database;
+  // the engine watches it and never touches it, so its own writes do not wake it twice.
   const bus = new EventEmitter();
   const wakeFile = path === ':memory:' ? null : `${path}.wake`;
   let watcher = null;

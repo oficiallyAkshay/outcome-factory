@@ -48,12 +48,10 @@ export function claim({ home = engineHome(), port, version, pid = process.pid, n
   return c;
 }
 
-// The exclusive lock: one file made with O_EXCL before the engine boots, so two starts in the boot window cannot both pass.
-// It holds the pid; it is stale when that pid is dead, runs a process with another start time (a reused pid), or is in
-// `except` (the engine a planned restart replaces).
-// A stale lock is removed under a second exclusive file (the takeover guard), and only if it still reads as the stale
-// one: two starters that both judged it stale cannot each remove the other's fresh lock. The new lock is then made
-// with O_EXCL again, so whoever creates it first holds it. Returns true when this process now holds it.
+// The exclusive lock: one file made with O_EXCL before the engine boots, so two starts in the boot window cannot both pass. It holds the
+// pid; it is stale when that pid is dead, runs a process with another start time (a reused pid), or is in `except`.
+// A stale lock is removed under a second exclusive file, and only if it still reads as the stale one: two starters that both judged it
+// stale cannot each remove the other's fresh lock. The new lock is made with O_EXCL again. Returns true when this process holds it.
 export function lock({ home = engineHome(), pid = process.pid, except = [] } = {}) {
   mkdirSync(home, { recursive: true });
   const stamp = `${pid}\n${startOf(pid) ?? ''}\n`;

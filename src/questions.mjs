@@ -8,8 +8,7 @@ import { PUSH_TRIES } from './policy.mjs';
 const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
 
-// A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and
-// returns the open round. Attachments are blobs in the kernel, never inline.
+// A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and returns the open round.
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
 // screen: the approval key of an outbound screen stop; its answer approves those lines only.
 export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, class: cls, classes }) {
@@ -39,10 +38,9 @@ export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', 
   return round;
 }
 
-// The tracker post is owed while the question is open and no qt: entry records that it landed. A failed post, and a crash
-// before the post, leave no qt: entry, so repost posts it again; the stable key keeps a retry from posting twice.
-// After PUSH_TRIES failures (qf: entries), or at once for a stop of the outbound screen (a retry cannot change it), one
-// alarm says why the post is owed.
+// The tracker post is owed while the question is open and no qt: entry records that it landed (a failed post, or a crash before it,
+// leaves none, so repost posts it again; the stable key keeps a retry from posting twice). After PUSH_TRIES failures, or at once for a
+// stop of the outbound screen (a retry cannot change it), one alarm says why the post is owed.
 async function toTracker(db, ticket, round, { tracker, base = '' }) {
   if (!tracker?.comment) return;
   try {

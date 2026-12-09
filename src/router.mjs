@@ -180,10 +180,9 @@ export function schedule(db, L, { paused = false, busy = false } = {}) {
   return paused || busy ? [] : plan(db, inMode(L, 'live'));
 }
 
-// The builds that should run now if nothing ran: every working build competes again with every ready ticket.
-// A build that is not picked should stop. At a tie the build that already runs wins, so equal work never swaps.
-// A build whose ticket the tracker closed keeps its slot only when it already has a pull request: it finishes its last
-// steps. A closed ticket with no pull request is stopped like a cancelled one.
+// The builds that should run now if nothing ran: every working build competes again with every ready ticket. A build that is not
+// picked should stop; at a tie the build that already runs wins. A build whose ticket the tracker closed keeps its slot only when it
+// already has a pull request (it finishes its last steps); with none it is stopped like a cancelled one.
 export function ideal(db, lanes, slots, pools) {
   return planState(db, asLayout(lanes, slots, pools), { fresh: true }).picks;
 }

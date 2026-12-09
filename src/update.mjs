@@ -75,10 +75,8 @@ async function probe(dir, version, { timeout = 30_000 } = {}) {
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
-// An app-managed engine (the Mac app sets OF_ENGINE_HOME): each version unpacks into <home>/<version>, and the
-// <home>/current link points at the one to run. The engine has no dependencies, so unpacking is the whole install.
-// The new version must pass `check` (the probe) before the link moves; when it does not, it is removed and the link
-// stays on the old version.
+// An app-managed engine (the Mac app sets OF_ENGINE_HOME): each version unpacks into <home>/<version>, and the <home>/current link
+// points at the one to run. The new version must pass `check` (the probe) before the link moves; if not, it is removed.
 async function installManaged(home, { version, tarball, digest, fetchImpl = fetch, exec = spawnSync, check = probe } = {}) {
   const dir = join(home, version), tmp = join(home, `.${version}.part`), file = join(tmpdir(), `outcome-factory-${version}-${process.pid}.tgz`);
   if (!existsSync(join(dir, 'package.json'))) {

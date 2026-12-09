@@ -8,14 +8,10 @@ import { PUSH_TRIES } from '../../src/policy.mjs';
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
 
-// Inbound: a Linear state (by name first, then by type) maps to the ticket's intent: open, closed or cancelled (or
-// a stage name that stands for one: done is closed, stopped is cancelled, ready, running and waiting are open).
-// A state not listed is held: the ticket is known but never built. The engine derives the stage from the intent
-// and its runs, so "In Progress" never makes a ticket running. A state mapped to 'ready' also starts a stopped
-// ticket again. Outbound: each engine stage the map names moves the issue to that Linear state (by default the states
-// every Linear team has; 'waiting' needs a state such as "In Review" set in the config). A stage mapped to null is not
-// written. A stopped ticket goes to Canceled, so moving it back to an open state restarts it.
-// Linear also has a 'duplicate' state type: a duplicate is never work.
+// Inbound: a Linear state (by name, then by type) maps to the ticket's intent; a state not listed is held (known, never built).
+// The engine derives the stage from the intent and its runs, so "In Progress" never makes a ticket running; a state mapped to
+// 'ready' starts a stopped ticket again. Outbound: each stage the map names moves the issue; null writes nothing.
+// A stopped ticket goes to Canceled, so moving it back to an open state restarts it. A 'duplicate' type is never work.
 const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'done', canceled: 'stopped', duplicate: 'stopped' },
   out: { ready: 'Todo', running: 'In Progress', done: 'Done', stopped: 'Canceled' } };
 // A stable id (UUID v4 shape) from a write's key, so a retried write is the same comment, issue or link.

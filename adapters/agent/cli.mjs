@@ -1,12 +1,6 @@
 // The coding-agent adapter for any CLI. Claude Code is the default: `claude -p --output-format stream-json`.
 // Another CLI: pick a preset (presets.mjs) or pass cmd, args and output. The prompt goes to the CLI on stdin, never on
 // the command line: a prompt of any size fits (a long one made the spawn fail with E2BIG).
-// An agent step starts from an index file: the prompt names that file and the ticket, and asks for the RESULT line.
-// Settings (config or step): timeout in seconds (the whole process tree is killed), silent in seconds (no output that
-// long stops the run as hung; default 20 minutes, 0 = off), maxTurns, permissionMode, model.
-// model: a step's own, else the config's models[purpose] (purpose: build, plan, interpret), else the config's model,
-// else none (the CLI's default). A call that has no model sets no flag.
-// env: a hook that picks the variables for each call, go => go(vars) (the account pool's env fits it).
 import { PRESETS } from './presets.mjs';
 import { parseStream } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
@@ -116,9 +110,8 @@ export function cliAgent(cfg = {}) {
         }
         const r = parseResult(text);
         if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
-        // The run's worktree branch holds the commits, whatever branch the agent names: the push step reads it from here.
-        // A worktree the agent moved to another branch stops the run: the engine pushes only the branch it made. With no
-        // worktree only the engine's own branch name stands; the agent's word for another is data, not a branch to push.
+        // The run's worktree branch holds the commits, whatever branch the agent names. One the agent moved to another branch stops the run:
+        // the engine pushes only the branch it made. With no worktree only the engine's own branch name stands.
         if (dir) {
           const at = await wt.branchAt(runId, ticket?.id), own = wt.branch(runId, ticket?.id);
           if (at !== own) throw Object.assign(new Error(`the run's worktree is on branch ${at}, not its own branch ${own}; nothing is pushed`), { kind: 'fatal', proof });

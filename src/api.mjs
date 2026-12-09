@@ -36,9 +36,8 @@ function page(url, max) {
   return { limit, offset };
 }
 
-// A step's label: the plain present-tense line its runbook gives it ("Writing the change"), or null. It is read from the
-// runbook the run started with (runbook_hash), so a runbook edit never relabels a run; a nested step (a workflow step's
-// runbook, "<sid>>review/apply") is found in that runbook's children. Each run's labels are read once and kept.
+// A step's label: the plain present-tense line its runbook gives it, or null. It is read from the runbook the run started with,
+// so a runbook edit never relabels a run; a nested step ("<sid>>review/apply") is found in that runbook's children.
 function labeler(db) {
   const cache = new Map();
   const labelsOf = run => {
@@ -65,11 +64,10 @@ function nowOf(db, label) {
   return out;
 }
 
-// The stream: each committed change the bus publishes (from this process, or from another one through the wake file) is
-// read after the last change number read and pushed oldest first. A message's id: is its row's change number, from the one
-// counter those rows share, so a client that reconnects with Last-Event-ID (or ?since=) gets what it missed. A `board`
-// signal follows a change that moves other tickets' explain, lane or order. maxReplay: a reconnect further behind than that
-// gets a `reset`, so one client cannot make the engine read the whole database.
+// The stream: each committed change the bus publishes (from this process or another, through the wake file) is read after the last change
+// number read and pushed oldest first. A message's id: is its row's change number, so a client that reconnects with Last-Event-ID (or
+// ?since=) gets what it missed. A `board` signal follows a change that moves other tickets' explain, lane or order. A reconnect further
+// behind than maxReplay gets a `reset`, so one client cannot make the engine read the whole database.
 function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {} } = {}) {
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {

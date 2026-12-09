@@ -137,10 +137,9 @@ const GENERATED = [
   { name: 'CHANGELOG.md', take: 'union' }, { name: 'changelog.md', take: 'union' },
 ];
 
-// Merges the remote's main into the branch in cwd and pushes it when every conflict is in a generated file; true when
-// the branch now holds main. Any other conflict undoes the merge and gives false: the session resolves it.
-// branch is the run's own branch: a worktree on any other branch (the agent moved it) is left alone, and only that branch is pushed.
-// push(): how the merged branch goes out (the engine passes its screened push); the default is a plain git push of the branch.
+// Merges the remote's main into the branch in cwd and pushes it when every conflict is in a generated file; true when the branch now
+// holds main. Any other conflict undoes the merge and gives false: the session resolves it. Only `branch` (the run's own) is pushed,
+// through push() (the engine passes its screened push); a worktree on any other branch is left alone.
 export async function settleGenerated({ cwd, branch, generated = GENERATED, remote = 'origin', base, run = exec, push, timeout = DEFAULT_POLICY.pushTimeout }) {
   const git = (...a) => run('git', a, { cwd, timeout });
   if (String(await git('rev-parse', '--abbrev-ref', 'HEAD')).trim() !== branch) return false;
