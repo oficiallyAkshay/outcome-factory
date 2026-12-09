@@ -1,13 +1,13 @@
-// Event intake: signed webhooks from Linear and GitHub, and a poll with a cursor for when a hook is missed.
+// Event intake: signed webhooks from the tracker and the code host (each adapter owns its mapping), and a poll with a cursor for when a hook is missed.
 // Each payload becomes one engine event with a stable key, so a webhook and a pull of the same change add it once.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { linear, MARKER } from '../adapters/tracker/linear.mjs';
+import { hookSources } from '../adapters/hooks.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { backoff } from './runner.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
-// The intake key-value table (created by db migration 6): cursors and the Linear id → identifier map.
+// The intake key-value table (created by db migration 6): cursors and the tracker's own ids.
 export const cursor = (db, name, value) => db.kv(name, value);
 
 // HMAC SHA-256 of the exact body, hex; GitHub puts "sha256=" in front.
@@ -19,56 +19,12 @@ export function verify(secret, raw, signature) {
   return timingSafeEqual(want, Buffer.from(got, 'hex'));
 }
 
-// The webhook's issue goes through the Linear adapter's own mapping (job labels, state map), so a
-// webhook and a pull make the same ticket. A webhook carries no blockers, so it leaves them as they are.
-export function fromLinear(body, { db, tracker = linear({}) } = {}) {
-  const d = body?.data;
-  if (!d) return null;
-  if (body.type === 'Issue' && ['create', 'update', 'remove'].includes(body.action)) {
-    const removed = body.action === 'remove';
-    if (db && d.id && d.identifier) cursor(db, `linear-id:${d.id}`, d.identifier);
-    const parent = d.parent?.identifier ?? (db && d.parentId ? cursor(db, `linear-id:${d.parentId}`) : null);
-    // A webhook carries no children: a parent the engine knows (it has a child) stays a parent, so it keeps its review job.
-    const kids = db && d.identifier ? db.tickets('parent=?', d.identifier).length : 0;
-    const issue = { ...d, ...(removed ? { removed } : {}), project: d.project ?? null, parent: parent ? { identifier: parent } : null,
-      inverseRelations: { nodes: [] }, labels: { nodes: d.labels ?? [] }, children: { nodes: kids ? [{ id: 'known' }] : [] } };
-    const { blockers, parent: _, ...t } = tracker.toTicket(issue);
-    const payload = { ...t, ...(parent ? { parent } : {}) };
-    // A removal keeps its own key: the last update of the same issue shares its updatedAt.
-    return { key: `linear:${d.identifier}:${d.updatedAt}${removed ? ':removed' : ''}`, source: 'linear', type: 'ticket.upsert', ticket: d.identifier, payload };
-  }
-  if (body.type === 'Comment' && body.action === 'create') {
-    if (d.body?.includes(MARKER)) return null; // the engine's own comment, never a note
-    const ticket = d.issue?.identifier ?? (db && d.issueId ? cursor(db, `linear-id:${d.issueId}`) : null);
-    return { key: `linear:comment:${d.id}`, source: 'linear', type: 'note', ticket, payload: { text: d.body } };
-  }
-  return null;
-}
-
-// The ticket of a branch: a branch the engine named (<prefix><ticket>) is its ticket; any other branch or a title
-// is read for an id such as ENG-12.
-const ticketIn = prefix => (branch, ...texts) => {
-  if (branch?.startsWith(prefix) && branch.length > prefix.length) return branch.slice(prefix.length);
-  for (const t of [branch, ...texts]) { const m = t?.match(/\b([A-Za-z][A-Za-z0-9]*-\d+)\b/); if (m) return m[1].toUpperCase(); }
-  return null;
-};
-
-export function fromGithub(event, body, { prefix = 'of/' } = {}) {
-  const ticketFor = ticketIn(prefix);
-  const repo = body?.repository?.full_name;
-  if (event === 'pull_request' && body.action === 'closed' && body.pull_request?.merged) {
-    const pr = body.pull_request;
-    return { key: `github:${repo}#${pr.number}:merged`, source: 'github', type: 'pr.merged', ticket: ticketFor(pr.head?.ref, pr.title),
-      payload: { repo, number: pr.number, sha: pr.merge_commit_sha, branch: pr.head?.ref, url: pr.html_url } };
-  }
-  if (event === 'check_run' && body.action === 'completed') {
-    const c = body.check_run;
-    const prs = (c.pull_requests ?? []).map(p => p.number);
-    const branch = c.pull_requests?.[0]?.head?.ref ?? c.check_suite?.head_branch;
-    return { key: `github:${repo}:check:${c.id}:${c.conclusion}`, source: 'github', type: 'check.finished', ticket: ticketFor(branch),
-      payload: { repo, name: c.name, conclusion: c.conclusion, sha: c.head_sha, branch, prs, url: c.html_url } };
-  }
-  return null;
+// The one point where a tracker's events become engine events, for a webhook and for a pull. A comment drives a run (answers
+// a question, instructs the agent) only when its author is one the tracker names as an owner; any other comment is kept as a note.
+// A tracker with no owners (the local board) is trusted.
+export async function admit(tracker, events) {
+  const owners = events.some(e => e.type === 'note') ? await tracker?.owners?.() : null;
+  return events.map(ev => (owners && ev.type === 'note' && ev.source === tracker.name && !owners.has(ev.payload?.author) ? { ...ev, payload: { ...ev.payload, untrusted: true } } : ev));
 }
 
 export const readRaw = req => new Promise((ok, no) => {
@@ -80,19 +36,11 @@ export const readRaw = req => new Promise((ok, no) => {
   req.on('error', no); req.on('aborted', () => no(Object.assign(new Error('aborted'), { status: 400 })));
 });
 
-// The /hooks/<source> handler. Secrets come from the environment; a hook with no secret takes nothing.
-export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_WEBHOOK_SECRET, github: githubSecret = process.env.OF_GITHUB_WEBHOOK_SECRET,
-  now = () => Date.now(), tracker, prefix } = {}) {
+// The /hooks/<source> handler, one door per adapter (adapters/hooks.mjs). Secrets come from the options, by door name, or the
+// environment (OF_<NAME>_WEBHOOK_SECRET); a hook with no secret takes nothing.
+export function createHooks(db, { tracker, prefix, now = () => Date.now(), ...secrets } = {}) {
   const reply = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
-  const sources = {
-    linear: { secret: linearSecret, sig: h => h['linear-signature'],
-      toEvent: (body) => {
-        // Linear signs a timestamp in the body; an old one is a replay.
-        if (typeof body.webhookTimestamp !== 'number' || Math.abs(now() - body.webhookTimestamp) > 60_000) return { refuse: 'stale' };
-        return fromLinear(body, { db, ...(tracker ? { tracker } : {}) });
-      } },
-    github: { secret: githubSecret, sig: h => h['x-hub-signature-256'], toEvent: (body, h) => fromGithub(h['x-github-event'], body, prefix && { prefix }) },
-  };
+  const sources = Object.fromEntries(hookSources({ tracker, prefix }).map(h => [h.name, { ...h, secret: secrets[h.name] ?? process.env[`OF_${h.name.toUpperCase()}_WEBHOOK_SECRET`] }]));
   // names: the sources served at /hooks/<name>.
   return Object.assign(async (req, res, name) => {
     const s = sources[name];
@@ -100,13 +48,14 @@ export function createHooks(db, { linear: linearSecret = process.env.OF_LINEAR_W
     if (!s.secret) return reply(res, 503, { error: 'hook has no secret', code: 'unavailable' });
     let raw;
     try { raw = await readRaw(req); } catch (e) { return reply(res, e.status ?? 400, { error: e.message, code: e.code ?? 'bad_request' }, e.close ? { connection: 'close' } : {}); }
-    if (!verify(s.secret, raw, s.sig(req.headers))) return reply(res, 401, { error: 'signature', code: 'unauthorized' });
+    if (!verify(s.secret, raw, s.signature(req.headers))) return reply(res, 401, { error: 'signature', code: 'unauthorized' });
     let body;
     try { body = JSON.parse(raw); } catch { return reply(res, 400, { error: 'json', code: 'bad_request' }); }
     let ev;
-    try { ev = s.toEvent(body, req.headers); } catch { return reply(res, 400, { error: 'bad hook body', code: 'bad_request' }); }
+    try { ev = s.event(body, { db, headers: req.headers, now }); } catch { return reply(res, 400, { error: 'bad hook body', code: 'bad_request' }); }
     if (ev?.refuse) return reply(res, 401, { error: ev.refuse, code: 'unauthorized' });
     if (!ev) return reply(res, 202, { ignored: true });
+    [ev] = await admit(tracker, [ev]);
     return reply(res, 200, { added: db.addEvent(ev), key: ev.key });
   }, { names: Object.keys(sources) });
 }
@@ -156,7 +105,7 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { 
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
   if (pulls && adapters.tracker && due && !backedOff) {
     // The read position moves in the transaction that stores the events, so a crash between the two replays or loses none.
-    try { const evs = await adapters.tracker.pull(db); db.tx(() => { for (const ev of evs) db.addEvent(ev); evs.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
+    try { const pulled = await adapters.tracker.pull(db), evs = await admit(adapters.tracker, pulled); db.tx(() => { for (const ev of evs) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
   const started = await ctl.tick();
   if (adapters.tracker?.push) {

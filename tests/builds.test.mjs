@@ -146,6 +146,8 @@ test('GitHub errors carry a kind: network, 5xx, GraphQL and the secondary rate l
     'gh exited 1: GraphQL: Something went wrong while executing your query': 'transient',
     'gh exited 1: GraphQL: Resource not accessible right now (repository)': 'transient',
     'gh exited 1: You have exceeded a secondary rate limit. Please wait a few minutes': 'transient',
+    'gh: HTTP 429': 'transient', // a 429 whose body names no limit
+    'gh exited 1: Too Many Requests (HTTP 429)': 'transient',
     'gh exited 1: GraphQL: Could not resolve to a PullRequest with the number of 9.': 'fatal',
     'gh exited 1: no such repository': 'fatal',
   };

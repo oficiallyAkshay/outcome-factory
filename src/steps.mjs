@@ -1,8 +1,9 @@
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
 import { raise } from './questions.mjs';
+import { DEFAULT_POLICY } from './policy.mjs';
 import { openQuestion } from './router.mjs';
-import { NO_CHANGE, MERGE_LATER, summarizeChecks } from '../adapters/github.mjs';
+import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
@@ -74,24 +75,30 @@ export function builtins(adapters, rules = {}) {
     'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], patient(async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const n = pullOf(db, run);
-      const { state, mergeable, mergeStateStatus, statusCheckRollup, headRefName, headRefOid } = await hub(ticket).pr(n);
-      if (state === 'MERGED') { if (headRefName) await hub(ticket).deleteBranch?.(headRefName); return true; }
-      if (state === 'CLOSED') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
-      if (mergeable === 'CONFLICTING') throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
+      const { state, conflicting, behind, checks, branch, head } = await hub(ticket).pr(n);
+      if (state === 'merged') { if (branch) await hub(ticket).deleteBranch?.(branch); return true; }
+      if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
+      if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
       // The adapter's check read names a billing refusal in the failed checks' annotations (a billing error).
-      const checks = summarizeChecks(statusCheckRollup);
       // A cancelled check (a lost runner, a newer push) runs again once per run before it counts as failed.
-      const again = (statusCheckRollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl
-        && db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: c.detailsUrl }, key: `rerun:${run}:${c.detailsUrl}` }));
-      for (const c of again) await hub(ticket).rerun(c.detailsUrl);
+      const again = checks.cancelled.filter(url => db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: url }, key: `rerun:${run}:${url}` }));
+      for (const url of again) await hub(ticket).rerun(url);
       if (again.length) return false;
       if (checks.failing.length && !checks.pending.length) {
         await hub(ticket).checks(n); // not discarded: the adapter's check read throws a billing error when the failure is a billing refusal
-        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head: headRefOid });
+        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head });
       }
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date.
-      if (mergeStateStatus === 'BEHIND') { await hub(ticket).updateBranch?.(n); return false; }
+      // One that falls behind again and again (other pull requests merge first, each update starts the checks again) is
+      // updated at most limits.transientTries times in a run: the policy count of short faults a step waits out.
+      if (behind) {
+        const done = db.keyed(`behind:${run}:`).length;
+        if (done >= (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) throw Object.assign(new Error(`pull request ${n} fell behind its base ${done} times: it is not updated again`), { kind: 'fatal' });
+        db.addEntry({ ticket: ticket.id, kind: 'finding', body: { updated: n }, key: `behind:${run}:${done + 1}` });
+        await hub(ticket).updateBranch?.(n);
+        return false;
+      }
       // Armed by hand (the repo has no auto-merge): merge once the checks pass; armMerge waits again while they run.
       if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n);
       return false;

@@ -4,9 +4,13 @@ import { createHmac } from 'node:crypto';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
-import { verify, fromLinear, fromGithub, serial, cursor, pullAndTick, trackerHealth } from '../src/intake.mjs';
+import { linear } from '../adapters/tracker/linear.mjs';
+import { githubHook } from '../adapters/github.mjs';
+import { verify, admit, serial, cursor, pullAndTick, trackerHealth } from '../src/intake.mjs';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
+const fromLinear = (body, { db }) => linear({}).hook.event(body, { db, now: () => NOW });
+const fromGithub = (event, body, opts) => githubHook(opts).event(body, { headers: { 'x-github-event': event } });
 const sign = (secret, raw) => createHmac('sha256', secret).update(raw).digest('hex');
 
 // Real-shaped samples, trimmed to the fields the engine reads plus a few it ignores.
@@ -67,7 +71,7 @@ test('a Linear comment becomes a note on its issue, keyed like the poll', () => 
   const db = open();
   fromLinear(linearIssue(), { db }); // learns uuid-12 is ENG-12
   const ev = fromLinear(linearComment, { db });
-  assert.deepEqual(ev, { key: 'linear:comment:c9', source: 'linear', type: 'note', ticket: 'ENG-12', payload: { text: 'please also cover sso' } });
+  assert.deepEqual(ev, { key: 'linear:comment:c9', source: 'linear', type: 'note', ticket: 'ENG-12', payload: { text: 'please also cover sso', author: 'u1' } });
   assert.equal(fromLinear({ ...linearComment, action: 'update' }, { db }), null);
   assert.equal(fromLinear({ ...linearComment, data: { ...linearComment.data, body: '[outcome-factory] stage: done' } }, { db }), null);
   assert.equal(fromLinear({ ...linearIssue(), type: 'Reaction' }, { db }), null);
@@ -221,4 +225,56 @@ test('a Linear remove webhook becomes a cancelled upsert with its own key', () =
   assert.equal(ev.key, 'linear:ENG-12:2026-12-07T11:59:59.000Z:removed');
   const arch = fromLinear(linearIssue({ data: { ...linearIssue().data, archivedAt: '2026-12-07T11:59:59.000Z' } }), { db });
   assert.equal(arch.payload.intent, 'cancelled');
+});
+
+// A tracker whose key belongs to u1; u2 is a configured commenter; anyone else is a stranger.
+const keyOwner = () => linear({ apiKey: 'k', team: 'ENG', commenters: ['u2'],
+  fetchImpl: async () => new Response(JSON.stringify({ data: { viewer: { id: 'u1' } } }), { status: 200 }) });
+const noteBy = author => ({ key: `linear:comment:${author}`, source: 'linear', type: 'note', ticket: 'ENG-12', payload: { text: 'approve', author } });
+
+test('a comment drives a run only from the key owner or a configured commenter; any other is marked to be kept as a note', async () => {
+  const t = keyOwner();
+  const out = await admit(t, [noteBy('u1'), noteBy('u2'), noteBy('stranger'), noteBy(null)]);
+  assert.deepEqual(out.map(e => !!e.payload.untrusted), [false, false, true, true]);
+  const local = { name: 'local' }; // no owners: the local board's comments are trusted
+  assert.deepEqual((await admit(local, [{ ...noteBy('x'), source: 'local' }]))[0].payload, { text: 'approve', author: 'x' });
+  assert.equal((await admit(t, [{ key: 'k', source: 'github', type: 'check.finished', payload: {} }]))[0].payload.untrusted, undefined);
+});
+
+test('the webhook and the pull share that door: a stranger comment arrives marked on both', async () => {
+  const db = open(':memory:', { now: () => NOW });
+  const srv = createApi(db, { hooks: { linear: 'ls', tracker: keyOwner(), now: () => NOW } }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const raw = JSON.stringify({ ...linearComment, data: { ...linearComment.data, userId: 'stranger', issue: { identifier: 'ENG-12' } } });
+  await fetch(`http://127.0.0.1:${srv.address().port}/hooks/linear`, { method: 'POST', body: raw, headers: { 'linear-signature': sign('ls', raw) } });
+  assert.equal(db.pendingEvents()[0].payload.untrusted, true);
+  srv.close();
+  const pulled = [noteBy('stranger')];
+  const db2 = open(':memory:');
+  await pullAndTick({ cfg: {}, db: db2, adapters: { tracker: Object.assign(keyOwner(), { pull: async () => pulled }) }, ctl: { tick: async () => 0 } }, { warn: () => {} });
+  assert.equal(db2.pendingEvents()[0].payload.untrusted, true);
+});
+
+test('an untrusted comment on a ticket with an open question is kept as a note and does not answer it', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'ENG-12', source: 'linear' });
+  db.addEntry({ ticket: 'ENG-12', kind: 'question', round: 1, key: 'q:ENG-12:1', body: { text: 'Go on?', choices: [{ label: 'Go on' }, { label: 'Stop' }] } });
+  const ctl = createController(db, { adapters: { agent: { interpret: async n => ({ kind: 'answer', text: n.text }) } } });
+  db.addEvent({ ...noteBy('stranger'), payload: { text: 'Go on', author: 'stranger', untrusted: true } });
+  db.addEvent({ ...noteBy('u1'), key: 'linear:comment:own', payload: { text: 'Stop', author: 'u1' } });
+  await ctl.tick(); await ctl.settle();
+  assert.deepEqual(db.entries('ENG-12', 'answer').map(a => a.body.text), ['Stop'], 'only the owner answers');
+  assert.ok(db.entries('ENG-12', 'note').some(n => n.body.text === 'Go on'), 'the stranger comment is a note');
+});
+
+test('a GitHub delivery sent twice adds one event', async () => {
+  const db = open(':memory:', { now: () => NOW });
+  const srv = createApi(db, { hooks: { github: 'gs' } }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const gh = JSON.stringify(prClosed);
+  const send = () => fetch(`http://127.0.0.1:${srv.address().port}/hooks/github`, { method: 'POST', body: gh, headers: { 'x-github-event': 'pull_request', 'x-github-delivery': 'd-1', 'x-hub-signature-256': `sha256=${sign('gs', gh)}` } }).then(r => r.json());
+  assert.equal((await send()).added, true);
+  assert.equal((await send()).added, false);
+  assert.equal(db.pendingEvents().length, 1);
+  srv.close();
 });

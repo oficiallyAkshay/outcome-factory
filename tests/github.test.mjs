@@ -152,7 +152,9 @@ test('the rate guard backs off after GitHub says the limit is hit', async () => 
 // The steps and wait checks that runbooks name.
 const pr = { pr: 'https://github.com/o/r/pull/9' };
 const ctx = (extra = {}) => { const db = open(':memory:'); db.setPr('T-1#1', 9); return { db, run: 'T-1#1', ticket: { id: 'T-1', title: 'Do it' }, outputs: { ...pr }, step: {}, ...extra }; };
-const fakeHub = (over = {}) => ({ checks: async () => ({ state: 'pass', failing: [], pending: [] }), conflicts: async () => false, pr: async () => ({ state: 'OPEN' }), ...over });
+// The pull request as the adapter hands it to the steps, in no host's words.
+const view = (over = {}) => ({ state: 'open', conflicting: false, behind: false, checks: { failing: [], pending: [], cancelled: [] }, ...over });
+const fakeHub = (over = {}) => ({ checks: async () => ({ state: 'pass', failing: [], pending: [] }), conflicts: async () => false, pr: async () => view(), ...over });
 
 test('the github.checks.green wait passes on green, waits on pending, and fails on red', async () => {
   const wait = (c, step = {}) => builtins({ github: fakeHub({ checks: async () => c }) }).waits['github.checks.green'](ctx({ step }));
@@ -166,31 +168,49 @@ test('the github.checks.green wait passes on green, waits on pending, and fails 
 test('the github waits fail on a merge conflict and wait while rate limited', async () => {
   const conflicted = builtins({ github: fakeHub({ conflicts: async () => true }) });
   await assert.rejects(conflicted.waits['github.checks.green'](ctx()), /merge conflict/);
-  const conflictedPr = builtins({ github: fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'CONFLICTING' }) }) });
+  const conflictedPr = builtins({ github: fakeHub({ pr: async () => view({ conflicting: true }) }) });
   await assert.rejects(conflictedPr.waits['github.pr.merged'](ctx()), /merge conflict/);
   const limited = builtins({ github: fakeHub({ checks: async () => { throw new RateLimited(1); } }) });
   assert.equal(await limited.waits['github.checks.green'](ctx()), false);
 });
 
 test('the github.pr.merged wait fails when the pull request closes unmerged', async () => {
-  const w = builtins({ github: fakeHub({ pr: async () => ({ state: 'CLOSED' }) }) }).waits['github.pr.merged'];
+  const w = builtins({ github: fakeHub({ pr: async () => view({ state: 'closed' }) }) }).waits['github.pr.merged'];
   await assert.rejects(w(ctx()), /closed without merging/);
-  const m = builtins({ github: fakeHub({ pr: async () => ({ state: 'MERGED' }) }) }).waits['github.pr.merged'];
+  const m = builtins({ github: fakeHub({ pr: async () => view({ state: 'merged' }) }) }).waits['github.pr.merged'];
   assert.equal(await m(ctx()), true);
 });
 
 test('the github.pr.merged wait brings a pull request that is behind main up to date', async () => {
   const seen = [];
-  const w = builtins({ github: fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'BEHIND' }), updateBranch: async n => seen.push(n) }) }).waits['github.pr.merged'];
+  const w = builtins({ github: fakeHub({ pr: async () => view({ behind: true }), updateBranch: async n => seen.push(n) }) }).waits['github.pr.merged'];
   assert.equal(await w(ctx()), false);
   assert.deepEqual(seen, [9]);
 });
 
+test('a branch that falls behind again and again is updated at most transientTries times in a run, then the wait fails', async () => {
+  const seen = [];
+  const hub = fakeHub({ pr: async () => view({ behind: true }), updateBranch: async n => seen.push(n) });
+  const w = builtins({ github: hub }, { policy: { transientTries: 2 } }).waits['github.pr.merged'];
+  const c = ctx();
+  assert.equal(await w(c), false);
+  assert.equal(await w(c), false);
+  await assert.rejects(w(c), e => e.kind === 'fatal' && /fell behind its base 2 times/.test(e.message));
+  assert.deepEqual(seen, [9, 9], 'no third update');
+});
+
+test('the adapter hands the steps a pull request with no host words in it', async () => {
+  const raw = { state: 'OPEN', mergeable: 'CONFLICTING', mergeStateStatus: 'BEHIND', headRefName: 'of/T-1', headRefOid: 'abc',
+    statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: 'https://x/runs/1' },
+      { __typename: 'CheckRun', name: 'lint', status: 'IN_PROGRESS' }] };
+  assert.deepEqual(await gh([['pr view', raw]]).g.pr(3), { state: 'open', conflicting: true, behind: true,
+    checks: { failing: ['gate'], pending: ['lint'], cancelled: ['https://x/runs/1'] }, branch: 'of/T-1', head: 'abc' });
+});
+
 test('the github.pr.merged wait sends failed checks back for a fix once every check has finished', async () => {
-  const w = rollup => builtins({ github: fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: rollup }) }) }).waits['github.pr.merged'](ctx());
-  const red = name => ({ name, status: 'COMPLETED', conclusion: 'FAILURE' });
-  assert.equal(await w([red('gate'), { name: 'shard 2', status: 'IN_PROGRESS' }]), false);
-  await assert.rejects(w([red('gate'), red('shard 4')]), e => e.checksFailed && /checks failed on pull request 9: gate, shard 4/.test(e.message));
+  const w = (failing, pending = []) => builtins({ github: fakeHub({ pr: async () => view({ checks: { failing, pending, cancelled: [] } }) }) }).waits['github.pr.merged'](ctx());
+  assert.equal(await w(['gate'], ['shard 2']), false);
+  await assert.rejects(w(['gate', 'shard 4']), e => e.checksFailed && /checks failed on pull request 9: gate, shard 4/.test(e.message));
 });
 
 test('one github.pr.merged check reads the pull request once', async () => {
@@ -260,7 +280,7 @@ test('a merged pull request has its branch deleted', async () => {
   await g.deleteBranch('of/T-1'); // already gone: not an error
   assert.ok(calls.includes('gh api -X DELETE repos/o/r/git/refs/heads/of/T-1'), calls.join('\n'));
   const gone = [];
-  const w = builtins({ github: fakeHub({ pr: async () => ({ state: 'MERGED', headRefName: 'of/T-1' }), deleteBranch: async b => gone.push(b) }) }).waits['github.pr.merged'];
+  const w = builtins({ github: fakeHub({ pr: async () => view({ state: 'merged', branch: 'of/T-1' }), deleteBranch: async b => gone.push(b) }) }).waits['github.pr.merged'];
   assert.equal(await w(ctx()), true);
   assert.deepEqual(gone, ['of/T-1']);
 });
@@ -281,7 +301,7 @@ test('only the one required check named in config decides', async () => {
   assert.equal((await run([gate('SUCCESS'), lint], 'gate').checks(3)).state, 'pass');
   assert.equal((await run([gate('FAILURE'), lint], 'gate').checks(3)).state, 'fail');
   assert.equal((await run([lint], 'gate').checks(3)).state, 'none', 'a missing required check has not run yet');
-  assert.deepEqual((await run([gate('SUCCESS'), lint], 'gate').pr(3)).statusCheckRollup, [gate('SUCCESS')]);
+  assert.deepEqual((await run([gate('FAILURE'), lint], 'gate').pr(3)).checks.failing, ['gate'], 'the view counts only the required check');
   assert.equal((await run([gate('SUCCESS'), lint]).checks(3)).state, 'fail', 'no name: every check counts');
 });
 
@@ -357,7 +377,7 @@ test('a failed check whose annotations name a billing refusal is a billing error
 
 test('the github.pr.merged wait reads a billing refusal in the failed checks', async () => {
   const red = { name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' };
-  const hub = fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [red] }),
+  const hub = fakeHub({ pr: async () => view({ checks: { failing: ['gate'], pending: [], cancelled: [] } }),
     checks: async () => { throw Object.assign(new Error('GitHub refused to run gate: spending limit'), { kind: 'billing' }); } });
   await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.kind === 'billing');
 });
@@ -368,6 +388,6 @@ test('the GitHub adapter re-runs the failed jobs of a pull request, and failed c
   const { g, calls } = gh([['pr view', { statusCheckRollup: [red('gate', 5), red('shard', 5), red('e2e', 6), green] }]]);
   await g.rerunFailed(3);
   assert.deepEqual(calls.filter(c => c.includes('run rerun')), ['gh run rerun 5 --failed --repo o/r', 'gh run rerun 6 --failed --repo o/r']);
-  const hub = fakeHub({ pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'abc', statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' }] }) });
+  const hub = fakeHub({ pr: async () => view({ head: 'abc', checks: { failing: ['gate'], pending: [], cancelled: [] } }) });
   await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.checksFailed && e.head === 'abc' && e.pr === 9);
 });
