@@ -7,6 +7,7 @@ import { basename, extname } from 'node:path';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction } from './questions.mjs';
 import { httpError } from './http-error.mjs';
+import { choiceFaults, askAgain } from './choice-rules.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
@@ -15,6 +16,7 @@ const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
 // The question a pick makes when its repository is not in the config.
 const repoQuestion = ({ title, repo, known = [] }, again = false) => ({
+  quoted: true,
   text: `${again ? 'Your answer did not name a repository in the list. ' : ''}File under which repository? The finding "${title}" names ${repo}, and the config does not list it. Pick one.`,
   choices: known.map(label => ({ label, description: `The finding is filed as work in ${label}.` })), class: 'other', suggestion: known[0], evidence: [`${title}: names repository ${repo}`],
 });
@@ -97,7 +99,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // its finding entry is the hold.
         if (kindOf(e) === 'billing') {
           if (!billingHold(db, ticket.repo)) {
-            const round = await raise(db, ticket.id, { text: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: [{ label: 'Billing fixed', description: 'Work starts again there. Until then, none starts.' }], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
+            const round = await raise(db, ticket.id, { quoted: true, text: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: [{ label: 'Billing fixed', description: 'Work starts again there. Until then, none starts.' }], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
             db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
           }
           return failStep(db, run, sid, e, rules.classes);
@@ -280,6 +282,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (lacks) {
             if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-lacks:${run}:${sid}`, body: { text: `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.` } })) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}: ${q.text.slice(0, 1500)}`), { kind: 'fatal' }), rules.classes);
+          }
+          // One choice for each thing, each with its impact (src/choice-rules.mjs): an agent that bundles them is asked once more.
+          const faults = step.kind === 'agent' ? choiceFaults(q, { strict: true }) : [];
+          if (faults.length) {
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-choices:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, body: { text: askAgain(q.text, faults) } })) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's question was refused twice: ${faults.join('; ')}`), { kind: 'fatal' }), rules.classes);
           }
           const round = await raise(db, ticket.id, { ...q, attachments }, adapters, rules);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });

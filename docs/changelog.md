@@ -2,6 +2,7 @@
 
 ## Next
 
+- The engine refuses a question that bundles its choices (owner, 2026-12-09, said twice: "Fix all 8 / Fix the numbers I name / Fix none"). A choice for all of them or for "the numbers I name", a question that asks about N findings with fewer than N choices or without `multi`, and a missing impact `description` are refused (`ask`, `PUT /api/questions/:ticket`, an agent's blocked `RESULT`, a review's `question` and `ask`); the agent is asked once more, then the step fails. A pair of plain words ("Yes", "No") needs no description. An agent's `multi` now reaches the question (it was dropped), and a choice may carry its `image`.
 - A green, armed pull request that the host does not merge in 10 minutes is merged by the engine, and any merge held for an hour raises an alarm on its ticket. Before, the run waited for an event that never came.
 - A public repository's name is no private word, anywhere (owner, 2026-12-09): a listed word that is just the name of a configured public repository is not read. Listing one made every edit near the name stop, again and again.
 - A build that changed nothing and returned a findings list asks the owner to pick (an empty list ends it): no push, no pull request. Before, a ticket with no repository failed at the push, and its findings never reached the owner.
