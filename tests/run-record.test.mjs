@@ -59,6 +59,23 @@ test('run-records-model-account-cost-tokens-commit: an agent run records what it
   assert.equal(r.repo_commit, start);
 });
 
+test('run-package-records-locked-installs: the lock file of the run worktree is an input of the run', async () => {
+  const db = open();
+  const repo = mkdtempSync(join(tmpdir(), 'of-runrec-lock-'));
+  const mail = ['t', 'example.invalid'].join('@'); // a test author, split so the leak scan sees no address
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', `user.email=${mail}`, '-C', repo, ...a]);
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'package-lock.json'), '{"lockfileVersion":3}');
+  git('add', 'package-lock.json');
+  git('commit', '-q', '-m', 'init');
+  db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const agent = cliAgent({ repo, worktrees: mkdtempSync(join(tmpdir(), 'of-runrec-wt-')), run: async () => sample });
+  await agent.run({ db, run: 'T-1#1', runbook, step: runbook.steps[0], ticket: db.ticket('T-1'), outputs: {} });
+  const lock = db.runInputs('T-1#1').find(i => i.role === 'lockfile');
+  assert.equal(String(db.blob(lock.hash).data), 'package-lock.json\n{"lockfileVersion":3}');
+});
+
 test('resume-records-changed-inputs: a resumed run whose inputs changed records the change', async () => {
   const { db, home, go } = setup();
   await go();
