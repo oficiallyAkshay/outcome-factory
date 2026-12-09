@@ -67,8 +67,8 @@ test('the last answer under an outcome starts its review by itself, and a second
   const { db, c } = outcomeWorld(reviews);
   db.upsertTicket({ id: 'TOP', source: 's', job: 'review', intent: 'open', body: '## Done when\n- the middle is done' });
   db.upsertTicket({ id: 'MID', source: 's', parent: 'TOP', job: 'review', intent: 'open', line: 1, body: '## Done when\n- the audits are picked' });
-  db.upsertTicket({ id: 'A1', source: 's', parent: 'MID', job: 'build', intent: 'open', line: 1, labels: ['role:audit-pick'] });
-  db.upsertTicket({ id: 'A2', source: 's', parent: 'MID', job: 'build', intent: 'open', line: 1, labels: ['role:audit-pick'] });
+  db.upsertTicket({ id: 'A1', source: 's', parent: 'MID', job: 'build', intent: 'open', line: 1 });
+  db.upsertTicket({ id: 'A2', source: 's', parent: 'MID', job: 'build', intent: 'open', line: 1 });
   const go = eventLoop(db, c);
   await go();
   await until(() => db.openQuestion('A1') && db.openQuestion('A2'));
@@ -167,11 +167,11 @@ test('an audit that stopped at the outbound screen after its findings is taken b
   const res = await runJob(db, { run: 'A#1', runbook: FULL, ticket: db.ticket('A'), adapters, code: { push: never, pr: never, report: () => 'reported' } });
   assert.equal(res.state, 'done', res.error);
   assert.equal(db.step('A#1', 'build/pr').output, 'no-change');
-  assert.deepEqual(db.children('G').filter(t => t.id !== 'A').map(t => t.title), ['a-first']);
+  assert.deepEqual(db.children('G').filter(t => t.id !== 'A').flatMap(h => db.children(h.id)).map(t => t.title), ['a-first']);
 });
 
 // ---- Picks carry the line their audit serves ------------------------------------------------------------------------------
-test('a pick filed from an audit serves the Done-when line the audit serves', async () => {
+test('the outcome filed for a pick serves the Done-when line its audit serves, and each pick serves a line of that outcome', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- every audit is picked\n- the picks are fixed' });
   auditRun(db, 'A', 'G');
@@ -179,7 +179,8 @@ test('a pick filed from an audit serves the Done-when line the audit serves', as
   const r = reopenForPicks(db, 'A');
   answer(db, 'A', { round: r.round, text: 'a-first; b-second' });
   await runJob(db, { run: r.run, runbook: BUILD, ticket: db.ticket('A'), adapters: { tracker: local({ db }), agent: { run: async () => { throw new Error('no'); } } }, code: { report: () => 'x' } });
-  const picks = db.children('G').filter(t => t.id !== 'A');
-  assert.equal(picks.length, 2);
-  assert.ok(picks.every(p => p.line === 2), `the picks serve line 2, got ${JSON.stringify(picks.map(p => p.line))}`);
+  const [head, ...more] = db.children('G').filter(t => t.id !== 'A');
+  assert.equal(more.length, 0, 'one outcome head holds the picks');
+  assert.equal(head.line, 2, 'the outcome serves the line its audit serves');
+  assert.deepEqual(db.children(head.id).map(p => p.line), [1, 2], 'each pick serves a line of the head');
 });

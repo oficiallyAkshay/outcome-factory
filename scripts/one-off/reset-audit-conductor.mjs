@@ -36,7 +36,7 @@ for (const t of audits) {
   if (dry) { console.log(`${t.id}: would take back`); continue; }
   const r = await call('POST', `/api/tickets/${encodeURIComponent(t.id)}/picks`, {});
   if (!r.ok) { bad++; console.log(`${t.id}: HTTP ${r.status} ${r.out.error ?? ''}`); continue; }
-  console.log(`${t.id}: ${r.out.added ? `question round ${r.out.round}` : `left alone (${r.out.reason})`}`);
+  console.log(`${t.id}: ${r.out.added ? `question round ${r.out.round}, ${r.out.findings} findings` : `left alone (${r.out.reason})`}`);
 }
 if (full !== head.parent && !(head.blockers ?? []).includes(full)) {
   if (dry) console.log(`${conductor}: would wait for ${full}`);

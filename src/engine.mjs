@@ -56,6 +56,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     base: cfg.webhooks?.publicUrl?.replace(/\/+$/, '') || `http://127.0.0.1:${cfg.port}`,
     ...(cfg.classes && { classes: cfg.classes }),
     generated: a.github?.generated,
+    ...(a.repos && { repos: Object.keys(a.repos) }),
     agentBase: a.agent?.base, agentRemote: a.agent?.remote,
   };
   const out = screened(adapters, { screen: rules.screen, db });

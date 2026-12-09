@@ -1,5 +1,5 @@
 # Audit
 
 Read the repository for bugs, missing tests, and docs that no longer match the code. List each finding with a file and a line. You are done when every source file has been read.
-End with one line: RESULT: {"status":"done","result":"<short summary>","findings":[{"key":"<one to eight lowercase hyphenated words>","title":"<what the owner would notice>","problem":"<what breaks and when>","evidence":"<file and line, or a fact>","repo":"<only when the fix is in another repository>"}]}
+End with one line: RESULT: {"status":"done","result":"<short summary>","findings":[{"key":"<one to eight lowercase hyphenated words>","title":"<one sentence the owner would notice; it becomes the ticket title>","problem":"<what breaks and when>","evidence":"<file and line, or a fact>","done":["<one checkable line that proves the fix is done>"],"line":<optional: the number of the Done-when line of the outcome this finding serves>,"repo":"<only when the fix is in another repository>"}]}
 With one or more findings, the ticket does not finish: the owner gets one question to pick which findings to file as tickets. With none, write "findings":[] and it finishes.

@@ -90,6 +90,17 @@ Each ticket the review writes may give `line`: the outcome's Done-when line it s
 The engine stores it on the child (`line` on the ticket, null when none); the tracker does not keep it, so a tracker pull or
 webhook never clears it. The `outcome.children` step gives the review each child's `line`.
 
+An outcome can file another outcome. The review's verdict `files` (beside `met`, `more` and `ask`) carries
+`files: [{ title, why, answer, lines, line, reuse, children: [{ key, title, body, done, repo, line, needs, job }] }]`. Each entry
+becomes one compound outcome under the reviewed outcome, through one function (`fileOutcome`, `src/outcome-file.mjs`): a head
+ticket (job `review`, Backlog) whose text holds the goal (`why`) and its `## Done when` `lines` (one per child when none are
+given), and the children (Backlog, the default job), each with its own `## Done when` (`done`, else one fallback line), its
+`repo` label and the `line` of the head it serves. An open outcome of the same title under the same parent is reused, not
+twinned. A child has no blocker unless it lists `needs` (keys of earlier children). The owner's words that asked for it are kept
+as a `need` entry on the source ticket: `{ kind: 'new-outcome', title, why, source, answer, outcome }`. An approved audit pick
+files through the same function: the picked findings become the children of one head under the audit's conductor. The head and
+each child are recorded as `made` (the head on the parent, a child on the head), so a repeat files nothing.
+
 A runbook step may carry `label`: a short line in plain present tense (`Writing the change`, `Waiting for the merge`). A ticket's
 `now` and every step row (`GET /api/runs/:id`, the stream's `step` messages) carry the label from the runbook the run started
 with, or null.

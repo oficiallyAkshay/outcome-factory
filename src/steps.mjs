@@ -4,6 +4,7 @@ import { raise } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
+import { fileOutcome } from './outcome-file.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 
@@ -120,7 +121,17 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
-  if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more or ask');
+  // files: the owner's answer (or the review's own finding) says a new outcome is needed. Each entry of `files` becomes one compound
+  // outcome under this one (a head with Done-when lines, and children that each serve a line), once per run, and the answer is kept.
+  if (r.verdict === 'files') {
+    if (!r.files?.length) throw new Error('the review gave verdict files with no files');
+    const filed = [];
+    for (const [i, f] of r.files.entries())
+      filed.push(await fileOutcome(db, adapters, rules, { key: `outcome:${run}:${i}`, parent: ticket.id, source: ticket.id, title: f.title, why: f.why, answer: f.answer ?? null,
+        lines: f.lines, line: f.line, reuse: f.reuse !== false, children: (f.children ?? []).map((c, j) => ({ ...c, key: c.key ?? `c${j}` })) }));
+    return { verdict: 'files', filed: filed.map(x => x.head), made: filed.flatMap(x => x.children), keepOpen: true };
+  }
+  if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more, ask or files');
   // A review that wants more work and names no ticket does not fail: each line it found not met becomes one ticket, from the review's
   // own value and evidence for it, and serves that line. With every line met and no ticket named, only the owner can say what is missing.
   if (!r.tickets?.length) {
