@@ -76,7 +76,6 @@ test('secret throws a clear error when no source has the value', async () => {
 test('Windows is a stub that says so', async () => {
   const p = createPlatform({ os: 'win32', home: tempHome(), run: fakeRun().run, env: {} });
   await assert.rejects(p.service.install({ bin: '/b', config: '/c' }), /Windows is not supported yet/);
-  await assert.rejects(p.secret('x'), /Windows is not supported yet/);
 });
 
 test('launchd: install, start, status, stop, uninstall', async () => {
@@ -168,11 +167,11 @@ test('sleep prevention holds one caffeinate while any job runs', () => {
 
 test('the controller starts no new slots while the guard says busy, and keeps the machine awake during jobs', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'j', outcome: 'a', rank: 1, stage: 'ready' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'j', outcome: 'a', rank: 1, intent: 'open' });
   const seen = [];
   const awake = { acquire: () => seen.push('up'), release: () => seen.push('down') };
   let busy = true;
-  const cfg = { lanes: [{ id: 'any', min: 0, max: 5, rank: 1 }], slots: 1, runbooks: { j: { id: 'j', steps: [{ id: 's', kind: 'code', run: 'ok' }] } }, code: { ok: () => 'ok' }, guard: async () => ({ busy }), awake };
+  const cfg = { lanes: [{ id: 'any', catchAll: true, slots: 1 }], slots: 1, runbooks: { j: { id: 'j', steps: [{ id: 's', kind: 'code', run: 'ok' }] } }, code: { ok: () => 'ok' }, guard: async () => ({ busy }), awake };
   const c = createController(db, cfg);
   assert.equal(await c.tick(), 0);
   busy = false;
@@ -184,9 +183,9 @@ test('the controller starts no new slots while the guard says busy, and keeps th
 test('a load guard that hangs or throws does not stall the tick: it counts as not busy', async () => {
   for (const guard of [() => new Promise(() => {}), async () => { throw new Error('vm_stat wedged'); }]) {
     const db = open(':memory:');
-    db.upsertTicket({ id: 'T-1', source: 'test', job: 'j', outcome: 'a', rank: 1, stage: 'ready' });
+    db.upsertTicket({ id: 'T-1', source: 'test', job: 'j', outcome: 'a', rank: 1, intent: 'open' });
     const logs = [];
-    const c = createController(db, { lanes: [{ id: 'any', min: 0, max: 5, rank: 1 }], slots: 1, policy: { callTimeout: 50 }, log: m => logs.push(m),
+    const c = createController(db, { lanes: [{ id: 'any', catchAll: true, slots: 1 }], slots: 1, policy: { callTimeout: 50 }, log: m => logs.push(m),
       runbooks: { j: { id: 'j', steps: [{ id: 's', kind: 'code', run: 'ok' }] } }, code: { ok: () => 'ok' }, guard });
     assert.equal(await c.tick(), 1);
     await c.settle();

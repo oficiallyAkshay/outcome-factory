@@ -32,7 +32,6 @@ const tell = line => {
   try { watcher.stdin.write(line); } catch {}
 };
 
-// Track a spawned detached child (its pid is its group id) until it exits.
 export function trackGroup(p) {
   if (!p.pid) return; // the spawn failed
   groups.add(p.pid);

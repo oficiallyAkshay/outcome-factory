@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { ask } from '../src/questions.mjs';
+import { v030 } from './fixtures/v030-db.mjs';
 
 const T = (id, o = {}) => ({ id, source: 'test', job: 'build', ...o });
 
@@ -15,7 +16,7 @@ test('one open run per ticket: a second process cannot start a second run of the
     a.upsertTicket(T('K-1'));
     assert.equal(a.startRun({ id: 'K-1#a', ticket: 'K-1', job: 'build' }), true);
     assert.equal(b.startRun({ id: 'K-1#b', ticket: 'K-1', job: 'build' }), false, 'the database refuses the second open run');
-    assert.equal(a.runs(`ticket='K-1'`).length, 1);
+    assert.equal(a.runsOf('K-1').length, 1);
     a.moveRun('K-1#a', ['running'], 'waiting');
     assert.equal(b.startRun({ id: 'K-1#c', ticket: 'K-1', job: 'build' }), false, 'a waiting run is still open');
     a.moveRun('K-1#a', ['waiting'], 'failed');
@@ -73,16 +74,23 @@ test('a database with two open runs of one ticket migrates: the newer stays open
   const dir = mkdtempSync(join(tmpdir(), 'of-kernel-'));
   try {
     const file = join(dir, 'w.db');
-    const db = open(file); db.upsertTicket(T('K-5')); db.close();
-    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
-    const raw = new DatabaseSync(file);
-    raw.exec(`ALTER TABLE lines DROP COLUMN detail; ALTER TABLE tickets DROP COLUMN line; ALTER TABLE runs DROP COLUMN end_reason;DROP TRIGGER IF EXISTS runs_state_known; DROP TRIGGER IF EXISTS runs_state_known_update; DROP TRIGGER IF EXISTS steps_state_known; DROP TRIGGER IF EXISTS steps_state_known_update; DROP TRIGGER IF EXISTS tickets_intent_known; DROP TRIGGER IF EXISTS tickets_intent_known_update; DROP TRIGGER IF EXISTS entries_kind_known; DROP TRIGGER IF EXISTS entries_decision_kept; DROP TRIGGER IF EXISTS entries_decision_never_deleted; ALTER TABLE runs DROP COLUMN job_pid; ALTER TABLE runs DROP COLUMN job_started; DROP TRIGGER lessons_change_insert; DROP TRIGGER lessons_change_update; DROP INDEX lessons_change; ALTER TABLE lessons DROP COLUMN change;  DROP TRIGGER runs_end_once; DROP TRIGGER events_append_only; DROP TRIGGER events_never_deleted; DROP INDEX runs_one_open; DROP TRIGGER tickets_change_insert; DROP TRIGGER tickets_change_update; DROP TRIGGER runs_change_insert; DROP TRIGGER runs_change_update; DROP INDEX tickets_change; DROP INDEX runs_change; ALTER TABLE tickets DROP COLUMN change; ALTER TABLE runs DROP COLUMN change; ALTER TABLE tickets DROP COLUMN seen; ALTER TABLE tickets DROP COLUMN priority; DROP TABLE run_inputs; ALTER TABLE runs DROP COLUMN model; ALTER TABLE runs DROP COLUMN account; ALTER TABLE runs DROP COLUMN cost; ALTER TABLE runs DROP COLUMN tokens; ALTER TABLE runs DROP COLUMN ci_minutes; ALTER TABLE runs DROP COLUMN ci_cost; ALTER TABLE runs DROP COLUMN repo_commit; 
-      DROP TRIGGER steps_run_open; DROP TRIGGER steps_done_final; DROP TRIGGER steps_run_open_update; DROP TRIGGER steps_change_insert; DROP TRIGGER steps_change_update; DROP INDEX steps_change; ALTER TABLE steps DROP COLUMN change; DROP TRIGGER entries_change_insert; DROP TRIGGER entries_change_update; DROP INDEX entries_change; ALTER TABLE entries DROP COLUMN change; DROP TRIGGER outcomes_change_insert; DROP TRIGGER outcomes_change_update; DROP INDEX outcomes_change; ALTER TABLE outcomes DROP COLUMN change; DROP TRIGGER lines_change_insert; DROP TRIGGER lines_change_update; DROP INDEX lines_change; ALTER TABLE lines DROP COLUMN change; DROP TRIGGER alarms_change_insert; DROP TRIGGER alarms_change_update; DROP INDEX alarms_change; ALTER TABLE alarms DROP COLUMN change; ALTER TABLE runs DROP COLUMN epoch; ALTER TABLE runs DROP COLUMN runbook_hash; ALTER TABLE events DROP COLUMN attempts; ALTER TABLE events DROP COLUMN retry_at; DROP TABLE account_usage; DROP TABLE account_state; UPDATE meta SET value='10' WHERE key='version';
+    v030(file, `INSERT INTO tickets (id,source,updated) VALUES ('K-5','test',1);
       INSERT INTO runs (id,ticket,job,state,started) VALUES ('K-5#old','K-5','build','waiting',1), ('K-5#new','K-5','build','running',2);`);
-    raw.close();
     const again = open(file);
     assert.equal(again.run('K-5#new').state, 'running');
     assert.equal(again.run('K-5#old').state, 'cancelled');
+    again.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an old paused run ends as superseded at the climb, and the kernel refuses the state', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-kernel-'));
+  try {
+    const file = join(dir, 'w.db');
+    v030(file, `INSERT INTO tickets (id,source,updated) VALUES ('K-5p','test',1); INSERT INTO runs (id,ticket,job,state,started) VALUES ('K-5p#1','K-5p','build','paused',1);`);
+    const again = open(file);
+    assert.equal(again.run('K-5p#1').state, 'superseded');
+    assert.throws(() => again.raw.exec(`UPDATE runs SET state='paused' WHERE id='K-5p#1'`), /not known/);
     again.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -109,6 +117,15 @@ test('a pull whose events fail to store does not move the read position', async 
   assert.match(warns[0], /pull failed/);
 });
 
+test('a pull whose read position fails to save stores no event, so a crash between the two cannot replay or lose one', async () => {
+  const { pullAndTick } = await import('../src/intake.mjs');
+  const db = open(':memory:');
+  const evs = [{ key: 'e1', source: 'test', type: 'ticket.upsert', ticket: 'K-8', payload: T('K-8') }];
+  evs.commit = () => { throw new Error('crash between the store and the cursor'); };
+  await pullAndTick({ cfg: {}, db, adapters: { tracker: { pull: async () => evs } }, ctl: { tick: async () => 0 } }, { warn: () => {} });
+  assert.equal(db.pendingEvents().length, 0, 'the events and the position are one write');
+});
+
 test('a done step is final and an ended run takes no step writes', () => {
   const db = open(':memory:');
   db.upsertTicket(T('K-9'));
@@ -132,7 +149,10 @@ test('the kernel refuses a run state, a step state, a ticket intent and an entry
   assert.equal(db.run('K-10#1').state, 'running');
   assert.throws(() => db.setStep('K-10#1', 's', 'finished', null), /step state is not known/);
   assert.throws(() => db.raw.prepare("UPDATE tickets SET intent='archived' WHERE id='K-10'").run(), /intent is not known/);
-  assert.throws(() => db.raw.prepare("INSERT INTO entries (key,ticket,kind,body,at) VALUES ('x','K-10','qustion','{}',1)").run(), /entry kind is not known/);
+  assert.throws(() => db.addEntry({ ticket: 'K-10', kind: 'qustion', body: {} }), /entry kind is not known/);
+  assert.throws(() => db.addEntry({ ticket: 'K-10', kind: 'stage', body: { stage: 'later' } }), /invalid stage entry body: \$\.stage/);
+  assert.throws(() => db.addEntry({ ticket: 'K-10', kind: 'ticked', body: { line: '1' } }), /invalid ticked entry body: \$\.line/);
+  assert.throws(() => db.addEntry({ ticket: 'K-10', kind: 'finding', body: { error: 5 } }), /invalid finding entry body: \$\.error/);
 });
 
 test('a question and an answer are never changed or deleted', () => {

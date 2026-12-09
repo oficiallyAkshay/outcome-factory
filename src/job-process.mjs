@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // One job in its own process: node src/job-process.mjs --db <file> --run <id> --engine <module> [--config <file>] [--ttl <ms>]
-// The engine module's default export takes { config, db } and gives { runbooks, code, waits, adapters }.
-// SIGTERM lets the running step finish, then records the run for resume. A kill leaves the step 'running';
-// the claim then runs out and the controller resumes the run at that step.
+// SIGTERM lets the running step finish, then records the run for resume. A kill leaves the step 'running'; the claim then runs out
+// and the controller resumes the run at that step.
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -23,10 +22,9 @@ process.on('SIGINT', () => { stopping = true; });
 for (const s of [process.stdout, process.stderr]) s.on('error', () => {});
 
 const db = open(o.db);
-// A cancel asked for while no engine holds this job (a job handed over by an update restart). The poll backs off
-// from 1 s to 5 s. On the first sight of a cancel the job stops the way a SIGTERM does (the runner ends the run as
-// cancelled and records its steps), and its agents go at once; the whole group is killed only after a grace.
-// The controller that owns the job signals it directly and does not depend on this poll.
+// A cancel asked for while no engine holds this job (a job handed over by an update restart). On the first sight of it
+// the job stops the way a SIGTERM does (the runner ends the run as cancelled and records its steps), and its agents go
+// at once; the whole group is killed only after a grace. The controller that owns the job signals it directly.
 const GRACE = Number(o['kill-grace'] ?? process.env.OF_CANCEL_GRACE_MS ?? 5000);
 const killAgents = () => {
   // Each agent runs in a process group of its own, which a kill of this group does not reach.
@@ -58,9 +56,8 @@ try {
   const mod = await import(pathToFileURL(resolve(o.engine)).href);
   engine = await (mod.default ?? mod.engine)({ config: o.config, db });
 } catch (e) {
-  // The job could not load (a runbook half written by an edit or a pull, a transient read fault). That is a fault of
-  // the environment, not of the run: the run stays as it is and the job exits 3, so the controller retries it with a global wait, not charged to the run,
-  // its backoff and and the run is never failed for it.
+  // The job could not load (a runbook half written by an edit or a pull, a transient read fault): a fault of the
+  // environment, not of the run. The run stays as it is and the job exits 3; the controller waits and tries again.
   console.error(`job ${o.run}: ${e.message ?? e}`);
   process.exitCode = 3;
 }

@@ -11,11 +11,16 @@ import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
 import { buildEngine } from '../src/engine.mjs';
 import { doctor } from '../src/setup.mjs';
-import { local, addGoal } from '../adapters/tracker/local.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { addGoal } from '../src/outcomes.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const bin = join(root, 'bin/of.mjs');
 const tmp = p => mkdtempSync(join(tmpdir(), p));
+// The controller reads the events the doors wrote and applies them; paused, it reads nothing but these commands and starts no run.
+const tick = async db => { const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }], slots: 1, paused: true }); await c.tick(); await c.settle(); };
+// A command-line run with no engine serving: its own empty home, so a real engine on this Mac never answers it.
+const of = (home, ...args) => execFileSync(process.execPath, ['--no-warnings', bin, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, OF_HOME: home } });
 const cfgOf = (adapters = {}) => ({ db: ':memory:', adapters, runbooks: {}, workflows: {}, lanes: [] });
 
 test('with no tracker set, the engine uses the local board', async () => {
@@ -33,7 +38,7 @@ test('a tracker of kind local is the local board too', async () => {
 
 test('local create makes parent-n ids under the parent, with the parent repo and the blockers', async () => {
   const db = open();
-  db.upsertTicket({ id: 'G-1', source: 'local', job: 'review', repo: 'app', stage: 'running' });
+  db.upsertTicket({ id: 'G-1', source: 'local', job: 'review', repo: 'app', intent: 'open' });
   const t = local({ db });
   const a = await t.create({ title: 'A', body: 'do a', parent: 'G-1', blockers: [] });
   const b = await t.create({ title: 'B', parent: 'G-1', blockers: [a.id] });
@@ -78,6 +83,8 @@ test('POST /api/goals makes a goal; empty text is a 400', async () => {
   assert.equal(r.status, 201);
   const made = await r.json();
   assert.equal(made.id, 'G-1');
+  assert.equal(db.ticket('G-1'), undefined, 'the controller makes the ticket when it reads the goal event');
+  await tick(db);
   assert.equal(db.ticket('G-1').repo, 'app');
   assert.equal((await fetch(`${base}/api/goals`, { method: 'POST', body: '{}' })).status, 400);
   const list = await (await fetch(`${base}/api/tickets`)).json();
@@ -85,12 +92,15 @@ test('POST /api/goals makes a goal; empty text is a 400', async () => {
   srv.close();
 });
 
-test('the goal command writes the goal into the config database', () => {
+test('with no engine serving, the goal command appends a goal event that the next start applies', async () => {
   const dir = tmp('of-goal-');
   writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ db: 'state/work.db' }));
-  const out = execFileSync(process.execPath, ['--no-warnings', bin, 'goal', 'Add a dark mode', '--config', join(dir, 'outcome-factory.json')], { encoding: 'utf8' });
+  const out = of(join(dir, 'home'), 'goal', 'Add a dark mode', '--config', join(dir, 'outcome-factory.json'));
   assert.match(out, /G-1/);
   const db = open(join(dir, 'state/work.db'));
+  assert.equal(db.ticket('G-1'), undefined, 'the command wrote no ticket');
+  assert.deepEqual(db.pendingEvents().map(e => [e.type, e.source, e.ticket]), [['goal', 'cli', 'G-1']]);
+  await tick(db);
   assert.deepEqual([db.ticket('G-1').title, db.ticket('G-1').job], ['Add a dark mode', 'review']);
   db.close();
 });
@@ -120,7 +130,7 @@ test('init picks Linear only when LINEAR_API_KEY is set and a team is given', ()
 test('doctor passes the tracker line for the local board without any key', async () => {
   const dir = tmp('of-doc-');
   writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ adapters: { tracker: { kind: 'local' } } }));
-  const d = await doctor(join(dir, 'outcome-factory.json'), { run: async () => 'ok', env: {}, node: '22.12.0', secret: async () => null });
+  const d = await doctor(join(dir, 'outcome-factory.json'), { run: async () => 'ok', env: {}, node: '22.12.0' });
   const line = d.lines.find(l => l.name === 'tracker key');
   assert.equal(line.ok, true);
   assert.match(line.detail, /local board/);
@@ -147,7 +157,7 @@ test('end to end: goal typed, review makes 2 children, children build, review cl
       ? { status: 'done', result: 'two pieces', verdict: 'more', tickets: [{ title: 'Write the page' }, { title: 'Link it', blockedBy: ['#1'] }] }
       : { status: 'done', result: 'every line met', verdict: 'met' };
   } };
-  const lanes = [{ id: 'main', outcomes: [], min: 1, max: 2, rank: 1 }];
+  const lanes = [{ id: 'main', catchAll: true, slots: 2 }];
   const c = createController(db, { lanes, slots: 2, runbooks, code, waits, adapters });
   const goal = addGoal(db, { text: 'Ship the help page' }, { repos: cfg.adapters.repos });
   for (let i = 0; i < 12 && db.ticket(goal.id).stage !== 'done'; i++) { await c.tick(); await c.settle(); }
@@ -162,7 +172,7 @@ test('end to end: goal typed, review makes 2 children, children build, review cl
   assert.equal(db.entries('G-1-1', 'finding').at(-1).body.text.split('\n')[0], 'Done: built G-1-1');
 });
 
-test('the restart command makes a stopped ticket ready and refuses one that is not stopped', () => {
+test('with no engine serving, the restart command appends a restart event, and refuses a ticket that is not stopped', async () => {
   const dir = tmp('of-restart-');
   const config = join(dir, 'outcome-factory.json');
   writeFileSync(config, JSON.stringify({ db: 'state/work.db' }));
@@ -171,38 +181,45 @@ test('the restart command makes a stopped ticket ready and refuses one that is n
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   db.moveRun('T-1#1', ['running','waiting'], 'failed'); db.refreshStage('T-1');
   db.close();
-  const of = () => execFileSync(process.execPath, ['--no-warnings', bin, 'restart', 'T-1', '--config', config], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  assert.match(of(), /T-1 is ready/);
+  const restart = () => of(join(dir, 'home'), 'restart', 'T-1', '--config', config);
+  assert.match(restart(), /T-1 is ready/);
   db = open(join(dir, 'state/work.db'));
+  assert.equal(db.ticket('T-1').stage, 'stopped', 'the command wrote no state');
+  await tick(db);
   assert.equal(db.ticket('T-1').stage, 'ready');
   db.close();
-  assert.throws(of, /not stopped/);
+  assert.throws(restart, /not stopped/);
 });
 
-test('a restart and a goal each add their own wake event, once', () => {
+test('a restart and a goal each apply once, from their own event', async () => {
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'local', job: 'build' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   db.moveRun('T-1#1', ['running'], 'failed'); db.refreshStage('T-1');
-  assert.equal(db.reopen('T-1', 'cli'), 'ready');
-  const g = addGoal(db, { text: 'A goal' }, { source: 'ui' });
-  const evs = db.raw.prepare(`SELECT type, source, ticket FROM events WHERE type IN ('restart','goal') ORDER BY rowid`).all();
-  assert.deepEqual(evs.map(e => ({ ...e })), [{ type: 'restart', source: 'cli', ticket: 'T-1' }, { type: 'goal', source: 'ui', ticket: g.id }]);
+  db.addEvent({ key: 'restart:T-1:1', source: 'cli', type: 'restart', ticket: 'T-1' });
+  db.addEvent({ key: 'goal:G-1', source: 'ui', type: 'goal', ticket: 'G-1', payload: { text: 'A goal', repo: null } });
+  await tick(db);
+  assert.equal(db.ticket('T-1').stage, 'ready');
+  assert.deepEqual([db.ticket('G-1').title, db.ticket('G-1').job], ['A goal', 'review']);
+  assert.deepEqual(db.pendingEvents(), [], 'both events are handled');
+  await tick(db);
+  assert.equal(db.tickets().filter(t => t.id.startsWith('G-')).length, 1, 'a second tick makes no second goal');
 });
 
 test('attachment links use the public address when one is set, else the local one', async () => {
   const db = open();
-  assert.equal((await buildEngine({ ...cfgOf(), webhooks: { publicUrl: 'https://engine.example/' } }, { db })).adapters.base, 'https://engine.example');
-  assert.equal((await buildEngine({ ...cfgOf(), port: 7999 }, { db })).adapters.base, 'http://127.0.0.1:7999');
+  assert.equal((await buildEngine({ ...cfgOf(), webhooks: { publicUrl: 'https://engine.example/' } }, { db })).rules.base, 'https://engine.example');
+  assert.equal((await buildEngine({ ...cfgOf(), port: 7999 }, { db })).rules.base, 'http://127.0.0.1:7999');
 });
 
-test('a retried create with the same key makes one child, even when the made record was lost', async () => {
+test('a retried child filing with the same key makes one child and one made record', async () => {
+  const { fileChild } = await import('../src/child.mjs');
   const db = open();
-  db.upsertTicket({ id: 'G-1', source: 'local', title: 'goal', stage: 'ready' });
-  const board = local({ db });
-  const a = await board.create({ title: 'piece', parent: 'G-1', key: 'made:r1:0' });
-  const b = await board.create({ title: 'piece', parent: 'G-1', key: 'made:r1:0' });
-  assert.equal(b.id, a.id);
+  db.upsertTicket({ id: 'G-1', source: 'local', title: 'goal', intent: 'open' });
+  const adapters = { tracker: local({ db }) };
+  const a = await fileChild(db, adapters, 'G-1', { title: 'piece', key: 'made:r1:0' });
+  const b = await fileChild(db, adapters, 'G-1', { title: 'piece', key: 'made:r1:0' });
+  assert.equal(b, a);
   assert.equal(db.entries('G-1', 'made').length, 1);
   assert.equal(db.raw.prepare(`SELECT count(*) n FROM tickets WHERE parent='G-1'`).get().n, 1);
 });

@@ -1,9 +1,11 @@
 // The RESULT contract. The agent ends with one line:
-//   RESULT: {"status":"done"|"blocked"|"failed","result":"<short result>", ...other fields}
+//   RESULT: {"status":"done"|"blocked"|"failed","result":"<short result>", ...fields of schemas/result.json}
+// The line is checked against that schema; a field it does not list is dropped, never passed on to a step's output.
 // A plain-text line (RESULT: <short result>) that does not start with { is read as status done; a line that starts with { must parse. The last RESULT line counts.
+import { SCHEMAS, assertValid } from '../../src/schema.mjs';
+
 export const CONTRACT = 'End with one line: RESULT: {"status":"done"|"blocked"|"failed","result":"<short result>"} ' +
-  '(add fields the index file asks for). Use "blocked" when you need something you cannot get or a call only the owner can make: "result" is then your question to the owner, with a "suggestion" (your recommendation) and "evidence" (what you found that backs it; a question without both is refused), its "class" (money, client data, brand, security, release or other), "choices" and "attachments" (paths of files in your worktree, such as screenshots) when you have them.';
-const STATUSES = ['done', 'blocked', 'failed'];
+  '(add the fields the index file asks for). Use "blocked" when you need something you cannot get or a call only the owner can make: "result" is then your question to the owner, with a "suggestion" (your recommendation) and "evidence" (what you found that backs it; a question without both is refused), its "class" (money, client data, brand, security, release or other), "choices" and "attachments" (paths of files in your worktree, such as screenshots) when you have them.';
 
 export function parseResult(text) {
   const line = String(text).split('\n').filter(l => /^\s*RESULT:/.test(l)).at(-1);
@@ -12,6 +14,7 @@ export function parseResult(text) {
   if (!body.startsWith('{')) return { status: 'done', result: body };
   let r;
   try { r = JSON.parse(body); } catch { throw new Error(`RESULT line starts with { but is not valid JSON: ${body.slice(0, 200)}`); }
-  if (!STATUSES.includes(r.status)) throw new Error(`RESULT status must be one of ${STATUSES.join(', ')}`);
-  return { ...r, status: r.status, result: String(r.result ?? '') };
+  const kept = Object.fromEntries(Object.entries(r).filter(([k]) => k in SCHEMAS.result.properties));
+  assertValid('result', kept);
+  return { ...kept, result: kept.result ?? '' };
 }

@@ -10,13 +10,13 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { createApi } from '../src/api.mjs';
 
-const failing = (err, adapters = {}) => ({
+const failing = (err, rules = {}) => ({
   runbooks: { bad: { id: 'bad', steps: [{ id: 'a', kind: 'code', run: 'boom' }] } },
-  code: { boom: () => { throw err; } }, waits: {}, adapters,
+  code: { boom: () => { throw err; } }, waits: {}, adapters: {}, rules,
 });
 async function stop(db, id, engine) {
   if (!db.ticket(id)) db.upsertTicket({ id, source: 'test', job: 'bad' });
-  const run = `${id}#${db.runs(`ticket='${id}'`).length + 1}`;
+  const run = `${id}#${db.runsOf(id).length + 1}`;
   db.startRun({ id: run, ticket: id, job: 'bad' });
   await executeRun(db, run, engine);
 }
@@ -47,7 +47,7 @@ test('one alert per ticket and kind: a repeat stop updates its comment, never du
   };
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'bad' });
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { stopped: null } }, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { stopped: null } } });
   const stopWith = async (n, kind, error) => {
     db.addEntry({ ticket: 'T-1', kind: 'finding', body: { kind, class: 'other', error } });
     db.addEntry({ ticket: 'T-1', kind: 'stage', body: { stage: 'stopped' }, key: `stage:T-1:stopped:${n}` });

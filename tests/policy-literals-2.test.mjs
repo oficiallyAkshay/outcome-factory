@@ -1,7 +1,6 @@
 // Policy defaults and call timeouts live once, in src/policy.mjs; the adapters and the db take them from it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { DEFAULT_POLICY, resolvePolicy } from '../src/policy.mjs';
 import { backoff } from '../src/runner.mjs';
@@ -11,11 +10,8 @@ import { cliAgent } from '../adapters/agent/cli.mjs';
 import { assertValid } from '../src/schema.mjs';
 
 const RESULT = JSON.stringify({ type: 'result', result: 'ok' });
-const src = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 
 test('failEvent and backoff without arguments read the policy, not a literal ladder', () => {
-  assert.doesNotMatch(src('src/db.mjs'), /5_000, 30_000, 120_000/);
-  assert.doesNotMatch(src('src/runner.mjs'), /base = 15_000/);
   assert.equal(backoff(1), DEFAULT_POLICY.stepBackoff);
   assert.equal(backoff(99), DEFAULT_POLICY.stepBackoffMax);
   const t = 1000;
@@ -26,7 +22,6 @@ test('failEvent and backoff without arguments read the policy, not a literal lad
 });
 
 test('the tracker pull backoff and the webhook fallback default from the policy, not literals in intake', async () => {
-  assert.doesNotMatch(src('src/intake.mjs'), /\?\? 30\)|\?\? 15\)|\?\? 10\)/);
   let pulls = 0;
   const tracker = { pull: async () => { pulls++; throw new Error('down'); } };
   const ctl = { tick: async () => 0 };
@@ -52,13 +47,6 @@ test('a longer limits.callSeconds and killGraceSeconds reach the gh call, the pu
   await agent.complete('x'); await agent.interpret({ text: 'n' }, null); await agent.reply({ ticket: { id: 'T' }, text: 'q', question: null });
   assert.deepEqual(calls.map(o => o.timeout), [580_000, 900_000, 1_200_000]);
   assert.ok(calls.every(o => o.grace === 20_000));
-});
-
-test('an agent call without a step timeout takes the policy step timeout', async () => {
-  const calls = [];
-  const agent = cliAgent({ policy: resolvePolicy({ stepTimeoutMinutes: 7 }), run: async (c, a, o) => { calls.push(o.timeout); return 'ok'; } });
-  assert.equal(typeof agent.run, 'function');
-  assert.doesNotMatch(src('adapters/agent/cli.mjs'), /\?\? 30 \* 60/);
 });
 
 test('the config schema accepts the new limits keys and refuses a bad one', () => {

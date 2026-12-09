@@ -1,5 +1,6 @@
 // One list of the faults that are short, shared by the runner and every adapter. A short fault is one a later try
-// usually clears: a network fault, a timeout, a 5xx answer, a GraphQL fault on the server's side, a rate limit.
+// usually clears: a network fault, a lost credential or a tool missing from PATH (an outage of the machine, held with no
+// try charged), a timeout, a 5xx answer, a GraphQL fault on the server's side, a rate limit.
 // A local resource fault (a locked or full database, a full disk, too many open files) is also short, and the
 // run must not fail for it: the runner rethrows it so the claim lapses and the controller starts the run again.
 const NET_CODES = /^(ECONN\w*|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ENETUNREACH|EHOSTUNREACH|UND_ERR_\w+)$/;
@@ -7,34 +8,38 @@ const LOCAL_CODES = /^(ENOSPC|EMFILE|ENFILE|ENOMEM|SQLITE_(BUSY|LOCKED|FULL|IOER
 const LOCAL_TEXT = /\bSQLITE_(BUSY|LOCKED|FULL|IOERR)\w*|database (table )?is locked|database or disk is full|disk I\/O error|\b(ENOSPC|EMFILE|ENFILE|ENOMEM)\b|no space left on device|too many open files/i;
 
 // GitHub's and git's words for a fault on the way to the remote, or on the server's side.
-export const SERVER_TEXT = /something went wrong while executing your query|HTTP 50[0234]|50[234] (bad gateway|service unavailable|gateway time-?out)|connection reset|i\/o timeout|TLS handshake timeout|unexpected EOF/i;
-export const NETWORK_TEXT = /error connecting to|could not resolve host|dial tcp|connection (refused|timed out)|network is unreachable|unable to access|remote end hung up|early EOF|fetch failed|network error|socket hang up|temporary failure|HTTP 5\d\d|\b(ECONN\w+|ETIMEDOUT)\b/i;
+const SERVER_TEXT = /something went wrong while executing your query|HTTP 50[0234]|50[234] (bad gateway|service unavailable|gateway time-?out)|connection reset|i\/o timeout|TLS handshake timeout|unexpected EOF/i;
+const NETWORK_TEXT = /error connecting to|could not resolve host|dial tcp|connection (refused|timed out)|network is unreachable|unable to access(?![\s\S]*returned error: 4\d\d)|remote end hung up|early EOF|fetch failed|network error|socket hang up|temporary failure|HTTP 5\d\d|\b(ECONN\w+|ETIMEDOUT)\b/i;
+// A credential the machine lost (an expired login: a 401 or these words): no ticket caused it and none can cure it, so
+// it is held like an outage. A 403 is a refusal for one repository or ticket.
+const AUTH_TEXT = /authentication failed|could not read (username|password)|invalid api key|please run \/login|gh auth login|permission denied \(publickey|bad credentials/i;
 // Git's words for a lock another git process holds: runs of one repo contend for ref and config locks, and a retry clears it.
 export const GIT_LOCK_TEXT = /cannot lock ref|could not lock config file|Unable to create '[^']*\.lock': File exists|Another git process seems to be running/i;
-const RATE_TEXT = /rate limit/i;
+const RATE_TEXT = /rate limit|\bHTTP 429\b|too many requests/i; // a 429 may carry no word of a limit in its body
 
 const msg = e => String(e?.message ?? e);
 const chain = e => { const out = []; for (let x = e, i = 0; x && typeof x === 'object' && i < 3; x = x.cause, i++) out.push(x); return out; };
 
+// An error tagged fatal at its call site (the work's own command output, an agent's result text) carries content, so
+// its text is not read for local faults.
 export const isLocalFault = e => chain(e).some(x => LOCAL_CODES.test(String(x.code ?? '')) || LOCAL_CODES.test(String(x.errstr ?? '')) || (x.kind !== 'fatal' && LOCAL_TEXT.test(msg(x))));
-// An error tagged fatal at its call site (the work's own command output, an agent's result text) carries content, so its text is not read for local faults.
-export function isNetworkFault(e) {
+function isNetworkFault(e) {
   for (const x of chain(e)) {
     if (NET_CODES.test(String(x.code ?? ''))) return true;
+    // A tool (gh, git, the agent) missing from PATH is a fault of the machine; sh is the shell step's own spawn, so its ENOENT is a missing folder.
+    if (x.code === 'ENOENT' && /^spawn (?!sh$)/.test(String(x.syscall ?? ''))) return true;
     if (['AbortError', 'TimeoutError'].includes(x.name)) return true;
   }
   const status = Number(e?.status ?? e?.statusCode);
-  if (status >= 500 && status <= 599) return true;
-  return NETWORK_TEXT.test(msg(e));
+  if ((status >= 500 && status <= 599) || status === 401) return true;
+  return NETWORK_TEXT.test(msg(e)) || AUTH_TEXT.test(msg(e));
 }
 // A GraphQL error (GitHub's or Linear's) is the server's own fault unless it names a thing that is not there.
 const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !/could not resolve to|not found|not exist|forbidden|unauthori[sz]ed|permission|invalid|validation/i.test(msg(e));
 
-// True when the error text or code names a short fault, with no flag read.
-export const isShortFault = e => !!e && (!!e.timedOut || RATE_TEXT.test(msg(e)) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
+export const isShortFault = e => !!e && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
 
-// The text of a rate limit fault, and of a server fault, with no flag read.
-export const isRateFault = e => RATE_TEXT.test(msg(e));
+export const isRateFault = e => RATE_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
 
 // The one list of error kinds, and the one ladder that sorts an error into them. A kind set on the error wins; the

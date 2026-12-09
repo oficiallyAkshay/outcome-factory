@@ -10,7 +10,7 @@ function setup() {
   db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'm', ttl: 60_000, owner: 'other' });
   const logs = [];
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, ttl: 60_000, log: m => logs.push(m), mono: () => mono,
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, ttl: 60_000, log: m => logs.push(m), mono: () => mono,
     runbooks: { build: { id: 'build', steps: [] } }, code: {} });
   return { db, ctl, logs, advance: (w, m) => { wall += w; mono += m; } };
 }

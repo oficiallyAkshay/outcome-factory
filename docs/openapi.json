@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.7.2",
+    "version": "0.9.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -19,28 +19,6 @@
       }
     },
     "schemas": {
-      "Gate": {
-        "type": "object",
-        "description": "A lane's cutover gate: the engine's and the incumbent's numbers, and why it is not met. It sits in details of the Error body.",
-        "properties": {
-          "lane": { "type": "string" },
-          "engine": { "$ref": "#/components/schemas/GateSide" },
-          "incumbent": { "$ref": "#/components/schemas/GateSide" },
-          "minDone": { "type": "integer" },
-          "ok": { "type": "boolean" },
-          "why": { "type": "array", "items": { "type": "string" } }
-        }
-      },
-      "GateSide": {
-        "type": "object",
-        "properties": {
-          "done": { "type": "integer" },
-          "stopped": { "type": "integer" },
-          "stopsPer100Done": { "type": ["number", "null"] },
-          "medianMergeMs": { "type": ["number", "null"] },
-          "failures": { "type": "object", "additionalProperties": { "type": "integer" } }
-        }
-      },
       "Error": {
         "type": "object",
         "required": [
@@ -53,10 +31,10 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, idempotency_conflict, answer_conflict, ticket_owned, no_outcome, no_line, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, no_outcome, no_line, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
-            "description": "Extra fields where a route has them (the cutover gate is a Gate)."
+            "description": "Extra fields where a route has them."
           }
         }
       },
@@ -121,6 +99,13 @@
               "type": "string"
             }
           },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The tracker's label names on the ticket, given to the agent in the run package."
+          },
           "rank": {
             "type": "number"
           },
@@ -142,7 +127,7 @@
           },
           "change": {
             "type": "integer",
-            "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
+            "description": "The change number of the last write of this row; the stream sends it as the message id."
           },
           "opened": {
             "type": ["integer", "null"],
@@ -171,10 +156,6 @@
               "state": { "type": "string", "enum": ["running", "waiting"] },
               "at": { "type": "integer", "description": "When the step row was last written (ms since epoch)." }
             }
-          },
-          "run_lane": {
-            "type": ["string", "null"],
-            "description": "The lane or pool stamped by the ticket's last run start."
           },
           "job": {
             "type": [
@@ -292,12 +273,10 @@
               "interrupted",
               "cancelling",
               "cancelled",
-              "paused",
               "superseded",
               "done",
               "failed"
-            ],
-            "description": "A paused run (no account had room) ends as superseded when a new run starts for its ticket."
+            ]
           },
           "end_reason": {
             "type": [
@@ -328,7 +307,7 @@
           },
           "change": {
             "type": "integer",
-            "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
+            "description": "The change number of the last write of this row; the stream sends it as the message id."
           },
           "epoch": {
             "type": "integer",
@@ -573,8 +552,8 @@
       },
       "Mode": {
         "type": "string",
-        "enum": ["live", "plan-only", "off"],
-        "description": "live: the engine starts work. plan-only: it records what it would start and starts nothing. off: neither."
+        "enum": ["live", "off"],
+        "description": "live: the engine starts work. off: it starts nothing."
       },
       "LanesInput": {
         "type": "object",
@@ -643,226 +622,6 @@
                 }
               }
             }
-          }
-        }
-      },
-      "OutcomeView": {
-        "type": "object",
-        "description": "An outcome. id is the outcome key (a project name under outcomeFrom \"project\"), not always a ticket id. The head ticket's fields (title, stage, source, rank, blockers, updated and the rest of Ticket) are present only when head is not null.",
-        "required": [
-          "id",
-          "head",
-          "lane",
-          "order",
-          "members",
-          "done",
-          "lines",
-          "rounds",
-          "released",
-          "children"
-        ],
-        "properties": {
-          "lines": {
-            "type": "array",
-            "description": "The Done-when lines of the ticket's text, in order. An outcome is met only when every line is met.",
-            "items": {
-              "$ref": "#/components/schemas/Line"
-            }
-          },
-          "id": {
-            "type": "string"
-          },
-          "source": {
-            "type": "string"
-          },
-          "outcome": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "title": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "parent": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "blockers": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "rank": {
-            "type": "number"
-          },
-          "priority": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4,
-            "description": "The tracker's priority: 0 none, 1 urgent, 2 high, 3 normal, 4 low. An Urgent ticket, and the open blockers that hold it, go before every other ready ticket on every lane; it needs no outcome; a pause still stops it."
-          },
-          "stage": {
-            "type": "string",
-            "enum": [
-              "new",
-              "ready",
-              "running",
-              "waiting",
-              "done",
-              "stopped"
-            ],
-            "description": "Derived from intent and the engine's runs, never copied from the tracker: running is an open run that runs, waiting an open run that waits or an open question."
-          },
-          "line": {
-            "type": ["integer", "null"],
-            "minimum": 1,
-            "description": "The Done-when line (from 1) of its outcome (its parent head) that this ticket serves, or null. The review that files the ticket gives it; a ui or cli ticket.upsert may set it; a tracker pull never clears it."
-          },
-          "now": {
-            "description": "What the ticket's open run (running or waiting) is doing: its newest running or waiting step, or null when it has none. label is the step's runbook label, or null. The stream's step messages carry the same label; a ticket message is not sent for a step change.",
-            "type": ["object", "null"],
-            "required": ["run", "step", "label", "state", "at"],
-            "properties": {
-              "run": { "type": "string" },
-              "step": { "type": "string", "description": "The step row id, such as build/make." },
-              "label": { "type": ["string", "null"] },
-              "state": { "type": "string", "enum": ["running", "waiting"] },
-              "at": { "type": "integer", "description": "When the step row was last written (ms since epoch)." }
-            }
-          },
-          "intent": {
-            "type": "string",
-            "enum": [
-              "open",
-              "held",
-              "closed",
-              "cancelled"
-            ],
-            "description": "The tracker's intent. A held ticket (a tracker state the config does not map) is never built."
-          },
-          "change": {
-            "type": "integer",
-            "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
-          },
-          "opened": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "description": "When the ticket was last reopened (ms since epoch); a run that stopped before it no longer stops the ticket."
-          },
-          "lane": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "run_lane": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The lane or pool stamped by the ticket's last run start."
-          },
-          "job": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "work",
-              "gate"
-            ],
-            "description": "Under an outcome: work holds the outcome's review; a gate (a closing ticket, a round review) never runs, never holds it, and closes with the outcome."
-          },
-          "updated": {
-            "type": "integer"
-          },
-          "repo": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "team": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The tracker team key, when the tracker gives one."
-          },
-          "order": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "On an outcome ticket only: its position from 0 inside its lane."
-          },
-          "body": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The ticket's text from the tracker."
-          },
-          "seen": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The tracker's own update time of the ticket; an older update never overwrites a newer one."
-          },
-          "explain": {
-            "type": "string",
-            "description": "In lists: one plain line on why the ticket is not starting, or that it starts next."
-          },
-          "rounds": {
-            "type": "integer"
-          },
-          "released": {
-            "type": "array",
-            "items": {
-              "type": "object"
-            }
-          },
-          "children": {
-            "type": "object",
-            "properties": {
-              "total": {
-                "type": "integer"
-              },
-              "done": {
-                "type": "integer"
-              },
-              "ids": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "head": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The head ticket id, or null while the outcome has no head ticket (a child pulled before its parent). The ticket fields below are present only when there is a head."
-          },
-          "members": {
-            "type": "integer",
-            "description": "How many tickets the outcome holds."
-          },
-          "done": {
-            "type": "boolean"
           }
         }
       },
@@ -1138,24 +897,6 @@
               "default": 0
             },
             "description": "Items to skip."
-          },
-          {
-            "name": "since",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "description": "Only rows changed after this change number, oldest change first."
-          },
-          {
-            "name": "after",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "description": "The same as since: a stable cursor. Send the highest change read so far with a limit to page without skipping a row."
           }
         ],
         "responses": {
@@ -1205,9 +946,6 @@
               "type": "string"
             }
           }
-,
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }, "description": "Most entries and runs to return, each (default 1000); totals in x-entries-count and x-runs-count." },
-          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 }, "description": "Entries and runs to skip." }
         ],
         "responses": {
           "200": {
@@ -1511,30 +1249,6 @@
         }
       }
     },
-    "/api/questions": {
-      "get": {
-        "summary": "List questions as records, oldest first: one row per ticket and round, with the typed body, answered and the answer.",
-        "parameters": [
-          { "name": "state", "in": "query", "schema": { "type": "string", "enum": ["open", "answered", "all"], "default": "all" } },
-          { "name": "ticket", "in": "query", "schema": { "type": "string" }, "description": "Only this ticket's questions." },
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }, "description": "Most items to return (default 100)." },
-          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 }, "description": "Items to skip." }
-        ],
-        "responses": {
-          "200": {
-            "description": "The questions.",
-            "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "properties": {
-              "ticket": { "type": "string" }, "round": { "type": "integer" }, "text": { "type": "string" },
-              "choices": { "type": "array", "items": { "type": "object" } }, "class": { "type": "string" },
-              "suggestion": { "type": ["string", "null"] }, "evidence": {}, "attachments": { "type": "array", "items": { "type": "object" } },
-              "at": { "type": "integer" }, "answered": { "type": "boolean" },
-              "answer": { "type": ["object", "null"], "properties": { "choice": { "type": ["string", "null"] }, "text": { "type": "string" }, "at": { "type": "integer" } } } } } } } },
-            "headers": { "x-total-count": { "description": "All items, before paging.", "schema": { "type": "integer" } } }
-          },
-          "400": { "description": "Bad state, limit or offset.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
-        }
-      }
-    },
     "/api/tickets/{id}/answer": {
       "post": {
         "summary": "Answer an open question: a choice it offers and free text, recorded with no agent in between.",
@@ -1587,24 +1301,6 @@
               "default": 0
             },
             "description": "Items to skip."
-          },
-          {
-            "name": "since",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "description": "Only rows changed after this change number, oldest change first."
-          },
-          {
-            "name": "after",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "description": "The same as since: a stable cursor. Send the highest change read so far with a limit to page without skipping a row."
           }
         ],
         "responses": {
@@ -1760,7 +1456,7 @@
         }
       },
       "put": {
-        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. A new or renamed lane or pool id starts plan-only; go live with POST /api/lanes/{id}. A value or pool job that joins a live lane or pool answers 409 cutover_gate. A file with a lane by outcomes answers 400.",
+        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. A file with a lane by outcomes answers 400.",
         "security": [
           {
             "bearer": []
@@ -1812,166 +1508,21 @@
     },
     "/api/lanes/{id}": {
       "post": {
-        "summary": "Set one lane's or pool's mode in the config file. Body: { mode, force? }. With cutover.incumbent in the config, going live needs the lane's cutover gate met, or force: true.",
+        "summary": "Set one lane's or pool's mode in the config file. Body: { mode }.",
         "security": [{ "bearer": [] }],
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "required": ["mode"], "properties": { "mode": { "$ref": "#/components/schemas/Mode" }, "force": { "type": "boolean", "description": "Go live even when the cutover gate is not met." } } } } }
+          "content": { "application/json": { "schema": { "type": "object", "required": ["mode"], "properties": { "mode": { "$ref": "#/components/schemas/Mode" } } } } }
         },
         "responses": {
           "200": { "description": "The lanes and pools, with the new mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lanes" } } } },
           "400": { "description": "Not a mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No lane or pool with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "The engine runs with no config file, or the lane's cutover gate is not met: details carries both sides' gates (code cutover_gate).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "409": { "description": "The engine runs with no config file.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
-      "/api/outcomes": {
-        "get": {
-          "summary": "Every outcome with its lane, order, lines, rounds, releases and children.",
-        "parameters": [
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 1000
-            },
-            "description": "Most items to return (default 100). The total is in the x-total-count header."
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 0
-            },
-            "description": "Items to skip."
-          }
-        ],
-          "security": [
-            {
-              "bearer": []
-            }
-          ],
-          "responses": {
-            "200": {
-              "description": "The outcomes.",
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "type": "array",
-                    "items": {
-                      "allOf": [
-                        {
-                          "$ref": "#/components/schemas/Ticket"
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "rounds": {
-                              "type": "integer"
-                            },
-                            "released": {
-                              "type": "array",
-                              "items": {
-                                "type": "object"
-                              }
-                            },
-                            "children": {
-                              "type": "object",
-                              "properties": {
-                                "total": {
-                                  "type": "integer"
-                                },
-                                "done": {
-                                  "type": "integer"
-                                },
-                                "ids": {
-                                  "type": "array",
-                                  "items": {
-                                    "type": "string"
-                                  }
-                                }
-                              }
-                            }
-                          }
-                        }
-                      ]
-                    }
-                  }
-                }
-              }
-            },
-            "401": {
-              "description": "No token or a wrong one.",
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/Error"
-                  }
-                }
-              }
-            }
-          }
-        }
-      },
-      "/api/outcomes/{id}": {
-        "get": {
-          "summary": "One outcome.",
-          "security": [
-            {
-              "bearer": []
-            }
-          ],
-          "parameters": [
-            {
-              "name": "id",
-              "in": "path",
-              "required": true,
-              "schema": {
-                "type": "string"
-              },
-              "description": "The outcome id."
-            }
-          ],
-          "responses": {
-            "200": {
-              "description": "The outcome.",
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/OutcomeView"
-                  }
-                }
-              }
-            },
-            "401": {
-              "description": "No token or a wrong one.",
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/Error"
-                  }
-                }
-              }
-            },
-            "404": {
-              "description": "No such outcome.",
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/Error"
-                  }
-                }
-              }
-            }
-          }
-        }
-      },
     "/api/outcomes/{id}/place": {
       "put": {
         "summary": "Place an outcome in its lane: its order there.",
@@ -2000,34 +1551,35 @@
                 "properties": {
                   "order": {
                     "type": "integer",
-                    "description": "The raw sort key (older door). Not the position that reads show; send before or after to move."
-                  },
-                  "before": {
-                    "type": "string",
-                    "description": "Move the outcome just before this outcome of the same lane, in one write."
-                  },
-                  "after": {
-                    "type": "string",
-                    "description": "Move the outcome just after this outcome of the same lane, in one write."
+                    "minimum": 0,
+                    "maximum": 9999,
+                    "description": "The raw sort key. It is not the position that reads show."
                   }
-                }
+                },
+                "required": ["order"]
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "The outcome, the same view GET /api/outcomes/{id} gives.",
+            "description": "The outcome with its lane and its position from 0 inside the lane.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OutcomeView"
+                  "type": "object",
+                  "required": ["id", "lane", "order"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "lane": { "type": ["string", "null"] },
+                    "order": { "type": "integer", "minimum": 0 }
+                  }
                 }
               }
             }
           },
           "400": {
-            "description": "An order that is missing or not a whole number, or a body with a wave (waves are removed).",
+            "description": "An order that is missing or not a whole number.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2087,21 +1639,6 @@
                 }
               }
             }
-          }
-        }
-      }
-    },
-    "/api/alarms": {
-      "get": {
-        "summary": "The open engine alarms, newest first.",
-        "parameters": [
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }, "description": "Most items to return (default 1000)." },
-          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 }, "description": "Items to skip." }
-        ],
-        "responses": {
-          "200": {
-            "description": "Alarms: key, ticket, text, count, first, last, change.",
-            "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } }
           }
         }
       }
@@ -2208,7 +1745,7 @@
     "/api/stream": {
       "get": {
         "summary": "Server-Sent Events: ticket, run, step, entry, outcome and line changes.",
-        "description": "Each message has `event:` ticket, run, step, entry, outcome, line, alarm or lesson, `id:` the row's change number and `data:` the changed row as JSON (an `outcome` row sends its stored sort key as `sort_key`, never `order`, which is the lane position); a `board` signal follows a ticket, run, outcome, line or alarm change, or an entry of kind question or answer or keyed alarm:billing: (reload the ticket list); an `alarm` message carries an alarm row (`count` 0: cleared). A `lesson` message carries a lesson row (no `board` signal; reload the lessons list). A `config` event (`{ change }`, then `board`) follows a settings or lane write or a config reload (pause, lane layout or mode): reload config, lanes and stats; it is not replayed. Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database, or one more than 5000 changed rows behind, sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds. A client with more than 1 MiB buffered is closed (it reconnects with `Last-Event-ID`); more than 100 stream clients at once get a 503.",
+        "description": "Each message has `event:` ticket, run, step, entry, outcome or line, `id:` the row's change number and `data:` the changed row as JSON (an `outcome` row sends its stored sort key as `sort_key`, never `order`, which is the lane position); a `board` signal follows a ticket, run, outcome or line change, or an entry of kind question, answer or finding (reload the ticket list). A `config` event (`{ change }`, then `board`) follows a settings or lane write or a config reload (pause, lane layout or mode): reload config, lanes and stats; it is not replayed. Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database, or one more than 5000 changed rows behind, sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds.",
         "parameters": [{ "name": "since", "in": "query", "required": false, "description": "A change number: replay the changes after it, then go live.", "schema": { "type": "integer", "minimum": 0 } }],
         "responses": {
           "200": {
@@ -2220,9 +1757,6 @@
                 }
               }
             }
-          }
-          ,"503": {
-            "description": "Too many stream clients."
           }
         }
       }
@@ -2516,6 +2050,36 @@
       }
     },
     "/api/lessons": {
+      "post": {
+        "summary": "Add a lesson. The same text again answers the stored lesson.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                  "text": { "type": "string" },
+                  "scope": { "type": "string", "description": "'all' (default), 'repo:<name>' or 'board:<name>'." },
+                  "status": { "type": "string", "enum": ["proposed", "kept"] },
+                  "source": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored lesson.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lesson" } } }
+          },
+          "400": {
+            "description": "No text, another status, or a text the store refuses (too short, too long, a private word).",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
       "get": {
         "summary": "Lessons, newest first, filtered by scope and status.",
         "parameters": [

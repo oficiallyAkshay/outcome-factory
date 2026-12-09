@@ -7,11 +7,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
-import { runJob, executeRun, kindOf, backoff, TRANSIENT_TRIES } from '../src/runner.mjs';
+import { runJob, executeRun, kindOf, backoff } from '../src/runner.mjs';
+import { DEFAULT_POLICY } from '../src/policy.mjs';
 import { createController } from '../src/controller.mjs';
-import { isReady } from '../src/router.mjs';
+import { isReady } from './fixtures/router-view.mjs';
 import { worktrees, branchFor } from '../adapters/agent/worktree.mjs';
-import { github, errorKind, rateGuard } from '../adapters/github.mjs';
+import { github, rateGuard } from '../adapters/github.mjs';
+import { classify as errorKind } from '../src/error-kind.mjs';
 import { builtins } from '../src/steps.mjs';
 
 const mail = ['t', 'example.invalid'].join('@'); // a test author, split so the leak scan sees no address
@@ -87,7 +89,7 @@ test('a run that ends removes its worktree; a done run whose branch reached the 
 // A git runner for the push tests: real git, in the given folder.
 const realGit = (c, a, o) => new Promise((ok, no) => { try { ok(execFileSync(c, a, { ...o, stdio: 'pipe' }).toString()); } catch (e) { no(Object.assign(new Error(`${c} failed: ${e.stderr}`), { err: String(e.stderr) })); } });
 
-test('a push over a remote branch that is its ancestor is a plain push, and the same tip pushes nothing', async () => {
+test('a push over a remote branch that is its ancestor fast-forwards it under the lease it read, and the same tip pushes nothing', async () => {
   const { remote, repo } = remoteAndClone();
   const calls = [];
   const run = (c, a, o) => { calls.push(a.join(' ')); return realGit(c, a, o); };
@@ -96,10 +98,11 @@ test('a push over a remote branch that is its ancestor is a plain push, and the 
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'a');
   await hub.push({ branch: 'of/T-4' });
   assert.ok(calls.some(c => c.startsWith('push --force-with-lease=refs/heads/of/T-4: ')), 'a new branch must not exist yet');
+  const first = git(remote, 'rev-parse', 'of/T-4');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'b');
   calls.length = 0;
   await hub.push({ branch: 'of/T-4' });
-  assert.ok(calls.some(c => c === 'push origin refs/heads/of/T-4:refs/heads/of/T-4'), calls.join('\n'));
+  assert.ok(calls.some(c => c === `push --force-with-lease=refs/heads/of/T-4:${first} origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/T-4`), calls.join('\n'));
   assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/T-4'), 'b');
   calls.length = 0;
   await hub.push({ branch: 'of/T-4' });
@@ -120,7 +123,7 @@ test("a retry's push replaces the ticket branch's earlier work with the value it
   git(repo, 'update-ref', '-d', 'refs/remotes/origin/of/T-5');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'second run');
   await hub.push({ branch: 'of/T-5' });
-  assert.ok(calls.includes(`push --force-with-lease=refs/heads/of/T-5:${old} origin refs/heads/of/T-5:refs/heads/of/T-5`), calls.join('\n'));
+  assert.ok(calls.includes(`push --force-with-lease=refs/heads/of/T-5:${old} origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/T-5`), calls.join('\n'));
   assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/T-5'), 'second run');
 });
 
@@ -128,7 +131,6 @@ test('a refused push carries a kind: a stale lease is transient, a hook that dec
   const fake = err => async (c, a) => {
     if (a[0] === 'rev-parse') return 'aaa\n';
     if (a[0] === 'ls-remote') return 'bbb\trefs/heads/of/T-6\n';
-    if (a[0] === 'merge-base') throw new Error('not an ancestor');
     if (a[0] === 'push') throw new Error(err);
     return '';
   };
@@ -146,6 +148,8 @@ test('GitHub errors carry a kind: network, 5xx, GraphQL and the secondary rate l
     'gh exited 1: GraphQL: Something went wrong while executing your query': 'transient',
     'gh exited 1: GraphQL: Resource not accessible right now (repository)': 'transient',
     'gh exited 1: You have exceeded a secondary rate limit. Please wait a few minutes': 'transient',
+    'gh: HTTP 429': 'transient', // a 429 whose body names no limit
+    'gh exited 1: Too Many Requests (HTTP 429)': 'transient',
     'gh exited 1: GraphQL: Could not resolve to a PullRequest with the number of 9.': 'fatal',
     'gh exited 1: no such repository': 'fatal',
   };
@@ -182,10 +186,10 @@ test('a short fault in a code step waits and tries again; it fails with its kind
   const db = open(':memory:');
   const runbook = { id: 'b', steps: [{ id: 'push', kind: 'code', run: 'push' }] };
   let n = 0;
-  const code = { push: () => { n++; throw Object.assign(new Error('connection reset'), { kind: 'transient' }); } };
+  const code = { push: () => { n++; throw Object.assign(new Error('Another git process seems to be running'), { kind: 'transient' }); } };
   let res;
-  for (let i = 0; i < TRANSIENT_TRIES; i++) res = await runJob(db, { run: 'r', runbook, ticket: { id: 'T-8' }, code });
-  assert.equal(n, TRANSIENT_TRIES);
+  for (let i = 0; i < DEFAULT_POLICY.transientTries; i++) res = await runJob(db, { run: 'r', runbook, ticket: { id: 'T-8' }, code });
+  assert.equal(n, DEFAULT_POLICY.transientTries);
   assert.equal(res.state, 'failed');
   assert.equal(res.kind, 'transient');
 });
@@ -210,6 +214,7 @@ test('the github waits hand a short GitHub fault to the runner as transient inst
   const db = open(':memory:');
   const runbook = { id: 'b', steps: [{ id: 'merged', kind: 'wait', until: 'github.pr.merged' }] };
   db.setStep('r', 'b/pr', 'done', 'https://github.com/o/r/pull/3');
+  db.setPr('r', 3);
   const res = await runJob(db, { run: 'r', runbook: { id: 'b', steps: [{ id: 'pr', kind: 'code', run: 'none' }, ...runbook.steps] }, ticket: { id: 'T-10' }, waits });
   assert.equal(res.state, 'waiting');
   assert.equal(res.kind, 'transient');
@@ -218,16 +223,15 @@ test('the github waits hand a short GitHub fault to the runner as transient inst
 // A fake agent that records the runs whose worktree it was asked to remove.
 const recorder = () => { const gone = []; return { gone, agent: { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run, done }) => gone.push([run, done]) } }; };
 
-test("a run's worktree is removed whenever the run ends: done, failed, cancelled or paused", async () => {
+test("a run's worktree is removed whenever the run ends: done, failed or cancelled", async () => {
   const db = open(':memory:');
   const { gone, agent } = recorder();
   const engine = { runbooks: {
     ok: { id: 'ok', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] },
     bad: { id: 'bad', steps: [{ id: 'a', kind: 'code', run: 'boom' }] },
-    full: { id: 'full', steps: [{ id: 'a', kind: 'code', run: 'full' }] },
     wait: { id: 'wait', steps: [{ id: 'w', kind: 'wait', until: 'never' }] },
-  }, code: { boom: () => { throw new Error('boom'); }, full: () => { throw new Error('capacity: every account is busy'); } }, waits: { never: () => false }, adapters: { agent } };
-  for (const job of ['ok', 'bad', 'full', 'wait']) {
+  }, code: { boom: () => { throw new Error('boom'); } }, waits: { never: () => false }, adapters: { agent } };
+  for (const job of ['ok', 'bad', 'wait']) {
     db.upsertTicket({ id: `T-${job}`, source: 'test', job });
     db.startRun({ id: `T-${job}#1`, ticket: `T-${job}`, job });
     await executeRun(db, `T-${job}#1`, engine);
@@ -236,27 +240,32 @@ test("a run's worktree is removed whenever the run ends: done, failed, cancelled
   db.startRun({ id: 'T-stop#1', ticket: 'T-stop', job: 'ok' });
   db.moveRun('T-stop#1', ['running'], 'cancelling');
   await executeRun(db, 'T-stop#1', engine);
-  assert.equal(db.run('T-full#1').state, 'paused');
   assert.equal(db.run('T-stop#1').state, 'cancelled');
-  assert.deepEqual(gone, [['T-ok#1', true], ['T-bad#1', false], ['T-full#1', false], ['T-stop#1', false]], 'a waiting run keeps its worktree');
+  assert.deepEqual(gone, [['T-ok#1', true], ['T-bad#1', false], ['T-stop#1', false]], 'a waiting run keeps its worktree');
 });
 
-test('a paused run ends as superseded when a new run starts for its ticket, and a run ended outside its job loses its worktree', async () => {
+test('a cancelled run leaves no step in state running', async () => {
+  const db = open(':memory:');
+  const engine = { runbooks: { ok: { id: 'ok', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } }, adapters: { agent: recorder().agent } };
+  db.upsertTicket({ id: 'T-c', source: 'test', job: 'ok' });
+  db.startRun({ id: 'T-c#1', ticket: 'T-c', job: 'ok' });
+  db.setStep('T-c#1', 'ok/a', 'running'); // the job was stopped in the middle of the step
+  db.moveRun('T-c#1', ['running'], 'cancelling');
+  await executeRun(db, 'T-c#1', engine);
+  assert.equal(db.run('T-c#1').state, 'cancelled');
+  assert.equal(db.step('T-c#1', 'ok/a').state, 'interrupted');
+});
+
+test('a run ended outside its job loses its worktree', async () => {
   const db = open(':memory:');
   const { gone, agent } = recorder();
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  db.upsertTicket({ id: 'T-11', source: 'test', job: 'build', outcome: 'a', stage: 'ready' });
-  db.startRun({ id: 'T-11#old', ticket: 'T-11', job: 'build' });
-  db.moveRun('T-11#old', ['running'], 'paused');
   // A waiting run cancelled from the app ends with no job to remove its worktree.
-  db.upsertTicket({ id: 'T-12', source: 'test', job: 'build', outcome: 'a', stage: 'stopped' });
+  db.upsertTicket({ id: 'T-12', source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
   db.startRun({ id: 'T-12#1', ticket: 'T-12', job: 'build' });
   db.moveRun('T-12#1', ['running'], 'cancelled');
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await c.tick(); await c.settle();
-  assert.equal(db.run('T-11#old').state, 'superseded');
-  assert.equal(db.runs(`ticket='T-11' AND state='done'`).length, 1);
-  assert.ok(gone.some(([r]) => r === 'T-11#old'), 'the superseded run gives its worktree back');
   assert.ok(gone.some(([r]) => r === 'T-12#1'), 'the cancelled run gives its worktree back');
 });
 
@@ -267,11 +276,11 @@ test('a worktree removal that failed is retried on a later sweep, and a done run
   const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { calls.push(run); if (fail && run === 'T-21#1') throw new Error('index.lock'); } };
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
   for (const [id, state] of [['T-21', 'failed'], ['T-22', 'done']]) {
-    db.upsertTicket({ id, source: 'test', job: 'build', outcome: 'a', stage: 'stopped' });
+    db.upsertTicket({ id, source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
     db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
     db.moveRun(`${id}#1`, ['running'], state);
   }
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await c.tick(); await c.settle();
   assert.ok(calls.includes('T-22#1'), 'a done run is swept');
   fail = false;
@@ -287,7 +296,7 @@ test('the controller names the next deadline, so a retry, a lapsed claim and a p
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
   const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'pr' }] };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 600_000 });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 600_000 });
   assert.equal(ctl.nextDue(), null, 'nothing pending, no timer');
   // a run waiting out a 2 s transient retry is due in 2 s, not at the next 30 s beat
   db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', lane: 'm', rank: 1, parent: null, blockers: [] });
@@ -312,7 +321,7 @@ test('a paused controller reports no timer for a wait it will not settle, so the
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
   const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'pr' }] };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 1000 });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 1000 });
   db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', lane: 'm', rank: 1, parent: null, blockers: [] });
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'b', lane: 'm', ttl: 60_000, owner: 'o' });
   const waits = { pr: () => { throw Object.assign(new Error('x'), { kind: 'transient' }); } };
@@ -330,7 +339,7 @@ test('a paused controller reports no timer for a wait it will not settle, so the
 test("the controller's next deadline includes a failed event's retry, so a retried note does not wait for a slow poll", () => {
   let t = 2_000_000;
   const db = open(':memory:', { now: () => t });
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {}, recheck: 600_000 });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: {}, recheck: 600_000 });
   assert.equal(ctl.nextDue(), null);
   db.addEvent({ key: 'e1', source: 'test', type: 'note', payload: {} });
   db.failEvent('e1'); // first failure: retry in 5 s
@@ -347,7 +356,7 @@ test('a billing refusal stops new claims for its repository and tells once, with
   const adapters = { tracker: { comment: async (id, text) => posted.push(id) }, agent: { run: async () => { throw new Error('no agent round for a billing refusal'); } } };
   const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'build' }] };
   const waits = { c: () => { throw Object.assign(new Error('checks refused: recent account payments have failed'), { kind: 'billing' }); } };
-  for (const id of ['T-1', 'T-2', 'T-3']) db.upsertTicket({ id, title: id, source: 'local', job: 'build', stage: 'ready', repo: id === 'T-3' ? 'other' : 'app' });
+  for (const id of ['T-1', 'T-2', 'T-3']) db.upsertTicket({ id, title: id, source: 'local', job: 'build', intent: 'open', repo: id === 'T-3' ? 'other' : 'app' });
   for (const [run, id] of [['r1', 'T-1'], ['r2', 'T-2']]) {
     db.setStep(run, 'b/build', 'done', 'built');
     const res = await runJob(db, { run, runbook, ticket: db.ticket(id), waits, adapters });
@@ -392,16 +401,29 @@ test('a capacity pause lists no claim or wait deadline that its early return can
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
   const runbook = { id: 'b', steps: [{ id: 'w', kind: 'wait', until: 'pr' }] };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 1000 });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { b: runbook }, recheck: 1000 });
   db.upsertTicket({ id: 'T-1', source: 'x', title: 't', job: 'b', lane: 'm', rank: 1, parent: null, blockers: [] });
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'b', lane: 'm', ttl: 60_000, owner: 'o' });
   const waits = { pr: () => { throw Object.assign(new Error('x'), { kind: 'transient' }); } };
   await runJob(db, { run: 'r1', runbook, ticket: { id: 'T-1' }, waits });
   db.moveRun('r1', ['running'], 'waiting', { keepStage: true });
   t += 100_000;
-  db.addEvent({ key: 'cap', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: t + 3 * 3600_000 } });
+  db.setCapacityUntil(t + 3 * 3600_000);
   await ctl.tick();
   assert.equal(ctl.nextDue(), 3 * 3600_000, 'the only timer in a pause is its end');
+});
+
+test('the sweep moves its watermark only after it has handled the runs, so a crash in the middle forgets none', async () => {
+  const db = open(':memory:');
+  const seen = [];
+  const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async () => { seen.push(db.meta('swept_at')); } };
+  db.upsertTicket({ id: 'T-32', source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
+  db.startRun({ id: 'T-32#1', ticket: 'T-32', job: 'build' });
+  db.moveRun('T-32#1', ['running'], 'cancelled');
+  db.meta('swept_at', 1);
+  await createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, adapters: { agent } }).tick();
+  assert.deepEqual(seen, ['1'], 'while the removal ran the watermark still held its old value');
+  assert.ok(Number(db.meta('swept_at')) > 1);
 });
 
 test('a failed worktree removal, and the sweep watermark, survive an engine restart', async () => {
@@ -410,10 +432,10 @@ test('a failed worktree removal, and the sweep watermark, survive an engine rest
   let fail = true;
   const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { calls.push(run); if (fail) throw new Error('index.lock'); } };
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  db.upsertTicket({ id: 'T-31', source: 'test', job: 'build', outcome: 'a', stage: 'stopped' });
+  db.upsertTicket({ id: 'T-31', source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
   db.startRun({ id: 'T-31#1', ticket: 'T-31', job: 'build' });
   db.moveRun('T-31#1', ['running'], 'cancelled');
-  const make = () => createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent } });
+  const make = () => createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await make().tick();
   assert.ok(calls.includes('T-31#1'), 'the first sweep tries the removal');
   // The engine sleeps for three days: the run ended long before the next boot's 24 hour look-back.

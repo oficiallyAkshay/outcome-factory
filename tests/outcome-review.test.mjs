@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { isReady } from '../src/router.mjs';
+import { isReady } from './fixtures/router-view.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { takeNote } from '../src/questions.mjs';
@@ -14,14 +14,14 @@ const REVIEW = { id: 'review', steps: [
   { id: 'review', kind: 'agent', index: '/review.md' },
   { id: 'apply', kind: 'code', run: 'outcome.apply' }] };
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/build.md' }] };
-const LANES = [{ id: 'l', outcomes: [], min: 1, max: 2, rank: 1 }];
+const LANES = [{ id: 'l', catchAll: true, slots: 2 }];
 
 // A tracker that makes tickets in memory, as Linear would.
 function fakeTracker() {
   let n = 0;
   const made = [];
   return { made, name: 'fake', create: async ({ title, body, parent, blockers }) => {
-    const t = { id: `N-${++n}`, title, body, parent, blockers, job: 'build', outcome: parent, stage: 'new' };
+    const t = { id: `N-${++n}`, title, body, parent, blockers, job: 'build', outcome: parent };
     made.push(t);
     return t;
   } };
@@ -33,11 +33,11 @@ async function drive(c, db, id, until, max = 12) {
 
 test('a parent with open children is not ready; once they settle it is', () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
-  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', job: 'build', stage: 'running' });
-  db.upsertTicket({ id: 'C2', source: 's', parent: 'G', job: 'build', stage: 'done' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', job: 'build', intent: 'open' });
+  db.upsertTicket({ id: 'C2', source: 's', parent: 'G', job: 'build', intent: 'closed' });
   assert.equal(isReady(db, db.ticket('G')), false);
-  db.setStage('C1', 'stopped');
+  db.setIntent('C1', 'cancelled');
   assert.equal(isReady(db, db.ticket('G')), true);
 });
 
@@ -56,7 +56,7 @@ test('a goal is reviewed, writes its tickets in dependency order, they build, an
   const adapters = { agent, tracker };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', title: 'Ship the game', job: 'review', stage: 'ready' });
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship the game', job: 'review', intent: 'open' });
   await drive(c, db, 'G', t => t.stage === 'done');
   assert.equal(db.ticket('G').stage, 'done');
   assert.equal(reviews, 2);
@@ -77,7 +77,7 @@ test('an open outcome keeps writing rounds until its review says met', async () 
   const adapters = { agent, tracker };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   await drive(c, db, 'G', t => t.stage === 'done', 20);
   assert.equal(db.ticket('G').stage, 'done');
   assert.equal(tracker.made.length, 3);
@@ -94,7 +94,7 @@ test('a review that asks puts the question on the outcome; the answer starts the
   const adapters = { agent, tracker: fakeTracker() };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 1, runbooks: { review: REVIEW }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('G').stage, 'waiting');
   assert.equal(db.entries('G', 'question')[0].body.text, 'Easier or keep it?');
@@ -112,7 +112,7 @@ test('a review that wants more but writes no ticket stops, so it never loops on 
   const adapters = { agent, tracker: fakeTracker() };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 1, runbooks: { review: REVIEW }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('G').stage, 'stopped');
 });
@@ -121,7 +121,7 @@ test('outcome.apply run twice for one run makes each ticket once', async () => {
   const db = open(':memory:');
   const tracker = fakeTracker();
   const { code } = builtins({ tracker });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'running' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   const ctx = { db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'more', tickets: [{ title: 'A' }, { title: 'B', blockedBy: ['#1'] }] } } };
   await code['outcome.apply'](ctx);
   await code['outcome.apply'](ctx);
@@ -145,19 +145,21 @@ test('Linear: a parent gets parentJob, and create makes an issue under its paren
   };
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl, parentJob: 'review', outcomeFrom: 'parent' });
   assert.equal(t.toTicket({ ...node, identifier: 'T-1', parent: null, children: { nodes: [{ id: 'x' }] }, inverseRelations: { nodes: [] } }).job, 'review');
-  const made = await t.create({ title: 'A', body: 'b', parent: 'T-1', blockers: ['T-2'] });
+  const made = await t.create({ title: 'A', body: 'b', parent: 'T-1', blockers: ['T-2'], key: 'child:T-1:1' }); // the engine's one caller always sends a key
   assert.deepEqual([made.id, made.parent, made.blockers, made.job, made.outcome], ['T-9', 'T-1', ['T-2'], 'build', 'T-1']);
   const create = calls.find(c => /issueCreate/.test(c.query));
-  assert.deepEqual(create.variables.input, { teamId: 'team-uuid', title: 'A', description: 'b', parentId: 'uuid-T-1' });
+  const { id, ...input } = create.variables.input;
+  assert.match(id, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(input, { teamId: 'team-uuid', title: 'A', description: 'b', parentId: 'uuid-T-1' });
   const rel = calls.find(c => /issueRelationCreate/.test(c.query));
-  assert.deepEqual(rel.variables, { a: 'uuid-T-2', b: 'uuid-new' });
+  assert.deepEqual({ a: rel.variables.a, b: rel.variables.b }, { a: 'uuid-T-2', b: 'uuid-new' });
 });
 
 test('each engine fault is one keyed alarm that counts up, and the outcome review reads it', async () => {
   const db = open();
-  db.upsertTicket({ id: 'G-1', source: 'local', title: 'Goal', stage: 'ready' });
-  db.upsertTicket({ id: 'G-1-1', source: 'local', parent: 'G-1', outcome: 'G-1', title: 'Child', stage: 'ready' });
-  db.upsertTicket({ id: 'X-1', source: 'local', title: 'Held', blockers: ['G-1'], stage: 'ready' });
+  db.upsertTicket({ id: 'G-1', source: 'local', title: 'Goal', intent: 'open' });
+  db.upsertTicket({ id: 'G-1-1', source: 'local', parent: 'G-1', outcome: 'G-1', title: 'Child', intent: 'open' });
+  db.upsertTicket({ id: 'X-1', source: 'local', title: 'Held', blockers: ['G-1'], intent: 'open' });
   db.setIntent('G-1-1', 'closed');
   const { closeOutcome } = await import('../src/outcomes.mjs');
   const tracker = { unblock: async () => { throw new Error('tracker down'); } };
@@ -181,7 +183,7 @@ test('the question shape in the shipped review index is accepted by outcome.appl
   const question = JSON.parse(m[1]);
   const db = open(':memory:');
   const { code } = builtins({ tracker: fakeTracker() });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'running' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   const ctx = { db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'ask', result: 'r', question } } };
   await code['outcome.apply'](ctx);
   assert.equal(db.entries('G', 'question').length, 1);
@@ -189,9 +191,9 @@ test('the question shape in the shipped review index is accepted by outcome.appl
 
 test('a tick or release that fails then succeeds on a retry clears its alarm', async () => {
   const db = open();
-  db.upsertTicket({ id: 'G-1', source: 'local', title: 'Goal', stage: 'ready' });
-  db.upsertTicket({ id: 'G-1-1', source: 'local', parent: 'G-1', outcome: 'G-1', title: 'Child', stage: 'ready' });
-  db.upsertTicket({ id: 'X-1', source: 'local', title: 'Held', blockers: ['G-1'], stage: 'ready' });
+  db.upsertTicket({ id: 'G-1', source: 'local', title: 'Goal', intent: 'open' });
+  db.upsertTicket({ id: 'G-1-1', source: 'local', parent: 'G-1', outcome: 'G-1', title: 'Child', intent: 'open' });
+  db.upsertTicket({ id: 'X-1', source: 'local', title: 'Held', blockers: ['G-1'], intent: 'open' });
   db.setIntent('G-1-1', 'closed');
   db.raw.prepare(`INSERT INTO lines (outcome, line, text, state, run) VALUES ('G-1', 2, 'Works', 'met', 'G-1#1')`).run();
   const { closeOutcome, tickMet } = await import('../src/outcomes.mjs');

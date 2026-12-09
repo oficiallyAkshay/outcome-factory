@@ -9,7 +9,7 @@ import { open } from '../src/db.mjs';
 import { cliAgent, PRESETS } from '../adapters/agent/cli.mjs';
 import { parseStream } from '../adapters/agent/stream.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
-import { runTree } from '../adapters/agent/proc.mjs';
+import { runTree } from '../adapters/exec.mjs';
 import { worktrees } from '../adapters/agent/worktree.mjs';
 import { exec as realExec } from '../adapters/exec.mjs';
 
@@ -44,6 +44,12 @@ test('the RESULT contract reads JSON, falls back to plain text, and needs the li
   assert.throws(() => parseResult('RESULT: {"status":"maybe","result":"x"}'), /status/);
 });
 
+test('a RESULT field the result schema does not list is dropped, and a field of the wrong type is refused', () => {
+  assert.deepEqual(parseResult('RESULT: {"status":"done","result":"b","proof":{"a":1},"verdict":"met"}'), { status: 'done', result: 'b', verdict: 'met' });
+  assert.throws(() => parseResult('RESULT: {"status":"done","result":"b","verdict":"fine"}'), /verdict/);
+  assert.throws(() => parseResult('RESULT: {"status":"blocked","result":"q","choices":"a"}'), /choices/);
+});
+
 test('the default agent runs claude with stream-json, max turns and permission mode, and records proof', async () => {
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
@@ -60,11 +66,10 @@ test('the default agent runs claude with stream-json, max turns and permission m
   assert.equal(out.branch, 'of/T-1');
   assert.equal(out.proof.usage.tokens, 2102 + 1294 + 40211 + 5310);
   assert.equal(out.proof.usage.cost_usd, 0.1874);
-  const proof = db.entries('T-1', 'proof');
-  assert.equal(proof.length, 1);
-  assert.equal(proof[0].body.costUsd, 0.1874);
-  assert.equal(proof[0].body.usage.cacheRead, 40211);
-  assert.equal(proof[0].body.step, 'build');
+  assert.equal(out.proof.costUsd, 0.1874);
+  assert.equal(out.proof.usage.cacheRead, 40211);
+  assert.equal(out.proof.step, 'build');
+  assert.equal(db.entries('T-1', 'proof').length, 0, 'the adapter returns its proof; the runner writes the entry');
 });
 
 test('a blocked or failed RESULT fails the step', async () => {
@@ -76,8 +81,18 @@ test('an error result still records proof, then fails', async () => {
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
   const err = '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":12,"session_id":"s","total_cost_usd":0.5,"usage":{"input_tokens":1,"output_tokens":2}}';
-  await assert.rejects(cliAgent({ run: async () => err }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), /error_max_turns/);
-  assert.equal(db.entries('T-1', 'proof')[0].body.costUsd, 0.5);
+  await assert.rejects(cliAgent({ run: async () => err }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), e => /error_max_turns/.test(e.message) && e.proof.costUsd === 0.5);
+});
+
+test('a stopped session is classified from what the CLI reports, never from the agent\'s own words', async () => {
+  const { classify } = await import('../src/error-kind.mjs');
+  const ask = line => cliAgent({ run: async () => line }).run({ index: 'i.md', ticket, outputs: {} }).catch(e => e);
+  const line = (subtype, extra, result) => JSON.stringify({ type: 'result', subtype, is_error: true, result, session_id: 's', usage: { input_tokens: 1, output_tokens: 2 }, ...extra });
+  assert.equal(classify(await ask(line('error_max_turns', {}, 'I fixed the retry of HTTP 503 and the rate limit, then ran out of turns'))), 'fatal');
+  assert.equal(classify(await ask(line('success', { api_error_status: 503 }, 'API Error'))), 'transient');
+  const limited = await ask(line('success', { api_error_status: 429 }, 'API Error'));
+  assert.equal(classify(limited), 'transient');
+  assert.equal(limited.status, 429);
 });
 
 test('the other presets are data only and build their own command lines', async () => {
@@ -127,6 +142,40 @@ test("making a run's worktree runs none of the repository's checkout hooks (an i
   assert.ok(!existsSync(mark));
 });
 
+test("closing a run whose worktree lost its admin folder removes the folder, as opening one does", async () => {
+  const { repo } = gitRepo();
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
+  const p = await wt.open('run/gone');
+  rmSync(join(repo, '.git', 'worktrees'), { recursive: true, force: true });
+  await wt.close('run/gone');
+  assert.ok(!existsSync(p));
+});
+
+test('a resumed run starts with no index.lock left by the killed job, so its first git add works', async () => {
+  const { repo, g } = gitRepo();
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
+  const p = await wt.open('run/lock');
+  const gitdir = String(g('-C', p, 'rev-parse', '--absolute-git-dir')).trim();
+  writeFileSync(join(gitdir, 'index.lock'), '');
+  assert.throws(() => g('-C', p, 'add', '-A'), /index\.lock/, 'the lock blocks git');
+  assert.equal(await wt.open('run/lock'), p);
+  assert.ok(!existsSync(join(gitdir, 'index.lock')));
+  g('-C', p, 'add', '-A');
+});
+
+test('a fetch from the remote ends after the call time and every other git call after the push time, never the exec default', async () => {
+  const { repo, g } = gitRepo();
+  g('remote', 'add', 'origin', repo); // the repository is its own remote: the fetch works
+  const seen = [];
+  const run = async (cmd, args, o) => { seen.push([args.find(a => ['fetch', 'worktree'].includes(a)), o?.timeout]); return realExec(cmd, args, o); };
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')), run, policy: { callTimeout: 111_000, pushTimeout: 222_000 } });
+  await wt.open('run/t');
+  const by = k => seen.filter(([a]) => a === k).map(([, t]) => t);
+  assert.ok(by('fetch').length);
+  for (const t of by('fetch')) assert.equal(t, 111_000);
+  for (const t of by('worktree')) assert.equal(t, 222_000);
+});
+
 test('one git worktree per run: created, reused on resume, removed when done', async () => {
   const { repo, g } = gitRepo();
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
@@ -168,11 +217,28 @@ test('the runner hands the agent the database and the step; the controller finis
   await runJob(db, { run: 'r', runbook, ticket: { id: 'T-1' }, adapters: { agent } });
   assert.equal(seen[0].db, db);
   assert.equal(seen[0].step.maxTurns, 3);
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'T-2', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('T-2').stage, 'done');
   assert.equal(finished.length, 1);
+});
+
+test('the runner writes the proof entry of an agent step, once per session, whether the step finished or failed', async () => {
+  const { runJob } = await import('../src/runner.mjs');
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
+  const runbook = { id: 'b', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] };
+  const proof = { sessionId: 's1', costUsd: 1 };
+  const agent = { run: async () => ({ status: 'done', result: 'x', proof }) };
+  await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), adapters: { agent } });
+  assert.deepEqual(db.entries('T-1', 'proof').map(e => e.body), [proof]);
+  db.startRun({ id: 'r2', ticket: 'T-1', job: 'build' });
+  const failing = { run: async () => { throw Object.assign(new Error('agent stopped'), { proof: { sessionId: 's2', costUsd: 2 } }); } };
+  const res = await runJob(db, { run: 'r2', runbook, ticket: db.ticket('T-1'), adapters: { agent: failing } });
+  assert.equal(res.state, 'failed');
+  assert.deepEqual(db.entries('T-1', 'proof').map(e => e.body.costUsd).sort(), [1, 2]);
 });
 
 test('the account pool env hook sets the variables and sees the proof usage', async () => {
@@ -188,8 +254,7 @@ test('an agent CLI that exits non-zero with a result on stdout reports that resu
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
   const out = '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":81,"session_id":"s","total_cost_usd":4.1,"usage":{"input_tokens":1,"output_tokens":2}}';
   const run = async () => { throw Object.assign(new Error('claude exited 1: '), { code: 1, out, err: '' }); };
-  await assert.rejects(cliAgent({ run }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), /error_max_turns/);
-  assert.equal(db.entries('T-1', 'proof')[0].body.turns, 81);
+  await assert.rejects(cliAgent({ run }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), e => /error_max_turns/.test(e.message) && e.proof.turns === 81);
 });
 
 test('the agent output names the branch of its run worktree, so the push finds the work the agent committed', async () => {
@@ -202,6 +267,18 @@ test('the agent output names the branch of its run worktree, so the push finds t
   const p = join(dir, 'T-9-1796702574813-3');
   assert.equal(execFileSync('git', ['-C', p, 'branch', '--show-current']).toString().trim(), out.branch);
   await agent.finish({ run: 'T-9#1796702574813-3' });
+});
+
+test('a worktree the agent moved to another branch stops the run, and with no worktree only the engine branch name stands', async () => {
+  const { repo } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  const moved = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => { execFileSync('git', ['-C', o.cwd, 'checkout', '-q', '-b', 'production']); return sample; } });
+  await assert.rejects(moved.run({ run: 'T-9#1-1', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} }), e => /not its own branch of\/T-9/.test(e.message) && e.kind === 'fatal');
+  // No worktree: the agent's RESULT names a branch; only the engine's own name for the ticket is kept.
+  const named = branch => sample.replaceAll('of/T-1', branch);
+  const plain = branch => cliAgent({ run: async () => named(branch) }).run({ run: 'r', index: 'i.md', ticket: { id: 'T-9' }, outputs: {} });
+  assert.equal((await plain('production')).branch, undefined);
+  assert.equal((await plain('of/T-9')).branch, 'of/T-9');
 });
 
 test('a run branch is named for its ticket, and a resumed run keeps the branch its worktree already has', async () => {
@@ -315,17 +392,15 @@ test('open commits the dirty edits of a kept worktree as WIP before it removes i
   await wt.close('T-7#2-1');
 });
 
-test('a worktree whose add was cut short (no ready marker) is removed and made again on resume, not reused', async () => {
+test('a worktree whose add was cut short (git still locks it as initializing) is removed and made again on resume, not reused', async () => {
   const { repo } = gitRepo();
   const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
   const p = await wt.open('run/half');
   writeFileSync(join(p, 'stale'), 'x');
-  const b = wt.branch('run/half');
-  execFileSync('git', ['-C', repo, 'config', '--unset-all', `branch.${b}.of-ready`]); // as if the kill came before the marker
+  execFileSync('git', ['-C', repo, 'worktree', 'lock', '--reason', 'initializing', p]);
   const again = await wt.open('run/half');
   assert.equal(again, p);
   assert.ok(!existsSync(join(p, 'stale')));
-  assert.equal(execFileSync('git', ['-C', repo, 'config', '--get', `branch.${b}.of-ready`]).toString().trim(), 'run/half');
   await wt.close('run/half');
 });
 
@@ -343,19 +418,21 @@ test('a stale index.lock left by a killed git is removed, so close commits the W
   assert.equal(execFileSync('git', ['-C', repo, 'show', `${wt.branch('T-L1#1-1')}:work.txt`]).toString(), 'only copy\n');
 });
 
-test('a git lock that another process holds for a moment is retried, not failed', async () => {
+test('a git lock error from open reaches the runner as a held fault: the step waits and the run does not fail', async () => {
+  const { runJob } = await import('../src/runner.mjs');
   const { repo } = gitRepo();
-  let fails = 2;
-  const run = (cmd, args, o) => {
-    if (cmd === 'git' && args.includes('--unset-all') && fails-- > 0)
-      return Promise.reject(new Error('error: could not lock config file /x/.git/config: File exists'));
-    return realExec(cmd, args, o);
-  };
-  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')), run });
-  const p = await wt.open('T-L2#1-1');
-  assert.ok(existsSync(p));
-  assert.equal(fails, -1, 'the call failed twice and then went through');
-  await wt.close('T-L2#1-1');
+  let fails = 1;
+  const git = (cmd, args, o) => (args.includes('worktree') && args.includes('add') && fails-- > 0
+    ? Promise.reject(new Error('fatal: Unable to create \'/x/.git/refs/heads/of/T-L2.lock\': File exists.'))
+    : realExec(cmd, args, o));
+  const agent = cliAgent({ preset: 'codex', repo, worktrees: mkdtempSync(join(tmpdir(), 'of-agent-wt-')), git, run: async () => 'RESULT: {"status":"done","result":"ok"}' });
+  const db = open();
+  const runbook = { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] };
+  const first = await runJob(db, { run: 'T-L2#1-1', runbook, ticket: { id: 'T-L2' }, adapters: { agent } });
+  assert.equal(first.state, 'waiting');
+  assert.equal(first.kind, 'transient');
+  const again = await runJob(db, { run: 'T-L2#1-1', runbook, ticket: { id: 'T-L2' }, adapters: { agent } });
+  assert.equal(again.state, 'done', 'the next try finds the lock gone');
 });
 
 test('open makes the worktree again when a killed git worktree add left its admin directory locked as initializing', async () => {
@@ -363,9 +440,20 @@ test('open makes the worktree again when a killed git worktree add left its admi
   const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
   const p = await wt.open('T-L3#1-1');
   execFileSync('git', ['-C', repo, 'worktree', 'lock', '--reason', 'initializing', p]);
-  execFileSync('git', ['-C', repo, 'config', '--unset-all', `branch.${wt.branch('T-L3#1-1')}.of-ready`]);
   rmSync(p, { recursive: true, force: true });
   const p2 = await wt.open('T-L3#1-1');
   assert.ok(existsSync(join(p2, '.git')));
   await wt.close('T-L3#1-1');
+});
+
+test('the agent child sees only the basics, its preset keys and the account variables of the engine environment', async () => {
+  const keep = { LINEAR_API_KEY: process.env.LINEAR_API_KEY, OF_TOKEN: process.env.OF_TOKEN, OPENAI_API_KEY: process.env.OPENAI_API_KEY, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY };
+  Object.assign(process.env, { LINEAR_API_KEY: 'lin', OF_TOKEN: 'tok', OPENAI_API_KEY: 'oa', ANTHROPIC_API_KEY: 'an' });
+  try {
+    const script = 'console.log("RESULT: " + JSON.stringify({status:"done",result:Object.keys(process.env).sort().join(",")}))';
+    const out = await cliAgent({ preset: 'codex', cmd: process.execPath, args: ['-e', script], env: go => go({ CODEX_HOME: '/acct' }) }).run({ index: 'i.md', ticket, outputs: {} });
+    const seen = out.result.split(',');
+    assert.ok(seen.includes('PATH') && seen.includes('OPENAI_API_KEY') && seen.includes('CODEX_HOME'));
+    for (const k of ['LINEAR_API_KEY', 'OF_TOKEN', 'ANTHROPIC_API_KEY']) assert.ok(!seen.includes(k), `${k} reached the agent`);
+  } finally { for (const [k, v] of Object.entries(keep)) v === undefined ? delete process.env[k] : (process.env[k] = v); }
 });
