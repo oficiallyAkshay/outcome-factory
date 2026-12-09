@@ -271,6 +271,7 @@ test('a fresh plan: work placed ahead takes the slot, equal work never swaps, a 
   db.placeOutcome('a', { order: 0 });
   assert.deepEqual(ideal(db, lay).map(p => p.ticket.id), ['high'], 'work placed ahead takes the slot');
   db.setStep('low#1', 'pr', 'done', 'https://example.invalid/o/r/pull/1'); // the build opened its pull request
+  db.setPr('low#1', 1);
   db.setStage('low', 'done');
   assert.deepEqual(ideal(db, lay), [], 'a build whose ticket the tracker closed keeps its slot');
 });

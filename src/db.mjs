@@ -634,7 +634,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'startFails', 'openQuestion', 'openQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'startFails', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };
@@ -738,6 +738,9 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // How many times a run's job died before it wrote a step.
     startFails: run => Number(api.meta(`startfails:${run}`) ?? 0),
     setStartFails: (run, n) => api.meta(`startfails:${run}`, n || null),
+    // The run's pull request number: one fact, written by the step that opens the pull request, never read from step outputs.
+    pr: run => Number(api.meta(`pr:${run}`)) || null,
+    setPr: (run, n) => api.meta(`pr:${run}`, n),
     // The next number of the one change counter (the triggers take the same counter for rows); returns it.
     bumpChange() {
       st(`UPDATE meta SET value=value+1 WHERE key='change'`).run();

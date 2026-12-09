@@ -6,7 +6,6 @@
 // A ticket waiting on a blocker or an answer is not ready, so it holds no slot.
 import { layoutOf, modeOf } from './lanes.mjs';
 import { stageFacts } from './stage.mjs';
-import { prNumber } from './steps.mjs';
 
 // A ticket is ready when the tracker holds it open (not in a state the config leaves unmapped), its stage allows
 // work, every blocker is done, and no question waits for an answer.
@@ -161,7 +160,7 @@ const byTurn = (B, keep = new Set()) => (a, b) => {
 // while it looks). The planner and the API both count slots from this one list.
 // True when the run has opened a pull request: the one case where a closed ticket's build should finish.
 export function hasPr(db, runId) {
-  try { prNumber(Object.fromEntries(db.runSteps(runId).map(x => [x.id, x.output]))); return true; } catch { return false; }
+  return db.pr(runId) !== null;
 }
 
 export function workingRuns(db) {

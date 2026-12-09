@@ -326,7 +326,9 @@ test('a repo without auto-merge: arming with pending checks waits, and the merge
   const hub = github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } });
   assert.equal(await hub.armMerge(7), MERGE_LATER);
   const { waits } = builtins({ github: hub });
-  const ctx = { ticket: { id: 'T-1' }, outputs: { pr: 'https://github.com/o/r/pull/7', arm: MERGE_LATER }, step: {} };
+  const db = open();
+  db.setPr('T-1#1', 7);
+  const ctx = { db, run: 'T-1#1', ticket: { id: 'T-1' }, outputs: { pr: 'https://github.com/o/r/pull/7', arm: MERGE_LATER }, step: {} };
   assert.equal(await waits['github.pr.merged'](ctx), false);
   assert.equal(merged, false);
   checks = 'SUCCESS';
@@ -499,7 +501,7 @@ test('the pull request body closes the ticket, so the tracker closes it on merge
   const { builtins } = await import('../src/steps.mjs');
   let body;
   const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/1'; } } });
-  await code['github.pr.open']({ ticket: { id: 'T-7', title: 't' }, outputs: {}, step: {} });
+  await code['github.pr.open']({ db: open(), run: 'T-7#1', ticket: { id: 'T-7', title: 't' }, outputs: {}, step: {} });
   assert.match(body, /^Closes T-7\b/m);
 });
 
@@ -507,8 +509,27 @@ test('a pull request with no branch named opens on the ticket branch of the agen
   const { builtins } = await import('../src/steps.mjs');
   let branch;
   const { code } = builtins({ agent: { branchPrefix: 'bots/' }, github: { openPr: async o => { branch = o.branch; return 'https://github.com/o/r/pull/1'; } } });
-  await code['github.pr.open']({ ticket: { id: 'T-7', title: 't' }, outputs: {}, step: {} });
+  await code['github.pr.open']({ db: open(), run: 'T-7#1', ticket: { id: 'T-7', title: 't' }, outputs: {}, step: {} });
   assert.equal(branch, 'bots/T-7');
+});
+
+// The run's pull request is one recorded fact, written by the open step. An agent's result that carries a pull request
+// url of its own never retargets the arm, the checks or the merge.
+test('an agent result naming another pull request never sets the number the merge steps use', async () => {
+  const { builtins } = await import('../src/steps.mjs');
+  const { runJob } = await import('../src/runner.mjs');
+  const db = open();
+  db.upsertTicket({ id: 'T-9', source: 'test', job: 'build', stage: 'ready' });
+  db.startRun({ id: 'T-9#1', ticket: 'T-9', job: 'build' });
+  const armed = [];
+  const github = { openPr: async () => 'https://github.com/o/r/pull/1', armMerge: async n => { armed.push(n); return 'armed'; } };
+  const agent = { run: async () => ({ status: 'done', result: 'x', url: 'https://github.com/o/r/pull/99' }) };
+  const { code } = builtins({ github });
+  const runbook = { id: 'b', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'open', kind: 'code', run: 'github.pr.open' }, { id: 'arm', kind: 'code', run: 'github.pr.arm' }] };
+  const res = await runJob(db, { run: 'T-9#1', runbook, ticket: db.ticket('T-9'), code, adapters: { agent } });
+  assert.equal(res.state, 'done');
+  assert.equal(db.pr('T-9#1'), 1);
+  assert.deepEqual(armed, [1]);
 });
 
 test('a tracker reopen of a ticket the engine finished makes it ready for a new build', async () => {

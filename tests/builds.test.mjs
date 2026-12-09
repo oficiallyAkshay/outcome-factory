@@ -210,6 +210,7 @@ test('the github waits hand a short GitHub fault to the runner as transient inst
   const db = open(':memory:');
   const runbook = { id: 'b', steps: [{ id: 'merged', kind: 'wait', until: 'github.pr.merged' }] };
   db.setStep('r', 'b/pr', 'done', 'https://github.com/o/r/pull/3');
+  db.setPr('r', 3);
   const res = await runJob(db, { run: 'r', runbook: { id: 'b', steps: [{ id: 'pr', kind: 'code', run: 'none' }, ...runbook.steps] }, ticket: { id: 'T-10' }, waits });
   assert.equal(res.state, 'waiting');
   assert.equal(res.kind, 'transient');

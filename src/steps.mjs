@@ -8,6 +8,9 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { privateWords, screenDiff, screenText, cleared } from './screen.mjs';
 
+// The run's pull request number, the one fact the open step recorded.
+const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
+
 // A build whose branch held no new commits opened no pull request: the PR steps pass through.
 const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
 
@@ -52,13 +55,15 @@ export function builtins(adapters) {
       cleared(db, ticket.id, stops);
       return h.push({ branch, cwd: step.cwd });
     },
-    'github.pr.open': async ({ db, ticket, outputs, step }) => {
+    'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
       say(db, ticket, { branch: pr.branch, title: pr.title, body: pr.body });
-      return hub(ticket).openPr(pr);
+      const url = await hub(ticket).openPr(pr);
+      db.setPr(run, prNumber({ url })); // the run's one pull request fact: later steps and the controller read it, never an output
+      return url;
     },
-    'github.pr.arm': async ({ ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(prNumber(outputs))),
-    'github.pr.merge': async ({ ticket, outputs, step }) => hub(ticket).merge(prNumber(outputs), { auto: !!step.auto }),
+    'github.pr.arm': async ({ db, run, ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(pullOf(db, run))),
+    'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket).merge(pullOf(db, run), { auto: !!step.auto }),
     // The outcome review. children: what the review reads. apply: act on its verdict (met, more or ask).
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
@@ -77,7 +82,7 @@ export function builtins(adapters) {
     // Met when every check passes; waits while any run; fails the job on a failed check or a conflict.
     'github.checks.green': wakesOn(['check.finished'], patient(async ({ db, run, ticket, outputs, step }) => {
       if (noPr(outputs)) return true;
-      const n = prNumber(outputs);
+      const n = pullOf(db, run);
       if (await hub(ticket).conflicts(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       const { state, failing } = await hub(ticket).checks(n);
       if (['pass', 'fail'].includes(state)) await noteCi(db, run, ticket, hub(ticket), n);
@@ -87,7 +92,7 @@ export function builtins(adapters) {
     // A merge is armed once the checks pass, so a finished check wakes the merge wait too.
     'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], patient(async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
-      const n = prNumber(outputs);
+      const n = pullOf(db, run);
       const { state, mergeable, mergeStateStatus, statusCheckRollup, headRefName, headRefOid } = await hub(ticket).pr(n);
       if (state === 'MERGED') { if (headRefName) await hub(ticket).deleteBranch?.(headRefName); return true; }
       if (state === 'CLOSED') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });

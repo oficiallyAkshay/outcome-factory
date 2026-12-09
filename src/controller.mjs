@@ -15,7 +15,6 @@ import { takeNote, repost } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead } from './outcomes.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
-import { prNumber } from './steps.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 
 // A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
@@ -260,7 +259,7 @@ export function createController(db, cfg) {
   // A live run's arm step then reads MERGE_LATER.
   const disarmedHold = new Set();
   async function disarmArmed(states, why) {
-    const runs = db.raw.prepare(`SELECT r.id, r.state FROM runs r WHERE r.state IN (${states.map(() => '?').join(',')}) AND EXISTS (SELECT 1 FROM steps s WHERE s.run=r.id AND s.output LIKE '%/pull/%')`).all(...states);
+    const runs = db.raw.prepare(`SELECT r.id, r.state FROM runs r WHERE r.state IN (${states.map(() => '?').join(',')}) AND EXISTS (SELECT 1 FROM meta WHERE key='pr:'||r.id)`).all(...states);
     for (const { id: run, state } of runs) {
       const live = OPEN_RUN.includes(state);
       // The once-per-pause memory is keyed by run and state: a run that moves to 'cancelled' in the pause (its in-flight
@@ -271,8 +270,7 @@ export function createController(db, cfg) {
       if (Number(db.meta(`disarmwait:${run}`) ?? 0) > db.now()) continue;
       const ticket = db.ticket(db.run(run).ticket);
       const steps = db.runSteps(run);
-      let n = null;
-      try { n = prNumber(Object.fromEntries(steps.map(x => [x.id, x.output]))); } catch { /* no pull request */ }
+      const n = db.pr(run);
       if (n === null) continue;
       // The arm step names the alarm: the one that reads armed or MERGE_LATER, else the one that is called arm.
       const armId = (steps.find(x => x.output === 'armed' || x.output === MERGE_LATER) ?? steps.find(x => /(^|\/)arm$/.test(x.id)))?.id ?? 'arm';
