@@ -147,6 +147,7 @@ const commands = {
     console.log(`started ${await pullAndTick(b)}`); await b.ctl.settle();
   },
   async serve() {
+    await platform.envSecret('LINEAR_API_KEY'); // the Keychain's key when env has none (the Mac app starts serve without one)
     try { pullSeconds(o.every); } catch (e) { console.error(e.message); process.exitCode = 1; return; } // a bad --every stops here, before any engine work
     // One engine per Mac: when one already answers, this start is a no-op. A planned restart names the engine it replaces.
     const except = [Number(process.env.OF_REPLACES_PID)].filter(Boolean);
