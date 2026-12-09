@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { intentOf as intentOfState, tickLine } from '../../src/stage.mjs';
 import { PUSH_TRIES } from '../../src/policy.mjs';
+import { rolesOf } from '../../src/roles.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -38,6 +39,9 @@ export function linear({
   const isGate = i => gateRes.some(r => r.test(i.title ?? '')) || (i.labels?.nodes ?? []).some(l => gateLabels.includes(l.name));
   const outcomeFor = i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? null); // no project: no outcome, a standalone ticket (never the team key)
   const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
+  // Backlog is parked, not stopped: nobody started the ticket, so no config may map it to a stop (a stopped ticket reads as
+  // failed or cancelled and can be refiled). A mapping to an open or ready intent stays; a stop or cancel becomes held.
+  for (const k of Object.keys(map.in)) if (/^backlog$/i.test(k) && ['stopped', 'cancelled'].includes(map.in[k])) map.in[k] = 'held';
   const limit = { remaining: null, reset: null, retryAt: null };
   function readLimit(headers) {
     const rem = headers.get('x-ratelimit-requests-remaining');
@@ -206,7 +210,7 @@ export function linear({
         await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue', 'Comment'] } });
       }
     },
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work', key, backlog = false }) {
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work', key, backlog = false, repo = null }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
       const teamId = await teamIdOf(teamOfId(parent));
       const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
@@ -214,7 +218,11 @@ export function linear({
       let labelIds;
       if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }
       else if (job && job !== defaultJob) labelIds = [await label(`job:${job}`)];
-      const backlogId = backlog ? await stateId('Backlog', teamOfId(parent)) : null; // backlog: filed in the Backlog state, not started
+      // repo: the repository the ticket belongs to, as the `repo:` label toTicket reads back (a gate has none).
+      if (repo && kind !== 'gate') labelIds = [...(labelIds ?? []), await label(`repo:${repo}`)];
+      // backlog: filed in the Backlog state, not started. A team with no such state refuses: a ticket in the default state would start.
+      const backlogId = backlog ? await stateId('Backlog', teamOfId(parent)) : null;
+      if (backlog && !backlogId) throw Object.assign(new Error(`linear: team ${teamOfId(parent)} has no Backlog state to file ${title} in`), { kind: 'fatal' });
       const input = { teamId, title, ...(backlogId ? { stateId: backlogId } : {}), ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
       const id = idOf(key);
       const made = await once(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input: { ...input, id } }, 'issue', id);
@@ -251,6 +259,13 @@ export function linear({
           return gql(`mutation($id:String!,$b:String!){commentUpdate(id:$id,input:{body:$b}){success}}`, { id, b: text });
         throw e;
       }
+    },
+    // The roles of a ticket, read now from its role-record links (src/roles.mjs). A read that fails throws: the caller never
+    // takes a ticket that was not read for one with no role.
+    async roles(issueId) {
+      const { issue } = await gql(`query($id:String!){issue(id:$id){attachments(first:100){nodes{url createdAt}}}}`, { id: issueId });
+      if (!issue) throw new Error(`linear: no issue ${issueId}`);
+      return rolesOf(issue.attachments?.nodes);
     },
     async moveTo(issueId, stateName) {
       const s = await stateId(stateName, teamOfId(issueId));

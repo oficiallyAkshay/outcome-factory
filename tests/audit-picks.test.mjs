@@ -12,7 +12,7 @@ const AUDIT = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' 
 function setup(out) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'OSS-1', source: 'test', title: 'Conductor', job: 'review', intent: 'open' });
-  db.upsertTicket({ id: 'OSS-2', source: 'test', title: 'Ensemble: full audit', parent: 'OSS-1', job: 'build', intent: 'open' });
+  db.upsertTicket({ id: 'OSS-2', source: 'test', title: 'Ensemble: full audit', parent: 'OSS-1', job: 'build', intent: 'open', labels: ['role:audit-pick'] });
   db.startRun({ id: 'OSS-2#1', ticket: 'OSS-2', job: 'build' });
   const reported = [];
   const adapters = { agent: { run: async () => out }, tracker: local({ db }) };

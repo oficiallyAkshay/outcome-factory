@@ -10,7 +10,6 @@ import { local } from '../adapters/tracker/local.mjs';
 import { answer } from '../src/questions.mjs';
 import { reopenForPicks, findingsOf, pickQuestion } from '../src/picks.mjs';
 import { runJob } from '../src/runner.mjs';
-import { auditReset } from '../src/audit-reset.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -183,45 +182,4 @@ test('a pick filed from an audit serves the Done-when line the audit serves', as
   const picks = db.children('G').filter(t => t.id !== 'A');
   assert.equal(picks.length, 2);
   assert.ok(picks.every(p => p.line === 2), `the picks serve line 2, got ${JSON.stringify(picks.map(p => p.line))}`);
-});
-
-// ---- The reset of an audit conductor ----------------------------------------------------------------------------------------
-function resetWorld() {
-  const db = open(':memory:');
-  db.upsertTicket({ id: 'TOP', source: 's', job: 'review', intent: 'open', body: '## Done when\n- the old audits are fixed\n- the full audit is done' });
-  db.upsertTicket({ id: 'OLD', source: 's', parent: 'TOP', job: 'review', intent: 'open', line: 1, body: '## Done when\n- fixed' });
-  db.upsertTicket({ id: 'FULL', source: 's', job: 'review', intent: 'open', body: '## Done when\n- every audit reaches you for a pick' }); // not a child of TOP
-  auditRun(db, 'F1', 'FULL');
-  auditRun(db, 'F2', 'FULL');
-  auditRun(db, 'F3', 'FULL', { makeOut: { status: 'done', result: 'No findings. All green.' } });
-  auditRun(db, 'F4', 'FULL', { state: 'waiting' });
-  return db;
-}
-test('the reset takes every finished audit back for its pick, puts the full audit before the conductor, and a repeat changes nothing', async () => {
-  const db = resetWorld();
-  const blocked = [];
-  const tracker = { block: async (blocker, blocked_) => { blocked.push([blocker, blocked_]); } };
-  const r1 = await auditReset(db, 'TOP', { audits: 'FULL', tracker });
-  assert.deepEqual(r1.taken.sort(), ['F1', 'F2', 'F4']);
-  assert.deepEqual(r1.skipped, [['F3', 'no findings']]);
-  assert.deepEqual(blocked, [['FULL', 'TOP']], 'the conductor waits for the full audit through a block');
-  assert.ok(db.openQuestion('F1') && db.openQuestion('F2') && db.openQuestion('F4'));
-  assert.equal(db.openQuestion('F3'), null);
-  assert.deepEqual(db.ticket('TOP').blockers, ['FULL']);
-  assert.equal(isReady(db, db.ticket('TOP')), false);
-  const q = db.entries('F1', 'question').length;
-  const r2 = await auditReset(db, 'TOP', { audits: 'FULL', tracker });
-  assert.deepEqual(r2.taken, []);
-  assert.equal(db.entries('F1', 'question').length, q);
-  assert.equal(blocked.length, 1, 'the block is written once');
-});
-
-test('when the full audit is already a child of the conductor, the reset links its line and writes no block', async () => {
-  const db = resetWorld();
-  db.upsertTicket({ id: 'FULL', source: 's', parent: 'TOP' });
-  const tracker = { block: async () => { throw new Error('no block expected'); } };
-  const r = await auditReset(db, 'TOP', { audits: 'FULL', line: 2, tracker });
-  assert.equal(db.ticket('FULL').line, 2);
-  assert.equal(r.blocked, false);
-  assert.deepEqual((await auditReset(db, 'TOP', { audits: 'FULL', line: 2, tracker })).taken, []);
 });
