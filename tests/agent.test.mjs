@@ -218,6 +218,18 @@ test('the agent output names the branch of its run worktree, so the push finds t
   await agent.finish({ run: 'T-9#1796702574813-3' });
 });
 
+test('a worktree the agent moved to another branch stops the run, and with no worktree only the engine branch name stands', async () => {
+  const { repo } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  const moved = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => { execFileSync('git', ['-C', o.cwd, 'checkout', '-q', '-b', 'production']); return sample; } });
+  await assert.rejects(moved.run({ run: 'T-9#1-1', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} }), e => /not its own branch of\/T-9/.test(e.message) && e.kind === 'fatal');
+  // No worktree: the agent's RESULT names a branch; only the engine's own name for the ticket is kept.
+  const named = branch => sample.replaceAll('of/T-1', branch);
+  const plain = branch => cliAgent({ run: async () => named(branch) }).run({ run: 'r', index: 'i.md', ticket: { id: 'T-9' }, outputs: {} });
+  assert.equal((await plain('production')).branch, undefined);
+  assert.equal((await plain('of/T-9')).branch, 'of/T-9');
+});
+
 test('a run branch is named for its ticket, and a resumed run keeps the branch its worktree already has', async () => {
   const { repo, g } = gitRepo();
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));

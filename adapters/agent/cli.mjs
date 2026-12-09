@@ -14,7 +14,7 @@ import { parseStream } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
-import { worktrees as makeWorktrees } from './worktree.mjs';
+import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
 import { readFileSync, realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 
@@ -121,7 +121,13 @@ export function cliAgent(cfg = {}) {
         // given; files: its attachments, kept only when they are in its worktree, for the runner to store as blobs).
         if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
         // The run's worktree branch holds the commits, whatever branch the agent names: the push step reads it from here.
-        if (dir) r.branch = await wt.branchAt(runId, ticket?.id);
+        // A worktree the agent moved to another branch stops the run: the engine pushes only the branch it made. With no
+        // worktree only the engine's own branch name stands; the agent's word for another is data, not a branch to push.
+        if (dir) {
+          const at = await wt.branchAt(runId, ticket?.id), own = wt.branch(runId, ticket?.id);
+          if (at !== own) throw Object.assign(new Error(`the run's worktree is on branch ${at}, not its own branch ${own}; nothing is pushed`), { kind: 'fatal', proof });
+          r.branch = at;
+        } else if (r.branch !== branchFor(ticket?.id, branchPrefix)) delete r.branch;
         if (Object.keys(cut).length) r.cut = cut;
         return proof ? { ...r, proof } : r; // the proof entry: the runner writes it, here and on a failed step (error.proof)
       });
