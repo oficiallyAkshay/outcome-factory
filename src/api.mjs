@@ -195,7 +195,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }), now: nowOf(db, labelOf) });
   const placed = (tickets, { B, isHead, why, now } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
-    const out = { ...t, line: t.line ?? null, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null };
+    const out = { ...t, roles: t.roles ?? [], line: t.line ?? null, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos } : out;
   });
   const outcomeKeyOf = (id, ctx) => {

@@ -106,6 +106,13 @@
             },
             "description": "The tracker's label names on the ticket, given to the agent in the run package."
           },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ticket's roles, read from its role-record link on the tracker (for example design-review, audit-pick, owner-review). A ticket with audit-pick or owner-review sends its findings to the owner first. Empty when it has none."
+          },
           "rank": {
             "type": "number"
           },
