@@ -18,7 +18,6 @@ One page per command of the `outcome-factory` CLI.
 | [lanes](lanes.md) | Lists the lanes with their mode, slots and what each one takes. |
 | [lane](lane.md) | Sets one lane's mode in the config. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
-| [lessons](lessons.md) | Fills the lesson store from a folder of markdown lesson files. |
 | [learn](learn.md) | Runs one learning pass now: reads the runs finished since the last pass and proposes lessons. |
 | [screen](screen.md) | Names each commit of a repository that holds a private word, before the repository goes public. |
 | [webhooks](webhooks.md) | Registers the Linear and GitHub webhooks that make the tracker pull a slow fallback. |

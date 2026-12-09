@@ -235,6 +235,17 @@ A page the engine serves may call the API from its own origin. A front end on an
 To allow other origins, set `"cors": ["https://ui.example"]` in the config (`"*"` allows any).
 Preflight `OPTIONS` answers `204`. The `x-total-count` header is exposed.
 
+## Lessons
+
+```
+POST /api/lessons
+{ "text": "Run the tests first", "scope": "all", "status": "kept", "source": "notes/testing.md" }
+```
+
+`text` is required. `scope` is `all` (default), `repo:<name>` or `board:<name>`. `status` is `proposed` (default) or `kept`. `source` is a free label of where the lesson came from.
+Answers `200` with the lesson. The same text again is not an error: it answers the stored lesson, adds the source and never lowers its status.
+A text the store refuses (too short, too long, a private word, no text, or another status) answers `400` with the reason. `POST /api/lessons/:id` keeps or retires a stored lesson.
+
 ## Adding a route
 
 Add one line to the `routes` table in `src/api.mjs` (`{ method, path, handler }`, with `:name` for a path part)
