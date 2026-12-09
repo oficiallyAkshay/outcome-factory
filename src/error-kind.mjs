@@ -1,5 +1,5 @@
 // One list of the faults that are short, shared by the runner and every adapter. A short fault is one a later try
-// usually clears: a network fault, a lost credential (an outage of the machine, held with no try charged), a timeout, a 5xx answer, a GraphQL fault on the server's side, a rate limit.
+// usually clears: a network fault, a lost credential or a tool missing from PATH (an outage of the machine, held with no try charged), a timeout, a 5xx answer, a GraphQL fault on the server's side, a rate limit.
 // A local resource fault (a locked or full database, a full disk, too many open files) is also short, and the
 // run must not fail for it: the runner rethrows it so the claim lapses and the controller starts the run again.
 const NET_CODES = /^(ECONN\w*|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ENETUNREACH|EHOSTUNREACH|UND_ERR_\w+)$/;
@@ -23,6 +23,7 @@ export const isLocalFault = e => chain(e).some(x => LOCAL_CODES.test(String(x.co
 function isNetworkFault(e) {
   for (const x of chain(e)) {
     if (NET_CODES.test(String(x.code ?? ''))) return true;
+    if (x.code === 'ENOENT' && /^spawn (?!sh$)/.test(String(x.syscall ?? ''))) return true; // a tool (gh, git, the agent) missing from PATH is a fault of the machine; sh is the shell step's own spawn, so its ENOENT is a missing folder
     if (['AbortError', 'TimeoutError'].includes(x.name)) return true;
   }
   const status = Number(e?.status ?? e?.statusCode);

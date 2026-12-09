@@ -36,3 +36,19 @@ test('only a lost login holds a step as an outage: a 401 or its words; a 403 is 
     assert.ok(!isServerFault(e), e.message);
   assert.equal(classify(Object.assign(new Error('forbidden'), { status: 403 })), 'fatal');
 });
+
+test('a tool missing from PATH is a machine fault: a wait holds with no try charged and the held error names the command; reading a missing file stays fatal', async () => {
+  const missing = tool => Object.assign(new Error(`spawn ${tool} ENOENT`), { code: 'ENOENT', syscall: `spawn ${tool}`, path: tool });
+  assert.equal(kindOf(missing('gh')), 'transient');
+  assert.equal(kindOf(missing('sh')), 'fatal'); // the shell step's own spawn: a missing folder, not a missing tool
+  assert.equal(kindOf(Object.assign(new Error("ENOENT: no such file or directory, open '/x'"), { code: 'ENOENT', syscall: 'open' })), 'fatal');
+  const db = open(':memory:');
+  try {
+    const runbook = { id: 'x', steps: [{ id: 'w', kind: 'wait', until: 'merged' }] };
+    for (let i = 0; i < 5; i++) await runJob(db, { run: 'r', runbook, ticket: T('N-1', 'x'), waits: { merged: () => { throw missing('gh'); } }, policy: { transientTries: 2 } });
+    const s = db.step('r', 'x/w');
+    assert.equal(s.state, 'waiting');
+    assert.equal(s.output.tries, 0);
+    assert.match(s.output.error, /spawn gh ENOENT/);
+  } finally { db.close(); }
+});
