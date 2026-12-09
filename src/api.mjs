@@ -11,7 +11,6 @@ import { decideLaneMode } from './compare.mjs';
 import { createHooks, trackerHealth, readRaw } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { reviewRounds, planGoal, REVIEW_JOB } from './outcomes.mjs';
-import { choiceOf } from './questions.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
 import { VERSION } from './update.mjs';
@@ -291,7 +290,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const q = db.entries(params.id, 'question').find(e => e.round === round);
       if (!q) throw httpError(409, 'no question in that round');
       if (choice !== null && !q.body.choices?.some(c => (c.label ?? c) === choice)) throw httpError(400, 'choice is not one the question offers');
-      if (q.body.choices?.length && !choiceOf(q.body, { choice, text })) throw httpError(400, 'the answer must name one of the choices');
       if (typeof text !== 'string' || (choice === null && !text.trim())) throw httpError(400, 'a choice or text is required');
       // One event per round: the controller writes the answer when it reads it. A round that has its answer (written, or sent and not read yet)
       // makes the same request a replay (200, with the stored answer); another answer is 409, not dropped in silence.

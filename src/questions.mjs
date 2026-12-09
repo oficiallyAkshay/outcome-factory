@@ -1,5 +1,5 @@
-// Questions over many rounds. A question with choices is answered only by one choice named exactly (its label); any
-// other note is kept as a note and the question stays open. A question with no choices takes any note as its answer.
+// Questions over many rounds. An answer is a choice, free text, or both. Words are never matched to the offered choices:
+// an answer names a choice only when it is that choice exactly (its label); any other words are a free-text answer.
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
 import { openQuestion } from './router.mjs';
 import { approvalKey, refusal } from './screen.mjs';
@@ -86,15 +86,13 @@ export function choiceOf(question, a) {
 export const answerInstruction = (question, choice, text) =>
   `You asked: ${question ?? ''}\nThe owner answered: ${[choice, text].filter(Boolean).join(': ')}`;
 
-// A typed answer, recorded with no agent in between. Only the open round takes one, and a question with choices takes
-// only an answer that names one of them exactly. Returns false when it took none (the round is not open, it already has
-// its answer, or no choice was named): the caller keeps the words as a note.
+// A typed answer, recorded with no agent in between. Only the open round takes one. Returns false when it took none
+// (the round is not open, or it already has its answer): the caller keeps the words as a note.
 export function answer(db, ticket, { round, choice = null, text = '', note }) {
   const added = db.tx(() => {
     const q = openQuestion(db, ticket);
     if (q?.round !== round) return false;
     const named = choiceOf(q.body, { choice, text });
-    if (q.body.choices?.length && !named) return false;
     db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice: named ?? choice, text } : { choice: named ?? choice, text, note }, key: `a:${ticket}:${round}` });
     // Every answer reaches an agent once, as an instruction (takeInstructions): the next agent step of any run sees it.
     // The runner writes the same key for a step that waited on this round, so the two never both deliver.

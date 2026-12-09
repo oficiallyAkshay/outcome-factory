@@ -206,11 +206,16 @@ test('outbound-screen-a-typed-approval-clears-the-stop', async () => {
   const runbook = { id: 'ship', steps: [{ id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-1' } }] };
   const go = run => runJob(db, { run, runbook, ticket: { id: 'T-1' }, code });
   assert.equal((await go('r1')).state, 'waiting');
-  await takeNote(db, 'T-1', { id: 'n0', text: 'yes, approved' });
-  assert.equal((await go('r1')).state, 'waiting', 'words near the choice are no approval');
   await takeNote(db, 'T-1', { id: 'n1', text: 'Approve' });
   assert.equal((await go('r1')).state, 'done');
   assert.deepEqual(hub.pushed, ['of/T-1']);
+  // Words near the choice are no approval: only the exact choice clears the stop, and any other answer refuses.
+  db.upsertTicket({ id: 'T-2', title: 't', source: 'local', intent: 'open' });
+  const go2 = run => runJob(db, { run, runbook: { id: 'ship', steps: [{ id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-2' } }] }, ticket: { id: 'T-2' }, code });
+  assert.equal((await go2('r2')).state, 'waiting');
+  await takeNote(db, 'T-2', { id: 'n2', text: 'yes, approved' });
+  assert.equal((await go2('r2')).state, 'failed');
+  assert.deepEqual(hub.pushed, ['of/T-1'], 'nothing more was pushed');
 });
 
 test('outbound-screen-sees-a-rename-a-mode-change-and-a-binary-by-path', async () => {

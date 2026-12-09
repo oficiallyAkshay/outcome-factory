@@ -55,8 +55,7 @@ highest `change` you read as the next `after`. Do not page with `offset` while r
 
 ## Runs
 
-A run's `state` is `running`, `waiting`, `interrupted`, `cancelling`, `cancelled`, `paused`, `superseded`, `done` or `failed`.
-A `paused` run (no account had room) never resumes: it ends as `superseded` when a new run starts for its ticket.
+A run's `state` is `running`, `waiting`, `interrupted`, `cancelling`, `cancelled`, `superseded`, `done` or `failed`.
 A run's worktree is removed whenever the run ends; its ticket branch (`of/<ticket>` by default) stays while its pull request is open,
 and the next run of the ticket pushes to the same branch, so it updates the same pull request.
 
