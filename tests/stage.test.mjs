@@ -180,3 +180,16 @@ test('no question opens without its words, so the owner never sees a blank box',
   // A question with words and no choices is a free-text question: it carries its words.
   assert.equal(ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'e', text: 'What should the title say?' }), 1);
 });
+
+test('a stage stored under an older rule is derived again when the engine starts', () => {
+  const db = open(':memory:');
+  db.upsertTicket(ticket('T-1'));
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'review' });
+  db.setStep('r1', 'review/apply', 'redo');
+  db.moveRun('r1', ['running'], 'waiting');
+  db.raw.prepare(`UPDATE tickets SET stage='waiting' WHERE id='T-1'`).run(); // what an older engine stored
+  assert.equal(db.ticket('T-1').stage, 'waiting');
+  assert.equal(db.refreshStages(), 1);
+  assert.equal(db.ticket('T-1').stage, 'running');
+  assert.equal(db.refreshStages(), 0, 'nothing moves the second time');
+});

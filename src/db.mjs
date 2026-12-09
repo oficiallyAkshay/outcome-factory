@@ -384,6 +384,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
       return stage;
     },
+    // Every ticket's stage cache read again from its runs and questions, at start: a rule that changed how a stage derives reaches the tickets already stored.
+    refreshStages() {
+      const facts = stageFacts(db);
+      let moved = 0;
+      for (const { id } of st('SELECT id FROM tickets').all()) { const before = api.ticket(id)?.stage; if (api.refreshStage(id, facts.get(id) ?? {}) !== before) moved++; }
+      return moved;
+    },
     setIntent(id, intent) {
       const t = api.ticket(id);
       if (t) api.upsertTicket({ id, source: t.source, intent });
