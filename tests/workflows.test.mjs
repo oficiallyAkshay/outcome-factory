@@ -167,7 +167,7 @@ function fileOpts(db, adapters, files) {
   return { run: 'r', runbook, runbooks: {}, ticket: { id: 'P-9' }, code: workflowSteps(adapters, cfg) };
 }
 
-test('workflow.file screens the text it files, files into the db and falls back without a tracker create', async () => {
+test('workflow.file screens the text it files, files into the db and fails without a tracker create', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-wf-'));
   const wordsFile = join(dir, 'words.txt');
   writeFileSync(wordsFile, 'sekrit\n');
@@ -182,10 +182,10 @@ test('workflow.file screens the text it files, files into the db and falls back 
   assert.equal(ok.state, "done", ok.error);
   assert.equal(tracker.created.length, 1);
   assert.ok(db.ticket(tracker.created[0].id ?? 'none') || db.entries('P-9', 'made').length === 1);
-  // no tracker create: the local fallback files the ticket
+  // no tracker create: the job fails, and nothing is filed
   const db2 = open(':memory:');
   const res = await runJob(db2, fileOpts(db2, { tracker: {}, screen: { wordsFile } }, [{ key: 'k', title: 'T', text: 'a plain plan' }]));
-  assert.equal(res.state, "done", res.error);
-  assert.equal(db2.entries('P-9', 'made').length, 1);
-  assert.ok(db2.ticket(db2.entries('P-9', 'made')[0].body.id));
+  assert.notEqual(res.state, 'done');
+  assert.match(res.error, /no tracker with a create call/);
+  assert.equal(db2.entries('P-9', 'made').length, 0);
 });

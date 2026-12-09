@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
@@ -35,19 +35,17 @@ const issue = (id, over = {}) => ({ id: `uuid-${id}`, identifier: id, title: `Ti
   state: { name: 'Todo', type: 'unstarted' }, parent: null, project: null, labels: { nodes: [] },
   inverseRelations: { nodes: [] }, comments: { nodes: [] }, ...over });
 
-test('the Linear pull is incremental: it asks only for issues updated since the last cursor', async () => {
+test('the Linear pull is incremental: it asks only for issues updated since the position stored in the database', async () => {
   const f = fakeLinear({ issues: [issue('T-1', { updatedAt: '2026-12-01T00:00:00.000Z' }), issue('T-2', { updatedAt: '2026-12-03T00:00:00.000Z' })] });
-  const dir = mkdtempSync(join(tmpdir(), 'of-linear-'));
-  const cursorFile = join(dir, 'cursor.json');
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
-  const first = await t.pull();
+  const db = open();
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
+  const first = await t.pull(db);
   assert.equal(first.length, 2);
   assert.equal(f.calls[0].variables.filter.updatedAt, undefined);
   first.commit(); // the caller stored the events
-  assert.equal(JSON.parse(readFileSync(cursorFile, 'utf8')).since, '2026-12-03T00:00:00.000Z');
-  // A new adapter reads the cursor from the file and passes it on.
-  const again = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
-  const evs = await again.pull();
+  assert.equal(db.kv('linear:since'), '2026-12-03T00:00:00.000Z');
+  // A new adapter reads the position from the database and passes it on.
+  const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl }).pull(db);
   assert.equal(f.calls.at(-1).variables.filter.updatedAt.gte, '2026-12-03T00:00:00.000Z');
   assert.deepEqual(evs.map(e => e.ticket), ['T-2']);
 });
@@ -88,10 +86,10 @@ test('Linear workflow states map to ticket intent by name, then by type', async 
   // The first full pull skips canceled issues; once a cursor exists, a canceled issue maps to its intent.
   // The adapter states intent, never a stage: the engine derives the stage from the intent and its runs.
   assert.deepEqual(by, { 'T-1': 'closed', 'T-2': 'cancelled', 'T-3': 'open' });
-  const dir = mkdtempSync(join(tmpdir(), 'of-linear-'));
-  const later = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile: join(dir, 'c.json') });
-  (await later.pull()).commit();
-  const again = Object.fromEntries((await later.pull()).map(e => [e.ticket, e.payload.intent]));
+  const db = open();
+  const later = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
+  (await later.pull(db)).commit();
+  const again = Object.fromEntries((await later.pull(db)).map(e => [e.ticket, e.payload.intent]));
   assert.equal(again['T-4'], 'cancelled');
 });
 
@@ -109,10 +107,10 @@ test('the engine never reads its own comments back as notes', async () => {
     { id: 'c2', body: `${MARKER} Stage: running`, createdAt: '2026-12-01T00:00:00.000Z' },
   ] } })] });
   // A cursor from an earlier pull: comments written after it are notes (a first pull takes no old comments).
-  const cursorFile = join(mkdtempSync(join(tmpdir(), 'of-lin-')), 'c.json');
-  writeFileSync(cursorFile, JSON.stringify({ since: '2026-11-30T00:00:00.000Z' }));
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
-  const notes = (await t.pull()).filter(e => e.type === 'note');
+  const db = open();
+  db.kv('linear:since', '2026-11-30T00:00:00.000Z');
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
+  const notes = (await t.pull(db)).filter(e => e.type === 'note');
   assert.deepEqual(notes.map(n => n.payload.text), ['please also fix the docs']);
   await t.comment('T-1', 'hello');
   assert.ok(f.calls.at(-1).variables.b.startsWith(MARKER));
@@ -138,16 +136,6 @@ test('stage changes go back to Linear: mapped stages move the state, and a quest
   const before = f.calls.length;
   assert.equal(await t.push(db), 0);
   assert.equal(f.calls.length, before);
-});
-
-test('an empty or half-written cursor file never stops a process: it starts from no cursor, and saves replace the file whole', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'of-cursor-'));
-  const cursorFile = join(dir, 'cursor.json');
-  writeFileSync(cursorFile, '');
-  const f = fakeLinear({ issues: [issue('T-1')] });
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
-  (await t.pull()).commit();
-  assert.ok(JSON.parse(readFileSync(cursorFile, 'utf8')).since);
 });
 
 test('an install scoped to its outcomes reads only those outcomes and their tickets, not the whole team', async () => {
@@ -182,29 +170,36 @@ test('a scoped install reads every depth under its outcome', async () => {
   assert.deepEqual((await t.pull()).map(e => e.ticket), ['T-1', 'T-2', 'T-3']);
 });
 
+// Wraps a fake Linear so every state move the test names fails, as a rejected write does.
+const failMoves = (fetchImpl, bad = () => true) => async (url, init) => {
+  const b = JSON.parse(init.body);
+  if (/issueUpdate/.test(b.query) && bad(b)) return new Response(JSON.stringify({ errors: [{ message: 'boom' }] }), { status: 200, headers: new Headers() });
+  return fetchImpl(url, init);
+};
+
 test('a push entry that keeps failing is skipped with a finding, and the entries after it still reach Linear', async () => {
-  const f = fakeLinear({ states: [{ id: 's1', name: 'Done', type: 'completed' }] });
+  const f = fakeLinear({ states: [{ id: 's1', name: 'Done', type: 'completed' }, { id: 's2', name: 'In Progress', type: 'started' }] });
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
   db.upsertTicket({ id: 'T-2', source: 'linear', job: 'build' });
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
-  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1'); // the team has no "In Progress" state
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: failMoves(f.fetchImpl, b => b.variables.i === 'T-1'), pushFrom: 'start' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1'); // Linear refuses the move of T-1
   db.setStage('T-2', 'done');
   await assert.rejects(t.push(db)); await assert.rejects(t.push(db));
   assert.equal(await t.push(db), 2);
-  assert.match(db.entries('T-1', 'finding').at(-1).body.error, /no workflow state named In Progress/);
+  assert.match(db.entries('T-1', 'finding').at(-1).body.error, /boom/);
   assert.ok(f.calls.some(c => /issueUpdate/.test(c.query) && c.variables.i === 'T-2'));
 });
 
 test('the push failure count lives in entries, so a restart does not reset it', async () => {
-  const f = fakeLinear({ states: [{ id: 's1', name: 'Done', type: 'completed' }] });
+  const f = fakeLinear({ states: [{ id: 's1', name: 'In Progress', type: 'started' }] });
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
-  const engine = () => linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
-  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1'); // the team has no "In Progress" state
+  const engine = () => linear({ apiKey: 'k', team: 'T', fetchImpl: failMoves(f.fetchImpl), pushFrom: 'start' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1'); // Linear refuses the move
   await assert.rejects(engine().push(db)); await assert.rejects(engine().push(db));
   assert.equal(await engine().push(db), 1);
-  assert.match(db.entries('T-1', 'finding').at(-1).body.error, /no workflow state named In Progress/);
+  assert.match(db.entries('T-1', 'finding').at(-1).body.error, /boom/);
 });
 
 test('the push cursor lives in the work database, so a copied database keeps its place', async () => {
@@ -231,10 +226,9 @@ test('each Linear ticket carries its team key', () => {
 
 test('the Linear read position moves only after the caller stores the events, so a crash before the store reads them again', async () => {
   const f = fakeLinear({ issues: [issue('T-1', { updatedAt: '2026-12-01T00:00:00.000Z' })] });
-  const dir = mkdtempSync(join(tmpdir(), 'of-linear-'));
-  const cursorFile = join(dir, 'cursor.json');
-  await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile }).pull(); // read, then the process dies
-  const again = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile }).pull();
+  const db = open();
+  await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl }).pull(db); // read, then the process dies
+  const again = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl }).pull(db);
   assert.deepEqual(again.map(e => e.ticket), ['T-1'], 'the events not stored are read again');
   assert.equal(f.calls.at(-1).variables.filter.updatedAt, undefined, 'the second read starts from the old position');
 });
@@ -252,7 +246,7 @@ test('the push moves the issue for every mapped stage: ready, waiting and stoppe
   db.moveRun('T-1#1', ['running'], 'waiting'); db.refreshStage('T-1');
   db.moveRun('T-1#1', ['waiting'], 'failed'); db.refreshStage('T-1');
   db.reopen('T-1');
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start', states: { out: { waiting: 'In Review' } }, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start', states: { out: { waiting: 'In Review' } } });
   await t.push(db);
   const moves = f.calls.filter(c => /issueUpdate/.test(c.query)).map(c => c.variables.s);
   assert.deepEqual(moves, ['s-In Progress', 's-In Review', 's-Canceled', 's-Todo']);
@@ -274,7 +268,7 @@ test('a retried push writes each comment once: it carries a stable id, and one a
   };
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build', intent: 'cancelled' });
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { stopped: null } }, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { stopped: null } } });
   db.addEntry({ ticket: 'T-1', kind: 'stage', body: { stage: 'stopped' }, key: 'stage:T-1:stopped:1' });
   await t.push(db);
   db.raw.prepare(`UPDATE intake SET value='0' WHERE name='linear:pushed'`).run(); // a crash before the cursor was saved
@@ -302,7 +296,7 @@ test('a question raised on a Linear ticket is posted once: the push never posts 
 test('a Linear call and the update check carry an abort deadline, so a half-open connection cannot stall the loop', async () => {
   const seen = [];
   const fetchImpl = async (url, init) => { seen.push(init.signal); return { ok: true, status: 200, headers: new Map(), json: async () => ({ data: { viewer: { id: 'u' }, issues: { pageInfo: {}, nodes: [] }, teams: { nodes: [{ id: 't', key: 'T' }] } } }) }; };
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl });
   await t.pull().catch(() => {});
   assert.ok(seen.length && seen.every(s => s instanceof AbortSignal), 'every Linear fetch has a signal');
   const { latest } = await import('../src/update.mjs');
@@ -312,9 +306,10 @@ test('a Linear call and the update check carry an abort deadline, so a half-open
 });
 
 test('a stage entry given up after failed writes is made right later: the ticket is checked against its derived stage and moved only if Linear differs', async () => {
-  const states = [{ id: 's-done', name: 'Done', type: 'completed' }];
+  const states = [{ id: 's-prog', name: 'In Progress', type: 'started' }];
   const f = fakeLinear({ states });
-  const inner = f.fetchImpl;
+  let broken = true;
+  const inner = failMoves(f.fetchImpl, () => broken);
   const fetchImpl = async (url, init) => {
     const b = JSON.parse(init.body);
     if (/issue\(id:\$id\)\{state/.test(b.query)) { f.calls.push(b); return new Response(JSON.stringify({ data: { issue: { state: { name: 'Todo' } } } }), { status: 200, headers: new Headers() }); }
@@ -326,15 +321,15 @@ test('a stage entry given up after failed writes is made right later: the ticket
   const mk = () => linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { running: 'In Progress' } } });
   const t = mk();
   await assert.rejects(t.push(db)); await assert.rejects(t.push(db));
-  await t.push(db); // given up: the team lacks "In Progress"
-  states.push({ id: 's-prog', name: 'In Progress', type: 'started' }); // the state comes back
-  await mk().push(db); // a fresh adapter has no stored state-id cache
+  await t.push(db); // given up: Linear refused the move
+  broken = false; // Linear takes writes again
+  await mk().push(db);
   assert.ok(f.calls.some(c => /issueUpdate/.test(c.query) && c.variables.s === 's-prog'), 'the dropped move is made');
 });
 
 test('a ticket already in its derived state is not moved by the level check', async () => {
-  const f = fakeLinear({ states: [] });
-  const inner = f.fetchImpl;
+  const f = fakeLinear({ states: [{ id: 's-prog', name: 'In Progress', type: 'started' }] });
+  const inner = failMoves(f.fetchImpl);
   const fetchImpl = async (url, init) => {
     const b = JSON.parse(init.body);
     if (/issue\(id:\$id\)\{state/.test(b.query)) { f.calls.push(b); return new Response(JSON.stringify({ data: { issue: { state: { name: 'In Progress' } } } }), { status: 200, headers: new Headers() }); }
@@ -348,6 +343,29 @@ test('a ticket already in its derived state is not moved by the level check', as
   await t.push(db); // given up; the level check sees Linear already at In Progress
   assert.ok(!f.calls.some(c => /issueUpdate/.test(c.query)), 'no move when the states agree');
   assert.equal(db.raw.prepare(`SELECT count(*) c FROM intake WHERE name LIKE 'linear:owed:%'`).get().c, 0, 'the debt is cleared');
+});
+
+test('a team whose states are not named Todo or In Progress is moved by state type', async () => {
+  const f = fakeLinear({ states: [{ id: 's-todo', name: 'To Do', type: 'unstarted' }, { id: 's-doing', name: 'Doing', type: 'started' }, { id: 's-ok', name: 'Shipped', type: 'completed' }] });
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1');
+  assert.equal(await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' }).push(db), 1);
+  assert.equal(f.calls.find(c => /issueUpdate/.test(c.query)).variables.s, 's-doing');
+  assert.equal(db.entries('T-1', 'finding').length, 0);
+});
+
+test('a team with no state for a stage is recorded once, and no push fails or repeats it', async () => {
+  const f = fakeLinear({ states: [] });
+  const db = open();
+  for (const id of ['T-1', 'T-2']) { db.upsertTicket({ id, source: 'linear', job: 'build' }); db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); db.refreshStage(id); }
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
+  assert.equal(await t.push(db), 2);
+  assert.equal(await t.push(db), 0);
+  const found = ['T-1', 'T-2'].flatMap(id => db.entries(id, 'finding'));
+  assert.equal(found.length, 1, 'one reason for the team and state, not one per ticket or push');
+  assert.match(found[0].body.error, /no workflow state "In Progress"/);
+  assert.ok(!f.calls.some(c => /issueUpdate/.test(c.query)));
 });
 
 test('a ticket with two repo labels is refused: it is never built and the refusal is a finding', async () => {
@@ -392,30 +410,26 @@ test('a tracker create retried with the same key files one issue and one link', 
   assert.equal(a.id, b.id);
 });
 
-test('the Linear pull cursor lives in the work database: a new database with an old cursor file reads everything again', async () => {
-  const { open } = await import('../src/db.mjs');
+test('an install that still has a linear-cursor.json beside its database keeps working: with no position in the database the first pull is a full pull', async () => {
+  const { buildEngine } = await import('../src/engine.mjs');
   const f = fakeLinear({ issues: [issue('T-1', { updatedAt: '2026-12-01T00:00:00.000Z' })] });
-  const cursorFile = join(mkdtempSync(join(tmpdir(), 'of-linear-')), 'cursor.json');
+  const dir = mkdtempSync(join(tmpdir(), 'of-linear-'));
+  writeFileSync(join(dir, 'linear-cursor.json'), JSON.stringify({ since: '2026-12-05T00:00:00.000Z' })); // left by an earlier version
   const db = open();
-  const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile }).pull(db);
+  const { adapters } = await buildEngine({ db: join(dir, 'work.db'), runbooks: {}, adapters: { tracker: { kind: 'linear', apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl } } }, { db });
+  const evs = await adapters.tracker.pull(db);
+  assert.equal(f.calls.at(-1).variables.filter.updatedAt, undefined, 'the file is never read: the pull is full');
+  assert.deepEqual(evs.map(e => e.ticket), ['T-1']);
   evs.commit();
-  assert.ok(db.kv('linear:since'), 'the position is stored in the database');
-  const again = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile }).pull(db);
-  assert.equal(f.calls.at(-1).variables.filter.updatedAt.gte, '2026-12-01T00:00:00.000Z', 'the same database resumes');
-  assert.equal(again.length, 1);
-  writeFileSync(cursorFile, JSON.stringify({ since: '2026-12-05T00:00:00.000Z' })); // a file kept after a restore or a redo
-  const fresh = open(); // a restored or recreated database has no position
-  await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile }).pull(fresh);
-  assert.equal(f.calls.at(-1).variables.filter.updatedAt, undefined, 'a database with no position never trusts a file beside it');
+  assert.equal(db.kv('linear:since'), '2026-12-01T00:00:00.000Z');
 });
 
 test('an archived Linear issue is pulled and becomes a cancelled ticket', async () => {
   const f = fakeLinear({ issues: [issue('T-1'), issue('T-2', { archivedAt: '2026-12-02T00:00:00.000Z' })] });
-  const dir = mkdtempSync(join(tmpdir(), 'of-linear-'));
-  const cursorFile = join(dir, 'c.json');
-  writeFileSync(cursorFile, JSON.stringify({ since: '2026-11-01T00:00:00.000Z' }));
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, cursorFile });
-  const by = Object.fromEntries((await t.pull()).map(e => [e.ticket, e.payload.intent]));
+  const db = open();
+  db.kv('linear:since', '2026-11-01T00:00:00.000Z');
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
+  const by = Object.fromEntries((await t.pull(db)).map(e => [e.ticket, e.payload.intent]));
   assert.deepEqual(by, { 'T-1': 'open', 'T-2': 'cancelled' });
   assert.ok(f.calls.some(c => /includeArchived:true/.test(c.query)));
 });

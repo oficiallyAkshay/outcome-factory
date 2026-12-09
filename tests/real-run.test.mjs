@@ -26,7 +26,7 @@ test('the agent prompt carries the ticket body', async () => {
 });
 
 test('the Linear pull maps the description to the ticket body', () => {
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}) });
   const i = { identifier: 'T-1', title: 'Fix it', description: 'Do the thing.', sortOrder: 1, state: { name: 'Todo', type: 'unstarted' },
     parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
   assert.equal(t.toTicket(i).body, 'Do the thing.');
@@ -114,7 +114,7 @@ test('a pull request whose checks already passed also merges with a method the r
 });
 
 test('a canceled Linear issue becomes a ticket the database accepts', () => {
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}) });
   const i = { identifier: 'T-9', title: 'Dropped', sortOrder: 1, state: { name: 'Canceled', type: 'canceled' },
     parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
   const db = open(':memory:');
@@ -123,7 +123,7 @@ test('a canceled Linear issue becomes a ticket the database accepts', () => {
 });
 
 test('a description past the cap is cut, not refused', () => {
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}) });
   const i = { identifier: 'T-8', title: 'Long', description: 'x'.repeat(150_000), sortOrder: 1, state: { name: 'Todo', type: 'unstarted' },
     parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
   const db = open(':memory:');
@@ -132,7 +132,7 @@ test('a description past the cap is cut, not refused', () => {
 });
 
 test('a duplicate Linear issue is never ready work', () => {
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}) });
   const i = { identifier: 'T-7', title: 'Same as T-6', sortOrder: 1, state: { name: 'Duplicate', type: 'duplicate' },
     parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
   assert.equal(t.toTicket(i).intent, 'cancelled');
@@ -186,7 +186,7 @@ test('a conflict with no onConflict still stops the ticket', async () => {
 });
 
 test('a repo: label routes the ticket, and steps reach that repository', async () => {
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}) });
   const i = { identifier: 'T-5', title: 'Fix', sortOrder: 1, state: { name: 'To Do', type: 'unstarted' },
     parent: null, project: null, labels: { nodes: [{ name: 'repo:leakgate' }] }, inverseRelations: { nodes: [] } };
   assert.equal(t.toTicket(i).repo, 'leakgate');
@@ -203,7 +203,7 @@ test('a repo: label routes the ticket, and steps reach that repository', async (
 });
 
 test('outcomeFrom parent makes the conductor the outcome, so a lane can take one column of conductors', () => {
-  const t = linear({ apiKey: 'k', team: 'T', outcomeFrom: 'parent', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', outcomeFrom: 'parent', fetchImpl: async () => ({}) });
   const base = { title: 'x', sortOrder: 1, state: { name: 'To Do', type: 'unstarted' }, project: { name: 'Board' }, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
   assert.equal(t.toTicket({ ...base, identifier: 'T-2', parent: { identifier: 'T-1' } }).outcome, 'T-1');
   assert.equal(t.toTicket({ ...base, identifier: 'T-1', parent: null }).outcome, 'T-1');
@@ -215,13 +215,14 @@ test('the first pull takes no old comments as notes; a later pull takes only new
   const fetchImpl = async () => ({ ok: true, headers: new Map(), json: async () => ({ data: { issues: { pageInfo: { hasNextPage: false },
     nodes: [{ id: 'u', identifier: 'T-1', title: 't', sortOrder: 1, updatedAt, state: { name: 'To Do', type: 'unstarted' }, parent: null, project: null,
       labels: { nodes: [] }, inverseRelations: { nodes: [] }, comments: { nodes: comments } }] } } }) });
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
-  const first = await t.pull();
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl });
+  const db = open(':memory:');
+  const first = await t.pull(db);
   first.commit(); // the caller stored the events, so the read position moves
   assert.equal(first.filter(e => e.type === 'note').length, 0);
   comments = [...comments, { id: 'c2', body: 'new', createdAt: '2026-01-03T00:00:00.000Z' }];
   updatedAt = '2026-01-03T00:00:00.000Z';
-  const notes = (await t.pull()).filter(e => e.type === 'note');
+  const notes = (await t.pull(db)).filter(e => e.type === 'note');
   assert.deepEqual(notes.map(n => n.payload.text), ['new']);
 });
 
@@ -239,14 +240,14 @@ test('a note on a ticket the engine does not work is kept, and no agent reads it
 });
 
 test('a ticket with children is an outcome, never build work', () => {
-  const t = linear({ apiKey: 'k', team: 'T', outcomeFrom: 'parent', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', outcomeFrom: 'parent', fetchImpl: async () => ({}) });
   const base = { title: 'x', sortOrder: 1, state: { name: 'To Do', type: 'unstarted' }, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] }, parent: null };
   assert.equal(t.toTicket({ ...base, identifier: 'T-1', children: { nodes: [{ id: 'c' }] } }).job, 'review'); // the review, by default
   assert.equal(t.toTicket({ ...base, identifier: 'T-2', children: { nodes: [] } }).job, 'build');
 });
 
 test('in an install that spans repos, a ticket with no known repo is not build work', () => {
-  const t = linear({ apiKey: 'k', team: 'T', repos: ['tool-a'], fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', repos: ['tool-a'], fetchImpl: async () => ({}) });
   const base = { title: 'x', sortOrder: 1, state: { name: 'To Do', type: 'unstarted' }, project: null, inverseRelations: { nodes: [] }, parent: null };
   assert.equal(t.toTicket({ ...base, identifier: 'T-1', labels: { nodes: [] } }).job, null);
   assert.equal(t.toTicket({ ...base, identifier: 'T-2', labels: { nodes: [{ name: 'repo:nope' }] } }).job, null);
@@ -396,7 +397,7 @@ test('Linear write-back: by default a finished ticket moves to Done, a started o
   db.upsertTicket({ id: 'T-2', source: 'linear', job: 'build' });
   db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build' });
   db.moveRun('T-2#1', ['running'], 'failed'); db.refreshStage('T-2');
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start' });
   await t.push(db);
   const muts = calls.filter(c => /mutation/.test(c.query));
   const moves = muts.filter(c => /issueUpdate/.test(c.query)).map(c => `${c.variables.i}>${c.variables.s}`);

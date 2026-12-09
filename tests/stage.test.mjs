@@ -40,7 +40,7 @@ test('the stage is derived from intent and runs: running, waiting, stopped, done
 });
 
 test('a ticket in a tracker state the config does not map is not buildable', async () => {
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}) });
   const issue = (id, state) => ({ identifier: id, title: 'x', sortOrder: 1, state, project: null, parent: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } });
   const db = open(':memory:');
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { build: { id: 'build', steps: [] } } });

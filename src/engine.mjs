@@ -13,7 +13,6 @@ import { privateWords } from './screen.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
-import { assertAdapters } from '../adapters/contracts.mjs';
 import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
 
 export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
@@ -41,7 +40,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }) }; // agent.base and agent.remote reach every consumer
   const adapters = {
     // No tracker set (or kind "local"): the engine's own database is the board.
-    tracker: a.tracker?.kind === 'linear' ? linear({ cursorFile: join(dirname(cfg.db), 'linear-cursor.json'), ...(a.repos && { repos: Object.keys(a.repos) }), ...a.tracker })
+    tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: Object.keys(a.repos) }), ...a.tracker })
       : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null,
     github: github({ ...where, ...(a.github ?? {}), limits: lim }),
     agent: a.repos ? routedAgent(a.repos, agentCfg) : cliAgent(agentCfg),
@@ -61,7 +60,6 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     // The owner's classes a stop or a question may carry (questions.mjs CLASSES when not set).
     ...(cfg.classes && { classes: cfg.classes }),
   };
-  assertAdapters(adapters);
   const { code, waits } = await allSteps(cfg, adapters);
   return { runbooks: cfg.runbooks, adapters, code, waits, policy: adapters.policy };
 }

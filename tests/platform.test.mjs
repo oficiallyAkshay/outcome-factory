@@ -23,35 +23,9 @@ function fakeRun(answers = {}) {
   return { run, calls };
 }
 
-test('secret reads the macOS Keychain first', async () => {
-  const { run, calls } = fakeRun({ 'security find-generic-password': 'k-from-keychain\n' });
-  const p = createPlatform({ os: 'darwin', home: tempHome(), run, env: {} });
-  assert.equal(await p.secret('linear-key'), 'k-from-keychain');
-  assert.equal(calls[0], 'security find-generic-password -s outcome-factory -a linear-key -w');
-});
-
-test('secret falls back to env on macOS when the Keychain has no item', async () => {
-  const { run } = fakeRun({ 'security': new Error('item not found') });
-  const p = createPlatform({ os: 'darwin', home: tempHome(), run, env: { LINEAR_KEY: 'k-env' } });
-  assert.equal(await p.secret('linear-key'), 'k-env');
-});
-
-test('secret reads env on Linux and never calls the Keychain', async () => {
-  const { run, calls } = fakeRun();
-  const p = createPlatform({ os: 'linux', home: tempHome(), run, env: { OF_LINEAR_KEY: 'k-prefixed' } });
-  assert.equal(await p.secret('linear-key'), 'k-prefixed');
-  assert.equal(calls.length, 0);
-});
-
-test('secret throws a clear error when no source has the value', async () => {
-  const p = createPlatform({ os: 'linux', home: tempHome(), run: fakeRun().run, env: {} });
-  await assert.rejects(p.secret('linear-key'), /no secret linear-key.*LINEAR_KEY/);
-});
-
 test('Windows is a stub that says so', async () => {
   const p = createPlatform({ os: 'win32', home: tempHome(), run: fakeRun().run, env: {} });
   await assert.rejects(p.service.install({ bin: '/b', config: '/c' }), /Windows is not supported yet/);
-  await assert.rejects(p.secret('x'), /Windows is not supported yet/);
 });
 
 test('launchd: install, start, status, stop, uninstall', async () => {

@@ -131,12 +131,12 @@ function fileOrder(files) {
 
 // File a plan's tickets through the tracker's create call. Returns { key: ticket id }.
 // With `db` (the running ticket's database) each ticket goes through the shared child filing: the outbound screen,
-// the local fallback when the tracker has no create call, one upsert, and a record on the parent.
+// one upsert, and a record on the parent.
 export async function fileTickets(plan, tracker, { parent = null, db = null, adapters = {} } = {}) {
   const files = plan.files.map((f, i) => ({ ...f, key: keyOf(f, i) }));
   const order = fileOrder(files);
   if (!order.length) return {};
-  if (!db && typeof tracker?.create !== 'function') throw new Error('no tracker with a create call');
+  if (typeof tracker?.create !== 'function') throw new Error('no tracker with a create call');
   const ids = {};
   if (db) {
     screenChildren(db, adapters, parent, order.map(f => ({ title: f.title, body: f.text ?? null })));

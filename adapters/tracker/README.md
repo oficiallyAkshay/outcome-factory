@@ -13,7 +13,6 @@ A person adds a goal with `outcome-factory goal` or `POST /api/goals`.
 
 ## The interface
 
-The members the engine calls on every door (tracker, agent, GitHub, chat) are listed in `adapters/contracts.mjs`, and `buildEngine` checks them at boot.
 
 An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 
@@ -56,7 +55,7 @@ outcome's review, and closes with its outcome. A parent ticket gets the review j
 
 Keep a cursor (the newest change time seen) and ask the tracker only for items changed at or after
 it. `pull(db)` receives the work database: store the cursor there with `db.kv`, so a restored or
-recreated database never trusts a file beside it (`cursorFile` is the fallback when no database is given). Overlap is harmless because event keys are stable.
+recreated database never trusts a file beside it (with no database every pull is a full pull). Overlap is harmless because event keys are stable.
 
 ### Rate limits
 
@@ -79,8 +78,8 @@ Two maps, both configurable:
 
 ### Picking the job
 
-A label picks the job: first a label named in `jobLabels`, then a label with the `jobPrefix`
-(`job:audit` -> `audit`), then `defaultJob`. A `jobFor(item)` function overrides all three.
+A label picks the job: first a label named in `jobLabels`, then a label with the `job:` prefix
+(`job:audit` -> `audit`), then `defaultJob`.
 
 ### Tests
 
@@ -94,7 +93,6 @@ see `tests/linear.test.mjs`.
   "kind": "linear",
   "team": "TEAM",
   "jobLabels": { "Audit": "audit" },
-  "jobPrefix": "job:",
   "defaultJob": "build",
   "states": {
     "in":  { "completed": "done", "canceled": "cancelled", "On hold": "stopped" },
@@ -104,10 +102,11 @@ see `tests/linear.test.mjs`.
 }
 ```
 
-The API key comes from `LINEAR_API_KEY`. The pull cursor file is `linear-cursor.json` next to the
-database; the push cursor is kept in the database. `pushFrom: "now"` makes the first push skip history; `"start"` sends all of it.
+The API key comes from `LINEAR_API_KEY`. The pull and push cursors are kept in the database; an old `linear-cursor.json` beside it is ignored. `pushFrom: "now"` makes the first push skip history; `"start"` sends all of it.
 Defaults for `states.in` are `unstarted -> open`, `started -> open`, `completed -> done`, `canceled -> stopped`
 and `duplicate -> stopped`: backlog and triage states are held. `states.out` defaults to `ready -> Todo`,
 `running -> In Progress`, `done -> Done` and `stopped -> Canceled`; map `waiting` to a state your team has (such as
-`In Review`). A stopped issue sits in Canceled, so moving it back to an open state restarts it.
+`In Review`). A default name the team does not use falls back to the team's state of that type
+(unstarted, started, completed, canceled); with no match the engine records one finding for the team and state
+and sends no move. A stopped issue sits in Canceled, so moving it back to an open state restarts it.
 The first full pull skips canceled issues; later pulls carry them so a cancel reaches the engine.
