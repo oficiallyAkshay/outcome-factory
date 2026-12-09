@@ -14,11 +14,6 @@ export const SCHEMAS = Object.fromEntries(
   }),
 );
 
-// Keywords the walker implements, and annotations it ignores on purpose; a test refuses any other keyword in a schema.
-export const KEYWORDS = new Set(['type', 'enum', 'const', 'required', 'properties', 'additionalProperties', 'items', 'minItems', 'maxItems',
-  'minimum', 'maximum', 'exclusiveMinimum', 'minLength', 'maxLength', 'pattern', 'oneOf', 'anyOf', '$ref', '$defs']);
-export const ANNOTATIONS = new Set(['$id', 'version', 'default', 'x-reload']);
-
 const typeOf = v => (v === null ? 'null' : Array.isArray(v) ? 'array' : Number.isInteger(v) ? 'integer' : typeof v);
 const fits = (v, t) => (t === 'number' ? typeof v === 'number' : t === typeOf(v));
 const show = v => (typeof v === 'string' ? v : JSON.stringify(v));

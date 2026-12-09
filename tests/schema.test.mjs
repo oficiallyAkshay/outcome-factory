@@ -5,10 +5,14 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { check, validate, SCHEMAS, KEYWORDS, ANNOTATIONS, guessSchema, formatErrors } from '../src/schema.mjs';
+import { check, validate, SCHEMAS, guessSchema, formatErrors } from '../src/schema.mjs';
 import { loadConfig } from '../src/config.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+// The keywords the walker implements, and the annotations it ignores on purpose.
+const KEYWORDS = new Set(['type', 'enum', 'const', 'required', 'properties', 'additionalProperties', 'items', 'minItems', 'maxItems',
+  'minimum', 'maximum', 'exclusiveMinimum', 'minLength', 'maxLength', 'pattern', 'oneOf', 'anyOf', '$ref', '$defs']);
+const ANNOTATIONS = new Set(['$id', 'version', 'default', 'x-reload']);
 const errs = (id, v) => validate(id, v);
 const has = (list, path, word) => list.some(e => e.path === path && e.message.includes(word));
 
