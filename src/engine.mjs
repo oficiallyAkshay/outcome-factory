@@ -50,7 +50,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     // Every repository's GitHub adapter, for the sweeps that span them (stray pull requests).
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy })) : null,
     githubFor: a.repos ? (t => { const r = repoOf(a.repos, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy }); }) : null,
-    chat: chat({ timeoutMs: pol.callTimeout, ...(a.chat ?? {}) }),
+    chat: chat({ policy: pol, ...(a.chat ?? {}) }),
   };
   // What a run follows, beside its adapters (the doors): the outbound screen's settings (protected paths, deletion cap,
   // known hosts, private word list file), the engine's address that links in posts point at (the public one when set),

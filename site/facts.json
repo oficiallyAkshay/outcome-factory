@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 7389,
+ "lines": 7542,
  "files": 50,
  "dependencies": 0,
  "node": "22.13",
@@ -8,27 +8,27 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 814
+   "lines": 838
   },
   {
    "file": "src/api.mjs",
-   "lines": 644
+   "lines": 645
   },
   {
    "file": "src/controller.mjs",
-   "lines": 537
+   "lines": 550
   },
   {
    "file": "bin/of.mjs",
-   "lines": 375
+   "lines": 381
+  },
+  {
+   "file": "src/runner.mjs",
+   "lines": 371
   },
   {
    "file": "adapters/github.mjs",
    "lines": 362
-  },
-  {
-   "file": "src/runner.mjs",
-   "lines": 361
   },
   {
    "file": "adapters/tracker/linear.mjs",
@@ -36,19 +36,19 @@
   },
   {
    "file": "src/router.mjs",
-   "lines": 286
+   "lines": 298
   },
   {
    "file": "src/config.mjs",
-   "lines": 271
+   "lines": 272
   },
   {
    "file": "adapters/agent/worktree.mjs",
-   "lines": 219
+   "lines": 226
   },
   {
    "file": "src/steps.mjs",
-   "lines": 204
+   "lines": 207
   },
   {
    "file": "src/workflows.mjs",
@@ -56,7 +56,7 @@
   },
   {
    "file": "src/questions.mjs",
-   "lines": 193
+   "lines": 196
   },
   {
    "file": "adapters/platform/index.mjs",
@@ -64,7 +64,7 @@
   },
   {
    "file": "adapters/agent/cli.mjs",
-   "lines": 165
+   "lines": 168
   },
   {
    "file": "src/planner.mjs",
@@ -76,23 +76,23 @@
   },
   {
    "file": "src/intake.mjs",
-   "lines": 138
+   "lines": 148
+  },
+  {
+   "file": "src/setup.mjs",
+   "lines": 131
   },
   {
    "file": "src/schema.mjs",
    "lines": 130
   },
   {
+   "file": "src/compare.mjs",
+   "lines": 128
+  },
+  {
    "file": "src/update.mjs",
    "lines": 123
-  },
-  {
-   "file": "src/compare.mjs",
-   "lines": 115
-  },
-  {
-   "file": "src/setup.mjs",
-   "lines": 114
   },
   {
    "file": "src/outcomes.mjs",
@@ -107,8 +107,12 @@
    "lines": 103
   },
   {
+   "file": "src/claim.mjs",
+   "lines": 94
+  },
+  {
    "file": "adapters/accounts/index.mjs",
-   "lines": 90
+   "lines": 92
   },
   {
    "file": "src/lessons.mjs",
@@ -117,10 +121,6 @@
   {
    "file": "src/job-process.mjs",
    "lines": 83
-  },
-  {
-   "file": "src/claim.mjs",
-   "lines": 75
   },
   {
    "file": "src/integrations.mjs",
@@ -148,7 +148,7 @@
   },
   {
    "file": "src/policy.mjs",
-   "lines": 42
+   "lines": 45
   },
   {
    "file": "adapters/group-track.mjs",
@@ -156,7 +156,7 @@
   },
   {
    "file": "adapters/agent/stream.mjs",
-   "lines": 34
+   "lines": 35
   },
   {
    "file": "src/webhooks.mjs",
@@ -167,16 +167,16 @@
    "lines": 27
   },
   {
-   "file": "src/child.mjs",
-   "lines": 24
+   "file": "src/strays.mjs",
+   "lines": 25
   },
   {
    "file": "adapters/chat.mjs",
-   "lines": 23
+   "lines": 24
   },
   {
-   "file": "src/strays.mjs",
-   "lines": 21
+   "file": "src/child.mjs",
+   "lines": 24
   },
   {
    "file": "adapters/agent/presets.mjs",
