@@ -153,7 +153,7 @@ test('a fresh audit that returns a findings list on the audit runbook opens the 
   assert.ok(db.openQuestion('C-2'));
 });
 
-test('the owner\'s pick is filed as a compound outcome under the audit conductor and its answer is kept', async () => {
+test('the owner\'s pick is filed as a fixing outcome beside the audit conductor and its answer is kept', async () => {
   const { db } = world();
   db.startRun({ id: 'C-2#1', ticket: 'C-2', job: 'build' });
   const out = { status: 'done', result: 'x', findings: [{ key: 'a-leak', title: 'A key leaked', problem: 'It sits in history.', done: ['The key is rotated'] }, { key: 'b-port', title: 'A port is open', problem: 'Port 22.' }] };
@@ -162,10 +162,13 @@ test('the owner\'s pick is filed as a compound outcome under the audit conductor
   assert.equal((await run(db, out)).state, 'done');
   assert.equal(db.children('C-1').filter(t => t.id !== 'C-2').length, 0, 'recorded, not filed: the conductor\'s review decides the shape');
   await settle(db, { tracker: local({ db }) }, {}, 'C-1');
-  const [head, ...rest] = db.children('C-1').filter(t => t.id !== 'C-2');
+  assert.equal(db.children('C-1').filter(t => t.id !== 'C-2').length, 0, 'nothing under the conductor');
+  const [head, ...rest] = db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? ''));
   assert.equal(rest.length, 0);
-  assert.equal(head.title, 'Fix what the audit found: Full audit');
-  assert.deepEqual(db.children(head.id).map(k => [k.title, k.line]), [['A key leaked', 1], ['A port is open', 2]]);
+  assert.equal(head.parent ?? null, db.ticket('C-1').parent ?? null, 'beside the conductor');
+  const [repo] = db.children(head.id);
+  assert.equal(repo.title, 'Fix Ensemble findings');
+  assert.deepEqual(db.children(repo.id).map(k => [k.title, k.line]), [['A key leaked', 1], ['A port is open', 2]]);
   const [need] = db.entries('C-2', 'need');
   assert.deepEqual([need.body.kind, need.body.source, need.body.answer, need.body.outcome], ['new-outcome', 'C-2', 'a-leak; b-port', head.id]);
 });

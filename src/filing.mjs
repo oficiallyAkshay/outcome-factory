@@ -15,7 +15,7 @@ import { doneWhenDetail } from './stage.mjs';
 
 export const AUDIT_PREFERENCE = {
   source: 'audit-pick', shape: 'per-repo',
-  rule: "Audit picks: file one outcome per repository holding that repository's picked findings as its children, all wrapped in one compound outcome named for the audit, under the audit's conductor.",
+  rule: "Audit picks (the owner's pick is his approval: the tickets start): file one top outcome \"Fix the findings of <the source outcome in short>\" BESIDE the source outcome (the source's parent, none when the source is top level; never under the source, and the source is not blocked by it). Under it file one child outcome per repository named exactly \"Fix <Repo> findings\" (the repository's display name as its audit ticket names it, for example \"Fix Trashpanda findings\"), holding that repository's fix tickets. Later picks of the same source extend the same top outcome (set `reuse` to it, it is in `candidates`) and the same repository outcome: a repository already present gets new tickets under its existing outcome.",
 };
 // The consolidation rules (owner, 2026-12-09), ported from the triage and audit runbooks: a picked finding is not always one ticket.
 export const CONSOLIDATION_PREFERENCES = [
@@ -158,18 +158,56 @@ export function mergeFindings(findings) {
 // Findings of one repository that name the same file are one ticket (mergeFindings), and each ticket records the picked keys it covers.
 // per-repo (the audit-pick preference): one outcome per repository holding its findings, all in one compound outcome named for
 // the audit. One repository needs no wrapper: that outcome is the compound one.
-export function picksPlan({ auditTitle, findings, prefs = DEFAULT_PREFERENCES, why = null }) {
-  const title = `Fix what the audit found: ${auditTitle}`;
+// The source outcome in short, for the title of the fix outcome: "Parent: run the full weekly audit again on every repository" reads
+// "the full weekly audit again". The review's own agent may give a better one; this is the fallback.
+export function shortOf(title) {
+  let t = text(title).replace(/^parent:\s*/i, '').replace(/^(?:run|do|make|file)\s+/i, '');
+  t = t.split(/\s+(?:on|for|in|across|every|each|of all)\s+/i)[0].trim();
+  return (t || text(title)).slice(0, 80);
+}
+export const FIX_TOP = /^fix the findings of /i;
+const display = (repo, names) => names?.[repo] ?? (repo ? repo.charAt(0).toUpperCase() + repo.slice(1) : null);
+// A repository's display name as its audit ticket names it: the words before the first colon of the audit's title.
+export function namesOf(picks) {
+  const out = {};
+  for (const p of picks ?? []) { const n = text(p.title).split(':')[0].trim(); if (p.repo && n && n !== text(p.title)) out[p.repo] = n; }
+  return out;
+}
+
+// per-repo (the audit-pick preference): the owner's picked fixes, filed as one top outcome "Fix the findings of <source in short>" with
+// one child outcome per repository, "Fix <Repo> findings" (owner, 2026-12-09). Findings with no repository at all stay flat under the top.
+export function picksPlan({ auditTitle, sourceTitle = null, findings, prefs = DEFAULT_PREFERENCES, why = null, names = null }) {
+  const title = `Fix the findings of ${shortOf(sourceTitle ?? auditTitle)}`;
   const merged = mergeFindings(findings);
   const n = findings.length;
   const goal = why ?? `The owner picked ${n} finding${n === 1 ? '' : 's'} of ${auditTitle} to fix. Each ticket below fixes one or more of them; this outcome is done when every one is fixed.`;
   const leaf = (f, i) => ({ key: f.key, title: f.title, body: f.body ?? '', ...(f.done?.length ? { done: f.done } : {}), ...(f.repo ? { repo: f.repo } : {}), covers: f.covers, line: i + 1 });
   const repos = [...new Set(merged.map(f => f.repo ?? null))];
-  if (shapeOf(prefs) !== 'per-repo' || repos.length < 2) return { title, goal, lines: merged.map(f => `Fixed: ${f.title}`), covers: findings.map(f => f.key), children: merged.map(leaf) };
+  if (shapeOf(prefs) !== 'per-repo' || repos.every(r => r === null)) return { title, goal, lines: merged.map(f => `Fixed: ${f.title}`), covers: findings.map(f => f.key), children: merged.map(leaf) };
   const groups = repos.map(repo => ({ repo, items: merged.filter(f => (f.repo ?? null) === repo) }));
-  return { title, goal, lines: groups.map(g => `Every picked finding in ${g.repo ?? 'the audited repository'} is fixed`), covers: findings.map(f => f.key),
-    children: groups.map((g, gi) => ({ key: `repo-${slug(g.repo ?? 'none')}`, title: `Fix what the audit found in ${g.repo ?? auditTitle}`, goal: `The picked findings of ${auditTitle} that belong to ${g.repo ?? 'the audited repository'}. This outcome is done when every one is fixed.`,
+  return { title, goal, lines: groups.map(g => `Every picked finding in ${display(g.repo, names) ?? 'the audited repository'} is fixed`), covers: findings.map(f => f.key),
+    children: groups.map((g, gi) => ({ key: `repo-${slug(g.repo ?? 'none')}`, title: g.repo ? `Fix ${display(g.repo, names)} findings` : `Fix ${shortOf(auditTitle)} findings`, goal: `The picked findings of ${auditTitle} that belong to ${display(g.repo, names) ?? 'the audited repository'}. This outcome is done when every one is fixed.`,
       lines: g.items.map(f => `Fixed: ${f.title}`), ...(g.repo ? { repo: g.repo } : {}), line: gi + 1, children: g.items.map(leaf) })) };
+}
+
+// A plan the review's agent made for picks gets the same names (owner, 2026-12-09): the top head "Fix the findings of ...", every
+// head that has a repository "Fix <Repo> findings". Only titles change.
+export function namePicksPlan(plan, { sourceTitle, names = null }) {
+  const top = FIX_TOP.test(text(plan.title)) ? plan.title : `Fix the findings of ${shortOf(sourceTitle)}`;
+  const kids = (plan.children ?? []).map(c => (Array.isArray(c.children) && c.children.length && c.repo ? { ...c, title: `Fix ${display(c.repo, names)} findings` } : c));
+  return { ...plan, title: top, children: kids };
+}
+
+// The outcome an earlier filing from this source made beside it, still open: later picks extend it, found by the stored need link
+// from the source, never by title.
+export function fixOutcomeFor(db, source) {
+  const t = db.ticket(source);
+  if (!t) return null;
+  for (const e of db.entries(source, 'need')) {
+    const id = e.body?.outcome, o = id ? db.ticket(id) : null;
+    if (o && open(o) && (o.parent ?? null) === (t.parent ?? null) && id !== source) return id;
+  }
+  return null;
 }
 
 // A review's `files` item that cannot stand as written (an invalid plan after the re-ask, or a request with no plan): one outcome

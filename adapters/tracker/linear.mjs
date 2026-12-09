@@ -96,16 +96,20 @@ export function linear({
   const stageFor = s => map.in[s?.name] ?? map.in[s?.type];
 
   const scope = new Map();
-  async function inScope(id, parentId) {
-    if (outcomes.includes(id)) return true;
-    return parentId ? ancestorIn(parentId) : false;
+  // A ticket the engine already holds is in scope, and so is a ticket under one: an outcome the engine files (and its whole tree) is
+  // its own work, whether or not the config lists it in `outcomes`.
+  const known = (db, id) => !!(id && db?.ticket?.(id));
+  async function inScope(id, parentId, db) {
+    if (outcomes.includes(id) || known(db, id)) return true;
+    return parentId ? ancestorIn(parentId, db) : false;
   }
-  async function ancestorIn(id) {
+  async function ancestorIn(id, db) {
+    if (known(db, id)) return true; // never cached: a ticket the engine holds now may not be held later
     if (!scope.has(id)) {
       if (outcomes.includes(id)) scope.set(id, true);
       else {
         const up = (await gql(`query($id:String!){issue(id:$id){parent{identifier}}}`, { id })).issue?.parent?.identifier;
-        scope.set(id, up ? await ancestorIn(up) : false);
+        scope.set(id, up ? await ancestorIn(up, db) : false);
       }
     }
     return scope.get(id);
@@ -151,7 +155,7 @@ export function linear({
           if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type))) continue;
           // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work.
           // An Urgent issue (priority 1) needs no outcome: it always comes in.
-          if (outcomes && i.priority !== 1 && !(await inScope(i.identifier, i.parent?.identifier))) continue;
+          if (outcomes && i.priority !== 1 && !(await inScope(i.identifier, i.parent?.identifier, db))) continue;
           events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
             if (c.body?.startsWith(MARKER)) continue; // the engine's own comment, never a note
@@ -210,9 +214,10 @@ export function linear({
         await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue', 'Comment'] } });
       }
     },
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work', key, backlog = false, repo = null }) {
+    async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, backlog = false, start = false, repo = null }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
-      const teamId = await teamIdOf(teamOfId(parent));
+      const team = teamOfId(parent ?? teamFrom);
+      const teamId = await teamIdOf(team);
       const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
         ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
       let labelIds;
@@ -221,9 +226,12 @@ export function linear({
       // repo: the repository the ticket belongs to, as the `repo:` label toTicket reads back (a gate has none).
       if (repo && kind !== 'gate') labelIds = [...(labelIds ?? []), await label(`repo:${repo}`)];
       // backlog: filed in the Backlog state, not started. A team with no such state refuses: a ticket in the default state would start.
-      const backlogId = backlog ? await stateId('Backlog', teamOfId(parent)) : null;
-      if (backlog && !backlogId) throw Object.assign(new Error(`linear: team ${teamOfId(parent)} has no Backlog state to file ${title} in`), { kind: 'fatal' });
-      const input = { teamId, title, ...(backlogId ? { stateId: backlogId } : {}), ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
+      const backlogId = backlog ? await stateId('Backlog', team) : null;
+      if (backlog && !backlogId) throw Object.assign(new Error(`linear: team ${team} has no Backlog state to file ${title} in`), { kind: 'fatal' });
+      // start: approved work (the owner's pick), filed in To Do so it starts; a team with no such state refuses.
+      const startId = start && !backlog ? await stateId('Todo', team) : null;
+      if (start && !backlog && !startId) throw Object.assign(new Error(`linear: team ${team} has no To Do state to file ${title} in`), { kind: 'fatal' });
+      const input = { teamId, title, ...(backlogId || startId ? { stateId: backlogId ?? startId } : {}), ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
       const id = idOf(key);
       const made = await once(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input: { ...input, id } }, 'issue', id);
       const issueId = made?.issueCreate.issue.id ?? id;

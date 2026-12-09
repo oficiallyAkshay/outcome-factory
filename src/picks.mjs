@@ -198,7 +198,7 @@ export async function filePicks(db, adapters, rules, ticket, round, question, a,
     return children.map(c => c.key);
   }
   const r = await fileTree(db, adapters, rules, { key: `pick:${ticket.id}:${round}`, parent, line, source: ticket.id, answer: answerText,
-    plan: picksPlan({ auditTitle: ticket.title ?? ticket.id, findings: children, prefs: preferencesFor(rules, db, ticket, ['audit-pick']) }) });
+    approved: true, plan: picksPlan({ auditTitle: ticket.title ?? ticket.id, findings: children, prefs: preferencesFor(rules, db, ticket, ['audit-pick']) }) });
   return r.children;
 }
 

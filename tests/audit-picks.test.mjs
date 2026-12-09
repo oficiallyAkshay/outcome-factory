@@ -8,7 +8,7 @@ import { findingsOf, picksOf, NONE, ELSE } from '../src/picks.mjs';
 import { settle } from './fixtures/conductor-review.mjs';
 
 const COMMENT = 'Full audit, no break found: all green. Four findings for the owner to pick: (1) codeql-misses-javascript-and-python: the code scan reads only Swift; the website is never scanned. (2) no-security-policy: the repository has no SECURITY.md. (3) pip-without-require-hashes: the window tree installs without hashes. (4) stale-pull-request-105: an open pull request is three weeks old. Nothing filed until the owner picks.';
-const picked = async (db, conductor, audit) => { await settle(db, { tracker: local({ db }) }, {}, conductor); return db.children(conductor).filter(t => t.id !== audit).flatMap(h => db.children(h.id)); }; // the owner's picks wait for the conductor's review; a review with no plan files them // the picks sit under the one outcome head filed for them
+const picked = async (db, conductor, audit) => { await settle(db, { tracker: local({ db }) }, {}, conductor); return db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')).flatMap(function leaves(h) { return db.children(h.id).flatMap(c => db.children(c.id).length ? leaves(c) : [c]); }); }; // the owner's picks wait for the conductor's review; a review with no plan files them // the picks sit under the one outcome head filed for them
 const AUDIT = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 
 function setup(out) {
@@ -68,7 +68,7 @@ test('the answer files only the picked findings as tickets under the conductor, 
   const kids = (await picked(db, 'OSS-1', 'OSS-2'));
   assert.equal(kids.length, 2);
   assert.deepEqual(kids.map(k => k.title).sort(), ['No security policy', 'Stale pull request 105']);
-  assert.ok(kids.every(k => k.intent === 'held'), 'filed in Backlog: held, not started');
+  assert.ok(kids.every(k => k.intent === 'open'), 'filed To Do: the owner\'s pick is approval, so it starts');
   assert.equal(reported.length, 1);
   // The same answer read again files nothing more.
   await go();

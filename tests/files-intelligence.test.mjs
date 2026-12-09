@@ -55,7 +55,8 @@ function review(w, plans, { run = 'C-1#1' } = {}) {
   if (!db.run(run)) db.startRun({ id: run, ticket: 'C-1', job: 'review' });
   return { seen, go: () => runJob(db, { run, runbook: REVIEW, ticket: db.ticket('C-1'), adapters, code, rules }) };
 }
-const tree = (db, id, depth = 0) => db.children(id).flatMap(t => [{ depth, id: t.id, title: t.title, state: t.intent, repo: t.repo, line: t.line, job: t.job }, ...tree(db, t.id, depth + 1)]);
+// The conductor's children, then the fixing outcome the owner's picks make BESIDE it ("Fix the findings of ...").
+const tree = (db, id, depth = 0) => [...db.children(id), ...(depth === 0 ? db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')) : [])].flatMap(t => [{ depth, id: t.id, title: t.title, state: t.intent, repo: t.repo, line: t.line, job: t.job }, ...tree(db, t.id, depth + 1)]);
 const perRepo = {
   status: 'done', result: 'files', verdict: 'files', files: [{
     title: 'Fix what the audit found: Full audit', goal: 'Every picked finding of the audit is fixed.', answer: 'all three', line: 1,
@@ -122,16 +123,16 @@ test('a compound per-repository audit tree: the review agent\'s plan is filed as
   assert.equal(w.db.ticket('C-1').intent, 'open', 'the review keeps the outcome open');
 });
 
-test('a review with no plan for waiting picks files them by the deterministic fallback: per repository, one compound outcome', async () => {
+test('a review with no plan for waiting picks files them by the deterministic fallback: per repository, one fixing outcome beside the conductor', async () => {
   const w = world();
   await audited(w);
   const r = review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'Something else', line: 1 }] });
   assert.equal((await r.go()).state, 'done');
   const t = tree(w.db, 'C-1').filter(x => x.id !== 'C-2');
   assert.deepEqual(t.map(x => [x.depth, x.title, x.repo]), [
-    [0, 'Fix what the audit found: Full audit', null],
-    [1, 'Fix what the audit found in ensemble', 'ensemble'], [2, 'A key leaked into the history', 'ensemble'],
-    [1, 'Fix what the audit found in astra', 'astra'], [2, 'CI runs no leak scan', 'astra'], [2, 'The repository has no SECURITY.md', 'astra']]);
+    [0, 'Fix the findings of Keep the products safe', null],
+    [1, 'Fix Ensemble findings', 'ensemble'], [2, 'A key leaked into the history', 'ensemble'],
+    [1, 'Fix Astra findings', 'astra'], [2, 'CI runs no leak scan', 'astra'], [2, 'The repository has no SECURITY.md', 'astra']]);
   assert.equal(pendingPicks(w.db, 'C-1').length, 0);
   assert.equal(w.db.children('C-1').filter(x => x.title === 'Something else').length, 0, 'the picks come first; the verdict more waits for the next review');
 });

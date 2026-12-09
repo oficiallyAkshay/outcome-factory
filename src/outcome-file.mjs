@@ -5,7 +5,7 @@
 //  - a head the plan says to reuse (`reuse`: an open outcome id the agent was shown) is extended, never twinned: its new Done-when
 //    lines are appended through the tracker's updateBody; a reuse that is closed, unknown, not a candidate or an ancestor is refused
 //    and the node is filed new;
-//  - the head and every child are filed in Backlog; the head runs the outcome review, the children run the default job;
+//  - the head and every child are filed in Backlog (a child of the owner's approved pick is To Do: his pick is his approval); the head runs the outcome review, the children run the default job;
 //  - a child names the line it serves (1 is the first line of the head) and carries its own checkable "## Done when";
 //  - a child has no blocker unless its spec lists `needs` (keys of earlier children): an unordered child is not held;
 //  - the owner's answer that asked for it is kept as a 'need' entry on the source ticket: { kind, title, why, source, answer, outcome }.
@@ -42,11 +42,15 @@ const isHeadNode = n => Array.isArray(n.children) && n.children.length > 0;
 // list a node serves (1 is the first). key: the idempotency key of the whole filing. candidates: the ids a reuse may name (the ones
 // the agent was shown); with none given, the engine lists them itself. Returns { head, children: [ids under the head], reused,
 // all: [every id filed], refused: [{ id, why }] }.
-export async function fileTree(db, adapters, rules, { key, parent, plan, source = null, answer = null, line = null, candidates = null, need = true, screened = false }) {
+export async function fileTree(db, adapters, rules, { key, parent, plan, source = null, answer = null, line = null, candidates = null, need = true, screened = false, beside = false, into = null, approved = false }) {
   if (!key || !parent || !text(plan?.title)) throw new Error('an outcome needs a key, a parent and a title');
   if (!isHeadNode(plan)) throw new Error('an outcome needs at least one child ticket');
   const hint = { title: planLeaves(plan).map(n => n.title).concat(plan.title).join(' '), goal: plan.goal ?? plan.why, lines: plan.lines, repo: plan.repo };
   const allowed = new Set((candidates ?? candidatesFor(db, parent, hint, { parentJob: adapters.tracker?.parentJob ?? 'review' }).map(c => c.id)));
+  // beside: the top head sits next to its source (parent = the source's parent, none when the source is top level), never under it, and
+  // does not block it. into: the head an earlier filing from this source made; this filing extends it. approved: the owner's pick is
+  // his approval, so the tickets filed are To Do (they start); a head follows the tracker's own state for outcomes.
+  const under = beside ? db.ticket(parent)?.parent ?? null : undefined;
   const skip = [parent, source, ...ancestorsOf(db, parent), ...(source ? ancestorsOf(db, source) : [])].filter(Boolean);
   const shape = (n, K) => ({ ...n, K, title: readable(n.title), children: n.children?.map((c, i) => shape(c, `${K}:${keyOf(c, i)}`)) });
   const tree = shape(plan, key);
@@ -57,19 +61,25 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
   if (!screened) screenChildren(db, rules?.screen, source ?? parent, texts); // screened: the owner's own words were screened (and approved) when they were recorded
   const all = [], refused = [];
   let reusedTop = false;
+  const reusedHeads = new Set();
 
-  async function fileHead(n, parentId, serve, top) {
+  async function fileHead(n, parentId, serve, top, parentReused = false) {
     const kids = n.children;
     const lines = n.lines?.length ? n.lines.map(text).filter(Boolean) : kids.map(c => `Fixed: ${text(c.title)}`);
     const headKey = `${n.K}:outcome`;
     const made = db.entries(parentId, 'made').find(e => e.key === headKey);
     let head = made?.body.id ?? null;
-    if (!head && n.reuse) {
-      const why = reuseRefusal(db, n.reuse, { allowed, skip });
-      if (why) refused.push({ id: n.reuse, why, title: n.title });
+    // A repo outcome under a head that is being extended is that repo's existing outcome: the same repository is never filed twice.
+    const same = !n.reuse && !top && parentReused && n.repo && isHeadNode(n)
+      ? db.children(parentId).find(c => c.kind !== 'gate' && c.repo === n.repo && db.children(c.id).length && !reuseRefusal(db, c.id, {}))?.id : null;
+    const reuseId = n.reuse ?? (top ? into : null) ?? same;
+    if (!head && reuseId) {
+      const why = reuseRefusal(db, reuseId, { allowed: reuseId === n.reuse ? allowed : null, skip });
+      if (why) refused.push({ id: reuseId, why, title: n.title });
       else {
-        head = n.reuse;
+        head = reuseId;
         if (top) reusedTop = true;
+        reusedHeads.add(head);
         const t = db.ticket(head);
         const have = new Set(doneWhenDetail(t.body).map(l => norm(l.text)));
         const add = lines.filter(l => !have.has(norm(l)));
@@ -84,7 +94,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     if (!head) {
       const repos = [...new Set(planLeaves(n).map(c => c.repo).filter(Boolean))];
       head = await fileChild(db, adapters, parentId, { key: headKey, title: text(n.title), body: headBody(n.goal ?? n.why, lines), job: adapters.tracker?.parentJob ?? 'review',
-        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, backlog: true });
+        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, backlog: true, ...(top && beside ? { under } : {}) });
     }
     all.push(head);
     // The head's own Done-when lines are the ones a child can serve; a reused head may hold the same line at another number.
@@ -99,10 +109,10 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     for (const [i, c] of kids.entries()) {
       const ck = keyOf(c, i), line = lineOf(c, i);
       const blockers = (c.needs ?? []).map(k => ids[k]).filter(Boolean);
-      if (isHeadNode(c)) ids[ck] = (await fileHead(c, head, line, false)).head;
+      if (isHeadNode(c)) ids[ck] = (await fileHead(c, head, line, false, reusedHeads.has(head))).head;
       else {
         ids[ck] = await fileChild(db, adapters, head, { key: c.K, title: text(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}`, repo: c.repo ?? null, line,
-          blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', backlog: true });
+          blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(approved ? { start: true } : { backlog: true }) });
         all.push(ids[ck]);
         if (c.covers?.length) db.addEntry({ ticket: ids[ck], kind: 'covers', key: `covers:${ids[ck]}`, body: { keys: c.covers, source } }); // "these 3 picks became 1 ticket"
       }

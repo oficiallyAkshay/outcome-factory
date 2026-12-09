@@ -46,11 +46,13 @@ test('an outcome with one answered audit and one audit still waiting files the a
   await c.tick();
   await until(() => db.openQuestion('A1') && db.openQuestion('A2'));
   answer(db, 'A1', { round: db.openQuestion('A1').round, text: 'a-leak; b-port' });
-  assert.ok(await until(() => db.children('TOP').some(t => t.job === 'review' && t.id !== 'A1')), 'the picks are filed while A2 still waits');
+  assert.ok(await until(() => db.entries('A1', 'need').length === 1), 'the picks are filed while A2 still waits');
   await c.settle();
   assert.ok(db.openQuestion('A2'), 'the sibling audit still waits for its answer');
-  const head = db.children('TOP').find(t => t.title === 'Fix what the audit found: Audit one');
-  assert.ok(head, 'filed under the holding outcome');
+  const head = db.tickets().find(t => /^Fix the findings of /.test(t.title ?? ''));
+  assert.ok(head, 'filed as the fixing outcome');
+  assert.equal(head.parent ?? null, null, 'beside the holding outcome, never under it');
+  assert.ok(!db.children('TOP').some(t => t.id === head.id));
   assert.deepEqual(db.children(head.id).map(t => t.title), ['Close the key leak and the open port']);
   assert.deepEqual(db.entries(db.children(head.id)[0].id, 'covers')[0].body.keys, ['a-leak', 'b-port'], 'the ticket records the picks it covers');
   assert.equal(db.entries('A1', 'need').length, 1, 'the pick is marked filed');
@@ -73,8 +75,8 @@ test('a pick answered while the filing run is open waits for the next run, and n
   answer(db, 'A2', { round: db.openQuestion('A2').round, text: 'b-port' });
   assert.ok(await until(() => db.entries('A1', 'need').length === 1 && db.entries('A2', 'need').length === 1));
   await c.settle();
-  assert.deepEqual(db.runsOf('TOP').map(r => r.job), ['filing', 'filing']);
-  assert.deepEqual(seen.map(s => s.picks), [1, 1], 'each run took the batch waiting when it read its context');
+  assert.deepEqual(db.runsOf('TOP').map(r => r.job).filter(j => j === 'filing'), ['filing', 'filing'], 'two filing runs (the outcome\'s own review may follow once every audit is answered)');
+  assert.deepEqual(seen.filter(s => s.only).map(s => s.picks), [1, 1], 'each run took the batch waiting when it read its context');
 });
 
 test('the config carries the filing-only runbook, its agent index read against the config folder', () => {

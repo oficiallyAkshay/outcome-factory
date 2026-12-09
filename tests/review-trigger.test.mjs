@@ -169,7 +169,7 @@ test('an audit that stopped at the outbound screen after its findings is taken b
   assert.equal(res.state, 'done', res.error);
   assert.equal(db.step('A#1', 'build/pr').output, 'no-change');
   await settle(db, adapters, {}, 'G');
-  assert.deepEqual(db.children('G').filter(t => t.id !== 'A').flatMap(h => db.children(h.id)).map(t => t.title), ['A first']);
+  assert.deepEqual(db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')).flatMap(function leaves(h) { return db.children(h.id).flatMap(c => db.children(c.id).length ? leaves(c) : [c]); }).map(t => t.title), ['A first']);
 });
 
 // ---- Picks carry the line their audit serves ------------------------------------------------------------------------------
@@ -182,8 +182,9 @@ test('the outcome filed for a pick serves the Done-when line its audit serves, a
   answer(db, 'A', { round: r.round, text: 'a-first; b-second' });
   await runJob(db, { run: r.run, runbook: BUILD, ticket: db.ticket('A'), adapters: { tracker: local({ db }), agent: { run: async () => { throw new Error('no'); } } }, code: { report: () => 'x' } });
   await settle(db, { tracker: local({ db }) }, {}, 'G');
-  const [head, ...more] = db.children('G').filter(t => t.id !== 'A');
-  assert.equal(more.length, 0, 'one outcome head holds the picks');
-  assert.equal(head.line, 2, 'the outcome serves the line its audit serves');
-  assert.deepEqual(db.children(head.id).map(p => p.line), [1, 2], 'each pick serves a line of the head');
+  const [top, ...more] = db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? ''));
+  assert.equal(more.length, 0, 'one fixing outcome holds the picks');
+  assert.equal(top.parent ?? null, null, 'beside the conductor, not under it');
+  assert.equal(db.children('G').filter(t => t.id !== 'A').length, 0, 'nothing under the conductor');
+  assert.deepEqual(db.children(top.id).map(p => p.line), [1, 2], 'each pick serves a line of the fixing outcome (no repository: no repository outcome)');
 });

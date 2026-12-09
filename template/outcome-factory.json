@@ -39,7 +39,7 @@
       {
         "source": "audit-pick",
         "shape": "per-repo",
-        "rule": "Audit picks: file one outcome per repository holding that repository's picked findings as its children, all wrapped in one compound outcome named for the audit, under the audit's conductor."
+        "rule": "Audit picks (the owner's pick is his approval: the tickets start): file one top outcome \"Fix the findings of <the source outcome in short>\" BESIDE the source outcome (the source's parent, none when the source is top level; never under the source, and the source is not blocked by it). Under it file one child outcome per repository named exactly \"Fix <Repo> findings\" (the repository's display name as its audit ticket names it, for example \"Fix Trashpanda findings\"), holding that repository's fix tickets. Later picks of the same source extend the same top outcome (set `reuse` to it, it is in `candidates`) and the same repository outcome: a repository already present gets new tickets under its existing outcome."
       },
       {
         "source": "audit-pick",
