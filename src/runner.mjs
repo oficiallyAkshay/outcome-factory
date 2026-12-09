@@ -4,6 +4,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
+import { findingsOf, pickQuestion, filePicks, picksOf, pickGated } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
@@ -12,6 +13,12 @@ import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
+// The question a pick makes when its repository is not in the config.
+const repoQuestion = ({ title, repo, known = [] }, again = false) => ({
+  text: `${again ? 'Your answer did not name a repository in the list. ' : ''}File under which repository? The finding "${title}" names ${repo}, and the config does not list it. Pick one.`,
+  choices: known.map(label => ({ label })), class: 'other', suggestion: known[0], evidence: [`${title}: names repository ${repo}`],
+});
+
 // The repository paths a ticket's text names: words with a slash or a file extension, never a link.
 const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
   .map(w => w.replace(/[.:]+$/, '')).filter(w => !w.includes('://') && /^[\w.-]+(\/[\w.-]*)*$/.test(w) && (w.includes('/') || /\w\.[a-z]{1,5}$/i.test(w))))];
@@ -111,6 +118,56 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
     }
+    // A step that ended with findings waits for the owner's picks: the answer files them, then the step ends with its own output.
+    if (prior?.state === 'waiting' && prior.output?.picks) {
+      const { round, out: made, finish, repoAsk = null, chosen: chosenBefore = {} } = prior.output.picks;
+      const chosen = { ...chosenBefore };
+      // An open "file under which repository?" question comes first: its answer names the repository of one pick.
+      if (repoAsk) {
+        const ra = db.entries(ticket.id, 'answer').find(x => x.round === repoAsk.round);
+        if (!ra) return { state: 'waiting', step: sid, asked: repoAsk.round };
+        giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${repoAsk.round}`]);
+        const named = (rules.repos ?? []).find(r => [ra.body?.choice, ra.body?.text].some(v => String(v ?? '').trim().toLowerCase() === r.toLowerCase()));
+        if (!named) {
+          const again = await raise(db, ticket.id, repoQuestion({ ...repoAsk, known: rules.repos ?? [] }, true), adapters, rules);
+          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}), repoAsk: { ...repoAsk, round: again }, chosen } });
+          return { state: 'waiting', step: sid, asked: again };
+        }
+        chosen[repoAsk.key] = named;
+      }
+      const a = db.entries(ticket.id, 'answer').find(x => x.round === round);
+      if (!a) return { state: 'waiting', step: sid, asked: round };
+      const q = db.entries(ticket.id, 'question').find(x => x.round === round)?.body;
+      // The answer is read here, so it is not also handed to a later agent step as an instruction.
+      giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${round}`]);
+      // An answer that names no finding decides nothing (and a round that was not our question has no picks): ask once more.
+      const found = q?.picks ?? findingsOf(made);
+      if (found.length && (!q?.picks || picksOf(q, a.body ?? {}).unread)) {
+        const again = await raise(db, ticket.id, pickQuestion(found, { again: true, repo: ticket.repo }), adapters, rules);
+        db.setStep(run, sid, 'waiting', { picks: { round: again, out: made, ...(finish ? { finish } : {}) } });
+        return { state: 'waiting', step: sid, asked: again };
+      }
+      let filed;
+      try { filed = await filePicks(db, adapters, rules, db.ticket(ticket.id) ?? ticket, round, q, a.body ?? {}, chosen); }
+      catch (e) {
+        if (isLocalFault(e)) throw e;
+        // A finding names a repository the config does not list: the owner chooses one, and nothing is filed or dropped meanwhile.
+        if (e?.needRepo) {
+          const ask = await raise(db, ticket.id, repoQuestion(e.needRepo), adapters, rules);
+          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}), repoAsk: { key: e.needRepo.key, title: e.needRepo.title, repo: e.needRepo.repo, round: ask }, chosen } });
+          return { state: 'waiting', step: sid, asked: ask };
+        }
+        // A stop of the outbound screen on a filed text is the owner's to answer, like any step's: its question opens and this step waits.
+        if (e?.blocked && e.question?.text) {
+          const stop = await raise(db, ticket.id, e.question, adapters, rules);
+          db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}) }, asked: stop, error: String(e.message ?? e) });
+          return { state: 'waiting', step: sid, asked: stop };
+        }
+        return failStep(db, run, sid, e, rules.classes);
+      }
+      const out = finish ?? { ...made, picked: filed };
+      db.setStep(run, sid, 'done', out); outputs[step.id] = out; continue;
+    }
     const limit = (step.retries ?? 0) + 1 + resumes;
     if (step.kind !== 'workflow' && prior?.state === 'running' && prior.attempts >= limit) {
       const error = `step cut off ${prior.attempts} times`;
@@ -168,7 +225,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           out = res.outputs;
         }
         noteProof(db, ticket, `${run}:${step.id}`, out?.proof);
+        // The findings are read before the output is cut to its cap: the question holds their full text.
+        const found = step.kind === 'agent' && out?.status === 'done' ? findingsOf(out) : [];
+        const gatedBy = found.length ? { result: out?.result } : null; // the text the gate reads, before the cap cuts it
         out = capOutput(out, cap);
+        if (found.length && await pickGated(adapters, ticket, runbook, gatedBy)) {
+          const round = await raise(db, ticket.id, pickQuestion(found, { repo: ticket.repo }), adapters, rules);
+          db.setStep(run, sid, 'waiting', { picks: { round, out } });
+          return { state: 'waiting', step: sid, asked: round };
+        }
         db.setStep(run, sid, 'done', out);
         outputs[step.id] = out;
         break;
@@ -194,7 +259,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (tries++ < (step.retries ?? 0)) continue;
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail,
-            text: `The ${step.id} step failed. Fix the cause in this branch, run only the test files of the files you changed, by path, and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
+            text: e?.reask ?? `The ${step.id} step failed. Fix the cause in this branch, run only the test files of the files you changed, by path, and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
           if (r) return r;
         }
         return failStep(db, run, sid, e, rules.classes);

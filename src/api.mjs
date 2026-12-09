@@ -13,6 +13,8 @@ import { httpError } from './http-error.mjs';
 import { VERSION } from './update.mjs';
 import { settings, saveSettings, saveLanes, setLaneMode } from './config.mjs';
 import { assertValid } from './schema.mjs';
+import { reopenForPicks } from './picks.mjs';
+import { rewriteQuestion } from './questions.mjs';
 import { MODEL_MS } from './policy.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
@@ -26,7 +28,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.1';
+const API_VERSION = '0.9.3';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -193,7 +195,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }), now: nowOf(db, labelOf) });
   const placed = (tickets, { B, isHead, why, now } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
-    const out = { ...t, line: t.line ?? null, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null };
+    const out = { ...t, roles: t.roles ?? [], line: t.line ?? null, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos } : out;
   });
   const outcomeKeyOf = (id, ctx) => {
@@ -274,6 +276,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       db.wake();
       json(res, 200, placed([db.ticket(t.id)])[0]);
     } },
+    // Take back a finished ticket whose audit findings never went to the owner: it opens its pick question and waits for the answer.
+    // The findings are read from the ticket's last run; a repeat changes nothing. 200 { added, round?, run?, findings? | reason }.
+    { method: 'POST', path: '/api/tickets/:id/picks', handler: async ({ params, req, res }) => {
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      const b = await body(req);
+      if (b.result !== undefined && typeof b.result !== 'string') throw httpError(400, 'result is the text of the findings');
+      if (b.findings !== undefined && !(Array.isArray(b.findings) && b.findings.every(f => f && typeof f.key === 'string' && typeof f.problem === 'string'))) throw httpError(400, 'findings is a list of { key, title, problem, evidence }');
+      const r = reopenForPicks(db, params.id, { result: b.result ?? null, findings: b.findings ?? null });
+      json(res, r.added ? 201 : 200, r);
+    } },
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
@@ -317,6 +329,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
         .map(r => ({ ticket: r.ticket, round: r.round, ...JSON.parse(r.body), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
       json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
+    } },
+    // Write an open, unanswered question again in plain words, in place: { round, text, choices: [{ label, description? }] }, the same count
+    // and order of choices (each still maps to its pick key). 409: answered, or not the open round. 400: another count, or no wording.
+    { method: 'PUT', path: '/api/questions/:ticket', handler: async ({ params, req, res }) => {
+      if (!db.ticket(params.ticket)) throw httpError(404, 'no ticket');
+      const b = await body(req);
+      try { json(res, 200, rewriteQuestion(db, params.ticket, b)); }
+      catch (e) { if (e.status) throw httpError(e.status, e.message); throw e; }
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');

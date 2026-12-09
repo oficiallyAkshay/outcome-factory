@@ -5,6 +5,7 @@ import { assertValid, SCHEMAS } from './schema.mjs';
 import { layoutOf, checkLanes, KEYS, MODES } from './lanes.mjs';
 import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
+import { FILING_RUNBOOK } from './filing.mjs';
 
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
 
@@ -49,6 +50,7 @@ export function loadConfig(file, { job = false } = {}) {
   const text = readFileSync(path, 'utf8');
   const cfg = assertValid('config', JSON.parse(text));
   const runbooks = readDir(join(base, cfg.runbooks ?? 'runbooks'), 'runbook', job);
+  if (!runbooks[FILING_RUNBOOK.id]) runbooks[FILING_RUNBOOK.id] = structuredClone(FILING_RUNBOOK); // the filing-only run of an outcome with picks waiting (src/filing.mjs)
   for (const rb of Object.values(runbooks)) for (const s of rb.steps) if (s.kind === 'agent' && s.index) s.index = resolve(base, s.index);
   const workflows = readDir(join(base, cfg.workflows ?? 'workflows'), 'workflow', job, runbooks);
   for (const wf of Object.values(workflows)) {
@@ -66,6 +68,7 @@ export function loadConfig(file, { job = false } = {}) {
     paused: cfg.paused === true,
     adapters: resolveAdapterPaths(cfg.adapters, base),
     companions: cfg.companions ?? {},
+    filing: cfg.filing ?? {},
     update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {},
     cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {},
     screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {},

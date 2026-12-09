@@ -90,11 +90,11 @@ export function trackerHealth(db) {
   return Object.keys(out).length ? out : null;
 }
 
-// One loop turn: pull from the tracker, tick the controller, push back. A failing pull or push logs one line, is recorded for status
+// One loop turn: pull from the tracker, tick the controller, push back. Paused, the pull and the tick still run (the controller then
+// applies only ticket data and the owner's commands and starts nothing) and the push does not. A failing pull or push logs one line, is recorded for status
 // and /api/stats, and never stops the tick, so events posted to /api/events still become tickets and jobs. After a failed pull the
 // next waits, doubling per failure in a row. With webhooks registered (hooked), the pull is a slow fallback.
 export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m), pull: pulls = true } = {}) {
-  if (cfg.paused) return ctl.tick(); // paused: read and serve only
   const pull = trackerHealth(db)?.pull;
   const D = SCHEMAS.config.properties, due = !hooked || Date.now() - (pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? D.webhooks.properties.fallbackMinutes.default) * 60_000;
   const wait = pull?.failures ? backoff(pull.failures + 1, (cfg.pullBackoffSeconds ?? D.pullBackoffSeconds.default) * 1000, (cfg.pullBackoffMaxMinutes ?? D.pullBackoffMaxMinutes.default) * 60_000) : 0;
@@ -104,7 +104,8 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { 
     try { const pulled = await adapters.tracker.pull(db), evs = await admit(adapters.tracker, pulled); db.tx(() => { for (const ev of evs) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
   const started = await ctl.tick();
-  if (adapters.tracker?.push) {
+  // Paused, the engine reads the tracker and stores what it says, but sends nothing back: a push moves tickets in the tracker.
+  if (!cfg.paused && adapters.tracker?.push) {
     try { await adapters.tracker.push(db); record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); record(db, 'push', e); }
   }
   return started;
@@ -131,4 +132,13 @@ export function periodic(tasks, { paused = () => false, now = Date.now } = {}) {
     }
     return ran;
   };
+}
+
+// Once per version the tracker is read whole again, so a ticket takes what the pull had skipped (a parent or title change made while it was
+// out of scope, a job derived by a newer rule). The read position is dropped, which makes the next pull a full one; a repeat does nothing.
+export function rescanOnce(db, version) {
+  if (!db?.kv || db.kv(`rescan:${version}`) != null) return false;
+  db.kvDelete('linear:since');
+  db.kv(`rescan:${version}`, new Date().toISOString());
+  return true;
 }

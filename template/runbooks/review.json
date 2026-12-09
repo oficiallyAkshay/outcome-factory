@@ -1,7 +1,8 @@
 { "id": "review", "description": "Review an outcome once its child tickets settle: close it when its done-when lines are met, write the next tickets, or ask.",
   "steps": [
     { "id": "children", "label": "Reading the child tickets", "kind": "code", "run": "outcome.children" },
+    { "id": "filing", "label": "Reading the filing context", "kind": "code", "run": "outcome.filing" },
     { "id": "review", "label": "Judging the done-when lines", "kind": "agent", "index": "index/review.md", "retries": 1 },
-    { "id": "apply", "label": "Writing the verdict", "kind": "code", "run": "outcome.apply" }
+    { "id": "apply", "label": "Writing the verdict", "kind": "code", "run": "outcome.apply", "onFail": "review", "maxRedo": 1 }
   ]
 }

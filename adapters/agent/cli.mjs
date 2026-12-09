@@ -109,7 +109,7 @@ export function cliAgent(cfg = {}) {
           if (isError) throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(apiStatus ? { status: apiStatus } : /^error_/.test(stream.subtype ?? '') ? { kind: 'fatal' } : {}) });
         }
         const r = parseResult(text);
-        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(typeof r.command === 'string' && r.command.trim() ? { command: r.command } : {}), files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
         // The run's worktree branch holds the commits, whatever branch the agent names. One the agent moved to another branch stops the run:
         // the engine pushes only the branch it made. With no worktree only the engine's own branch name stands.
         if (dir) {

@@ -447,3 +447,17 @@ test('a failed worktree removal, and the sweep watermark, survive an engine rest
   await c.tick(); await c.settle();
   assert.ok(calls.includes('T-31#1'), 'the removal that failed before the restart is tried again');
 });
+
+test('a build worktree commits as the board, never as the identity of the machine it runs on', async () => {
+  const { repo } = remoteAndClone();
+  git(repo, 'config', 'user.name', 'Some Person'); // the machine's own identity, which the outbound screen would stop
+  git(repo, 'config', 'user.email', ['person', 'example.invalid'].join('@'));
+  const wt = worktrees({ repo, dir: tmp('of-builds-wt-') });
+  const p = await wt.open('T-9#1-1', 'T-9');
+  execFileSync('git', ['-C', p, 'commit', '-q', '--allow-empty', '-m', 'work']); // the agent commits with no identity of its own
+  assert.equal(execFileSync('git', ['-C', p, 'log', '-1', '--format=%an <%ae>|%cn <%ce>']).toString().trim(), 'Outcome Factory <noreply@outcome-factory.invalid>|Outcome Factory <noreply@outcome-factory.invalid>');
+  // The retry path (a branch that holds work) keeps the same identity.
+  await wt.close('T-9#1-1', { done: false, ticket: 'T-9' });
+  const again = await wt.open('T-9#2-1', 'T-9');
+  assert.equal(execFileSync('git', ['-C', again, 'config', 'user.name']).toString().trim(), 'Outcome Factory');
+});

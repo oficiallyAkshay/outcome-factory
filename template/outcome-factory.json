@@ -6,15 +6,52 @@
   "runbooks": "runbooks",
   "workflows": "workflows",
   "lanes": [
-    { "id": "main", "catchAll": true, "slots": 2 }
+    {
+      "id": "main",
+      "catchAll": true,
+      "slots": 2
+    }
   ],
   "pools": [
-    { "id": "reviews", "jobs": ["review", "triage"], "slots": 1 }
+    {
+      "id": "reviews",
+      "jobs": [
+        "review",
+        "triage"
+      ],
+      "slots": 1
+    }
   ],
   "adapters": {
-    "tracker": { "kind": "local" },
-    "github": { "repo": "owner/repo" },
-    "agent": { "preset": "claude-code", "permissionMode": "bypassPermissions" }
+    "tracker": {
+      "kind": "local"
+    },
+    "github": {
+      "repo": "owner/repo"
+    },
+    "agent": {
+      "preset": "claude-code",
+      "permissionMode": "bypassPermissions"
+    }
+  },
+  "filing": {
+    "preferences": [
+      {
+        "source": "audit-pick",
+        "shape": "per-repo",
+        "rule": "Audit picks (the owner's pick is his approval: the heads and tickets start). When the config names a compound fix outcome (`filing.compound`), file into it: never a new top outcome. A repository that has a child outcome under it gets the tickets there and its Done-when lines extended; a new repository gets a new child \"Fix <Repo> findings\" with its repository label. Without a compound, file one top outcome \"Fix the findings of <the source outcome in short>\" BESIDE the source outcome (the source's parent, none when the source is top level; never under the source, and the source is not blocked by it). Under it file one child outcome per repository named exactly \"Fix <Repo> findings\" (the repository's display name as its audit ticket names it, for example \"Fix Trashpanda findings\"), holding that repository's fix tickets. Later picks of the same source extend the same top outcome (set `reuse` to it, it is in `candidates`) and the same repository outcome: a repository already present gets new tickets under its existing outcome."
+      },
+      {
+        "source": "audit-pick",
+        "rule": "Consolidate picks: merge picked findings that share a root cause, a file or a fix into one ticket, and list the picked keys it covers in `covers`. Prefer few, larger tickets: one per repository per root cause, with stages inside one ticket rather than many small tickets. Split only when the work lands in two repositories, one ticket per repository. There is no cap on merges."
+      },
+      {
+        "rule": "Never file what an open ticket already covers: check `candidates` and `open` (the open tickets of this outcome's tree). Attach the work to that ticket (reuse it when it is an outcome) or leave the finding out, and say so in `skipped` (key, why, and the ticket). The same root cause as an open ticket is a duplicate: it is not filed."
+      },
+      {
+        "rule": "An open choice of the owner is a question, not a ticket: put it in `ask` (text, suggestion, evidence, and the finding keys it covers) and file nothing for it. A piece that waits for his answer is not filed."
+      }
+    ]
   },
   "tools": "tools.json"
 }

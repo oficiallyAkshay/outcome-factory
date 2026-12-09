@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.1",
+    "version": "0.9.3",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -105,6 +105,13 @@
               "type": "string"
             },
             "description": "The tracker's label names on the ticket, given to the agent in the run package."
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ticket's roles, read from its role-record link on the tracker (for example design-review, audit-pick, owner-review). A ticket with audit-pick or owner-review sends its findings to the owner first. Empty when it has none."
           },
           "rank": {
             "type": "number"
@@ -1498,6 +1505,110 @@
         }
       }
     },
+    "/api/tickets/{id}/picks": {
+      "post": {
+        "summary": "Take back a finished ticket whose audit findings never went to the owner. It opens again, asks the pick question (one choice per finding, 'None of these', 'Something else') and waits; the owner's answer files the picked findings as Backlog tickets under the conductor, then the ticket finishes. The findings are read from the ticket's last run, or from `result` (the findings text) when given. A repeat changes nothing: 200 with `added: false` and a `reason`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "result": {
+                    "type": "string",
+                    "description": "The text that holds the findings, when the last run has none."
+                  },
+                  "findings": {
+                    "type": "array",
+                    "description": "The findings as a list, when neither the last run nor a text holds them.",
+                    "items": {
+                      "type": "object",
+                      "required": ["key", "problem"],
+                      "properties": {
+                        "key": { "type": "string" },
+                        "title": { "type": "string" },
+                        "problem": { "type": "string" },
+                        "evidence": { "type": "string" },
+                        "repo": { "type": "string", "description": "The repository the finding's ticket belongs to, when it is not the ticket's own." }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Nothing changed: { added: false, reason }.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The question is open: { added: true, round, run, findings }.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "result is not text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such ticket.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tickets/{id}/restart": {
       "post": {
         "summary": "Restart a stopped ticket: it becomes 'ready', so a new run can start. A ticket the tracker cancelled is open again. A repeat on an open ticket answers 200 with it; 409 when it is done.",
@@ -1556,6 +1667,90 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/questions/{ticket}": {
+      "put": {
+        "summary": "Write an open, unanswered question again in plain words, in place. The choices keep their count and order, so each still maps to its pick key; the picks' labels follow. The asked entry stays; a note entry records the rewrite.",
+        "parameters": [
+          {
+            "name": "ticket",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ticket id."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "round",
+                  "text",
+                  "choices"
+                ],
+                "properties": {
+                  "round": {
+                    "type": "integer"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "choices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "label"
+                      ],
+                      "properties": {
+                        "label": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "suggestion": {
+                    "type": "string"
+                  },
+                  "evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ ticket, round, choices }."
+          },
+          "400": {
+            "description": "Another choice count, or no wording."
+          },
+          "404": {
+            "description": "No such ticket."
+          },
+          "409": {
+            "description": "The question is answered, or the round is not the open one."
           }
         }
       }

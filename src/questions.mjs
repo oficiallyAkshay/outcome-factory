@@ -7,25 +7,29 @@ import { PUSH_TRIES } from './policy.mjs';
 const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
 
-// A question is read by a person, so its text is kept readable (owner, 2026-12-09): lines of at most 160 characters,
-// at most 8 lines and 1200 characters, no run of spaces. Text that is mostly symbols (a pasted diff or markup)
-// is refused: the writer must say what it asks in plain words.
+// A question is read by a person, so its text is kept readable (owner, 2026-12-09): no run of spaces, at most 24 lines and 4000
+// characters. A line is never cut (the page wraps it, and a command in it must stay whole); the cap drops whole lines from the end.
+// Text that is mostly symbols (a pasted diff or markup) is refused: the writer must say what it asks in plain words. A command the
+// owner must run goes in the `command` field, stored as written.
+export const QUESTION_LINES = 24, QUESTION_CHARS = 4000;
 export function tidyQuestion(text) {
   const raw = String(text ?? '').replace(/\r/g, '').trim();
   const letters = (raw.match(/\p{L}/gu) ?? []).length;
   if (raw.length >= 20 && letters < raw.replace(/\s/g, '').length * 0.5)
     throw Object.assign(new Error('a question must be plain words that say what it asks, not pasted code or markup'), { kind: 'fatal' });
-  const lines = raw.split('\n').map(l => l.replace(/[ \t]+/g, ' ').trim()).filter(Boolean).map(l => (l.length > 160 ? `${l.slice(0, 157)}...` : l));
-  const kept = lines.slice(0, 8);
+  const lines = raw.split('\n').map(l => l.replace(/[ \t]+/g, ' ').trim()).filter(Boolean);
+  const kept = [];
+  let size = 0;
+  for (const l of lines) { if (kept.length >= QUESTION_LINES || size + l.length + 1 > QUESTION_CHARS) break; kept.push(l); size += l.length + 1; }
+  if (!kept.length && lines.length) kept.push(lines[0]); // one very long line is kept whole, never cut
   if (lines.length > kept.length) kept.push(`...and ${lines.length - kept.length} more`);
-  const out = kept.join('\n');
-  return out.length > 1200 ? `${out.slice(0, 1197)}...` : out;
+  return kept.join('\n');
 }
 
 // A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and returns the open round.
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
 // screen: the approval key of an outbound screen stop; its answer approves those lines only.
-export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, multi = false, picks = null, command = null, class: cls, classes }) {
   const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c));
   // The open-question check and the new question are one transaction: two asks at once make one question.
   return db.tx(() => {
@@ -34,7 +38,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
-    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(screen ? { screen } : {}) }, key: `q:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(typeof command === 'string' && command.trim() ? { command: command.replace(/\r/g, '').replace(/^\n+|\s+$/g, '') } : {}), ...(screen ? { screen } : {}) }, key: `q:${ticket}:${round}` });
     db.refreshStage(ticket);
     return round;
   });
@@ -76,9 +80,10 @@ export async function repost(db, adapters, { base = '' } = {}) {
   }
 }
 
-function questionText(ticket, round, { text, choices = [], suggestion = null, evidence = null, attachments = [], class: cls }, base = '') {
+function questionText(ticket, round, { text, choices = [], suggestion = null, evidence = null, attachments = [], command = null, class: cls }, base = '') {
   return [`Question ${round} on ${ticket}: ${text}`,
     choices.length ? `Choices: ${choices.map(c => (c.description ? `${c.label} (${c.description})` : c.label)).join(' / ')}` : '',
+    command ? `Command to run:\n\`\`\`\n${command}\n\`\`\`` : '',
     cls ? `Class: ${cls}` : '',
     suggestion ? `Suggested: ${suggestion}` : '',
     ...[evidence ?? []].flat().map(e => `Evidence: ${e}`),
@@ -218,4 +223,35 @@ export function backfillQuestionViews(db, { words = () => [] } = {}) {
     if (v) { db.setQuestionView(q.ticket, q.round, v); made++; }
   }
   return made;
+}
+
+// Rewrite an open, unanswered question in plain words, in place (owner, 2026-12-09: the audit choices were "human unreadable").
+// { round, text, choices }: the choices keep their order and count, so each still maps to the same pick key; the picks' labels follow
+// the new labels, so an answer by the new label (or the old slug) resolves. The entry as it was asked stays; the reader's view
+// (question_views) holds the new wording, and a note entry records what it replaced. Throws { status, message } for a refusal.
+export function rewriteQuestion(db, ticket, { round, text, choices, suggestion, evidence } = {}) {
+  const refuse = (status, message) => Object.assign(new Error(message), { status });
+  const label = c => (typeof c === 'string' ? c : c?.label);
+  return db.tx(() => {
+    const asked = db.entries(ticket, 'question').find(e => e.round === round);
+    if (!asked) throw refuse(409, 'no question in that round');
+    if (db.entries(ticket, 'answer').some(e => e.round === round)) throw refuse(409, 'the question is answered');
+    const open = db.openQuestion(ticket);
+    if (!open || open.round !== round) throw refuse(409, 'that round is not the open question');
+    if (typeof text !== 'string' || !text.trim()) throw refuse(400, 'text is the new wording of the question');
+    const old = open.body.choices ?? [];
+    if (!Array.isArray(choices) || choices.length !== old.length) throw refuse(400, `choices must keep the count (${old.length})`);
+    const next = choices.map(c => ({ label: String(label(c) ?? '').trim(), ...(typeof c?.description === 'string' && c.description.trim() ? { description: c.description.trim() } : {}) }));
+    if (next.some(c => !c.label)) throw refuse(400, 'every choice needs a label');
+    if (new Set(next.map(c => c.label.toLowerCase())).size !== next.length) throw refuse(400, 'choice labels must differ');
+    const picks = (open.body.picks ?? []).map((p, i) => ({ ...p, label: next[i].label }));
+    const was = label(old.find(c => label(c) === open.body.suggestion)) ?? null;
+    const at = was === null ? -1 : old.findIndex(c => label(c) === was);
+    const sug = typeof suggestion === 'string' && suggestion.trim() ? suggestion.trim() : at >= 0 ? next[at].label : open.body.suggestion;
+    const ev = Array.isArray(evidence) && evidence.length ? evidence.map(String) : picks.length ? picks.map(p => `${p.label}: ${p.text ?? ''}`.trim()) : open.body.evidence;
+    db.setQuestionView(ticket, round, { ...(db.questionView(ticket, round) ?? {}), text: text.trim(), choices: next, suggestion: sug, evidence: ev, ...(picks.length ? { picks } : {}) });
+    db.addEntry({ ticket, kind: 'note', key: `q-rewrite:${ticket}:${round}:${db.now()}`, body: { text: `The question of round ${round} was written again in plain words. It first read: ${String(open.body.text ?? '').replace(/\s+/g, ' ').slice(0, 300)}` } });
+    db.refreshStage?.(ticket);
+    return { ticket, round, choices: next.length };
+  });
 }

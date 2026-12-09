@@ -26,7 +26,8 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `hook` | no | The webhook door at `/hooks/<name>`: `{ name, signature(headers), event(body, { db, headers, now }) }`. `signature` names the header that carries the body's HMAC; `event` turns one signed body into one event, `null` (ignored) or `{ refuse }` (a replay). |
 | `owners()` | no | The author ids whose comments may answer a question or instruct a run (the account of the API key, and the configured commenters). A comment event carries `payload.author`; the intake marks a comment from any other author `untrusted`, and the engine keeps it as a note. An adapter with no `owners` (the local board) is trusted. |
 | `toTicket(item)` | no | Maps one tracker item to an engine ticket. Exported so tests and tools can use it. |
-| `create({ title, body, parent, blockers, job, kind, key })` | yes | Files a ticket under an outcome. `kind: 'gate'` files a gate. |
+| `create({ title, body, parent, blockers, job, kind, key, backlog, repo })` | yes | Files a ticket under an outcome. `kind: 'gate'` files a gate. `backlog: true` files it in the Backlog state (a tracker with none refuses: the ticket would start). `repo` names its repository (Linear: the `repo:<name>` label). |
+| `roles(ticketId)` | no | The roles of a ticket, as a list of names. A ticket with `audit-pick` or `owner-review` sends its findings to the owner as a pick before they are filed. Linear reads them from the role-record link attachments; the local board reads `role:` labels. A read that fails throws. |
 | `unblock(blocker, blocked)` | no | Removes the block of `blocker` on `blocked`. A closed outcome calls it for each ticket it held. |
 | `tick(ticketId, line, text)` | no | Ticks the checkbox of Done-when line `line` (from 1) when it still reads `text`. Nothing else in the text changes. The review calls it once for each met line. |
 
