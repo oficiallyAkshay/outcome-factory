@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { runJob, cancelRun } from '../src/runner.mjs';
+import { runJob, cancelRun, finishRun } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 
@@ -536,4 +536,15 @@ test('a blocked agent that gives no recommendation or evidence still asks its qu
     assert.equal(q[0].body.text, 'Which logo?');
     assert.ok(q[0].body.suggestion && q[0].body.evidence);
   } finally { db.close(); }
+});
+
+test('a cancel that lands after the last check ends the run as cancelled, never waiting, done or failed', () => {
+  const db = open(':memory:');
+  for (const state of ['waiting', 'done', 'failed']) {
+    db.upsertTicket({ id: `c-${state}`, source: 'test', title: 't', job: 'build', intent: 'open' });
+    db.startRun({ id: `c-${state}#1`, ticket: `c-${state}`, job: 'build', lane: 'm', ttl: 60_000, owner: 'x' });
+    assert.ok(db.moveRun(`c-${state}#1`, ['running'], 'cancelling')); // the cancel lands between the check and the end write
+    finishRun(db, `c-${state}#1`, state);
+    assert.equal(db.run(`c-${state}#1`).state, 'cancelled', state);
+  }
 });

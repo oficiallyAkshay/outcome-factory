@@ -266,10 +266,13 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head 
 
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction, so no reader
 // sees the run ended with the ticket's stage from before. A run already cancelled keeps that state.
-function finishRun(db, id, state) {
+// Only a cancel ends as cancelled: the move to any other state applies to a running run, in the same statement, so a
+// cancel that lands after the last check is never turned back into waiting, done or failed.
+export function finishRun(db, id, state) {
   // A review that wrote more work or asked ends with the reason keep_open, written with the move to done.
   const keepOpen = state === 'done' && db.runSteps(id).some(s => s.output?.keepOpen === true);
-  return db.moveRun(id, ['running', 'cancelling'], state, keepOpen ? { reason: 'keep_open' } : {});
+  if (state === 'cancelled') return db.moveRun(id, ['running', 'cancelling'], state);
+  return db.moveRun(id, ['running'], state, keepOpen ? { reason: 'keep_open' } : {}) || db.moveRun(id, ['cancelling'], 'cancelled');
 }
 
 // Run one claimed run to its next stop and write the result: done, waiting, failed, cancelled, or interrupted.
