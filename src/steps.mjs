@@ -136,6 +136,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   }
   if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more or ask');
   if (!r.tickets?.length) throw new Error('the review wants more work but wrote no ticket');
+  // One review files at most startFails x reviewRounds tickets (15 by default): a verdict with hundreds would make hundreds of builds.
+  const width = (rules.policy?.startFails ?? DEFAULT_POLICY.startFails) * (rules.policy?.reviewRounds ?? DEFAULT_POLICY.reviewRounds);
+  if (r.tickets.length > width) throw new Error(`the review wants ${r.tickets.length} tickets; one review files at most ${width}`);
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
   if (!made && capDecision(db, ticket.id) === 'Stop') return { verdict: 'stopped' }; // the owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again
   if (!made && reviewRounds(db, ticket.id, run) >= rounds) {
