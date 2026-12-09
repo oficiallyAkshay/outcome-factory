@@ -33,6 +33,17 @@ test('a pull request with no live run is adopted when the config says adopt: an 
   assert.equal(db.ticket('T-2').stage, 'stopped');
 });
 
+test('a ticket whose last runs all failed is adopted no more: its pull request is closed, with the reason on the ticket', async () => {
+  const db = board(), g = hub([{ number: 2, head: 'of/T-2' }]);
+  await settleStrays(db, [g], { strays: 'adopt', limit: 2 });
+  assert.deepEqual(g.closed, [], 'one failed run: adopted');
+  db.reopen('T-2');
+  db.startRun({ id: 'r2b', ticket: 'T-2', job: 'build' }); db.moveRun('r2b', ['running'], 'failed');
+  await settleStrays(db, [g], { strays: 'adopt', limit: 2 });
+  assert.deepEqual(g.closed.map(c => c.number), [2]);
+  assert.match(db.entries('T-2', 'finding').at(-1).body.error, /last 2 runs of its ticket failed/);
+});
+
 test('the live-run test of a stray sweep reads OPEN_RUN, so a new open state keeps its pull request', async () => {
   const { OPEN_RUN } = await import('../src/stage.mjs');
   const { readFileSync } = await import('node:fs');
