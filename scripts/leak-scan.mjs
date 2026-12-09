@@ -5,7 +5,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { KEY_SHAPES } from '../src/key-shapes.mjs';
+import { KEY_SHAPES } from '../src/screen.mjs';
 
 const listFile = join(homedir(), '.outcome-factory/leak-words.txt');
 const words = [

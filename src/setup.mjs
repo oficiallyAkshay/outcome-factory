@@ -28,9 +28,8 @@ export function engineFaults(dbPath) {
     try {
       db = new DatabaseSync(dbPath, { readOnly: true });
       out.push(...db.prepare(`SELECT text, count FROM alarms WHERE key NOT LIKE 'tracker:%' AND count>0 ORDER BY last DESC, key`).all().map(a => `${a.text} (x${a.count})`));
-      // Why new runs wait (the disk or load guard, an unexpired capacity pause): the controller says it only in the API.
+      // Why new runs wait while every account is at its limit; it ends by its own time. The disk and load guard's reason is in the API only: nothing clears it when the engine stops.
       const meta = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value;
-      if (meta('guard_reason')) out.push(`new runs wait: ${meta('guard_reason')}`);
       if (Number(meta('capacity_until')) > Date.now()) out.push(`new runs wait until ${new Date(Number(meta('capacity_until'))).toISOString()}: every account is at its limit`);
     } catch (e) { out.push(`the work database does not open: ${e.message}`); } finally { try { db?.close(); } catch {} }
   }

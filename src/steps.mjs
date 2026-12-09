@@ -80,7 +80,7 @@ export function builtins(adapters, rules = {}) {
         again = true;
       }
       if (again) return false;
-      if (!checks.pending.length && !db.entries(ticket.id, 'ci').some(e => e.body.head === head)) await noteCi(db, run, ticket, hub(ticket), n); // the checks finished: their minutes and spend join the run record
+      if (!checks.pending.length && !db.entrySeq(`ci:${run}:${head}`)) await noteCi(db, run, ticket, hub(ticket), n); // the checks finished: their minutes and spend join the run record
       if (checks.failing.length && !checks.pending.length) {
         await hub(ticket).checks(n); // not discarded: the adapter's check read throws a billing error when the failure is a billing refusal
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head });

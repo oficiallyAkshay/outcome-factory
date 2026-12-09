@@ -31,10 +31,10 @@ const gh = (replies, opts = {}) => {
 };
 
 test('the GitHub adapter pushes a branch with git', async () => {
-  const { g, calls } = gh([]);
+  const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n']]);
   await g.push({ branch: 'of/T-1' });
   // No remote branch yet: the lease says it must still not exist.
-  assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/T-1', 'git ls-remote origin refs/heads/of/T-1', 'git push --force-with-lease=refs/heads/of/T-1: origin refs/heads/of/T-1:refs/heads/of/T-1']);
+  assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/T-1', 'git ls-remote origin refs/heads/of/T-1', 'git push --force-with-lease=refs/heads/of/T-1: origin abc:refs/heads/of/T-1']);
 });
 
 test('the GitHub adapter reuses an open pull request for the branch', async () => {
@@ -360,6 +360,18 @@ test('CI minutes and spend go into the run record once the checks finish', async
   await wait({ failing: [], pending: [] });
   assert.equal(db.run('T-1#1').ci_minutes, 4, 'the same head is counted once');
   assert.equal(db.run('T-1#1').ci_cost, 0.032);
+});
+
+test('a second run on the same head counts its own CI minutes', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build' });
+  const hub = fakeHub({ pr: async () => view({ head: 'abc' }), ciUsage: async () => ({ head: 'abc', minutes: 4, cost: 0.032 }) });
+  for (const r of ['T-1#1', 'T-1#2']) {
+    db.startRun({ id: r, ticket: 'T-1', job: 'build' }); db.setPr(r, 9);
+    await builtins({ github: hub }).waits['github.pr.merged'](ctx({ db, run: r }));
+    db.moveRun(r, ['running'], 'done');
+  }
+  assert.equal(db.run('T-1#2').ci_minutes, 4);
 });
 
 test('a failed check whose annotations name a billing refusal is a billing error, not failed checks', async () => {

@@ -5,7 +5,9 @@ import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { open } from '../src/db.mjs';
-import { createController, START_FAILS } from '../src/controller.mjs';
+import { createController } from '../src/controller.mjs';
+import { DEFAULT_POLICY } from '../src/policy.mjs';
+const START_FAILS = DEFAULT_POLICY.startFails;
 
 test('a spawn error counts as a start failure and ends in a failed run with a finding', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-spawnerr-'));

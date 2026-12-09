@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, openQuestion, hasPr, board, mayMove } from './router.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-
 import { takeNote, repost, answer } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal } from './outcomes.mjs';
@@ -19,11 +18,8 @@ import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
-// A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
-// A job that dies before any step writes is resumed with a growing wait, and fails the run after this many tries.
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
-export const START_FAILS = DEFAULT_POLICY.startFails;
 // Free bytes on the volume that holds a path (the nearest folder that exists, so a worktree root not made yet counts).
 export function freeBytes(path) {
   let p = path;
@@ -435,9 +431,11 @@ export function createController(db, cfg) {
       const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;
       if (said?.text !== text) db.alarm({ key: 'engine:outage', text });
     } else if (said) db.clearAlarm('engine:outage');
+    let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it
     for (const r of db.runsIn('waiting')) {
       if (openQuestion(db, r.ticket) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
+      if (held?.output?.kind === 'transient') outage = true;
       // No step left to wait on (a redo after failed checks): the run goes back to agent work, which needs a slot.
       // It resumes only when the planner would pick its ticket, so withdraw() never cancels it on the next tick.
       if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) continue;
@@ -458,7 +456,7 @@ export function createController(db, cfg) {
     const room = load?.busy ? null : roomOnDisk();
     if (room) log(`${room}, no new slots`);
     db.setGuardReason(load?.busy ? `busy: ${load.reason}` : room);
-    const { live: picks, planOnly } = schedule(db, layoutOf(lanes, slots, pools), { busy: load?.busy || !!room });
+    const { live: picks, planOnly } = schedule(db, layoutOf(lanes, slots, pools), { busy: load?.busy || !!room || outage });
     for (const { ticket, lane } of planOnly)
       db.addEntry({ ticket: ticket.id, kind: 'plan', body: { lane, job: ticket.job, rank: ticket.rank }, key: `plan:${lane}:${ticket.id}` });
     for (const { ticket, lane } of picks) {

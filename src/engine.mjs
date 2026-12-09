@@ -87,7 +87,7 @@ export function screened(adapters, { screen = {}, db } = {}) {
       const words = privateWords(screen.wordsFile), stops = screenText({ branch: a.branch }, words);
       if (g.diff) {
         let diff;
-        try { diff = await g.diff(a); }
+        try { a = { ...a, commit: await g.tip?.(a) }; diff = await g.diff(a); }
         catch (e) { throw refusal(`the diff cannot be read: ${e.message}`); }
         stops.push(...await screenDiff(diff, { ...screen, words }, host => g.named(host, a)));
       }
