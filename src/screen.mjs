@@ -22,7 +22,8 @@ export function privateWords(file) {
 
 export const refusal = reason => Object.assign(new Error(`outbound screen refused: ${reason}`), { kind: 'refused' });
 const glob = g => new RegExp(`^${g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\/?|\*|\?/g, m => ({ '?': '[^/]', '*': '[^/]*', '**/': '(.*/)?' })[m] ?? '.*')}$`);
-const HOST = /\b(?:https?|wss?|ftp):\/\/([a-z0-9.-]+\.[a-z]{2,})/gi;
+// A host: after a scheme (and a login), or in the scp form user@host:path; a name, an IPv4 address or a bracketed IPv6 one.
+const HOST = /(?:\b(?:https?|wss?|ftp|sftp|ssh|git):\/\/(?:[^/\s@]*@)?|\b[\w.-]+@(?=[^\s@]+:))([a-z0-9.-]+\.[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\])/gi;
 const hostsOf = text => [...text.matchAll(HOST)].map(m => m[1].toLowerCase());
 
 // What a unified diff changes: { lines, paths }. lines: { path, sign, text } for each added (+) or removed (-) line.
