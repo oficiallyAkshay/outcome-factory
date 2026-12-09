@@ -420,3 +420,28 @@ test('an answer reaches the next agent step as an instruction, once', () => {
   giveInstructions(db, 'ad', 'r1', 's', taken);
   assert.deepEqual(takeInstructions(db, 'ad', 'r2', 's', []), []);
 });
+
+test('a question whose tracker post keeps failing leaves one alarm after the push tries; a post that lands clears it', async () => {
+  const db = fresh();
+  db.upsertTicket(T('T-1'));
+  let fail = true;
+  const tracker = { comment: async () => { if (fail) throw new Error('tracker down'); } };
+  const round = await raise(db, 'T-1', { text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
+  assert.deepEqual(db.alarms(), [], 'one failure is only counted');
+  await repost(db, { tracker }); await repost(db, { tracker });
+  assert.equal(db.alarms().length, 1);
+  assert.match(db.alarms()[0].text, /question 1 is not posted to the tracker after 3 tries: tracker down/);
+  assert.equal(db.alarms()[0].ticket, 'T-1');
+  fail = false;
+  await repost(db, { tracker });
+  assert.deepEqual(db.alarms(), []);
+  assert.equal(db.keyed(`qt:T-1:${round}`).length, 1);
+});
+
+test('a question the outbound screen refuses to post leaves its alarm at once, not after retries', async () => {
+  const db = fresh();
+  db.upsertTicket(T('T-2'));
+  const tracker = { comment: async () => { throw Object.assign(new Error('outbound screen stopped: private-words (1 line)'), { blocked: true }); } };
+  await raise(db, 'T-2', { text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
+  assert.match(db.alarms()[0].text, /not posted to the tracker: outbound screen stopped/);
+});

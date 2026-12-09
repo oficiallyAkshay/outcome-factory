@@ -2,6 +2,7 @@
 // No timers: a question stays open until a note answers it. A ticket has at most one open question.
 import { openQuestion } from './router.mjs';
 import { approvalKey, refusal } from './screen.mjs';
+import { PUSH_TRIES } from './policy.mjs';
 
 // The owner's classes: what a stop or a question touches. An install's config may give its own list; a class
 // outside the list is 'other'.
@@ -46,13 +47,20 @@ export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', 
 
 // Post a question to the tracker under its stable key, then record that it landed (qt:). A failed post, and a crash
 // before the post, leave the question open with no qt: entry, so repost posts it again; the key keeps a retry from
-// posting twice.
+// posting twice. Each failure is counted in entries (qf:); after PUSH_TRIES of them, or at once for a stop of the outbound
+// screen (a retry cannot change it), one alarm on the ticket says why the post is owed. A post that lands clears it.
 async function toTracker(db, ticket, round, { tracker, base = '' }) {
   if (!tracker?.comment) return;
   try {
     await tracker.comment(ticket, questionText(ticket, round, openQuestion(db, ticket).body, base), `q:${ticket}:${round}`);
     db.addEntry({ ticket, kind: 'note', round, body: { posted: 'tracker' }, key: `qt:${ticket}:${round}` });
-  } catch { /* still owed: repost tries again */ }
+    db.clearAlarm(`question:${ticket}:${round}`);
+  } catch (e) {
+    const tries = db.keyed(`qf:${ticket}:${round}:`).length + 1;
+    if (tries <= PUSH_TRIES) db.addEntry({ ticket, kind: 'note', round, body: { unpushed: 'question', error: String(e?.message ?? e) }, key: `qf:${ticket}:${round}:${tries}` });
+    if (tries >= PUSH_TRIES || e?.blocked || e?.kind === 'refused')
+      db.alarm({ key: `question:${ticket}:${round}`, ticket, text: `question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}` });
+  }
 }
 
 // Post again each open question whose tracker post has not landed.
