@@ -1032,16 +1032,6 @@ test('a stream read that fails keeps its marks: the rows it missed go out with t
   await new Promise(r => srv.close(r));
 });
 
-test('PUT /api/outcomes/:id/place answers the outcome view, with its children', async () => {
-  const db = open();
-  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app', team: 'ABC' });
-  db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1', team: 'ABC' });
-  const { srv, base } = await serve(db, LANES);
-  try {
-    const placed = await (await put(base, '/api/outcomes/ABC-1/place', { order: 0 })).json();
-    assert.deepEqual(placed.children.ids, ['ABC-2']);
-  } finally { srv.close(); }
-});
 
 test('POST /api/runs/:id/cancel is idempotent: a repeat on a cancelling or cancelled run answers 200 with its state', async () => {
   const db = open();
@@ -1192,47 +1182,12 @@ test('an outcome grouped by project is placed by its outcome key, with the head 
     const r = await put(base, '/api/outcomes/Web/place', { order: 4 });
     assert.equal(r.status, 200);
     const o = await r.json();
-    assert.deepEqual([o.id, o.lane, o.members], ['Web', 'web', 2]);
+    assert.deepEqual([o.id, o.lane], ['Web', 'web']);
     assert.equal(db.outcome('Web').order, 4);
     assert.equal((await put(base, '/api/outcomes/Nope/place', { order: 0 })).status, 404);
   } finally { srv.close(); }
 });
 
-test('PUT /api/outcomes/:id/place with before or after moves one outcome in one write and keeps the other lanes', async () => {
-  const db = open();
-  for (const id of ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4']) db.upsertTicket({ id, source: 't', job: 'review', repo: 'web-app' });
-  db.upsertTicket({ id: 'XYZ-1', source: 't', job: 'review', repo: 'docs' });
-  const { srv, base } = await serve(db, LANES);
-  try {
-    const lane = async () => ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4'].map(id => db.outcome(id)).sort((a, b) => a.order - b.order).map(o => o.id);
-    assert.deepEqual(await lane(), ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4']);
-    assert.equal((await put(base, '/api/outcomes/ABC-4/place', { before: 'ABC-1' })).status, 200);
-    assert.deepEqual(await lane(), ['ABC-4', 'ABC-1', 'ABC-2', 'ABC-3']);
-    const r = await put(base, '/api/outcomes/ABC-4/place', { after: 'ABC-2' });
-    assert.equal((await r.json()).order, 2);
-    assert.deepEqual(await lane(), ['ABC-1', 'ABC-2', 'ABC-4', 'ABC-3']);
-    for (const bad of [{ before: 'ABC-4' }, { before: 'XYZ-1' }, { before: 'ABC-1', after: 'ABC-2' }, { before: 'ABC-1', order: 1 }]) assert.equal((await put(base, '/api/outcomes/ABC-4/place', bad)).status, 400, JSON.stringify(bad));
-    assert.equal((await put(base, '/api/outcomes/ABC-4/place', { before: 'NOPE-1' })).status, 404);
-    assert.deepEqual(await lane(), ['ABC-1', 'ABC-2', 'ABC-4', 'ABC-3']);
-  } finally { srv.close(); }
-});
-
-test('an outcome with no head ticket and an outcome with one both match the OutcomeView schema', async () => {
-  const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
-  const db = open();
-  db.upsertTicket({ id: 'C-2', source: 't', job: 'build', parent: 'P-1', repo: 'web-app' }); // its parent is not known yet: a headless outcome
-  db.upsertTicket({ id: 'H-1', source: 't', job: 'review', repo: 'web-app', title: 'With a head' });
-  const { srv, base } = await serve(db);
-  try {
-    const schema = { $ref: '#/components/schemas/OutcomeView' };
-    const headless = await (await put(base, '/api/outcomes/P-1/place', { order: 0 })).json();
-    assert.equal(headless.head, null);
-    assert.deepEqual(violations(spec, schema, headless), [], 'headless');
-    const headed = await (await put(base, '/api/outcomes/H-1/place', { order: 0 })).json();
-    assert.equal(headed.head, 'H-1');
-    assert.deepEqual(violations(spec, schema, headed), [], 'with a head');
-  } finally { srv.close(); }
-});
 
 test('the events door edits and cancels a local goal and a local child, and refuses a bad intent', async () => {
   const db = open();

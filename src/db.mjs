@@ -444,18 +444,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       changed('outcome');
       return api.outcome(id);
     },
-    // Put these outcomes in this order in one write: they take their own order keys again, sorted, so other lanes keep theirs.
-    reorderOutcomes(ids) {
-      return api.tx(() => {
-        const keys = ids.map(id => api.outcome(id)?.order);
-        if (keys.some(k => k === undefined)) return false;
-        keys.sort((a, b) => a - b);
-        let prev = -Infinity;
-        ids.forEach((id, i) => { prev = Math.max(keys[i], prev + 1); st('UPDATE outcomes SET ord=? WHERE id=?').run(prev, id); });
-        changed('outcome');
-        return true;
-      });
-    },
     tickets: () => st('SELECT * FROM tickets ORDER BY rank DESC, id').all().map(row),
     children: id => st('SELECT * FROM tickets WHERE parent=? ORDER BY rank DESC, id').all(id).map(row),
     // The ids that are some ticket's parent.

@@ -10,7 +10,7 @@ import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { decideLaneMode } from './compare.mjs';
 import { createHooks, trackerHealth, readRaw } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
-import { reviewRounds, planGoal, REVIEW_JOB } from './outcomes.mjs';
+import { planGoal, REVIEW_JOB } from './outcomes.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
 import { VERSION } from './update.mjs';
@@ -213,18 +213,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       return p ? { ...out, order: p.pos } : out;
     });
   };
-  // An outcome as the app reads it, by its outcome key (the project name under outcomeFrom 'project'): lane, order, member
-  // count, review rounds, releases and children. head is its head ticket (a goal, or a parent with no parent), or null.
-  const outcomeView = (key, ctx) => {
-    const p = ctx.B.place.get(key);
-    if (!p) return null;
-    const head = p.tickets.find(t => ctx.isHead(t) && outcomeKey(t) === key) ?? null;
-    const kids = head ? db.children(head.id) : p.tickets.filter(t => t.id !== key).map(t => ({ id: t.id, stage: t.stage }));
-    return { ...(head ? placed([head], ctx)[0] : {}), id: key, head: head?.id ?? null, lane: p.lane ?? null, order: p.pos ?? 0, members: p.tickets.length, done: p.done,
-      lines: head ? db.lines(head.id) : [], rounds: head ? reviewRounds(db, head.id, null) : 0, released: head ? db.entries(head.id, 'released').map(e => e.body) : [],
-      children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
-  };
-  // The outcome key a path id names: an outcome row, else a head ticket's outcome key (the old way to name one); null when none.
+  // The outcome key a path id names: an outcome row, else a head ticket's outcome key; null when none.
   const outcomeKeyOf = (id, ctx) => {
     if (ctx.B.place.has(id) && db.outcome(id)) return id;
     const t = db.ticket(id);
@@ -331,32 +320,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       watcher.config();
       json(res, 200, laneView());
     } },
-    // Place an outcome in its lane. Body: { before: <id> } or { after: <id> } moves it next to that outcome of the same lane in one
-    // write (the page's drag); { order } sets the raw sort key (an older door).
+    // Place an outcome in its lane: { order } sets its raw sort key.
     { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {
-      const b = await body(req);
-      const rel = ['before', 'after'].filter(k => b[k] !== undefined);
-      if (rel.length > 1 || (rel.length && b.order !== undefined)) throw httpError(400, 'send one of before, after or order');
-      if (!rel.length) {
-        if (b.order === undefined) throw httpError(400, 'order, before or after is required');
-        if (!Number.isInteger(b.order)) throw httpError(400, 'order must be a whole number');
-        if (b.order < 0 || b.order > 9999) throw httpError(400, 'order must be 0 to 9999');
-      }
-      const ctx = placeCtx();
-      const key = outcomeKeyOf(params.id, ctx);
-      if (key === null) throw httpError(404, 'no outcome');
-      if (rel.length) {
-        const target = typeof b[rel[0]] === 'string' ? outcomeKeyOf(b[rel[0]], ctx) : null;
-        if (target === null) throw httpError(404, `no outcome for ${rel[0]}`);
-        if (target === key) throw httpError(400, `${rel[0]} must name another outcome`);
-        const lane = ctx.B.place.get(key).lane;
-        if (ctx.B.place.get(target).lane !== lane) throw httpError(400, `${rel[0]} must name an outcome of the same lane`);
-        const ids = [...ctx.B.place.values()].filter(p => p.lane === lane && p.id !== key).sort((x, y) => x.pos - y.pos).map(p => p.id);
-        ids.splice(ids.indexOf(target) + (rel[0] === 'after' ? 1 : 0), 0, key);
-        db.reorderOutcomes(ids);
-      } else if (!db.placeOutcome(key, { order: b.order })) throw httpError(404, 'no outcome');
+      const { order } = await body(req);
+      if (!Number.isInteger(order)) throw httpError(400, 'order must be a whole number');
+      if (order < 0 || order > 9999) throw httpError(400, 'order must be 0 to 9999');
+      const key = outcomeKeyOf(params.id, placeCtx());
+      if (key === null || !db.placeOutcome(key, { order })) throw httpError(404, 'no outcome');
       db.wake();
-      json(res, 200, outcomeView(key, placeCtx())); // the same view GET /api/outcomes/:id gives
+      const at = placeCtx().B.place.get(key);
+      json(res, 200, { id: key, lane: at?.lane ?? null, order: at?.pos ?? 0 });
     } },
     { method: 'GET', path: '/api/next', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 1000);
