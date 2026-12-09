@@ -184,7 +184,7 @@ test('a short fault in a code step waits and tries again; it fails with its kind
   const db = open(':memory:');
   const runbook = { id: 'b', steps: [{ id: 'push', kind: 'code', run: 'push' }] };
   let n = 0;
-  const code = { push: () => { n++; throw Object.assign(new Error('connection reset'), { kind: 'transient' }); } };
+  const code = { push: () => { n++; throw Object.assign(new Error('Another git process seems to be running'), { kind: 'transient' }); } };
   let res;
   for (let i = 0; i < TRANSIENT_TRIES; i++) res = await runJob(db, { run: 'r', runbook, ticket: { id: 'T-8' }, code });
   assert.equal(n, TRANSIENT_TRIES);

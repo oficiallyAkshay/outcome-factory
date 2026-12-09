@@ -38,3 +38,38 @@ test('a wait step that meets short faults in a row fails after limits.transientT
   assert.equal(r.state, 'failed');
   assert.equal(r.kind, 'transient');
 });
+
+test('a 30-minute DNS outage never fails a step: it waits with a capped back-off, charges no try, and goes on when the network is back', async () => {
+  const { open } = await import('../src/db.mjs');
+  const { runJob, backoff } = await import('../src/runner.mjs');
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'T-10', source: 'tracker', job: 'build', intent: 'open' });
+  db.startRun({ id: 'r10', ticket: 'T-10', job: 'build' });
+  const runbook = { id: 'build', steps: [{ id: 'push', kind: 'code', run: 'push' }, { id: 'merged', kind: 'wait', until: 'merged' }] };
+  const down = () => Object.assign(new Error('getaddrinfo EAI_AGAIN github.com'), { code: 'EAI_AGAIN' });
+  const start = t;
+  const code = { push: () => { if (t - start < 30 * 60_000) throw down(); return 'pushed'; } };
+  const waits = { merged: async () => { if (t - start < 30 * 60_000) throw down(); return false; } };
+  const go = () => runJob(db, { run: 'r10', runbook, ticket: db.ticket('T-10'), code, waits, policy: { transientTries: 3 } });
+  let res, holds = 0;
+  do { res = await go(); if (res.state === 'waiting' && res.kind === 'transient') { holds++; t = res.retryAt; } } while (res.state === 'waiting' && res.kind === 'transient');
+  assert.ok(holds > 3, 'more holds than transientTries');
+  assert.ok(t - start >= 30 * 60_000, 'the outage lasted 30 minutes');
+  assert.equal(db.step('r10', 'build/push').output, 'pushed', 'the step went on when the network returned');
+  assert.equal(res.state, 'waiting');
+  assert.equal(db.run('r10').state, 'running', 'the run did not fail, so no sweep closes its pull request');
+  assert.ok(backoff(holds) <= 15 * 60_000, 'the back-off stays capped');
+});
+
+test('a short fault that is no outage still fails the step after transientTries', async () => {
+  const { open } = await import('../src/db.mjs');
+  const { runJob } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-11', source: 'tracker', job: 'build', intent: 'open' });
+  db.startRun({ id: 'r11', ticket: 'T-11', job: 'build' });
+  const code = { push: () => { throw Object.assign(new Error('Another git process seems to be running'), { kind: 'transient' }); } };
+  let r;
+  for (let i = 0; i < 3; i++) r = await runJob(db, { run: 'r11', runbook: { id: 'build', steps: [{ id: 'push', kind: 'code', run: 'push' }] }, ticket: db.ticket('T-11'), code, policy: { transientTries: 3 } });
+  assert.equal(r.state, 'failed');
+});
