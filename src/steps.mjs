@@ -33,7 +33,13 @@ export function builtins(adapters, rules = {}) {
       return adapters.tracker?.comment?.(ticket.id, text, `report:${run}${step?.id ? `:${step.id}` : ''}`);
     },
     // The push, the pull request and the release name their ticket: the engine's outbound screen (src/engine.mjs) reads them.
-    'github.push': async ({ ticket, outputs, step }) => noPr(outputs) ? NO_CHANGE : hub(ticket).push({ branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), base: step.base, cwd: step.cwd, ticket: ticket.id }),
+    // A branch whose merge would change nothing (main already holds the work) is not pushed: no pull request, the build ends done.
+    'github.push': async ({ ticket, outputs, step }) => {
+      if (noPr(outputs)) return NO_CHANGE;
+      const a = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), base: step.base, cwd: step.cwd, ticket: ticket.id };
+      if ((await hub(ticket).changed?.(a)) === false) return NO_CHANGE;
+      return hub(ticket).push(a);
+    },
     'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
       if (noPr(outputs)) return NO_CHANGE;
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
