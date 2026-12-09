@@ -1,7 +1,7 @@
 {
  "date": "2026-12-09",
- "lines": 10020,
- "files": 57,
+ "lines": 6620,
+ "files": 49,
  "dependencies": 0,
  "node": "22.13",
  "license": "MIT",
@@ -11,36 +11,12 @@
    "lines": 682
   },
   {
-   "file": "src/db.mjs",
-   "lines": 682
-  },
-  {
-   "file": "src/db.mjs",
-   "lines": 682
-  },
-  {
-   "file": "src/api.mjs",
-   "lines": 566
-  },
-  {
-   "file": "src/api.mjs",
-   "lines": 566
-  },
-  {
    "file": "src/api.mjs",
    "lines": 566
   },
   {
    "file": "src/controller.mjs",
    "lines": 495
-  },
-  {
-   "file": "bin/of.mjs",
-   "lines": 355
-  },
-  {
-   "file": "bin/of.mjs",
-   "lines": 355
   },
   {
    "file": "bin/of.mjs",
@@ -121,14 +97,6 @@
   {
    "file": "src/stage.mjs",
    "lines": 102
-  },
-  {
-   "file": "src/outcomes.mjs",
-   "lines": 97
-  },
-  {
-   "file": "src/outcomes.mjs",
-   "lines": 97
   },
   {
    "file": "src/outcomes.mjs",
