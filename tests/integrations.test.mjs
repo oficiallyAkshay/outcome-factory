@@ -44,13 +44,15 @@ test('integrations list what is installed, and install runs only the fixed comma
   await assert.rejects(tools.install('rm'), { status: 404 });
 });
 
-test('a page from another origin cannot start an install', async () => {
+test('an install needs the token, and a page from another origin cannot start one', async () => {
   let installs = 0;
-  const server = createApi(openDb(':memory:'), { tools: { list: async () => [], install: async () => ({ n: ++installs }) } });
+  const server = createApi(openDb(':memory:'), { token: 's', tools: { list: async () => [], install: async () => ({ n: ++installs }) } });
   await new Promise(ok => server.listen(0, '127.0.0.1', ok));
   const url = `http://127.0.0.1:${server.address().port}/api/integrations/poolshark/install`;
-  assert.equal((await fetch(url, { method: 'POST', headers: { origin: 'https://evil.example' } })).status, 403);
-  assert.equal((await fetch(url, { method: 'POST', headers: { origin: new URL(url).origin } })).status, 200);
+  const auth = { authorization: 'Bearer s' };
+  assert.equal((await fetch(url, { method: 'POST' })).status, 401);
+  assert.equal((await fetch(url, { method: 'POST', headers: { ...auth, origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await fetch(url, { method: 'POST', headers: { ...auth, origin: new URL(url).origin } })).status, 200);
   assert.equal(installs, 1);
   server.close();
 });

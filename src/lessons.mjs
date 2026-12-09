@@ -51,8 +51,7 @@ function checkLesson(db, text) {
 // and the errors of its failed steps. The lessons it returns are proposed, with the runs they came from as sources.
 // Each lesson is checked first (checkLesson); a refused one is returned with its reason, never stored.
 // The cursor moves only when the call succeeds, so a failed pass reads the same runs again.
-export async function learn(db, agent, { max = 30, privateWords = [] } = {}) {
-  if (privateWords.length) db.setLessonRules({ privateWords });
+export async function learn(db, agent, { max = 30 } = {}) {
   // The cursor is `ended:rowid` of the last run read, so two runs that end in the same millisecond are each read once.
   const [since, seen] = String(cursor(db, 'learn') ?? '0').split(':').map(Number);
   const runs = db.raw.prepare(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket

@@ -14,7 +14,8 @@ import { plan as planOutcome, intake } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { answer } from './questions.mjs';
 import { reviewRounds } from './outcomes.mjs';
-import { integrations, httpError, roles, choose } from './integrations.mjs';
+import { integrations, roles, choose } from './integrations.mjs';
+import { httpError } from './http-error.mjs';
 import { VERSION } from './update.mjs';
 import { settings, saveSettings, saveLanes, setLaneMode } from './config.mjs';
 import { assertValid } from './schema.mjs';
@@ -32,7 +33,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
-export const API_VERSION = '0.6.1';
+export const API_VERSION = '0.7.0';
 
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
@@ -237,8 +238,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     if (!p) return null;
     const head = p.tickets.find(t => ctx.isHead(t) && outcomeKey(t) === key) ?? null;
     const kids = head ? db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE parent=?').all(head.id) : p.tickets.filter(t => t.id !== key).map(t => ({ id: t.id, stage: t.stage }));
-    return { id: key, head: head?.id ?? null, lane: p.lane ?? null, order: p.pos ?? 0, members: p.tickets.length, done: p.done,
-      ...(head ? placed([head], ctx)[0] : {}), id: key, lane: p.lane ?? null, order: p.pos ?? 0,
+    return { ...(head ? placed([head], ctx)[0] : {}), id: key, head: head?.id ?? null, lane: p.lane ?? null, order: p.pos ?? 0, members: p.tickets.length, done: p.done,
       lines: head ? db.lines(head.id) : [], rounds: head ? reviewRounds(db, head.id, null) : 0, released: head ? db.entries(head.id, 'released').map(e => e.body) : [],
       children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
   };
@@ -289,22 +289,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!['ready', 'running', 'waiting'].includes(db.ticket(params.id).stage) && !db.reopen(params.id, 'ui')) throw httpError(409, 'the ticket is not stopped');
       json(res, 200, placed([db.ticket(params.id)])[0]);
     } },
-    // Questions as records: one row per ticket and round, with the typed body, `answered` and the answer.
-    // ?state=open|answered|all (default all), ?ticket=<id>, paged (limit default 100, total in x-total-count).
-    { method: 'GET', path: '/api/questions', handler: ({ url, res }) => {
-      const { limit, offset } = page(url, 100);
-      const state = url.searchParams.get('state') ?? 'all';
-      if (!['open', 'answered', 'all'].includes(state)) throw httpError(400, 'state must be open, answered or all');
-      const ticket = url.searchParams.get('ticket');
-      // 'open' is the kernel's definition (the current question of a ticket with no answer of its round); 'answered' has an answer of its round.
-      const openIds = db.openQuestionIds();
-      const from = `FROM entries q LEFT JOIN entries a ON a.ticket=q.ticket AND a.kind='answer' AND a.round=q.round
-        WHERE q.kind='question'${state === 'open' ? ` AND a.key IS NULL AND q.ticket IN (${openIds.map(() => '?').join(',') || "''"}) AND q.round = (SELECT max(round) FROM entries WHERE ticket=q.ticket AND kind='question')` : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
-      const args = [...(state === 'open' ? openIds : []), ...(ticket ? [ticket] : [])];
-      const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
-        .map(r => ({ ticket: r.ticket, round: r.round, ...JSON.parse(r.body), at: r.at, answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
-      json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
-    } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const { round, choice = null, text = '' } = await body(req);
@@ -316,8 +300,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (added) return json(res, 201, { round, added });
       // The round has its answer: the same request is a replay (200, with the stored answer); another answer is 409, not dropped in silence.
       const a = db.entries(params.id, 'answer').find(e => e.round === round);
-      if (a && (a.body.choice ?? null) !== choice) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: { choice: a.body.choice ?? null, text: a.body.text ?? '' } } });
-      if (a && (a.body.text ?? '') !== text) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: { choice: a.body.choice ?? null, text: a.body.text ?? '' } } });
+      if (a && ((a.body.choice ?? null) !== choice || (a.body.text ?? '') !== text)) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: { choice: a.body.choice ?? null, text: a.body.text ?? '' } } });
       json(res, 200, { round, added, answer: a ? { choice: a.body.choice ?? null, text: a.body.text ?? '', at: a.at } : null });
     } },
     { method: 'GET', path: '/api/blobs/:hash', handler: ({ params, res }) => {
@@ -333,11 +316,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const { limit, offset } = page(url, 200);
       const [where, order, args] = since(url, 'started DESC, id');
       json(res, 200, db.runs(`${where} ORDER BY ${order} LIMIT ? OFFSET ?`, ...args, limit, offset), { 'x-total-count': count('runs', where, ...args) });
-    } },
-    { method: 'GET', path: '/api/runs/:id', handler: ({ params, res }) => {
-      const r = db.runRecord(params.id);
-      if (!r) throw httpError(404, 'no run');
-      json(res, 200, r);
     } },
     { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
       cancelRun(db, params.id);
@@ -364,14 +342,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       watcher.config();
       json(res, 200, laneView());
-    } },
-    // Every outcome (a row of the outcomes table that has tickets), in its order. Read one with GET /api/outcomes/:id.
-    // Paged like every list (?limit=&offset=, default 100; x-total-count). The board and the explainer are built once per request.
-    { method: 'GET', path: '/api/outcomes', handler: ({ url, res }) => {
-      const { limit, offset } = page(url, 100);
-      const ctx = placeCtx();
-      const all = db.outcomes().filter(o => ctx.B.place.has(o.id));
-      json(res, 200, all.slice(offset, offset + limit).map(o => outcomeView(o.id, ctx)), { 'x-total-count': all.length });
     } },
     // The id is the outcome key; a head ticket's id reads its outcome too.
     { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
@@ -410,11 +380,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/next', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 1000);
       const all = schedule(db, L, { paused: isPaused() }).live.map(x => ({ ticket: x.ticket.id, lane: x.lane }));
-      json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
-    } },
-    { method: 'GET', path: '/api/alarms', handler: ({ url, res }) => {
-      const { limit, offset } = page(url, 1000);
-      const all = db.alarms();
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },

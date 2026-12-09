@@ -4,6 +4,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { exec } from '../adapters/exec.mjs';
 import { COMPANIONS, settings, saveSettings } from './config.mjs';
+import { httpError } from './http-error.mjs';
 
 const GH = 'https://github.com/';
 const TOOLS = [
@@ -17,11 +18,6 @@ const TOOLS = [
     description: 'You already pay for API credit, weekly usage and free resets. poolshark spends all three for your own scripts and jobs, soonest to expire first, so less of it lapses unused.',
     install: [['npm', ['install', '-g', 'poolshark']]] },
 ];
-
-// The one typed API error: { status, code, message, details? }. The code is a machine word; it defaults from the status.
-const CODES = { 400: 'bad_request', 401: 'unauthorized', 403: 'forbidden', 404: 'not_found', 405: 'method_not_allowed', 409: 'conflict', 413: 'payload_too_large', 499: 'client_closed', 501: 'not_implemented', 502: 'bad_gateway', 503: 'unavailable', 504: 'timeout' };
-export const httpError = (status, message, { code, details } = {}) =>
-  Object.assign(new Error(message), { status, code: code ?? CODES[status] ?? (status >= 500 ? 'internal' : 'error'), ...(details === undefined ? {} : { details }), apiError: true });
 
 export function integrations({ run = exec, os = process.platform } = {}) {
   const here = TOOLS.filter(t => !t.os || t.os.includes(os));

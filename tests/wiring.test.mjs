@@ -73,12 +73,11 @@ test('the config template loads, and a workflow becomes a runbook', () => {
   assert.equal(cfg.runbooks.ship.steps[0].kind, 'workflow');
 });
 
-test('the CLI inits a config, takes an event, and shows status', () => {
+test('the CLI inits a config and shows status', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8' });
   cli('init', '.');
   assert.ok(existsSync(join(dir, 'outcome-factory.json')));
-  cli('event', JSON.stringify({ key: 'e', source: 'cli', type: 'ticket.upsert', payload: { id: 'X-1', source: 'cli', job: 'build', outcome: 'o' } }));
   assert.match(cli('status'), /tickets 0/);
 });
 
