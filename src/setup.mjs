@@ -79,7 +79,7 @@ function missingIndexFiles(cfg) {
     .map(s => (isAbsolute(s.index) ? s.index : join(cfg.base, s.index))).filter(p => !existsSync(p)));
 }
 
-export async function doctor(configPath, { run = exec, env = process.env, node = process.versions.node, secret = platform.secret } = {}) {
+export async function doctor(configPath, { run = exec, env = process.env, node = process.versions.node } = {}) {
   const lines = [];
   const line = (name, ok, detail, fix) => lines.push({ name, ok, detail, ...(ok ? {} : { fix }) });
   const [maj, min] = node.split('.').map(Number);
@@ -101,9 +101,8 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   else {
     const name = `${tracker.kind.toUpperCase()}_API_KEY`;
     let key = tracker.apiKey;
-    if (!key && typeof secret === 'function') try { key = await secret(name); } catch {}
     key ||= env[name];
-    line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `store ${name} in the platform secret store, or export ${name}`);
+    line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `export ${name}`);
   }
 
   if (cfgError) line('config', false, cfgError, `fix ${configPath}; the README next to it explains each field`);

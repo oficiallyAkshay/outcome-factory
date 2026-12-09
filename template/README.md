@@ -123,7 +123,7 @@ A child ticket can itself be an outcome: a goal of goals is the same review, one
 | `tracker.gateLabels` | Linear only: labels that make a child a gate. A gate the review files gets the first one. None by default. |
 | `tracker.parentJob` | Linear only: the job a parent ticket runs. `review` by default, so every outcome is reviewed. |
 | `tracker.outcomes` | Linear only: the outcome ids this install works. When set, only those outcomes and their child tickets are read. |
-| `tracker.apiKey` | Linear only. Leave it out. The key comes from the platform secret store, else from `LINEAR_API_KEY` in the environment. |
+| `tracker.apiKey` | Linear only. Leave it out. The key comes from `LINEAR_API_KEY` in the environment. |
 | `github.repo` | `owner/name` of the repository the pull requests go to. |
 | `github.requiredCheck` | The one check that decides a merge, such as `gate`. Other checks on the pull request are not read, and no merge is made or armed while its newest run on the base branch failed. Empty: every check counts. |
 | `repos` | `{ "<name>": { "path": "<local clone>", "github": "owner/name", "requiredCheck": "<check>" } }`. `init --repo <path>` writes it. A goal's `--repo` names one. |

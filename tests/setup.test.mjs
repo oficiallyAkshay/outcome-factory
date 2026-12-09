@@ -72,7 +72,7 @@ test('doctor passes a good setup and names the fix for each failure', async () =
   cfg.port = busy.address().port;
   cfg.adapters.tracker = { kind: 'linear', team: 'TEAM' }; // a tracker that needs a key
   writeFileSync(join(src, 'outcome-factory.json'), JSON.stringify(cfg));
-  const bad = await doctor(join(src, 'outcome-factory.json'), { run: async () => { throw new Error('no'); }, env: {}, node: '20.1.0', secret: async () => null });
+  const bad = await doctor(join(src, 'outcome-factory.json'), { run: async () => { throw new Error('no'); }, env: {}, node: '20.1.0' });
   busy.close();
   const failed = Object.fromEntries(bad.lines.filter(l => !l.ok).map(l => [l.name, l.fix]));
   assert.deepEqual(Object.keys(failed), ['node', 'gh auth', 'agent cli', 'tracker key', 'port']);
@@ -125,6 +125,6 @@ test('exec survives a command that exits before it reads its input', async () =>
 
 test('doctor refuses a Node 22 release older than the one that loads node:sqlite without a flag', async () => {
   const src = mkdtempSync(join(tmpdir(), 'of-node-'));
-  const r = await doctor(join(src, 'outcome-factory.json'), { run: async () => '', env: {}, node: '22.12.0', secret: async () => null });
+  const r = await doctor(join(src, 'outcome-factory.json'), { run: async () => '', env: {}, node: '22.12.0' });
   assert.equal(r.lines.find(l => l.name === 'node').ok, false);
 });

@@ -120,7 +120,7 @@ test('init picks Linear only when LINEAR_API_KEY is set and a team is given', ()
 test('doctor passes the tracker line for the local board without any key', async () => {
   const dir = tmp('of-doc-');
   writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ adapters: { tracker: { kind: 'local' } } }));
-  const d = await doctor(join(dir, 'outcome-factory.json'), { run: async () => 'ok', env: {}, node: '22.12.0', secret: async () => null });
+  const d = await doctor(join(dir, 'outcome-factory.json'), { run: async () => 'ok', env: {}, node: '22.12.0' });
   const line = d.lines.find(l => l.name === 'tracker key');
   assert.equal(line.ok, true);
   assert.match(line.detail, /local board/);
