@@ -2,6 +2,7 @@
 
 ## Next
 
+- Every ticket says which new outcomes it filed (owner, 2026-12-09: the card says "Filed new outcome <id>"): `filed`, a list of `{ id, at }`, on `GET /api/tickets` and `GET /api/tickets/:id`.
 - Work for the owner's look merges only after his yes (owner, 2026-12-09): a ticket filed under one for his look is for his look too, and its merge waits for a "Merge it" answer.
 - A question about several things gives one choice for each, with its picture. An open question with no picks can be rewritten with another number of choices.
 - Every answered audit pick is filed (owner, 2026-12-09): with no plan from the review, only the first pick got a ticket and the rest were marked filed. A pick recorded with no plan is filed again at start.

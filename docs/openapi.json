@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.3",
+    "version": "0.9.4",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -154,6 +154,11 @@
             "description": "The Done-when line (from 1) of its outcome (its parent head) that this ticket serves, or null (a list when it serves several lines). The review that files the ticket gives it; a ui or cli ticket.upsert may set it; a tracker pull never clears it."
           },
           "paused": { "type": "boolean", "description": "True when the ticket, or an outcome above it, is paused." },
+          "filed": {
+            "type": "array",
+            "description": "The new outcomes this ticket's filings made, oldest first, with the time each was filed (ms). An outcome that was only extended is not listed.",
+            "items": { "type": "object", "required": ["id", "at"], "properties": { "id": { "type": "string" }, "at": { "type": "integer" } } }
+          },
           "now": {
             "description": "What the ticket's open run (running or waiting) is doing: its newest running or waiting step, or null when it has none. label is the step's runbook label, or null. The stream's step messages carry the same label; a ticket message is not sent for a step change.",
             "type": ["object", "null"],
