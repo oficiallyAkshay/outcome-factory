@@ -14,7 +14,7 @@
   "adapters": {
     "tracker": { "kind": "local" },
     "github": { "repo": "owner/repo" },
-    "agent": { "preset": "claude-code", "permissionMode": "bypassPermissions", "timeout": 1800 }
+    "agent": { "preset": "claude-code", "permissionMode": "bypassPermissions" }
   },
   "tools": "tools.json"
 }
