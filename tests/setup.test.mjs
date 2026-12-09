@@ -80,11 +80,11 @@ test('doctor passes a good setup and names the fix for each failure', async () =
   assert.equal(bad.ok, false);
 });
 
-test('doctor reads the tracker key from the platform secret store first', async () => {
+test('doctor finds the tracker key in the environment', async () => {
   const src = configRepo();
   const file = join(src, 'outcome-factory.json');
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), adapters: { tracker: { kind: 'linear', team: 'TEAM' } } }));
-  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: {}, node: '22.13.0', secret: async n => (n === 'LINEAR_API_KEY' ? 'k' : null) });
+  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k' }, node: '22.13.0' });
   assert.ok(r.lines.find(l => l.name === 'tracker key').ok);
 });
 
