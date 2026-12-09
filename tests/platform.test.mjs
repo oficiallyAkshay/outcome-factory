@@ -36,6 +36,31 @@ test('secret falls back to env on macOS when the Keychain has no item', async ()
   assert.equal(await p.secret('linear-key'), 'k-env');
 });
 
+test('envSecret puts a Keychain key into env when env has none (the Mac app stores the Linear key there)', async () => {
+  const { run } = fakeRun({ 'security find-generic-password': 'k-from-keychain\n' });
+  const env = {};
+  const p = createPlatform({ os: 'darwin', home: tempHome(), run, env });
+  assert.equal(await p.envSecret('LINEAR_API_KEY'), true);
+  assert.equal(env.LINEAR_API_KEY, 'k-from-keychain');
+});
+
+test('envSecret keeps a key that env already has and reads no Keychain', async () => {
+  const { run, calls } = fakeRun({ 'security find-generic-password': 'k-from-keychain\n' });
+  const env = { LINEAR_API_KEY: 'k-env' };
+  const p = createPlatform({ os: 'darwin', home: tempHome(), run, env });
+  assert.equal(await p.envSecret('LINEAR_API_KEY'), true);
+  assert.equal(env.LINEAR_API_KEY, 'k-env');
+  assert.equal(calls.length, 0);
+});
+
+test('envSecret leaves env alone when no key is anywhere', async () => {
+  const { run } = fakeRun({ 'security': new Error('item not found') });
+  const env = {};
+  const p = createPlatform({ os: 'darwin', home: tempHome(), run, env });
+  assert.equal(await p.envSecret('LINEAR_API_KEY'), false);
+  assert.equal('LINEAR_API_KEY' in env, false);
+});
+
 test('secret reads env on Linux and never calls the Keychain', async () => {
   const { run, calls } = fakeRun();
   const p = createPlatform({ os: 'linux', home: tempHome(), run, env: { OF_LINEAR_KEY: 'k-prefixed' } });
