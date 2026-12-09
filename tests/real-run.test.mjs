@@ -50,7 +50,7 @@ test('a rate-limited step waits for the reset, then resumes there; earlier steps
   let made = 0, opened = 0;
   const runbooks = { build: { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }, { id: 'pr', kind: 'code', run: 'pr' }] } };
   const code = { make: () => ++made, pr: () => { if (++opened === 1) throw new RateLimited(clock + 60_000); return 'pr'; } };
-  const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks, code });
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, code });
   db.upsertTicket({ id: 'X-1', source: 's', job: 'build', stage: 'ready' });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('X-1').stage, 'waiting');
@@ -148,7 +148,7 @@ test('a merge conflict sends the run back to its build step with a rebase instru
     { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] } };
   const agent = { run: async ({ instructions }) => { made++; seen.push(...instructions); return { status: 'done', result: 'ok' }; } };
   const waits = { merged: () => { if (++checked === 1) throw Object.assign(new Error('merge conflict on pull request 7'), { conflict: true }); return true; } };
-  const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks, waits, adapters: { agent } });
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits, adapters: { agent } });
   db.upsertTicket({ id: 'C-1', source: 's', job: 'build', stage: 'ready' });
   for (let i = 0; i < 3 && db.ticket('C-1').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
   assert.equal(db.ticket('C-1').stage, 'done');
@@ -166,7 +166,7 @@ test('failed checks send the run back to its build step with the failing checks 
     { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] } };
   const agent = { run: async ({ instructions }) => { made++; seen.push(...instructions); return { status: 'done', result: 'ok' }; } };
   const waits = { merged: () => { if (++checked === 1) throw Object.assign(new Error('checks failed on pull request 7: gate'), { checksFailed: true }); return true; } };
-  const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks, waits, adapters: { agent } });
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits, adapters: { agent } });
   db.upsertTicket({ id: 'C-3', source: 's', job: 'build', stage: 'ready' });
   for (let i = 0; i < 3 && db.ticket('C-3').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
   assert.equal(db.ticket('C-3').stage, 'done');
@@ -179,7 +179,7 @@ test('a conflict with no onConflict still stops the ticket', async () => {
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
   const waits = { merged: () => { throw Object.assign(new Error('merge conflict on pull request 7'), { conflict: true }); } };
-  const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks, waits });
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits });
   db.upsertTicket({ id: 'C-2', source: 's', job: 'build', stage: 'ready' });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('C-2').stage, 'stopped');
@@ -535,7 +535,7 @@ test('a waiting run whose ticket the tracker closed on merge finishes done and r
   const runbooks = { build: { id: 'build', steps: [
     { id: 'merged', kind: 'wait', until: 'merged' },
     { id: 'report', kind: 'code', run: 'report' }] } };
-  const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks,
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks,
     waits: { merged: Object.assign(() => merged, { wake: ['pr.merged'] }) }, code: { report: () => { reported++; return 'ok'; } } });
   db.upsertTicket({ id: 'D-1', source: 's', job: 'build', stage: 'ready' });
   await c.tick(); await c.settle();
@@ -556,7 +556,7 @@ test('a waiting run whose ticket the tracker stopped is cancelled', async () => 
   const { createController } = await import('../src/controller.mjs');
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
-  const c = createController(db, { lanes: [{ id: 'l', outcomes: [], min: 1, max: 1, rank: 1 }], slots: 1, runbooks,
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks,
     waits: { merged: () => false } });
   db.upsertTicket({ id: 'D-2', source: 's', job: 'build', stage: 'ready' });
   await c.tick(); await c.settle();

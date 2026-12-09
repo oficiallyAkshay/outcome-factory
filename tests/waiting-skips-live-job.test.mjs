@@ -11,7 +11,7 @@ test('the waiting loop starts no second job while the first job of the run is st
   const gate = new Promise(ok => { release = ok; });
   const code = { hold: async () => { calls++; await gate; return {}; } };
   const runbooks = { build: { id: 'rb', steps: [{ id: 'hold', kind: 'code', run: 'hold' }] } };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, code });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks, code });
   try {
     await ctl.tick();
     for (let i = 0; i < 50 && !calls; i++) await new Promise(r => setTimeout(r, 10));

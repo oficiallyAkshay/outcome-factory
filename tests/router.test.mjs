@@ -2,14 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { plan, ideal, isReady, explain, blockerCycles, board, outcomeKey } from '../src/router.mjs';
-import { layoutOf, migrateLanes, checkLanes } from '../src/lanes.mjs';
+import { layoutOf, checkLanes } from '../src/lanes.mjs';
 import { ask } from '../src/questions.mjs';
 import { createApi } from '../src/api.mjs';
 
 const clock = (start = 1000) => { let t = start; const f = () => ++t; f.jump = ms => (t += ms); return f; };
 const fresh = () => open(':memory:', { now: clock() });
 const T = (id, o = {}) => ({ id, source: 'test', job: 'build', outcome: 'a', ...o });
-const ALL = [{ id: 'all', min: 0, max: 9, rank: 1 }];
+const ALL = [{ id: 'all', catchAll: true, slots: 1 }];
 
 // Lanes by repository: web and api, a catch-all, and a review pool.
 const BY_REPO = { lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'api', key: 'repo', values: ['api-svc'], slots: 1 }, { id: 'rest', catchAll: true, slots: 1 }],
@@ -120,14 +120,6 @@ test('a running ticket takes a slot of the lane it routes to', () => {
   assert.deepEqual(ids(plan(db, L())), ['ABC-3@web']);
   assert.equal(explain(db, 'ABC-4', L()), '2nd in web, 2 slots');
   assert.equal(explain(db, 'ABC-2', L()), 'running now');
-});
-
-test('lanes by jobs migrate: review and triage lanes become pools, the rest one catch-all lane', () => {
-  const old = [{ id: 'main', outcomes: [], min: 1, max: 2, rank: 10 }, { id: 'builds', jobs: ['build'], min: 1, max: 2, rank: 5 },
-    { id: 'reviews', jobs: ['review'], min: 0, max: 1, rank: 8 }, { id: 'triage', jobs: ['triage'], min: 0, max: 2, rank: 1, outcomeMax: 1, aging: { after: 10, boost: 1 } }];
-  assert.deepEqual(migrateLanes(old, 4), { lanes: [{ id: 'main', catchAll: true, slots: 1 }], pools: [{ id: 'reviews', jobs: ['review'], slots: 1 }, { id: 'triage', jobs: ['triage'], slots: 2 }] });
-  assert.deepEqual(migrateLanes([{ id: 'all', min: 0, max: 9, rank: 1 }], 3).lanes, [{ id: 'all', catchAll: true, slots: 3 }]);
-  assert.deepEqual(layoutOf(old, 4).total, 4);
 });
 
 test('outcomeKey: the outcome, else the parent, else the ticket', () => {

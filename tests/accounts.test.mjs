@@ -100,7 +100,7 @@ test('a capacity event pauses every slot until the accounts reset', async () => 
   const now = clock();
   const db = open(':memory:', { now });
   const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'noop' }] } };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 2, rank: 1 }], slots: 2, runbooks, code: { noop: () => 1 } });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 2 }], slots: 2, runbooks, code: { noop: () => 1 } });
   db.addEvent({ key: 'cap1', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: now() + 60_000 } });
   db.addEvent({ key: 't1', source: 't', type: 'ticket.upsert', payload: { id: 'A', job: 'build' } });
   assert.equal(await ctl.tick(), 0);
@@ -114,7 +114,7 @@ test('a step that finds no account left goes back to ready, not stopped', async 
   const db = open();
   const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'agent', index: 'i.md' }] } };
   const agent = { run: async () => { throw new Error('capacity: every account is exhausted'); } };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent } });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   db.addEvent({ key: 't1', source: 't', type: 'ticket.upsert', payload: { id: 'A', job: 'build' } });
   await ctl.tick(); await ctl.settle();
   assert.equal(db.ticket('A').stage, 'ready');
@@ -125,7 +125,7 @@ test('a capacity pause survives an engine restart, and an event with no time doe
   const dir = (await import('node:fs')).mkdtempSync((await import('node:os')).tmpdir() + '/cap-');
   const file = dir + '/w.db';
   const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'noop' }] } };
-  const cfg = { lanes: [{ id: 'm', min: 0, max: 2, rank: 1 }], slots: 2, runbooks, code: { noop: () => 1 }, recheck: 5_000 };
+  const cfg = { lanes: [{ id: 'm', catchAll: true, slots: 2 }], slots: 2, runbooks, code: { noop: () => 1 }, recheck: 5_000 };
   const db1 = open(file, { now });
   const ctl1 = createController(db1, cfg);
   db1.addEvent({ key: 'cap1', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: now() + 60_000 } });
@@ -153,7 +153,7 @@ test('accounts out by measured usage give a pause with no time, and the controll
   assert.equal(pool.pick(), null);
   const ev = db.pendingEvents().find(e => e.type === 'capacity');
   assert.equal(ev.payload.until, null, 'no account has a reset time in the future');
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {}, recheck: 60_000 });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: {}, recheck: 60_000 });
   await ctl.tick();
   assert.equal(ctl.nextDue(), 60_000, 'the pause lasts one recheck, not 1 ms');
 });

@@ -30,7 +30,7 @@ test('a job that dies before any step wrote waits by the configured step backoff
   const db = open(join(dir, 'engine.db'));
   db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
   const logs = [];
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: { steps: [{ id: 'a', kind: 'code', code: 'noop' }] } },
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { steps: [{ id: 'a', kind: 'code', code: 'noop' }] } },
     code: { noop: () => 1 }, process: { db: dir, engine: join(dir, 'none.mjs') }, policy: { ...DEFAULT_POLICY, stepBackoff: 7000 }, log: m => logs.push(m) });
   await ctl.tick(); await ctl.settle?.();
   assert.ok(logs.some(m => /resumes in 7 s/.test(m)), logs.join('\n'));

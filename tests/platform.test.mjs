@@ -147,7 +147,7 @@ test('the controller starts no new slots while the guard says busy, and keeps th
   const seen = [];
   const awake = { acquire: () => seen.push('up'), release: () => seen.push('down') };
   let busy = true;
-  const cfg = { lanes: [{ id: 'any', min: 0, max: 5, rank: 1 }], slots: 1, runbooks: { j: { id: 'j', steps: [{ id: 's', kind: 'code', run: 'ok' }] } }, code: { ok: () => 'ok' }, guard: async () => ({ busy }), awake };
+  const cfg = { lanes: [{ id: 'any', catchAll: true, slots: 1 }], slots: 1, runbooks: { j: { id: 'j', steps: [{ id: 's', kind: 'code', run: 'ok' }] } }, code: { ok: () => 'ok' }, guard: async () => ({ busy }), awake };
   const c = createController(db, cfg);
   assert.equal(await c.tick(), 0);
   busy = false;
@@ -161,7 +161,7 @@ test('a load guard that hangs or throws does not stall the tick: it counts as no
     const db = open(':memory:');
     db.upsertTicket({ id: 'T-1', source: 'test', job: 'j', outcome: 'a', rank: 1, stage: 'ready' });
     const logs = [];
-    const c = createController(db, { lanes: [{ id: 'any', min: 0, max: 5, rank: 1 }], slots: 1, policy: { callTimeout: 50 }, log: m => logs.push(m),
+    const c = createController(db, { lanes: [{ id: 'any', catchAll: true, slots: 1 }], slots: 1, policy: { callTimeout: 50 }, log: m => logs.push(m),
       runbooks: { j: { id: 'j', steps: [{ id: 's', kind: 'code', run: 'ok' }] } }, code: { ok: () => 'ok' }, guard });
     assert.equal(await c.tick(), 1);
     await c.settle();

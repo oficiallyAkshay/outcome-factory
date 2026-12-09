@@ -11,7 +11,7 @@ test('a spawn error counts as a start failure and ends in a failed run with a fi
   const dir = mkdtempSync(join(tmpdir(), 'of-spawnerr-'));
   const db = open(join(dir, 'engine.db'));
   db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: { steps: [{ id: 'a', kind: 'code', code: 'noop' }] } },
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { steps: [{ id: 'a', kind: 'code', code: 'noop' }] } },
     code: { noop: () => 1 }, process: { db: dir, engine: join(dir, 'none.mjs'), node: join(dir, 'no-such-node') }, log: () => {} });
   for (let i = 0; i < START_FAILS + 3; i++) {
     await ctl.tick();

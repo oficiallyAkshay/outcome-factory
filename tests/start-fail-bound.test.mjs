@@ -12,7 +12,7 @@ test('a job that dies at start fails its run after a bounded number of tries, wi
   const db = open(join(dir, 'engine.db'));
   db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
   // The job opens a path that is a folder, so it dies before it can touch any step.
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: { steps: [{ id: 'a', kind: 'code', code: 'noop' }] } },
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { steps: [{ id: 'a', kind: 'code', code: 'noop' }] } },
     code: { noop: () => 1 }, process: { db: dir, engine: join(dir, 'none.mjs') } });
   let starts = 0;
   for (let i = 0; i < START_FAILS + 3; i++) {

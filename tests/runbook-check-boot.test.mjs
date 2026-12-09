@@ -3,16 +3,15 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig } from '../src/config.mjs';
+import { loadConfig, watchConfig } from '../src/config.mjs';
 import { checkConfig } from '../src/workflows.mjs';
-import { watchConfig } from '../src/lanes.mjs';
 import { doctor } from '../src/setup.mjs';
 
 const world = (runbooks, workflows = {}) => {
   const dir = mkdtempSync(join(tmpdir(), 'of-rcb-'));
   mkdirSync(join(dir, 'runbooks'));
   mkdirSync(join(dir, 'workflows'));
-  writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ lanes: [{ id: 'main', mode: 'live' }] }));
+  writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1, mode: 'live' }] }));
   for (const [f, rb] of Object.entries(runbooks)) writeFileSync(join(dir, 'runbooks', f), JSON.stringify(rb));
   for (const [f, wf] of Object.entries(workflows)) writeFileSync(join(dir, 'workflows', f), JSON.stringify(wf));
   return join(dir, 'outcome-factory.json');

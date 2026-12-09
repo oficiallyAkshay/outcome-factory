@@ -17,7 +17,7 @@ test('a job process that stops heartbeating is killed once its claim has lapsed 
   const db = open(join(dir, 'engine.db'));
   db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
   const logs = [];
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, ttl: 400, log: m => logs.push(m),
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, ttl: 400, log: m => logs.push(m),
     process: { db: join(dir, 'engine.db'), engine: join(here, 'fixtures', 'spin-engine.mjs') } });
   await ctl.tick();
   assert.equal(ctl.live().length, 1);

@@ -59,7 +59,7 @@ test('an-urgent-ticket-is-picked-before-every-other-ready-ticket', () => {
 test('an-urgent-ticket-goes-ahead-of-every-lane-order', () => {
   const db = open(':memory:', { now: clock() });
   // Lanes by outcomes share one machine slot; lane main ranks higher and keeps a minimum of one.
-  const lanes = layoutOf([{ id: 'main', outcomes: ['A-1'], min: 1, max: 1, rank: 10 }, { id: 'side', outcomes: ['B-1'], max: 1, rank: 0 }], 1);
+  const lanes = layoutOf([{ id: 'main', outcomes: ['A-1'], slots: 1, min: 1, rank: 10 }, { id: 'side', outcomes: ['B-1'], slots: 1, rank: 0 }], 1);
   goal(db, 'A-1'); kid(db, 'A-2', 'A-1');
   goal(db, 'B-1'); kid(db, 'B-2', 'B-1', { priority: 1 });
   assert.deepEqual(ids(plan(db, lanes)), ['B-2@side']);

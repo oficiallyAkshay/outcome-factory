@@ -6,7 +6,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, normalize, relative, isAbsolute, sep } from 'node:path';
 import { schedule, explain, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
-import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
+import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { decideLaneMode } from './compare.mjs';
 import { cancelRun } from './runner.mjs';
 import { createHooks, trackerHealth, readRaw } from './intake.mjs';
@@ -16,7 +16,7 @@ import { answer } from './questions.mjs';
 import { reviewRounds } from './outcomes.mjs';
 import { integrations, httpError, roles, choose } from './integrations.mjs';
 import { VERSION } from './update.mjs';
-import { settings, saveSettings } from './config.mjs';
+import { settings, saveSettings, saveLanes, setLaneMode } from './config.mjs';
 import { assertValid } from './schema.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };

@@ -18,7 +18,7 @@ function waitingBoard({ recheck } = {}) {
   let merged = false, checks = 0;
   const waits = { merged: Object.assign(() => { checks++; return merged; }, { wake: ['pr.merged'] }) };
   const runbooks = { ship: { id: 'ship', steps: [{ id: 'merge', kind: 'wait', until: 'merged' }] } };
-  const c = createController(db, { lanes: [{ id: 'main' }], slots: 2, runbooks, waits, ...(recheck !== undefined && { recheck }) });
+  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2, runbooks, waits, ...(recheck !== undefined && { recheck }) });
   db.upsertTicket(T('A-1'));
   db.upsertTicket(T('B-1'));
   return { db, c, now, checks: () => checks, merge: () => { merged = true; } };
@@ -210,7 +210,7 @@ test('a stream that reconnects with Last-Event-ID gets every change it missed, s
 
 test('an event that fails once is tried again after a back-off, and recorded and parked only after five tries', async () => {
   const db = open();
-  const c = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {} });
+  const c = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: {} });
   db.upsertTicket({ id: 'A', source: 't', job: 'build' });
   const real = db.upsertTicket.bind(db);
   let busy = true;
@@ -265,7 +265,7 @@ test('an outcome stream message names its stored sort key sort_key, never the la
 
 test('an event that fails for good with no stored ticket leaves an alarm', async () => {
   const db = open();
-  const c = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {} });
+  const c = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: {} });
   const real = db.upsertTicket.bind(db);
   db.upsertTicket = t => { if (t.id === 'NOPE') throw new Error('SQLITE_BUSY'); return real(t); };
   db.addEvent({ key: 'ui:dead', source: 't', type: 'ticket.upsert', payload: { id: 'NOPE', job: 'build', title: 'x' } });

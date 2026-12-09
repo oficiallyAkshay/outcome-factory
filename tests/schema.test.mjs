@@ -21,7 +21,7 @@ test('schema: every schema carries an integer version and an $id', () => {
 
 test('schema: unknown fields are refused (additionalProperties false)', () => {
   assert.ok(has(errs('ticket', { id: 'a', source: 's', colour: 'red' }), '$.colour', 'unknown field'));
-  assert.ok(has(errs('lane', { id: 'main', min: 0, max: 1, rank: 1, extra: 1 }), '$.extra', 'unknown field'));
+  assert.ok(has(errs('lane', { id: 'main', slots: 1, extra: 1 }), '$.extra', 'unknown field'));
   assert.ok(has(errs('event', { key: 'k', source: 's', type: 't', extra: 1 }), '$.extra', 'unknown field'));
   assert.ok(has(errs('entry', { ticket: 'a', kind: 'note', body: {}, extra: 1 }), '$.extra', 'unknown field'));
   assert.ok(has(errs('workflow', { id: 'w', runbooks: [], extra: 1 }), '$.extra', 'unknown field'));
@@ -33,9 +33,9 @@ test('schema: a stored ticket row (with updated) still validates', () => {
 });
 
 test('schema: pattern refuses ids with spaces', () => {
-  assert.ok(has(errs('lane', { id: 'two words', min: 0, max: 1, rank: 1 }), '$.id', 'pattern'));
+  assert.ok(has(errs('lane', { id: 'two words', slots: 1 }), '$.id', 'pattern'));
   assert.ok(has(errs('runbook', { id: 'r', steps: [{ id: 'a b', kind: 'code', run: 'x' }] }), '$.steps[0].id', 'pattern'));
-  assert.deepEqual(errs('lane', { id: 'main', min: 0, max: 1, rank: 1 }), []);
+  assert.deepEqual(errs('lane', { id: 'main', slots: 1 }), []);
 });
 
 test('schema: maxLength refuses an over-long string', () => {
@@ -43,7 +43,7 @@ test('schema: maxLength refuses an over-long string', () => {
 });
 
 test('schema: $ref resolves to another schema and to local $defs', () => {
-  const cfg = { lanes: [{ id: 'main', min: 'one', max: 1, rank: 1 }] };
+  const cfg = { lanes: [{ id: 'main', slots: 1, min: 'one' }] };
   assert.ok(has(errs('config', cfg), '$.lanes[0].min', 'expected integer'));
   const local = { $defs: { n: { type: 'integer' } }, type: 'object', properties: { a: { $ref: '#/$defs/n' } } };
   assert.deepEqual(check(local, { a: 1 }), []);
@@ -85,8 +85,11 @@ test('schema: the install config is checked by loadConfig', () => {
   const file = join(dir, 'outcome-factory.json');
   writeFileSync(file, JSON.stringify({ slots: 0, port: 99999, typo: true }));
   assert.throws(() => loadConfig(file), e => /config/.test(e.message) && has(e.errors, '$.slots', 'below 1') && has(e.errors, '$.port', 'above 65535') && has(e.errors, '$.typo', 'unknown field'));
-  writeFileSync(file, JSON.stringify({ slots: 2, lanes: [{ id: 'main', min: 1, max: 2, rank: 1 }] }));
+  writeFileSync(file, JSON.stringify({ slots: 2, lanes: [{ id: 'main', catchAll: true, slots: 2 }] }));
   assert.equal(loadConfig(file).slots, 2);
+  // A lane in the old form (min, max, rank, no slots) is refused at load, and the message names the missing slots.
+  writeFileSync(file, JSON.stringify({ lanes: [{ id: 'main', min: 1, max: 2, rank: 1 }] }));
+  assert.throws(() => loadConfig(file), e => has(e.errors, '$.lanes[0].slots', 'missing') && has(e.errors, '$.lanes[0].max', 'unknown field'));
 });
 
 test('schema: guessSchema picks a schema from the file', () => {

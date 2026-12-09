@@ -34,7 +34,7 @@ test('a takeover stops the group of the earlier job that the run row names', asy
     db.setJob('T-1#1', old.pid, startOf(old.pid));
     db.raw.prepare(`UPDATE runs SET claim_until=1 WHERE id='T-1#1'`).run();
     const logs = [];
-    const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, ttl: 60_000, owner: 'new', log: m => logs.push(m),
+    const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, ttl: 60_000, owner: 'new', log: m => logs.push(m),
       runbooks: { build: { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'a' }] } }, code: { a: () => 1 } });
     await ctl.tick();
     await sleep(200);

@@ -22,7 +22,7 @@ const REVIEW = { id: 'review', steps: [
   { id: 'review', kind: 'agent', index: '/review.md' },
   { id: 'apply', kind: 'code', run: 'outcome.apply' }] };
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/build.md' }] };
-const LANES = [{ id: 'l', outcomes: [], min: 1, max: 2, rank: 1 }];
+const LANES = [{ id: 'l', catchAll: true, slots: 2 }];
 const capped = rounds => ({ ...REVIEW, steps: REVIEW.steps.map(s => (s.id === 'apply' ? { ...s, with: { rounds } } : s)) });
 
 // A tracker that makes tickets in memory and records each released block.

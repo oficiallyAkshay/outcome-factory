@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { loadConfig } from '../src/config.mjs';
-import { setLaneMode, watchConfig, layoutOf } from '../src/lanes.mjs';
+import { loadConfig, setLaneMode, watchConfig } from '../src/config.mjs';
+import { layoutOf } from '../src/lanes.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const clock = () => { let t = 1000; return () => ++t; };
@@ -222,7 +222,7 @@ test('work that moves ahead takes the slot at once: the build behind it stops an
 
 // The lanes block of a live install, written before lanes were rows: lanes by outcomes, all off, sharing 6 slots.
 // Its tracker ids are kept one to one with each team key swapped for a neutral one.
-const LIVE = {"slots": 6, "lanes": [{"id": "column-1", "outcomes": ["TA-2036", "TA-2004", "TB-1046"], "jobs": ["build"], "min": 0, "max": 6, "rank": 99, "mode": "off"}, {"id": "column-3", "outcomes": ["TB-1710"], "jobs": ["build"], "min": 0, "max": 6, "rank": 97, "mode": "off"}, {"id": "column-4", "outcomes": ["TB-1577", "TB-1782", "TB-1754", "TB-1749", "TC-2932", "TB-1745", "TB-1742", "TB-1738", "TB-1735", "TB-1731", "TB-1728", "TB-1725", "TB-1722", "TA-1920", "TC-2911", "TB-1378", "TC-2833", "TB-356", "TB-1648", "TB-1625", "TC-2878", "TC-2857", "TC-2074", "TC-2073", "TC-2098"], "jobs": ["build"], "min": 0, "max": 6, "rank": 96, "mode": "off"}, {"id": "column-5", "outcomes": ["TB-678", "TB-522", "TB-519", "TB-518", "TB-405", "TB-126", "TB-56"], "jobs": ["build"], "min": 0, "max": 6, "rank": 95, "mode": "off"}, {"id": "column-6", "outcomes": ["TB-1698", "TB-464", "TB-57"], "jobs": ["build"], "min": 0, "max": 6, "rank": 94, "mode": "off"}, {"id": "column-7", "outcomes": ["TB-876", "TC-2279", "TB-406", "TC-2067", "TC-2063"], "jobs": ["build"], "min": 0, "max": 6, "rank": 93, "mode": "off"}, {"id": "column-8", "outcomes": ["TC-2068"], "jobs": ["build"], "min": 0, "max": 6, "rank": 92, "mode": "off"}, {"id": "column-9", "outcomes": ["TB-1396", "TB-1388"], "jobs": ["build"], "min": 0, "max": 6, "rank": 91, "mode": "off"}, {"id": "column-10", "outcomes": ["TD-200", "TD-199", "TD-198", "TD-147"], "jobs": ["build"], "min": 0, "max": 6, "rank": 90, "mode": "off"}, {"id": "column-11", "outcomes": ["TA-290"], "jobs": ["build"], "min": 0, "max": 6, "rank": 89, "mode": "off"}, {"id": "unplaced", "outcomes": ["TF-440", "TD-362", "TE-39", "TB-768", "TA-725", "TC-2485"], "jobs": ["build"], "min": 0, "max": 6, "rank": 1, "mode": "off"}]};
+const LIVE = {"slots": 6, "lanes": [{"id": "column-1", "outcomes": ["TA-2036", "TA-2004", "TB-1046"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 99, "mode": "off"}, {"id": "column-3", "outcomes": ["TB-1710"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 97, "mode": "off"}, {"id": "column-4", "outcomes": ["TB-1577", "TB-1782", "TB-1754", "TB-1749", "TC-2932", "TB-1745", "TB-1742", "TB-1738", "TB-1735", "TB-1731", "TB-1728", "TB-1725", "TB-1722", "TA-1920", "TC-2911", "TB-1378", "TC-2833", "TB-356", "TB-1648", "TB-1625", "TC-2878", "TC-2857", "TC-2074", "TC-2073", "TC-2098"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 96, "mode": "off"}, {"id": "column-5", "outcomes": ["TB-678", "TB-522", "TB-519", "TB-518", "TB-405", "TB-126", "TB-56"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 95, "mode": "off"}, {"id": "column-6", "outcomes": ["TB-1698", "TB-464", "TB-57"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 94, "mode": "off"}, {"id": "column-7", "outcomes": ["TB-876", "TC-2279", "TB-406", "TC-2067", "TC-2063"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 93, "mode": "off"}, {"id": "column-8", "outcomes": ["TC-2068"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 92, "mode": "off"}, {"id": "column-9", "outcomes": ["TB-1396", "TB-1388"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 91, "mode": "off"}, {"id": "column-10", "outcomes": ["TD-200", "TD-199", "TD-198", "TD-147"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 90, "mode": "off"}, {"id": "column-11", "outcomes": ["TA-290"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 89, "mode": "off"}, {"id": "unplaced", "outcomes": ["TF-440", "TD-362", "TE-39", "TB-768", "TA-725", "TC-2485"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 1, "mode": "off"}]};
 
 test('a live install with lanes by outcomes still loads and keeps each lane, its outcomes and its mode', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
@@ -288,7 +288,7 @@ test('a limits edit logs "restart needed: limits", and a runbook file edit does 
 });
 
 test('periodic settings are live: update, learn, strays and the pull backoff need no restart', async () => {
-  const { restartKeys } = await import('../src/lanes.mjs');
+  const { restartKeys } = await import('../src/config.mjs');
   const keys = restartKeys({}, { update: { everyHours: 1 }, learn: { everyHours: 1 }, strays: { everyHours: 1 }, pullBackoffSeconds: 5, pullBackoffMaxMinutes: 2 });
   assert.deepEqual(keys, []);
 });
@@ -321,32 +321,18 @@ test('an edit to a runbook file alone reloads the config', async () => {
 });
 
 test('changing the workflows folder key is live, not a restart', async () => {
-  const { restartKeys } = await import('../src/lanes.mjs');
+  const { restartKeys } = await import('../src/config.mjs');
   assert.deepEqual(restartKeys({ workflows: 'a' }, { workflows: 'b' }), []);
 });
 
 test('restartKeys can list only the boot keys', async () => {
-  const { restartKeys } = await import('../src/lanes.mjs');
+  const { restartKeys } = await import('../src/config.mjs');
   const a = { limits: { resumes: 1 }, companions: { agent: 'x' } }, b = { limits: { resumes: 2 }, companions: { agent: 'y' } };
   assert.deepEqual(restartKeys(a, b, ['boot']), ['limits']);
 });
 
-test('a reload names each lane key that no longer applies (outcomeMax, aging) instead of dropping it silently', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'of-'));
-  const f = join(dir, 'c.json');
-  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')] }));
-  const logs = [];
-  const w = watchConfig(f, () => {}, m => logs.push(m), { interval: 30, debounce: 20 });
-  try {
-    await new Promise(r => setTimeout(r, 100));
-    writeFileSync(f, JSON.stringify({ lanes: [{ ...lane('x', 'live'), outcomeMax: 2, aging: { after: 5, boost: 1 } }] }));
-    assert.ok(await until(() => logs.some(m => /lane x: outcomeMax/.test(m))), 'outcomeMax is named');
-    assert.ok(logs.some(m => /lane x: aging/.test(m)), 'aging is named');
-  } finally { w.close(); }
-});
-
 test('a reload keeps the boot-key fields at their boot values and takes the live ones', async () => {
-  const { bootView } = await import('../src/lanes.mjs');
+  const { bootView } = await import('../src/config.mjs');
   const pinned = { adapters: { agent: { branchPrefix: 'of/' }, github: { strays: 'close' } }, webhooks: { fallbackMinutes: 10 }, cutover: { minDone: 5 }, paused: false, slots: 2 };
   const next = { adapters: { agent: { branchPrefix: 'bot/' }, github: { strays: 'adopt' } }, webhooks: { fallbackMinutes: 1 }, cutover: { minDone: 0 }, paused: true, slots: 4 };
   const v = bootView(pinned, next);
@@ -414,7 +400,7 @@ test('a build whose ticket the tracker closed keeps running once it has a pull r
 });
 
 test('saveLanes refuses a save that drops a plan-only lane or pool into a live fallback', async () => {
-  const { saveLanes } = await import('../src/lanes.mjs');
+  const { saveLanes } = await import('../src/config.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'of-leave-'));
   const f = join(dir, 'c.json');
   const base = { lanes: [{ id: 'web', key: 'repo', values: ['web'], slots: 1, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }],
