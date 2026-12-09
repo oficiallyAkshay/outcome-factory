@@ -9,19 +9,17 @@ import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, openQuestion, hasPr } from './router.mjs';
-import { executeRun, backoff, bundleOf, kindOf } from './runner.mjs';
+import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { takeNote, repost } from './questions.mjs';
+import { takeNote, repost, answer } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
-import { createOutcome, isOutcomeHead } from './outcomes.mjs';
+import { createOutcome, isOutcomeHead, addGoal } from './outcomes.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 
 // A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
 // A job that dies before any step writes is resumed with a growing wait, and fails the run after this many tries.
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
-
-const bounded = (p, ms) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`timed out after ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
 
 export const START_FAILS = DEFAULT_POLICY.startFails;
 // Free bytes on the volume that holds a path (the nearest folder that exists, so a worktree root not made yet counts).
@@ -36,7 +34,7 @@ export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
     minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir) } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
-  const bound = p => bounded(p, pol('callTimeout'));
+  const bound = p => withDeadline(() => p, pol('callTimeout'), 'call');
   // Hot reload: swap lanes, pools, slots, paused and runbooks between ticks; a running job keeps what it started with.
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); }; // a reload (a cleared pause) wakes the tick
   // process: { db: <database file>, engine: <engine module>, config: <config file> } runs each job as a child process.
@@ -82,6 +80,11 @@ export function createController(db, cfg) {
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id, ev.source);
     }
     if (ev.type === 'ticket.done' && ev.ticket) db.setIntent(ev.ticket, 'closed');
+    // The owner's commands, from the app, the command line and the stray sweep: each door appends one event, and this is where it applies.
+    if (ev.type === 'cancel') { try { cancelRun(db, p.run); } catch (e) { if (!e.apiError) throw e; } } // a run that moved on meanwhile: nothing left to cancel
+    if (ev.type === 'restart') db.reopen(ev.ticket);
+    if (ev.type === 'answer') answer(db, ev.ticket, p);
+    if (ev.type === 'goal') addGoal(db, p, { id: ev.ticket, job: adapters.tracker?.parentJob });
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own);
     // any other note is kept as it is. Reading every comment on a busy board costs one agent call each.
     const worked = t => openQuestion(db, t) || db.runsOf(t).length > 0;
@@ -317,27 +320,27 @@ export function createController(db, cfg) {
     }
   }
 
-  async function tick() {
-    if (!paused) disarmedHold.clear();
-    if (paused) { await hold(); endCancels(); await sweep(); return 0; }
-    // One event that throws (an agent that is down, a payload the schema refuses, a locked database) must not stop the
-    // tick, or it is retried first on every tick and nothing else ever runs. It is tried again after a back-off; after
-    // five tries it is recorded as a finding and marked handled.
-    const failed = (ev, e) => {
-      log(`event ${ev.key} failed: ${e.message ?? e}`);
-      try {
-        if (!db.failEvent(ev.key, pol('eventTries'), pol('eventRetry'))) return;
-        const p = ev.payload ?? {};
-        // Always an alarm: an event with no stored ticket (a UI upsert, a tracker upsert not yet stored) would leave no trace.
-        db.alarm({ key: `event:${ev.key}`, ticket: ev.ticket && db.ticket(ev.ticket) ? ev.ticket : null, text: `event ${ev.type} failed ${pol('eventTries')} times and was dropped: ${e.message ?? e}` });
-        if (ev.ticket && db.ticket(ev.ticket))
-          db.addEntry(ev.type === 'note'
-            ? { ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` }
-            : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
-      } catch (e2) { log(`event ${ev.key} not recorded: ${e2.message ?? e2}`); }
-    };
+  // One event that throws (an agent that is down, a payload the schema refuses, a locked database) must not stop the
+  // tick, or it is retried first on every tick and nothing else ever runs. It is tried again after a back-off; after
+  // five tries it is recorded as a finding and marked handled.
+  const failed = (ev, e) => {
+    log(`event ${ev.key} failed: ${e.message ?? e}`);
+    try {
+      if (!db.failEvent(ev.key, pol('eventTries'), pol('eventRetry'))) return;
+      const p = ev.payload ?? {};
+      // Always an alarm: an event with no stored ticket (a UI upsert, a tracker upsert not yet stored) would leave no trace.
+      db.alarm({ key: `event:${ev.key}`, ticket: ev.ticket && db.ticket(ev.ticket) ? ev.ticket : null, text: `event ${ev.type} failed ${pol('eventTries')} times and was dropped: ${e.message ?? e}` });
+      if (ev.ticket && db.ticket(ev.ticket))
+        db.addEntry(ev.type === 'note'
+          ? { ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` }
+          : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
+    } catch (e2) { log(`event ${ev.key} not recorded: ${e2.message ?? e2}`); }
+  };
+  // Read the pending events. A paused engine reads only the owner's commands: none calls an agent or starts a job.
+  const COMMANDS = new Set(['cancel', 'restart', 'answer', 'goal']);
+  function readEvents(only = null) {
     for (const ev of db.pendingEvents()) {
-      if (chores.has(ev.key)) continue;
+      if (chores.has(ev.key) || (only && !only.has(ev.type))) continue;
       let reading;
       try { reading = handle(ev); } catch (e) { failed(ev, e); continue; }
       if (!reading) { db.markHandled(ev.key); continue; }
@@ -346,6 +349,12 @@ export function createController(db, cfg) {
       // again on its next start.
       chores.set(ev.key, reading.then(() => db.markHandled(ev.key), e => failed(ev, e)).finally(() => { chores.delete(ev.key); db.wake(); }));
     }
+  }
+
+  async function tick() {
+    if (!paused) disarmedHold.clear();
+    if (paused) { readEvents(COMMANDS); await hold(); endCancels(); await sweep(); return 0; }
+    readEvents();
     holdAdopted();
     withdraw();
     // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now, and a later

@@ -51,7 +51,7 @@ export function bundleOf(runbooks, job) {
 
 // A call that never settles must not hold its lane slot for ever (the heartbeat keeps its claim alive): past `limit` ms
 // it fails with an error of `kind` (transient: the step waits and tries again). No limit (0 or none) leaves the call as it is.
-async function withDeadline(call, limit, what, onLate, kind = 'transient') {
+export async function withDeadline(call, limit, what, onLate, kind = 'transient') {
   if (!(limit > 0)) return call();
   limit = Math.min(limit, 2 ** 31 - 1); // a larger timer delay fires after 1 ms
   let stuck;

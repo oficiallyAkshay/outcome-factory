@@ -13,7 +13,7 @@ export async function settleStrays(db, hubs, { strays = 'close', prefix = 'of/' 
       if (t && open.has(t.id)) continue;
       if (t && db.runsOf(t.id).at(-1)?.state === 'done') continue;
       const note = error => t && db.addEntry({ ticket: t.id, kind: 'finding', body: { error }, key: `stray:${pr.head}:${pr.number}:${strays}` });
-      if (strays === 'adopt' && t?.intent === 'open') { db.reopen(t.id); note(`adopted pull request ${pr.number}: it had no live run`); continue; }
+      if (strays === 'adopt' && t?.intent === 'open') { db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'strays', type: 'restart', ticket: t.id }); note(`adopted pull request ${pr.number}: it had no live run`); continue; }
       await hub.closePr(pr.number, `Closed by Outcome Factory: no live run holds this pull request${t ? ` (ticket ${t.id})` : ''}. The branch stays.`);
       note(`closed pull request ${pr.number}: it had no live run`);
     }

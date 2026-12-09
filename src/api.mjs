@@ -8,11 +8,9 @@ import { join, extname, normalize, relative, isAbsolute, sep } from 'node:path';
 import { schedule, explain, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { decideLaneMode } from './compare.mjs';
-import { cancelRun } from './runner.mjs';
 import { createHooks, trackerHealth, readRaw } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
-import { answer } from './questions.mjs';
-import { reviewRounds, addGoal } from './outcomes.mjs';
+import { reviewRounds, planGoal, REVIEW_JOB } from './outcomes.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
 import { VERSION } from './update.mjs';
@@ -170,7 +168,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw Object.assign(new Error('bad request target'), { status: 400 }); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), cutover = {}, stream = {}, limits = {}, paused: startPaused, onSettings = () => {} } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), cutover = {}, stream = {}, limits = {}, paused = () => false, onSettings = () => {} } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
@@ -191,12 +189,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   let L = layoutOf(lanes, slots, pools);
   // Why starts wait, or false: the config pause, else the capacity pause (every account exhausted) the account pool keeps in the database.
   const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
-  // One pause for the API and the controller: with `paused` given (the engine), the API holds the value the controller holds (a reload or a POST /api/config
-  // sets both), never a re-read of a file the watcher may have refused; without it (no controller) it reads the file, and a half-written file is not a pause.
-  let pausedNow = startPaused;
-  const filePaused = () => { try { return settings(configFile).paused; } catch { return false; } };
+  // The one pause is the controller's: the engine passes `paused`, a function that asks it. A file the watcher has not accepted is no pause.
   const guardReason = () => db.guardReason() || false; // busy (CPU or memory) or low disk: the controller starts nothing, so the answer says so
-  const isPaused = () => (pausedNow ?? (configFile && filePaused())) || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : guardReason());
+  const isPaused = () => paused() || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : guardReason());
   const laneView = () => {
     const used = usage(db, L);
     return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
@@ -277,12 +272,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!added) sameEvent(key, { type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
     } },
-    // Restart a stopped ticket: it becomes ready, so a new run can start. A repeat answers 200 again; 409 when it is done.
+    // Restart a stopped ticket: it becomes ready, so a new run can start. The controller reads the restart event and reopens it.
+    // A repeat answers 200 again; 409 when it is done.
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
-      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      const t = db.ticket(params.id);
+      if (!t) throw httpError(404, 'no ticket');
       // A repeat of a restart that worked (the ticket is already open) answers the ticket again.
-      if (!['ready', 'running', 'waiting'].includes(db.ticket(params.id).stage) && !db.reopen(params.id, 'ui')) throw httpError(409, 'the ticket is not stopped');
-      json(res, 200, placed([db.ticket(params.id)])[0]);
+      if (!['ready', 'running', 'waiting'].includes(t.stage)) {
+        if (t.stage !== 'stopped') throw httpError(409, 'the ticket is not stopped');
+        db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'ui', type: 'restart', ticket: t.id });
+      }
+      json(res, 200, placed([t])[0]);
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -291,12 +291,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!q) throw httpError(409, 'no question in that round');
       if (choice !== null && !q.body.choices?.some(c => (c.label ?? c) === choice)) throw httpError(400, 'choice is not one the question offers');
       if (typeof text !== 'string' || (choice === null && !text.trim())) throw httpError(400, 'a choice or text is required');
-      const added = answer(db, params.id, { round, choice, text });
-      if (added) return json(res, 201, { round, added });
-      // The round has its answer: the same request is a replay (200, with the stored answer); another answer is 409, not dropped in silence.
+      // One event per round: the controller writes the answer when it reads it. A round that has its answer (written, or sent and not read yet)
+      // makes the same request a replay (200, with the stored answer); another answer is 409, not dropped in silence.
+      const ev = { key: `ui:answer:${params.id}:${round}`, source: 'ui', type: 'answer', ticket: params.id, payload: { round, choice, text } };
       const a = db.entries(params.id, 'answer').find(e => e.round === round);
-      if (a && ((a.body.choice ?? null) !== choice || (a.body.text ?? '') !== text)) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: { choice: a.body.choice ?? null, text: a.body.text ?? '' } } });
-      json(res, 200, { round, added, answer: a ? { choice: a.body.choice ?? null, text: a.body.text ?? '', at: a.at } : null });
+      const stored = a?.body ?? (db.addEvent(ev) ? null : db.event(ev.key).payload);
+      if (!stored) return json(res, 201, { round, added: true });
+      const shown = { choice: stored.choice ?? null, text: stored.text ?? '' };
+      if (shown.choice !== choice || shown.text !== text) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: shown } });
+      json(res, 200, { round, added: false, answer: { ...shown, at: a?.at ?? db.event(ev.key).at } });
     } },
     { method: 'GET', path: '/api/blobs/:hash', handler: ({ params, res }) => {
       const b = db.blob(params.hash);
@@ -312,9 +315,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const { rows, total } = db.page('runs', { after: since(url), limit, offset });
       json(res, 200, rows, { 'x-total-count': total });
     } },
+    // Stop a run. The controller reads the cancel event and moves the run; a run that is already going or gone that way is the same success.
     { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
-      cancelRun(db, params.id);
-      json(res, 200, db.runRecord(params.id)); // the same run a read of it gives
+      const run = db.run(params.id);
+      if (!run) throw httpError(404, 'no run');
+      if (!['running', 'waiting', 'interrupted', 'cancelling', 'cancelled'].includes(run.state)) throw httpError(409, `run is ${run.state}`, { details: { state: run.state } });
+      db.addEvent({ key: `cancel:${run.id}:${db.now()}`, source: 'ui', type: 'cancel', ticket: run.ticket, payload: { run: run.id } });
+      json(res, 200, db.runRecord(run.id)); // the same run a read of it gives
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     // Save the lanes and pools: the body is GET /api/lanes without used. A value in two lanes or mixed key kinds is a 400.
@@ -393,15 +400,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const hk = req.headers['idempotency-key'];
       const ck = typeof b.key === 'string' && b.key ? b.key : typeof hk === 'string' && hk ? hk : null;
       const evKey = ck ? `goal:key:${ck}` : null;
+      const g = planGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos });
+      // The goal is a ticket the controller makes when it reads the goal event; the reply shows it as it will be.
+      const view = id => placed([db.ticket(id) ?? { id, source: 'local', title: g.title, body: g.body, repo: g.repo, kind: 'work', job: outcomeJob || REVIEW_JOB, parent: null, lane: null, rank: 0, blockers: [], stage: 'ready' }])[0];
       const seen = evKey ? db.event(evKey) : null;
-      if (seen?.ticket && db.ticket(seen.ticket)) {
-        const was = seen.payload;
+      if (seen?.ticket) {
         // A goal made before the payload held its request has none to compare: that key replays as it did.
-        if (typeof was.text === 'string' && (was.text !== (typeof b.text === 'string' ? b.text.trim() : b.text) || (was.repo ?? null) !== (typeof b.repo === 'string' && b.repo ? b.repo : null))) throw httpError(409, 'that key was used for another goal', { code: 'idempotency_conflict' });
-        return json(res, 200, placed([db.ticket(seen.ticket)])[0]);
+        if (typeof seen.payload.text === 'string' && (seen.payload.text !== g.body || (seen.payload.repo ?? null) !== g.repo)) throw httpError(409, 'that key was used for another goal', { code: 'idempotency_conflict' });
+        return json(res, 200, view(seen.ticket));
       }
-      const t = addGoal(db, { text: b.text, repo: typeof b.repo === 'string' && b.repo ? b.repo : null }, { repos, source: 'ui', key: evKey, job: outcomeJob });
-      json(res, 201, placed([db.ticket(t.id) ?? t])[0]);
+      db.addEvent({ key: evKey ?? `goal:${g.id}`, source: 'ui', type: 'goal', ticket: g.id, payload: { text: g.body, repo: g.repo } });
+      json(res, 201, view(g.id));
     } },
     // The planner behind the New outcome page: one model call per message. Body: { outcome, message, history }.
     { method: 'POST', path: '/api/planner', handler: async ({ req, res, signal }) => {
@@ -462,7 +471,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       const saved = saveSettings(configFile, await body(req));
-      if (pausedNow !== undefined) pausedNow = saved.paused;
       onSettings(saved); // the controller takes the pause at once: a reload that fails on an unrelated file must not drop it
       watcher.config();
       json(res, 200, saved);
@@ -628,7 +636,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   // A config reload hands over new lanes and pools.
   server.changed = () => watcher.config(); // the controller's pause or guard reason changed (it is a meta write: no row sends a frame)
-  server.configure = next => { if (next.paused !== undefined) pausedNow = next.paused === true; L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); watcher.config(); };
+  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
   server.close = cb => { watcher.close(); return close(cb); };
