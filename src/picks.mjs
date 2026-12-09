@@ -15,7 +15,13 @@ export const NONE = 'None of these';
 export const ELSE = 'Something else';
 
 const slug = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').split('-').slice(0, 8).join('-');
-const clip = (s, n) => (String(s).length > n ? `${String(s).slice(0, n - 3)}...` : String(s));
+// A short title is cut at a word, never in one. The finding's text itself is never cut: the page wraps it.
+export const clip = (s, n) => {
+  const t = String(s);
+  if (t.length <= n) return t;
+  const head = t.slice(0, n - 3), at = head.lastIndexOf(' ');
+  return `${(at > 0 ? head.slice(0, at) : head).replace(/[\s,;:]+$/, '')}...`;
+};
 
 // Older results list their findings in free forms: "(1) name: text", "1. Title. Current: ...", "1 Title: ...". The loose reader
 // takes a numbered list that runs 1, 2, 3... with each number after a sentence start. Only the repair of finished tickets uses it:
@@ -103,9 +109,9 @@ export function pickQuestion(findings, { again = false } = {}) {
   const list = labelled(findings.map(f => { let k = f.key, n = 2; while (seen.has(k)) k = `${f.key}-${n++}`; seen.add(k); return { ...f, key: k }; }));
   return {
     text: `${again ? 'Your answer did not match a finding. ' : ''}The audit found ${list.length} thing${list.length === 1 ? '' : 's'}. Pick the ones to fix; the review groups them into tickets. Or pick none.`,
-    choices: [...list.map(f => ({ label: f.label, description: clip(f.text, 300) })), { label: NONE }, { label: ELSE, description: 'Type what to file instead' }],
+    choices: [...list.map(f => ({ label: f.label, description: f.text })), { label: NONE }, { label: ELSE, description: 'Type what to file instead' }],
     multi: true, class: 'other', suggestion: list[0].label,
-    evidence: list.map(f => `${f.label}: ${clip(f.text, 200)}`),
+    evidence: list.map(f => `${f.label}: ${f.text}`),
     picks: list.map(({ key, label, title, text, repo, done, line }) => ({ key, label, title, text, ...(repo ? { repo } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}) })),
   };
 }
@@ -140,7 +146,9 @@ export function backfillPickLabels(db) {
     const open = db.openQuestion(r.ticket);
     if (!open || open.round !== r.round || !Array.isArray(open.body.picks) || !open.body.picks.length) continue;
     const oldText = / Pick each one to file as a ticket, or pick none\.$/.test(open.body.text ?? ''); // the wording before the review grouped the picks
-    if (open.body.picks.every(p => p.label) && !oldText) continue;
+    // A description cut short by the earlier clip (it ends in "...") is stored again in full from the pick's own text.
+    const cut = (open.body.choices ?? []).some(c => /\.\.\.$/.test(c?.description ?? '') && open.body.picks.some(p => (p.text ?? '').length > (c.description ?? '').length - 3 && String(p.text).startsWith(String(c.description).slice(0, -3))));
+    if (open.body.picks.every(p => p.label) && !oldText && !cut) continue;
     const view = pickQuestion(open.body.picks);
     const text = oldText ? open.body.text.replace(/ Pick each one to file as a ticket, or pick none\.$/, ' Pick the ones to fix; the review groups them into tickets. Or pick none.') : open.body.text;
     db.setQuestionView(r.ticket, r.round, { ...(db.questionView(r.ticket, r.round) ?? {}), text, choices: view.choices, suggestion: view.suggestion, evidence: view.evidence, picks: view.picks });

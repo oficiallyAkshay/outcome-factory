@@ -14,6 +14,7 @@ import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal } from './screen.mjs';
 import { cleared, backfillQuestionViews } from './questions.mjs';
 import { backfillPickLabels } from './picks.mjs';
+import { rescanOnce } from './intake.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
@@ -26,6 +27,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   // A question stored in the older wording gets its plain view at start (the entry itself never changes).
   if (db?.questionsWithoutView) backfillQuestionViews(db, { words: () => privateWords(cfg.screen?.wordsFile) });
   if (db?.raw) backfillPickLabels(db);
+  rescanOnce(db, 2); // a derived job and a parent change the older pull skipped: read the whole tracker once
   const a = { ...cfg.adapters, ...(!cfg.adapters?.agent && Object.hasOwn(PRESETS, co.agent) && { agent: { preset: co.agent } }) };
   const swap = !co.logins || co.logins === 'claude-swap';
   // adapters.accounts: the pool agent runs draw from (see adapters/accounts). Not set: the logins cswap holds,

@@ -133,3 +133,12 @@ export function periodic(tasks, { paused = () => false, now = Date.now } = {}) {
     return ran;
   };
 }
+
+// Once per version the tracker is read whole again, so a ticket takes what the pull had skipped (a parent or title change made while it was
+// out of scope, a job derived by a newer rule). The read position is dropped, which makes the next pull a full one; a repeat does nothing.
+export function rescanOnce(db, version) {
+  if (!db?.kv || db.kv(`rescan:${version}`) != null) return false;
+  db.kvDelete('linear:since');
+  db.kv(`rescan:${version}`, new Date().toISOString());
+  return true;
+}
