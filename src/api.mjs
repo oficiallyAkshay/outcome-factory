@@ -32,7 +32,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
-export const API_VERSION = '0.6.3';
+export const API_VERSION = '0.7.0';
 
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
@@ -201,7 +201,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw Object.assign(new Error('bad request target'), { status: 400 }); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), cutover = {}, stream = {}, limits = {}, paused: startPaused, onSettings = () => {} } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), cutover = {}, stream = {}, limits = {}, paused: startPaused, onSettings = () => {}, updates = null } = {}) {
   const hooks = createHooks(db, hookOpts); // signed webhooks; they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
@@ -280,11 +280,20 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const t = db.ticket(id);
     return t && ctx.isHead(t) ? outcomeKey(t) : null;
   };
+  const updater = () => { if (!updates) throw httpError(409, 'this engine has no updater'); return updates; };
   const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
 
   // The route table. Add a route here and in docs/openapi.json.
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
+    // Updates, for the app: is a newer engine out, install it now (even when auto is off), and the auto switch.
+    { method: 'GET', path: '/api/update', handler: async ({ res }) => json(res, 200, await updater().status()) },
+    { method: 'POST', path: '/api/update', handler: async ({ res }) => json(res, 200, await updater().run()) },
+    { method: 'PUT', path: '/api/update/auto', handler: async ({ req, res }) => {
+      const { auto } = await body(req);
+      if (typeof auto !== 'boolean') throw httpError(400, 'auto must be true or false');
+      json(res, 200, { auto: updater().setAuto(auto) });
+    } },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100);
       const [where, order, args] = since(url, 'rank DESC, id');
