@@ -51,7 +51,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
   // only copy of the work: the worktree stays and this throws a short fault, so the step or the sweep retries.
   async function commitWip(path) {
     await dropIndexLock(path, 60_000);
-    const who = ['user.name=Outcome Factory', 'user.email=noreply@outcome-factory.invalid', 'core.hooksPath=/dev/null', 'commit.gpgsign=false'];
+    const who = ['user.name=Outcome Factory', 'user.email=noreply@outcome-factory.invalid', 'commit.gpgsign=false'];
     const wip = (...a) => run('git', ['-C', path, ...who.flatMap(c => ['-c', c]), ...a]);
     try {
       if (!String(await wip('status', '--porcelain')).trim()) return;
@@ -93,19 +93,17 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       mkdirSync(root, { recursive: true });
       await ok(git('worktree', 'unlock', path)); // a killed add leaves its admin directory locked, which prune keeps
       await git('worktree', 'prune');
-      // No checkout hooks: a repository's install-on-checkout can hang or be paused, and the agent installs what it needs.
-      const add = (...a) => git('-c', 'core.hooksPath=/dev/null', 'worktree', 'add', ...a);
       await release(b, path);
       const start = await fresh();
       // A branch that holds work the base lacks (a run that was paused, withdrawn or cut off; its dirty edits were
       // committed as WIP on close) carries on from that tip and takes in fresh main; starting again from main would
       // throw that work away. A conflict with main is left for the agent.
       if (await has(b) && Number(String(await git('rev-list', '--count', `${start}..refs/heads/${b}`).catch(() => '0')).trim()) > 0) {
-        await add(path, b);
+        await git('worktree', 'add', path, b);
         await run('git', ['-C', path, 'merge', '--no-edit', '-q', start]).catch(() => run('git', ['-C', path, 'merge', '--abort']).catch(() => {}));
         return path;
       }
-      await add('--no-track', '-B', b, path, start);
+      await git('worktree', 'add', '--no-track', '-B', b, path, start);
       return path;
     },
     // done: the run finished, so its pull request merged or it had none. The local branch then goes too, when the

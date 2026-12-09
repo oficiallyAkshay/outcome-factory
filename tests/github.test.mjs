@@ -426,3 +426,21 @@ test('a push the remote turned away is refused even when its output holds a netw
   const { g } = gh([['git push', new Error('fatal: unable to access: Could not resolve host: github.com')]]);
   await assert.rejects(g.push({ branch: 'b' }), e => e.kind === 'transient');
 });
+
+test('the engine push runs no hook the agent planted in the repository', async () => {
+  const { mkdtempSync, writeFileSync, chmodSync, existsSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const d = mkdtempSync(join(tmpdir(), 'hook-'));
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  g(d, 'init', '-q', '--bare', '-b', 'main', 'remote.git'); g(d, 'clone', '-q', 'remote.git', 'repo');
+  const repo = join(d, 'repo');
+  g(repo, 'config', 'user.email', 'a@b.c'); g(repo, 'config', 'user.name', 'a');
+  writeFileSync(join(repo, 'a.txt'), 'hi\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'base'); g(repo, 'push', '-q', 'origin', 'HEAD:main');
+  g(repo, 'checkout', '-q', '-b', 'of/u'); writeFileSync(join(repo, 'n.txt'), 'work\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'work');
+  writeFileSync(join(repo, '.git/hooks/pre-push'), `#!/bin/sh\ntouch ${d}/ran\n`); chmodSync(join(repo, '.git/hooks/pre-push'), 0o755);
+  await github({ cwd: repo, base: 'main' }).push({ branch: 'of/u' });
+  assert.equal(g(join(d, 'remote.git'), 'rev-parse', '--verify', 'refs/heads/of/u').trim().length, 40);
+  assert.equal(existsSync(join(d, 'ran')), false);
+});
