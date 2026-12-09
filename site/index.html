@@ -7,6 +7,14 @@
 <meta name="description" content="More ideas than hours. Outcome Factory breaks each goal down, works on its own, and asks you only what only you can decide. Open source.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Ctitle%3EOutcome%20Factory%3C%2Ftitle%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%23050505%22%2F%3E%3Ctext%20x%3D%2216%22%20y%3D%2223%22%20font-family%3D%22Helvetica%2CArial%2Csans-serif%22%20font-size%3D%2220%22%20font-weight%3D%22700%22%20text-anchor%3D%22middle%22%20fill%3D%22%238fd08e%22%3EO%3C%2Ftext%3E%3C%2Fsvg%3E">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="appui.css">
+<link rel="stylesheet" href="scenes/breakdown.css">
+<link rel="stylesheet" href="scenes/asking.css">
+<link rel="stylesheet" href="scenes/workgraph.css">
+<link rel="stylesheet" href="scenes/verdict.css">
+<link rel="stylesheet" href="scenes/nochat.css">
+<link rel="stylesheet" href="scenes/compound.css">
+<!--SCENE-CSS-->
 </head>
 <body>
 <header class="nav">
@@ -15,26 +23,45 @@
 </header>
 
 <main id="top">
+  <section class="scene dark tall compound" id="hero">
+  <h1>Your taste, at full scale.</h1>
+  <p class="sub">More ideas than hours. Now every one gets made, the way you would make it.</p>
+  <div class="cp-wrap">
+    <ol class="cp-rail" aria-label="Levels"><li>Ticket</li><li>Done when</li><li>Outcome</li><li>Compound outcome<small></small></li><li>&hellip;and again<small></small></li></ol>
+    <div class="cp-stage" role="img" aria-label="An animation: tickets add up to done-when lines, lines to outcomes, outcomes to bigger outcomes, without limit."></div>
+  </div>
+  <p class="cp-cap">Tickets add up to lines. Lines to outcomes. Outcomes to bigger ones. Without limit.</p>
+  <div class="btns"><a class="btn primary" data-repo="releases/latest/download/OutcomeFactory.dmg" href="#download">Download for Mac</a><a class="btn ghost" href="#story">Try it</a></div>
+</section>
+
   <section class="story" id="story" aria-label="Try it: one goal, broken down and built, asking you only what only you can decide">
     <div class="stage idle">
       <div class="hhead">
-        <h1>Your taste, at full scale.</h1>
-        <p class="sub">More ideas than hours. Now every one gets made, the way you would make it.</p>
         <button class="btn primary try" type="button">Try it out</button>
       </div>
     </div>
   </section>
 
-  <!-- 1. Imagine it: one sentence becomes what done means, then done -->
+  <!-- 1. Imagine it: one sentence broken down into lines, tickets, their order -->
   <section class="scene dark tall" id="imagine">
     <h2 class="big">Imagine it.<br>Then it is <span class="hl k1">real</span>.</h2>
-    <div class="burst" aria-label="A goal you wrote, broken down into what done means, each line met">
-      <p class="bgoal"></p>
-      <svg class="bwires" aria-hidden="true"></svg>
-      <div class="bcards"></div>
-      <div class="bstamp" aria-hidden="true">Real</div>
-    </div>
+    <div class="breakdown" aria-label="One sentence broken down into done-when lines, tickets and their order"></div>
   </section>
+
+  <section class="scene dark tall" id="judge">
+  <h2 class="big">Every turn ends<br>with a <span class="hl k1">verdict</span>.</h2>
+  <div class="verdict" aria-label="At the end of every turn, each done-when line is judged. It files two tickets itself and asks you one question, then the next turn meets every line and closes the outcome."></div>
+</section>
+
+  <section class="scene dark tall" id="graph">
+  <h2 class="big">Write the order<br><span class="hl k2">once</span>.</h2>
+  <div class="workgraph" aria-label="A four line plan becomes six outcomes and thirty-nine tickets, which run in order over fourteen days"></div>
+</section>
+
+  <section class="scene dark tall" id="nochat">
+  <h2 class="big">Close the chat.<br><span class="hl k1">Keep the work</span>.</h2>
+  <div class="nochat" role="img" aria-label="A long chat window is closed and becomes a map of five outcomes. Days pass on the map with nobody there. One question appears, is answered, and the work goes on."></div>
+</section>
 
   <!-- 2. Your order holds: what runs next is your order, and only what it needs jumps the line -->
   <section class="scene dark tall" id="order">
@@ -66,22 +93,15 @@
     </div>
   </section>
 
-  <!-- 5. It asks. You decide. -->
   <section class="scene dark tall" id="asks">
-    <h2 class="big">It asks.<br><span class="hl amber">You decide.</span></h2>
-    <div class="decide" aria-label="A decision card with options, beside the work: only the branch that needs your answer waits">
-      <div class="dcard">
-        <div class="dctop"><span class="dcfor">For: <b>Live on the App Store</b></span><span class="dcround"></span></div>
-        <p class="dcq"></p>
-        <div class="dcopts"></div>
-        <p class="dcafter"></p>
-      </div>
-      <div class="dchain">
-        <span class="qlbl">Meanwhile</span>
-        <div class="dbranch" data-b="0"><b>Store page</b><i><s></s></i><span></span></div>
-        <div class="dbranch" data-b="1"><b>Playtest</b><i><s></s></i><span></span></div>
-        <div class="dbranch wait" data-b="2"><b>App Store review</b><i><s></s></i><span></span></div>
-      </div>
+    <h2 class="big">It asks until<br>it is <span class="hl amber">clear</span>.</h2>
+    <div class="asking" aria-label="Seven kinds of question on one wall, each answered, while the goal gets sharp">
+      <div class="ak-fit"><div class="ak-stage appui">
+        <div class="ak-goal"><div class="ak-gl"><span>Goal</span><span class="pill warn ak-gpill"><i></i>0 of 7 answered</span></div><p class="ak-gs"></p></div>
+        <div class="ak-wall"></div>
+        <div class="ak-strip"><b class="ak-cnt">0</b><span>decisions it made without you</span><div class="ak-cells"></div></div>
+      </div></div>
+      <p class="ak-cap">Seven questions, seven shapes. Everything else it worked out itself.</p>
     </div>
   </section>
 
@@ -139,5 +159,13 @@
 
 <script src="story.js"></script>
 <script src="scenes.js"></script>
+<script src="appui.js"></script>
+<script src="scenes/breakdown.js"></script>
+<script src="scenes/asking.js"></script>
+<script src="scenes/workgraph.js"></script>
+<script src="scenes/verdict.js"></script>
+<script src="scenes/nochat.js"></script>
+<script src="scenes/compound.js"></script>
+<!--SCENE-JS-->
 </body>
 </html>

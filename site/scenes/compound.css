@@ -1,0 +1,32 @@
+/* The hero scene: compounding on the infinite canvas. Prefix cp. */
+.scene.compound { justify-content: center; padding-top: clamp(96px, 12vh, 130px); padding-bottom: clamp(40px, 6vh, 70px); }
+.compound h1 { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.045em; line-height: .98; font-size: clamp(40px, 6.4vw, 96px); }
+.compound .sub { margin: 18px auto 0; max-width: 36em; text-align: center; }
+.cp-wrap { position: relative; width: 100%; max-width: 1280px; margin: clamp(22px, 4vh, 40px) auto 0; display: grid; grid-template-columns: 150px minmax(0, 1fr); height: 560px; border: 1px solid #1c1b18; border-radius: 14px; overflow: hidden; background: #050505; }
+.cp-rail { display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 0 12px 0 18px; text-align: left; border-right: 1px solid #1c1b18; position: relative; z-index: 3; background: #050505; }
+.cp-rail li { list-style: none; font-size: 13px; line-height: 1.2; color: #4d4a44; padding: 9px 0 9px 14px; border-left: 2px solid #26241f; transition: color .45s, border-color .45s; }
+.cp-rail li.on { color: #f2efe9; border-color: #8fd08e; }
+.cp-rail li.lit { color: #9a958c; border-color: #3a4a3a; }
+.cp-rail li.on.lit { color: #f2efe9; border-color: #8fd08e; }
+.cp-rail small { display: block; margin-top: 3px; font-size: 11px; color: #8fd08e; font-variant-numeric: tabular-nums; min-height: 13px; }
+.cp-stage { position: relative; min-width: 0; height: 100%; overflow: hidden; }
+.cp-stage .appui-canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; }
+.cp-stage .gcanvas { height: 100%; }
+.cp-stage .gn, .cp-tile, .cp-tk { transform-origin: 0 0; }
+.cp-stage .gn { cursor: default; }
+.cp-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+.cp-tile { position: absolute; left: 0; top: 0; will-change: transform, opacity; pointer-events: none; }
+.cp-tile.appui { background: none; }
+.cp-tk { position: absolute; pointer-events: none; }
+.cp-fade { transition: opacity .6s ease; }
+.cp-off { opacity: 0 !important; }
+.cp-cap { margin-top: 20px; min-height: 28px; font-size: clamp(16px, 1.6vw, 21px); color: #cfcac1; letter-spacing: -.01em; }
+.compound .btns { justify-content: center; margin-top: 22px; }
+@media (max-width: 760px) {
+  .cp-wrap { grid-template-columns: 1fr; grid-template-rows: auto 1fr; height: 470px; }
+  .cp-rail { flex-direction: row; padding: 0; border-right: 0; border-bottom: 1px solid #1c1b18; height: 40px; align-items: center; justify-content: center; }
+  .cp-rail li { display: none; padding: 0; border: 0; font-size: 14px; }
+  .cp-rail li.on { display: block; }
+  .cp-rail small { display: inline; margin-left: 10px; }
+}
+@media (prefers-reduced-motion: reduce) { .cp-fade { transition: none; } }

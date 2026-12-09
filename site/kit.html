@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AppUI kit: the real interface, every component in every state</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="appui.css">
+<style>
+  body { padding: 40px; background: #050505; color: #cfcac1; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
+  .kh { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 6px; color: #f2efe9; }
+  .kp { color: #9a958c; margin: 0 0 28px; max-width: 760px; }
+  .ks { margin: 0 0 56px; }
+  .ks > h2 { font-size: 13px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: #e0a458; margin: 0 0 14px; padding-top: 10px; border-top: 1px solid #26241f; }
+  .row { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+  .fig { display: grid; gap: 8px; }
+  .fig > .cap { font-size: 12px; color: #9a958c; }
+  .stage { background: #0F1011; border: 1px solid #26241f; border-radius: 10px; padding: 24px; }
+  .btns { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+  .btns button { font: 13px/1 -apple-system, sans-serif; color: #f2efe9; background: #16140f; border: 1px solid #4a3a22; border-radius: 6px; padding: 8px 12px; cursor: pointer; }
+  .btns button:hover { border-color: #e0a458; }
+  .scaled { transform: scale(.6); transform-origin: 0 0; width: 700px; }
+  .scaledbox { width: 420px; height: 330px; overflow: hidden; }
+</style>
+</head>
+<body>
+<h1 class="kh">AppUI kit</h1>
+<p class="kp">Every component is built by appui.js from the app's own markup and styled by appui.css, which is copied from the app's stylesheets. Compare side by side with http://localhost:4318/?demo at 1440 by 900.</p>
+
+<section class="ks" id="s-canvas">
+  <h2>Canvas: three nodes, wires, a badge, state buttons</h2>
+  <div class="btns" id="btns"></div>
+  <div class="stage" style="padding:0"><div id="cv-host" style="width:1380px;height:560px"></div></div>
+</section>
+
+<section class="ks"><h2>Ticket cells (the squares in a card line)</h2><div class="row" id="cells"></div></section>
+<section class="ks"><h2>Outcome node, every state</h2><div class="row" id="nodes"></div></section>
+<section class="ks"><h2>Ticket card, workstream chips, running-list rows, rail cells</h2><div class="row" id="tickets"></div></section>
+<section class="ks"><h2>Done-when checklist and the needs panel (detail view)</h2><div class="row" id="detail"></div></section>
+<section class="ks"><h2>Toolbar and a workstream row</h2><div class="row" id="tools"></div></section>
+<section class="ks"><h2>Questions, every kind (Needs page, 'page' style)</h2><div class="row" id="qs"></div></section>
+<section class="ks"><h2>Questions as the graph opens them (node style) and the answered view</h2><div class="row" id="qn"></div></section>
+<section class="ks"><h2>Inside a CSS-scaled parent (scale .6)</h2><div class="row" id="scaled"></div></section>
+
+<script src="appui.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var U = AppUI;
+  function fig(parent, cap, child, width) {
+    var f = document.createElement('div'); f.className = 'fig';
+    var c = document.createElement('div'); c.className = 'cap'; c.textContent = cap;
+    var h = U.host(child, { width: width }); h.style.padding = '0';
+    f.appendChild(c); f.appendChild(h); parent.appendChild(f); return f;
+  }
+
+  // ---- 1. canvas demo ----
+  var cv = U.canvas({ width: 1380, height: 560, view: { x: 24, y: 60, k: 1 } });
+  $('cv-host').appendChild(cv.el);
+  var tb = cv.toolbar({ title: 'Games', bits: ['3 outcomes', '9 of 18 tickets done', '1 running'], needs: 1, workstream: { label: 'Games', count: 3 } });
+  var root = U.group({ label: 'Games' });
+  var a = U.outcomeNode({ id: 'OF-40', title: 'An endless runner for the offline page', badge: 'review', question: 1, running: true,
+    lines: [{ text: 'Plays with no network', met: true }, { text: 'Jump and duck work by touch and by keyboard', met: true }, { text: 'Holds 60 fps on a 2019 phone for 5 minutes' }, { text: 'The high score survives a reload and a restart' }],
+    tickets: ['running', 'question', 'todo', 'done', 'done', 'done', 'done'] });
+  var b = U.outcomeNode({ id: 'OF-90', title: 'A chess game that plays against you', reached: 'Reached 2 h ago',
+    lines: [{ text: 'It plays only legal moves in 1,000 test games', met: true }, { text: 'It beats a random mover 50 games in a row', met: true }], tickets: ['done', 'done', 'done'] });
+  var c = U.outcomeNode({ id: 'OF-70', title: 'A pixel art editor that saves drawings online', badge: 'review',
+    lines: [{ text: 'A drawing saved on one device opens on another' }, { text: 'A 64 by 64 drawing saves in under 2 seconds' }],
+    tickets: [{ state: 'todo', place: 3 }, { state: 'todo', place: 4 }, { state: 'todo', place: 5 }, { state: 'todo', place: 6 }, 'todo', 'todo', 'done', 'done'] });
+  var apps = U.group({ label: 'Apps', count: 1, working: true });
+  cv.add(root, 0, 220); cv.add(a, 464, 0); cv.add(b, 464, 292); cv.add(c, 464, 470); cv.add(apps, 0, 555);
+  cv.wire(root, a); cv.wire(root, b); cv.wire(apps, c, { kind: 'xws' });
+  cv.minimap(true);
+  var qEl = null;
+  function btn(label, fn) { var x = document.createElement('button'); x.type = 'button'; x.textContent = label; x.addEventListener('click', fn); $('btns').appendChild(x); }
+  var qn = U.question({ kind: 'single', as: 'node', id: 'OF-46', title: 'Where should the high scores live?', pos: { n: 1, of: 2 },
+    choices: [{ key: 'A', label: 'On the device only', detail: 'Scores stay in the browser. No server.', pros: ['Works with the network off', 'Ships in about 1 day'], cons: ['No board to compare scores'] }, { key: 'B', label: 'An online board', detail: 'Scores go to a server and show a top ten.', pros: ['Friends can compare scores'], cons: ['Needs a server'] }], suggestion: 'A' });
+  var qbox = null;
+  btn('a.setLine(2, tickets running)', function () { a.setLine(2, ['running', 'running']); });
+  btn('a.setLine(2, met)', function () { a.setLine(2, 'met'); });
+  btn('a.setLine(3, none)', function () { a.setLine(3, 'none'); });
+  btn('a.addLine', function () { a.addLine('It works with the sound off'); });
+  btn('a.setTicket(2, running)', function () { a.setTicket(2, 'running'); });
+  btn('a.addTicket(todo)', function () { a.addTicket('todo'); });
+  btn('a.setBadge(failed)', function () { a.setBadge('failed'); });
+  btn('a.setBadge(review)', function () { a.setBadge('review'); });
+  btn('a.setBadge(null)', function () { a.setBadge(null); });
+  btn('a.setReviewStep', function () { a.setReviewStep('Reading the load report'); });
+  btn('a.setQuestionPill(2 / 0)', function () { a.setQuestionPill(a.state.asks ? 0 : 2); });
+  btn('c.setReached', function () { c.setReached(!c.state.reached); });
+  btn('c.setBadge(review)', function () { c.setBadge(c.state.badge ? null : 'review'); });
+  btn('c.setOpen', function () { c.setOpen(!c.state.open); });
+  btn('c.setKids (compound)', function () { c.setKids(c.state.kids ? null : [{ id: 'OF-71', title: 'Drawing sync', run: 2, q: 1 }, { id: 'OF-72', title: 'Palette import', rev: true }, { id: 'OF-73', title: 'Export to PNG', done: true }, { id: 'OF-74', title: 'Share link', mg: 1, holds: true }]); cv.redraw(); });
+  btn('view: zoom out', function () { cv.setView({ x: 40, y: 80, k: .6 }, 700); tb.setZoom(60); });
+  btn('view: back', function () { cv.setView({ x: 24, y: 60, k: 1 }, 700); tb.setZoom(100); });
+  btn('move b', function () { cv.move(b, 464, b.el.style.top === '350px' ? 292 : 350, 500); });
+  btn('focus a', function () { cv.focus(a); });
+  btn('focus none', function () { cv.focus(null); });
+  btn('ask node', function () { if (qbox) { qbox.close(); qbox = null; } else { qbox = cv.askNode(a, qn); } });
+  btn('toggle order numbers', function () { tb.nums.click(); });
+  btn('wire draw', function () { cv.wires[0].draw(900); });
+
+  // ---- 2. cells ----
+  fig($('cells'), 'oc-tk: d done, r running, y waits on you, g waits on a merge, x failed, o to do, o numbered, o for you (dot), d asked', (function () {
+    var d = document.createElement('div'); d.style.cssText = 'display:flex;gap:6px;padding:14px;background:#141516;border:1px solid #34343A;border-radius:4px;--cell:18px;--cell-gap:6px;--cell-r:3px';
+    d.className = 'oc';
+    ['d', 'r', 'y', 'g', 'x', 'o', { state: 'o', place: 3 }, { state: 'o', place: 120 }, { state: 'o', fy: true }, { state: 'd', asked: true }].forEach(function (t) { d.appendChild(U.cell(t)); });
+    return d;
+  })());
+  fig($('cells'), 'rail cells (.c): d r p q x n', (function () {
+    var d = document.createElement('div'); d.style.cssText = 'display:flex;gap:4px;padding:14px;background:#0A0B0C;border:1px solid #23252A;border-radius:6px';
+    ['d', 'r', 'p', 'q', 'x', 'n'].forEach(function (s) { d.appendChild(U.railCell(s)); });
+    return d;
+  })());
+
+  // ---- 3. outcome nodes ----
+  var lines = [{ text: 'Every new review has a reply within a day', met: true }, { text: 'Each reply answers what the review says' }];
+  function node(cap, o) { var n = U.outcomeNode(o); var s = document.createElement('div'); s.style.cssText = 'position:relative;width:420px;min-height:' + (o.minH || 150) + 'px;padding-top:24px'; n.el.style.position = 'relative'; s.appendChild(n.el); fig($('nodes'), cap, s); return n; }
+  node('no badge, lines closed (resting card)', { id: 'OF-25', title: 'Store reviews get a reply', lines: lines, tickets: ['done', 'todo'], minH: 80 });
+  node('open lines: none / met / tickets / not tied', { id: 'OF-25', title: 'Store reviews get a reply', open: true, lines: [{ text: 'Plays with no network', met: true }, { text: 'Holds 60 fps on a 2019 phone for 5 minutes' }, { text: 'Jump and duck work by touch', tickets: ['running', 'done'] }], tickets: ['done', 'done', 'question', 'merge', 'failed', 'todo', 'todo'] });
+  node('review badge + question pill, running', { id: 'OF-40', title: 'An endless runner for the offline page', badge: 'review', question: 1, running: true, lines: lines, tickets: ['running', 'question', { state: 'todo', place: 1 }] });
+  node('2 questions, failed run badge', { id: 'OF-62', title: 'A habit tracker on iPhone with a home-screen widget', question: 2, badge: 'failed', open: true, lines: lines, tickets: ['question', 'failed'] });
+  node('paused', { id: 'OF-60', title: 'A habit tracker on iPhone', paused: true, open: true, lines: lines, tickets: ['todo'] });
+  node('reached (done), 2 h ago', { id: 'OF-90', title: 'A chess game that plays against you', reached: 'Reached 2 h ago', lines: lines, minH: 80 });
+  node('reached, lines open', { id: 'OF-90', title: 'A chess game that plays against you', reached: 'Reached 2 h ago', open: true, lines: lines, tickets: ['done', 'done', 'done'] });
+  node('compound: holds child outcomes', { id: 'OF-10', title: 'A launch-ready product', running: true, badge: 'review', kids: [{ id: 'OF-11', title: 'Sign-up and billing', run: 2, q: 1 }, { id: 'OF-12', title: 'Onboarding', rev: true }, { id: 'OF-13', title: 'Docs site', done: true }, { id: 'OF-14', title: 'Status page', mg: 1, holds: true }, { id: 'OF-15', title: 'Backups', x: 1 }], lines: lines, tickets: [] , minH: 280 });
+  node('for you / findings chips', { id: 'OF-33', title: 'Pick the three loudest problems', fy: 'you', open: true, lines: lines, tickets: ['question'] });
+  node('selected (sel)', { id: 'OF-25', title: 'Store reviews get a reply', open: true, lines: lines, tickets: ['done', 'todo'] }).setSelected(true);
+  node('many cells: +N and N done', { id: 'OF-5', title: 'Fold of cells', open: true, lines: [{ text: 'Many tickets work on this line', tickets: ['r', 'y', 'x', 'g', 'o', 'o', 'o', 'o', 'd', 'd', 'd'] }, { text: 'All done, more than six', tickets: ['d', 'd', 'd', 'd', 'd', 'd', 'd'] }] });
+
+  // ---- 4. tickets, groups, rows ----
+  fig($('tickets'), 'ticketCard: done / running / needs you / failed / open (not started) / mini', (function () {
+    var d = document.createElement('div'); d.style.cssText = 'display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;padding:24px 24px 90px;background:#0F1011;border:1px solid #23252A;border-radius:8px;width:720px';
+    [['OF-41', 'Plan the levels', 'd', 'In app'], ['OF-45', 'Sound effects', 'r', 'Running 16 min'], ['OF-46', 'High score board', 'q', null], ['OF-47', 'Fix the jump', 'x', null], ['OF-48', 'Ship it', 'n', null]].forEach(function (x) {
+      var t = U.ticketCard({ id: x[0], title: x[1], state: x[2], meta: x[3] }); t.el.style.position = 'relative'; d.appendChild(t.el);
+    });
+    var m = U.ticketCard({ id: 'OF-49', title: 'A done ticket with no wires', state: 'd', mini: true }); m.el.style.position = 'relative'; d.appendChild(m.el);
+    return d;
+  })());
+  fig($('tickets'), 'group: workstream root, portal with count, portal working', (function () {
+    var d = document.createElement('div'); d.style.cssText = 'display:flex;gap:18px;align-items:center;padding:24px;background:#0F1011;border:1px solid #23252A;border-radius:8px';
+    [U.group({ label: 'Games' }), U.group({ label: 'Apps', count: 1 }), U.group({ label: 'Apps', count: 3, working: true })].forEach(function (g) { g.el.style.position = 'relative'; d.appendChild(g.el); });
+    return d;
+  })());
+  fig($('tickets'), 'running list rows (.rr): running / marked in progress / needs you / done', (function () {
+    var d = document.createElement('div'); d.style.cssText = 'display:grid;gap:4px;width:296px;padding:12px;background:#0F1011;border:1px solid #23252A;border-radius:8px';
+    d.className = 'runs';
+    [['r', 'Trim the scripts', 'OF-54', 'Build', '21 min'], ['p', 'Wait on the build check', 'OF-55', 'Waits on a check', ''], ['q', 'Pick the logo', 'OF-56', '', '3 h'], ['d', 'Smaller images', 'OF-52', '', '2 h']].forEach(function (x) { d.appendChild(U.ticketCard({ as: 'row', state: x[0], title: x[1], id: x[2], job: x[3], right: x[4] }).el); });
+    return d;
+  })());
+
+  // ---- 5. detail ----
+  var dw = U.doneWhenList({ lines: [
+    { text: 'The first load is under 150 KB', state: 'met' },
+    { text: 'The first load stays under 1 second for 7 days', state: 'watch', value: '1.6 s', target: '1', unit: ' s', tickets: [{ id: 'OF-53', title: 'Find what slows the first load', state: 'd' }] },
+    { text: 'Adding a recipe to the week adds its items to the list', state: 'gap' },
+    { text: 'Two recipes with the same item show one line with the total', state: 'gap', tickets: [{ id: 'OF-82', title: 'Merge the same item across recipes', state: 'r' }, { id: 'OF-83', title: 'Show the total', state: 'n' }] },
+    { text: 'Holds 60 fps', state: 'gap', value: '54 fps', target: '60', unit: ' fps' }
+  ] });
+  fig($('detail'), 'doneWhenList: met, watched, gap (no ticket), gap with tickets (n of m), a measured value', dw.el, 640);
+  var np = U.needsPanel({ count: 1, kinds: [['Pick one', 1]], oldest: '3 h', held: 2 });
+  fig($('detail'), 'needsPanel: 1 thing needs you', np.el, 296);
+  fig($('detail'), 'needsPanel: 3 things', U.needsPanel({ count: 3, kinds: [['Pick one', 2], ['Answer', 1]], oldest: '3 h', held: 0 }).el, 296);
+
+  // ---- 6. toolbar + lane ----
+  (function () {
+    var cv2 = U.canvas({ width: 1000, height: 280 });
+    cv2.toolbar({ title: 'All outcomes', needs: 3 });
+    cv2.lane({ id: 'rest', catchAll: true, slots: 6, used: 2, y: 80, h: 190, width: 1000 });
+    var n2 = U.outcomeNode({ id: 'OF-50', title: 'A personal site that loads in under a second', badge: 'review', lines: [{ text: 'The first load is under 150 KB', met: true }, { text: 'The first load stays under 1 second for 7 days' }], tickets: ['running', 'todo', 'todo', 'done'] });
+    cv2.add(n2, 200, 100);
+    var h = U.host(cv2.el, { width: 1000, height: 280 }); h.style.padding = '0';
+    var f = document.createElement('div'); f.className = 'fig'; f.innerHTML = ''; var cp = document.createElement('div'); cp.className = 'cap'; cp.textContent = 'toolbar (title card + tools bar) and a lane band with its label and slot cells'; f.appendChild(cp); f.appendChild(cv2.el); $('tools').appendChild(f);
+  })();
+
+  // ---- 7. questions ----
+  var opts3 = [{ key: 'A', label: 'On the device only', detail: 'Scores stay in the browser. No server.', pros: ['Works with the network off', 'Ships in about 1 day'], cons: ['No board to compare scores'] },
+    { key: 'B', label: 'An online board', detail: 'Scores go to a server and show a top ten.', pros: ['Friends can compare scores', 'One board for every device'], cons: ['Needs a server', 'Ships in about 6 days', 'Scores can be faked'] },
+    { key: 'C', label: 'Device first, sync when online', detail: 'Save on the device, then send to a board when the network is back.', pros: ['Works offline and online'], cons: ['Two systems to keep', 'Ships in about 8 days'] }];
+  function qfig(cap, q, w) { fig($('qs'), cap, q.el, w || 760); return q; }
+  qfig('single: Pick one (suggested A) + the left list', U.question({ kind: 'single', id: 'OF-46', title: 'Where should the high scores live?', choices: opts3, suggestion: 'A',
+    rail: [{ kind: 'single', title: 'Where should the high scores live?', outcome: 'OF-46 · An endless runner for the offline page', age: '3 h ago', current: true }, { kind: 'single', title: 'Which home-screen widget design ships?', outcome: 'OF-62 · A habit tracker on iPhone', age: '2 h ago' }, { kind: 'text', title: 'Write the store reply', outcome: 'OF-26 · Store reviews get a reply', age: '1 h ago' }, { kind: 'single', state: 'answered', title: 'Should the game pause when the tab loses focus?', outcome: 'Only on phones', age: '8 h ago' }] }), 1100);
+  qfig('single, picked B, note open', U.question({ kind: 'single', id: 'OF-46', title: 'Where should the high scores live?', choices: opts3, suggestion: 'A', picks: 'B', note: 'Keep it simple for the first release.' }));
+  qfig('multi: Pick several (2 suggested)', U.question({ kind: 'multi', id: 'OF-26', title: 'Which of these replies should go out?', lines: ['Three replies are ready.', 'Untick any that should wait.'], suggestion: 'A',
+    choices: [{ key: 'A', label: 'Thanks for the review, we fixed the crash', detail: 'Reply to the 1 star review from Tuesday' }, { key: 'B', label: 'We cannot reproduce this yet', detail: 'Asks for the device model' }, { key: 'C', label: 'Sorry about that, a refund is on the way' }], picks: ['A', 'C'] }));
+  qfig('links: pick several, each opens a link', U.question({ kind: 'links', id: 'OF-27', title: 'Which pull requests should merge today?', choices: [{ label: 'Smaller images', detail: '#91', url: 'https://example.com/91' }, { label: 'Load report', detail: '#88', url: 'https://example.com/88' }, { label: 'Retry the upload', detail: '#92', url: 'https://example.com/92' }], picks: [] }));
+  qfig('text: Answer (no options)', U.question({ kind: 'text', id: 'OF-28', title: 'What should the empty state say?', context: 'The list is empty for new accounts. Write the one line that goes under the picture.' }));
+  qfig('commands: run these, copy blocks', U.question({ kind: 'single', id: 'OF-29', title: 'Run these two commands on the build machine', lines: ['Then say which one printed an error.'], commands: ['npm ci', 'npm test -- --grep "load report"'], choices: ['Both passed', 'The first one failed', 'The second one failed'], suggestion: 0 }));
+  qfig('screen: Approve / Remove the lines / Refuse', U.question({ kind: 'screen', id: 'OF-30', title: '', why: ['3 lines change a protected file', '1 line uses a web address the project never used before: cdn.example.com'], lines: ['src/secrets.mjs:14 token', 'src/net.mjs:22 https://cdn.example.com/a.js'] }));
+  qfig('cap: Go on / Stop', U.question({ kind: 'cap', id: 'OF-31', title: 'This outcome has had 3 review rounds and is not met yet. The review wants more work: reproduce the slow load. Go on with more rounds, or stop?', pos: { n: 1, of: 1 } }));
+  qfig('compare: before / after picture', U.question({ kind: 'compare', id: 'OF-62', title: 'Does the new widget look right?', choices: ['Ship it', 'Change the colour', 'Start again'], suggestion: 'A' }));
+  qfig('video', U.question({ kind: 'video', id: 'OF-63', title: 'Does the jump feel right in this clip?', choices: ['Yes', 'Too floaty'], suggestion: 0 }));
+
+  // ---- 8. node style + answered ----
+  function nfig(cap, q) { var host = document.createElement('div'); host.style.cssText = 'position:relative;width:480px'; q.el.style.position = 'relative'; q.el.style.animation = 'none'; host.appendChild(q.el); fig($('qn'), cap, host); return q; }
+  nfig('node style: single', U.question({ kind: 'single', as: 'node', id: 'OF-46', title: 'Where should the high scores live?', pos: { n: 1, of: 3 }, choices: opts3, suggestion: 'A' }));
+  nfig('node style: multi', U.question({ kind: 'multi', as: 'node', id: 'OF-26', title: 'Which replies should go out?', suggestion: 'A', choices: [{ label: 'Thanks, we fixed the crash' }, { label: 'We cannot reproduce this yet' }, { label: 'A refund is on the way' }] }));
+  nfig('node style: text', U.question({ kind: 'text', as: 'node', id: 'OF-28', title: 'What should the empty state say?' }));
+  var ans = U.question({ kind: 'single', id: 'OF-46', title: 'Where should the high scores live?', ticket: 'An endless runner for the offline page', choices: opts3, suggestion: 'A' });
+  ans.pick('B'); ans.answer('B', { status: 'pending' });
+  fig($('qn'), 'answer("B"): the answered view (page)', ans.el, 760);
+  var ans2 = U.question({ kind: 'single', as: 'node', id: 'OF-46', title: 'Where should the high scores live?', choices: opts3 });
+  var h2 = document.createElement('div'); h2.style.cssText = 'position:relative;width:480px'; ans2.el.style.position = 'relative'; ans2.el.style.animation = 'none'; h2.appendChild(ans2.el); ans2.answer('A', { status: 'running' });
+  fig($('qn'), 'answer("A") on a node', h2);
+  var qi = document.createElement('div'); qi.style.cssText = 'display:grid;gap:8px;width:300px;padding:12px;background:#0A0B0C;border:1px solid #23252A;border-radius:6px';
+  [U.questionItem({ kind: 'single', title: 'Where should the high scores live?', outcome: 'OF-46 · An endless runner', age: '3 h ago', current: true }), U.questionItem({ kind: 'multi', title: 'Which replies should go out?', outcome: 'OF-26 · Store reviews', age: '2 h ago' }), U.questionItem({ kind: 'text', title: 'What should the empty state say?', outcome: 'OF-28', age: '1 h ago' }), U.questionItem({ kind: 'single', state: 'sent', title: 'Should the game pause?', outcome: 'Only on phones', age: 'just now' }), U.questionItem({ kind: 'single', state: 'answered', title: 'Which logo?', outcome: 'The round one', age: '8 h ago' })].forEach(function (x) { qi.appendChild(x.el); });
+  qi.className = 'rail inbox';
+  fig($('qn'), 'questionItem: Pick one (current), Pick several, Answer, Sent, Answered', qi);
+
+  // ---- 9. scaled ----
+  (function () {
+    var cv3 = U.canvas({ width: 700, height: 560, view: { x: 20, y: 60, k: 1 } });
+    var x = U.outcomeNode({ id: 'OF-40', title: 'An endless runner for the offline page', badge: 'review', question: 1, running: true, lines: lines, tickets: ['running', 'question', { state: 'todo', place: 1 }, 'done'] });
+    var g3 = U.group({ label: 'Games' });
+    cv3.add(g3, 0, 120); cv3.add(x, 220, 0); cv3.wire(g3, x);
+    var box = document.createElement('div'); box.className = 'scaledbox'; var inner = document.createElement('div'); inner.className = 'scaled'; inner.appendChild(cv3.el); box.appendChild(inner);
+    var f = document.createElement('div'); f.className = 'fig'; var cp = document.createElement('div'); cp.className = 'cap'; cp.textContent = 'canvas + node + wire in a scale(.6) parent'; f.appendChild(cp); f.appendChild(box); $('scaled').appendChild(f);
+    var q2 = U.question({ kind: 'single', id: 'OF-46', title: 'Where should the high scores live?', choices: opts3, suggestion: 'A' });
+    var box2 = document.createElement('div'); box2.className = 'scaledbox'; box2.style.width = '460px'; var in2 = document.createElement('div'); in2.className = 'scaled'; in2.style.width = '760px'; in2.appendChild(U.host(q2.el)); box2.appendChild(in2);
+    var f2 = document.createElement('div'); f2.className = 'fig'; var c2 = document.createElement('div'); c2.className = 'cap'; c2.textContent = 'question in a scale(.6) parent'; f2.appendChild(c2); f2.appendChild(box2); $('scaled').appendChild(f2);
+  })();
+})();
+</script>
+</body>
+</html>

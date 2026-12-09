@@ -1,0 +1,39 @@
+.nochat { width: 100%; max-width: 1200px; margin: clamp(28px, 5vh, 56px) auto 0; }
+.nochat .ncfit { position: relative; width: 100%; }
+.nochat .ncstage { position: absolute; left: 0; top: 0; transform-origin: 0 0; border: 1px solid #26241f; border-radius: 14px; overflow: hidden; background: #0b0b0c; }
+.nochat .nccap { margin-top: 22px; min-height: 1.5em; text-align: center; font-size: clamp(18px, 2.1vw, 28px); color: #cfcac1; letter-spacing: -0.01em; transition: opacity .3s; }
+.nochat .nccap.off { opacity: 0; }
+.nochat .ncstage .nccv { z-index: 1; position: absolute; left: 0; top: 0; opacity: 0; transition: opacity .6s; }
+.nochat .ncstage .nccv.on { opacity: 1; }
+.nochat .ncstage .nccv .gbar { display: none; }
+.nochat .ncstage .ncday { position: absolute; right: 16px; top: 16px; z-index: 9; display: flex; gap: 4px; padding: 5px; background: var(--surf); border: 1px solid var(--line2); border-radius: 999px; opacity: 0; transition: opacity .5s; }
+.nochat .ncstage .ncday.on { opacity: 1; }
+.nochat .ncstage .ncday span { padding: 3px 12px; border-radius: 999px; font-size: 13px; color: var(--faint); transition: color .3s, background .3s; }
+.nochat .ncstage .ncday span.past { color: var(--muted); }
+.nochat .ncstage .ncday span.now { color: var(--text); background: rgba(255,255,255,.1); font-weight: 600; }
+/* the chat that gets closed: plain grey, no brand */
+.nochat .ncstage .ncwin { position: absolute; z-index: 3; display: flex; flex-direction: column; background: #202022; border: 1px solid #3b3b3f; border-radius: 12px; overflow: hidden; font: 14px/1.4 -apple-system, "Helvetica Neue", Arial, sans-serif; color: #c9c9cc; transition: background .6s, opacity .35s, transform .35s, border-color .6s; }
+.nochat .ncstage .ncwin.ghost { background: transparent; border-color: #2c2c30; }
+.nochat .ncstage .ncwin.gone { opacity: 0; transform: translateY(8px) scale(.97); }
+.nochat .ncstage .nchead { flex: none; height: 42px; display: flex; align-items: center; gap: 12px; padding: 0 10px 0 16px; background: #2a2a2d; border-bottom: 1px solid #3b3b3f; font-size: 13px; color: #a0a0a5; }
+.nochat .ncstage .nchead b { font-weight: 600; color: #c9c9cc; }
+.nochat .ncstage .nchead .ncwatch { margin-left: auto; font-variant-numeric: tabular-nums; }
+.nochat .ncstage .ncx { width: 26px; height: 26px; border-radius: 6px; border: 0; background: #38383c; color: #c9c9cc; display: grid; place-items: center; transition: transform .15s, background .15s; }
+.nochat .ncstage .ncx.press { transform: scale(.85); background: #5a5a60; }
+.nochat .ncstage .ncbody { flex: 1; position: relative; overflow: hidden; }
+.nochat .ncstage .nctrack { position: absolute; left: 0; right: 0; top: 0; padding: 14px 18px; will-change: transform; }
+.nochat .ncstage .ncrow { display: flex; flex-direction: column; gap: 7px; margin-bottom: 16px; }
+.nochat .ncstage .ncrow.u { align-items: flex-end; }
+.nochat .ncstage .ncl { display: block; }
+.nochat .ncstage .ncbar { height: 8px; border-radius: 4px; background: #3d3d41; }
+.nochat .ncstage .ncrow.u .ncbar { background: #4a4a50; height: 24px; border-radius: 12px; }
+.nochat .ncstage .nctxt { padding: 6px 13px; border-radius: 14px; background: #4a4a50; color: #e2e2e5; white-space: nowrap; font-size: 14px; }
+.nochat .ncstage .ncrow.a .nctxt { background: none; padding: 0; color: #a0a0a5; }
+.nochat .ncstage .ncfoot { flex: none; padding: 12px 14px; background: #202022; border-top: 1px solid #3b3b3f; }
+.nochat .ncstage .ncbox { height: 40px; display: flex; align-items: center; padding: 0 14px; border: 1px solid #4a4a50; border-radius: 10px; color: #8a8a90; background: #2a2a2d; }
+.nochat .ncstage .ncbox i { width: 1.5px; height: 18px; margin-left: 2px; background: #e2e2e5; animation: nc-blink 1s steps(1) infinite; }
+@keyframes nc-blink { 50% { opacity: 0; } }
+.nochat .ncstage .ncfx { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
+.nochat .ncstage .ncp, .nochat .ncstage .ncpi { position: absolute; left: 0; top: 0; }
+.nochat .ncstage .ncpi .ncl { width: 100%; height: 100%; }
+@media (prefers-reduced-motion: reduce) { .nochat .ncstage .ncbox i { animation: none; } }

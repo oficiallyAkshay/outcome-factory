@@ -1,0 +1,28 @@
+.verdict { position: relative; width: 100%; max-width: 1200px; margin-top: clamp(28px, 5vh, 56px); }
+.verdict .vdbox { position: relative; width: 100%; border: 1px solid #1d1e20; border-radius: 14px; overflow: hidden; background: #0F1011; }
+.verdict .vdscale { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.verdict .vdcanvas { opacity: 0; transition: opacity .5s; }
+.verdict .vdcanvas.in { opacity: 1; }
+.verdict .oc .oc-hd { padding-top: 25px; }
+.verdict .oc-row.m .lb::before { content: ""; display: inline-block; width: 10px; height: 6px; margin-right: 8px; border-left: 2px solid var(--ok); border-bottom: 2px solid var(--ok); transform: translateY(-2px) rotate(-45deg); }
+.verdict .oc-row.m .oc-none { color: var(--ok); font-style: normal; }
+.verdict .oc.done .chk { background: rgba(120,183,120,.16); color: var(--ok); }
+.verdict .vdturn { position: absolute; right: 14px; top: 12px; z-index: 12; display: inline-flex; align-items: center; gap: 8px; height: 26px; padding: 0 12px; border: 1px solid var(--line2); border-radius: 999px; background: var(--surf); color: var(--dim); font-size: 12px; font-weight: 560; overflow: hidden; }
+.verdict .vdturn i { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+.verdict .vdturn span.vdflip { animation: ui-oc-flip .45s cubic-bezier(.2,.7,.2,1); }
+.verdict .vdscan { position: absolute; z-index: 5; left: 1px; right: 1px; height: 32px; background: linear-gradient(90deg, rgba(255,255,255,.09), rgba(255,255,255,.02)); border-left: 2px solid var(--text); pointer-events: none; transition: top .35s cubic-bezier(.2,.75,.2,1), opacity .25s; opacity: 0; }
+.verdict .vdev { position: absolute; z-index: 9; width: 250px; padding: 9px 12px; background: var(--surf2); border: 1px solid var(--line3); border-radius: 6px; font-size: 12px; line-height: 1.4; color: var(--muted); box-shadow: 0 6px 18px rgba(0,0,0,.5); transform: translateY(-50%); animation: vdev .3s cubic-bezier(.2,.75,.2,1); }
+.verdict .vdev::before { content: ""; position: absolute; left: -5px; top: 50%; width: 8px; height: 8px; margin-top: -4px; background: var(--surf2); border-left: 1px solid var(--line3); border-bottom: 1px solid var(--line3); transform: rotate(45deg); }
+.verdict .vdev b { color: var(--text); font-weight: 600; }
+.verdict .vdev.met b { color: var(--ok); }
+@keyframes vdev { from { opacity: 0; margin-left: -8px; } to { opacity: 1; margin-left: 0; } }
+.verdict .vdchip { position: absolute; z-index: 10; height: 26px; padding: 0 12px; display: inline-flex; align-items: center; border-radius: 13px; font-size: 12px; font-weight: 560; white-space: nowrap; background: var(--surf2); border: 1px solid var(--line3); color: var(--text); transform: translateY(-50%); box-shadow: 0 6px 16px rgba(0,0,0,.5); transition: opacity .25s; }
+.verdict .vdchip.ask { background: color-mix(in srgb, var(--acc) 14%, var(--surf)); border-color: color-mix(in srgb, var(--acc) 55%, transparent); color: var(--acc); }
+.verdict .vdchip.gone { opacity: 0; }
+.verdict .vdhide { opacity: 0; transform: scale(.94); }
+.verdict .vdshow { transition: opacity .3s, transform .3s cubic-bezier(.2,.75,.2,1); }
+.verdict .vdleave { transition: opacity .3s, transform .3s; opacity: 0; transform: scale(.96); }
+.verdict .vdask { transition: opacity .4s; }
+.verdict .vdcap { margin-top: 22px; font-size: clamp(17px, 1.7vw, 22px); color: var(--soft); text-align: center; min-height: 1.5em; transition: opacity .22s; }
+@media (prefers-reduced-motion: reduce) { .verdict .vdev, .verdict .vdturn span.vdflip { animation: none; } .verdict .vdcanvas { opacity: 1; transition: none; } }
+.verdict .vdbox.appui .qnode { width: 340px; max-width: 340px; box-sizing: border-box; }
