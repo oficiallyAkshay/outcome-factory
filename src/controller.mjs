@@ -53,20 +53,15 @@ export function createController(db, cfg) {
   const mono = cfg.mono ?? (() => performance.now());
   const clockJump = pol('clockJump');
   let lastWall = null, lastMono = null, graceUntil = 0;
-  // A capacity event: every account is exhausted, so no new job starts until then. The time is kept in the database
-  // (meta), so a restart does not forget it. An event with no time pauses for one recheck, never for ever.
-  const pausedUntil = () => Number(db.meta('capacity_until') ?? 0);
-  // The pause and the last start guard (busy or low disk) are kept in meta for the API to read; a change tells it (onGate).
+  // Every account exhausted: the pool wrote the time to the database, so no new job starts until then and a restart does
+  // not forget it. The pause and the last start guard (busy or low disk) are read by the API too; a change tells it (onGate).
+  const pausedUntil = () => db.capacityUntil() ?? 0;
   const gate = cfg.onGate ?? (() => {});
-  const setPause = t => { const was = db.meta('capacity_until'); db.meta('capacity_until', t); if (String(t) !== String(was)) gate(); };
-  const setGuard = r => { const was = db.meta('guard_reason'); if ((r ?? null) === was) return; db.meta('guard_reason', r ?? null); gate(); };
+  db.on('change', k => { if (k === 'gate') gate(); });
   // Runs that ended after the swept watermark still get their worktree removed (see sweep); the runs whose removal
   // failed are kept too. Both live in meta, so a restart after a long sleep forgets neither.
   const unswept = new Set(JSON.parse(db.meta('unswept') ?? '[]'));
   const keepUnswept = () => db.meta('unswept', unswept.size ? JSON.stringify([...unswept]) : null);
-  // Every run move writes its ticket's stage, so only a stage an older engine stored can differ: heal it once here.
-  db.healStages();
-
   function handle(ev) {
     const p = ev.payload;
     if (ev.type === 'ticket.upsert') {
@@ -88,7 +83,6 @@ export function createController(db, cfg) {
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id, ev.source);
     }
     if (ev.type === 'ticket.done' && ev.ticket) db.setIntent(ev.ticket, 'closed');
-    if (ev.type === 'capacity') setPause(p.state === 'exhausted' ? (p.until > db.now() ? p.until : db.now() + recheck) : 0);
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own);
     // any other note is kept as it is. Reading every comment on a busy board costs one agent call each.
     const worked = t => openQuestion(db, t) || db.runs('ticket=?', t).length > 0;
@@ -149,11 +143,10 @@ export function createController(db, cfg) {
   function settleExit(runId, launched, code, signal) {
     const run = db.run(runId);
     if (run?.state === 'cancelling') settleCancel(run);
-    else if (run && run.state !== 'running') db.meta(`startfails:${runId}`, null); // it moved on (a wait): the count starts again
+    else if (run && run.state !== 'running') db.setStartFails(runId, 0); // it moved on (a wait): the count starts again
     else if (run?.state === 'running') {
       // The job died: let its claim lapse so the next tick resumes the run. A job that died before any step wrote
       // (a full disk, a newer schema, a crash at load) is counted: it resumes after a growing wait, then fails the run.
-      const key = `startfails:${runId}`;
       // Exit 2 is a local fault (a full disk, a locked database): it backs off and counts whatever the job wrote first.
       const localFault = code === 2;
       // Exit 3: the job could not load (a half-edited module or runbook). That is the environment's fault, not the run's:
@@ -168,8 +161,8 @@ export function createController(db, cfg) {
       }
       const wrote = db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
       const progressed = wrote && !localFault;
-      const n = progressed ? 0 : Number(db.meta(key) ?? 0) + 1;
-      db.meta(key, n || null);
+      const n = progressed ? 0 : db.startFails(runId) + 1;
+      db.setStartFails(runId, n);
       if (progressed) db.meta('loadfaults', null); // a job that wrote steps shows the loader works again
       if (n >= pol('startFails')) {
         const error = `job ${runId} died ${n} times ${wrote ? 'on a local fault' : 'before any step wrote'} (${signal ?? code})`;
@@ -373,7 +366,7 @@ export function createController(db, cfg) {
     await bound(repost(db, adapters)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     if (stopping) return 0;
     if (db.now() < pausedUntil()) return 0;
-    if (db.meta('capacity_until') != null && Number(db.meta('capacity_until')) > 0) setPause(null); // the pause ran out: the board reads it as gone
+    db.setCapacityUntil(null); // the pause ran out: the board reads it as gone
     const wall = db.now(), m = mono();
     if (lastWall != null && (wall - lastWall) - (m - lastMono) > clockJump) {
       graceUntil = wall + ttl;
@@ -406,7 +399,6 @@ export function createController(db, cfg) {
       if (r.state === 'running' && reapJob(r)) log(`${r.id} earlier job killed on takeover`);
       // A shutdown stopped this run on purpose (a restart, an update): its cut-off step is not counted as a crash.
       if (r.state === 'interrupted') db.interruptSteps(r.id);
-      db.refreshStage(r.ticket);
       launch(r.id); started++;
     }
     // A waiting run resumes only when what it waits for came: its retry time, an answer on its ticket, or an
@@ -436,7 +428,7 @@ export function createController(db, cfg) {
     // a low disk: it holds new runs for this pass under its own reason, and is read again on the next.
     const room = load?.busy ? null : roomOnDisk();
     if (room) log(`${room}, no new slots`);
-    setGuard(load?.busy ? `busy: ${load.reason}` : room);
+    db.setGuardReason(load?.busy ? `busy: ${load.reason}` : room);
     const { live: picks, planOnly } = schedule(db, layoutOf(lanes, slots, pools), { busy: load?.busy || !!room });
     for (const { ticket, lane } of planOnly)
       db.addEntry({ ticket: ticket.id, kind: 'plan', body: { lane, job: ticket.job, rank: ticket.rank }, key: `plan:${lane}:${ticket.id}` });

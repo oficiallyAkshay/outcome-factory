@@ -1165,7 +1165,7 @@ test('a question or billing entry alone sends a board signal; a plain note entry
     const q = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'question', key: 'q1', round: 1, body: { text: 'ok?' } }) });
     assert.match(q, /event: entry\n/);
     assert.match(q, /event: board\n/);
-    const b = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'finding', key: 'alarm:billing:web:1', body: { repo: 'web', round: 1 } }) });
+    const b = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'finding', key: 'billing:web:1', body: { repo: 'web', round: 1 } }) });
     assert.match(b, /event: board\n/);
     const n = await readStream(base, {}, t => count(t, 'entry') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'note', key: 'n1', body: {} }) });
     assert.doesNotMatch(n, /event: board\n/);
@@ -1266,7 +1266,7 @@ test('a capacity pause shows in stats, why and next; a guard reason shows in sta
   const get = async p => (await fetch(`${base}${p}`)).json();
   try {
     assert.match((await get('/api/tickets/ABC-1/why')).why, /starts next/);
-    db.meta('capacity_until', db.now() + 3_600_000);
+    db.setCapacityUntil(db.now() + 3_600_000);
     assert.deepEqual(await get('/api/next'), []);
     assert.match((await get('/api/tickets/ABC-1/why')).why, /capacity/);
     assert.ok((await get('/api/stats')).capacity_until > db.now());

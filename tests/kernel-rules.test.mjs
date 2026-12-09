@@ -109,6 +109,15 @@ test('a pull whose events fail to store does not move the read position', async 
   assert.match(warns[0], /pull failed/);
 });
 
+test('a pull whose read position fails to save stores no event, so a crash between the two cannot replay or lose one', async () => {
+  const { pullAndTick } = await import('../src/intake.mjs');
+  const db = open(':memory:');
+  const evs = [{ key: 'e1', source: 'test', type: 'ticket.upsert', ticket: 'K-8', payload: T('K-8') }];
+  evs.commit = () => { throw new Error('crash between the store and the cursor'); };
+  await pullAndTick({ cfg: {}, db, adapters: { tracker: { pull: async () => evs } }, ctl: { tick: async () => 0 } }, { warn: () => {} });
+  assert.equal(db.pendingEvents().length, 0, 'the events and the position are one write');
+});
+
 test('a done step is final and an ended run takes no step writes', () => {
   const db = open(':memory:');
   db.upsertTicket(T('K-9'));

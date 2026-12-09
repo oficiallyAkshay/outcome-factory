@@ -422,14 +422,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       });
       return stage;
     },
-    // Heal every ticket whose cached stage differs from its derived stage; returns the ids it changed.
-    healStages() {
-      const facts = stageFacts(db);
-      const changed = [];
-      for (const t of st('SELECT id, stage FROM tickets').all())
-        if (api.refreshStage(t.id, facts.get(t.id) ?? {}) !== t.stage) changed.push(t.id);
-      return changed;
-    },
     // The tracker's intent for a ticket: open, held, closed or cancelled. The stage follows from it and the runs.
     setIntent(id, intent) {
       const t = api.ticket(id);
@@ -482,17 +474,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         .run(key, e.ticket, e.kind, e.round ?? null, JSON.stringify(e.body), now());
       if (r.changes === 1) changed('entry');
       return r.changes === 1;
-    },
-    // Replace the body of a stored entry and publish the change; false when no entry has the key.
-    setEntryBody(key, body) {
-      const r = st('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), key);
-      if (r.changes === 1) changed('entry');
-      return r.changes === 1;
-    },
-    // Questions whose tracker post is recorded as unposted and has no landed post (qt:).
-    unpostedQuestions() {
-      return st(`SELECT ticket, round FROM entries f WHERE kind='note' AND key LIKE 'qf:%'
-        AND NOT EXISTS (SELECT 1 FROM entries WHERE key = 'qt:' || substr(f.key, 4))`).all();
     },
     // An engine fault: one alarm per key; a repeat counts up and keeps the latest text.
     alarm({ key, ticket = null, text }) {
@@ -653,7 +634,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'unpostedQuestions', 'openQuestion', 'openQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'startFails', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };
@@ -746,6 +727,17 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       else st('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
     },
+    // The pause every account is exhausted until (ms), or null. The account pool writes it; the controller and the API read it.
+    // The three pairs below are the keys two files share: each has one read verb and one write verb. A write that changes the value
+    // sends a 'gate' change, which the engine turns into a config frame for the app.
+    capacityUntil() { const t = Number(api.meta('capacity_until') ?? 0); return t > 0 ? t : null; },
+    setCapacityUntil(t) { if ((t ?? null) !== api.capacityUntil()) { api.meta('capacity_until', t ?? null); changed('gate'); } },
+    // Why new runs wait (busy CPU or memory, or low disk), or null.
+    guardReason: () => api.meta('guard_reason'),
+    setGuardReason(r) { if ((r ?? null) !== api.guardReason()) { api.meta('guard_reason', r ?? null); changed('gate'); } },
+    // How many times a run's job died before it wrote a step.
+    startFails: run => Number(api.meta(`startfails:${run}`) ?? 0),
+    setStartFails: (run, n) => api.meta(`startfails:${run}`, n || null),
     // The next number of the one change counter (the triggers take the same counter for rows); returns it.
     bumpChange() {
       st(`UPDATE meta SET value=value+1 WHERE key='change'`).run();

@@ -82,9 +82,9 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
     // A lesson row goes through lessonView, the same view the lessons list uses, without its history (the page reloads the list on the message).
     lesson: src('lessons', ({ change, ...l }) => lessonView({ ...l, runs: JSON.parse(l.runs) })),
   };
-  // An entry moves the board only when it feeds a hold or an explain: a question, an answer or a billing alarm entry.
+  // An entry moves the board only when it feeds a hold or an explain: a question, an answer or a finding (the billing hold).
   const BOARD = new Set(['ticket', 'run', 'outcome', 'line', 'alarm']);
-  const moves = (k, d) => BOARD.has(k) || (k === 'entry' && (d.kind === 'question' || d.kind === 'answer' || String(d.key).startsWith('alarm:billing:')));
+  const moves = (k, d) => BOARD.has(k) || (k === 'entry' && (d.kind === 'question' || d.kind === 'answer' || d.kind === 'finding'));
   const clients = new Set();
   const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   // The messages for every row of the given kinds changed after the marks, oldest change first, then one board signal.
@@ -191,13 +191,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   // The lanes and pools this API reads; PUT /api/lanes and a config reload replace them.
   let L = layoutOf(lanes, slots, pools);
-  // Why starts wait, or false: the config pause, else the capacity pause (every account exhausted) the controller keeps in meta.
-  const capacityUntil = () => { const t = Number(db.meta('capacity_until') ?? 0); return t > db.now() ? t : null; };
+  // Why starts wait, or false: the config pause, else the capacity pause (every account exhausted) the account pool keeps in the database.
+  const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
   // One pause for the API and the controller: with `paused` given (the engine), the API holds the value the controller holds (a reload or a POST /api/config
   // sets both), never a re-read of a file the watcher may have refused; without it (no controller) it reads the file, and a half-written file is not a pause.
   let pausedNow = startPaused;
   const filePaused = () => { try { return settings(configFile).paused; } catch { return false; } };
-  const guardReason = () => db.meta('guard_reason') || false; // busy (CPU or memory) or low disk: the controller starts nothing, so the answer says so
+  const guardReason = () => db.guardReason() || false; // busy (CPU or memory) or low disk: the controller starts nothing, so the answer says so
   const isPaused = () => (pausedNow ?? (configFile && filePaused())) || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : guardReason());
   const laneView = () => {
     const used = usage(db, L);
@@ -526,8 +526,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, lines.filter(l => l.value != null).map(({ line, text, value, at }) => ({ line, text, value, at })));
     } },
     // The app's door: its events always carry source 'ui' and only the types the controller acts on (a restart, a place
-    // or a goal has its own route: a type accepted here with no handler would answer 200 and do nothing). A tracker or capacity event
-    // (ticket.done, capacity) comes only from its adapter, so this door cannot forge tracker truth.
+    // or a goal has its own route: a type accepted here with no handler would answer 200 and do nothing). A tracker event
+    // (ticket.done) comes only from its adapter, so this door cannot forge tracker truth.
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => {
       const ev = await body(req);
       if (!UI_EVENT_TYPES.includes(ev?.type)) throw httpError(400, `type must be one of: ${UI_EVENT_TYPES.join(', ')}`);
@@ -588,7 +588,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       lanes: [...L.lanes, ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, slots: l.slots })),
       slots: { used: running.length, total: L.total },
       capacity_until: capacityUntil(), // the time every account is exhausted until, or null
-      guard: db.meta('guard_reason') ?? null, // why new runs wait: busy (CPU or memory) or low disk, or null
+      guard: db.guardReason(), // why new runs wait: busy (CPU or memory) or low disk, or null
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       // Each stopped ticket with its stop: the kind, the owner's class and the error of its last finding.
       stopped: db.raw.prepare(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(({ id }) => {
