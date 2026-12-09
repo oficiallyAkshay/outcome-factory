@@ -32,7 +32,7 @@ function incumbentResults(db, lane, file, since = 0) {
     .filter(r => placed.has(r.ticket) && (time(r.opened) ?? 0) >= since);
 }
 
-export function gates(rows) {
+function gates(rows) {
   const done = rows.filter(r => r.outcome === 'done');
   const waits = done.filter(r => r.merged != null && r.opened != null).map(r => time(r.merged) - time(r.opened)).sort((a, b) => a - b);
   const mid = waits.length >> 1;

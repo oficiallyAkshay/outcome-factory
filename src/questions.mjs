@@ -7,7 +7,7 @@ import { PUSH_TRIES } from './policy.mjs';
 
 // The owner's classes: what a stop or a question touches. An install's config may give its own list; a class
 // outside the list is 'other'.
-export const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
+const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
 
 // Record a question: text, choices ({ label, description? }; a plain string is a label), the owner's class, a

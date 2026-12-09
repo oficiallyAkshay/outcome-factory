@@ -29,7 +29,7 @@ const hostsOf = text => [...text.matchAll(HOST)].map(m => m[1].toLowerCase());
 // paths: every file the diff names, by its old and new path (a rename, a mode change, a binary and a symlink show
 // no + or - line, so the lines alone never see them).
 const unquote = p => (p.startsWith('"') ? p.replace(/^"|"$/g, '').replace(/\\(["\\])/g, '$1') : p);
-export function changes(diff) {
+function changes(diff) {
   const lines = [], paths = new Set();
   let from = null, path = null, msg = false;
   for (let line of String(diff).split('\n')) {

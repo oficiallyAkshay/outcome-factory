@@ -2,7 +2,7 @@
 // read its checks, spot a merge conflict, merge or arm auto-merge, and cut a release.
 // Every gh call passes a shared rate guard first, so many jobs on one token back off together.
 import { exec } from './exec.mjs';
-import { classify as classifyError, isRateFault, isServerFault, KINDS } from '../src/error-kind.mjs';
+import { classify as classifyError, isRateFault, isServerFault } from '../src/error-kind.mjs';
 
 export class RateLimited extends Error {
   constructor(retryAt) {
@@ -42,7 +42,6 @@ const shared = rateGuard();
 // The kind of a GitHub or git error, which decides retry or stop: transient (network, 5xx, GraphQL, a rate limit),
 // conflict, checks-failed, billing (GitHub would not run the checks: the account's payments or spending limit),
 // refused (the remote turned a push away) or fatal. A kind set on the error wins.
-export { KINDS };
 // GitHub's words, in a failed check's annotations, when it would not run a job for the account's billing.
 const BILLING = /account payments have failed|spending limit/i;
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).

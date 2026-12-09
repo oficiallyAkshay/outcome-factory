@@ -49,7 +49,7 @@ function globalInstall({ root = ROOT, exec = spawnSync } = {}) {
 // Whether the code in `dir` runs: it makes a scratch config with its own `init`, serves it on a spare port with a
 // scratch home (so it meets no claim, database or log of the running engine), and must answer /api/version with
 // `version`. Resolves to null when healthy, else the reason.
-export async function probe(dir, version, { timeout = 30_000 } = {}) {
+async function probe(dir, version, { timeout = 30_000 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'of-probe-')), bin = join(dir, 'bin', 'of.mjs');
   const why = t => { const ls = String(t ?? '').trim().split('\n'); return ls.find(l => /Error\b/.test(l)) ?? ls.pop(); }; // a crash's last line is node's version
   const env = { ...process.env, HOME: tmp, OF_HOME: join(tmp, 'home') };
