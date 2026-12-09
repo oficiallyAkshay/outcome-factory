@@ -239,6 +239,12 @@ const MIGRATIONS = [
   `INSERT OR IGNORE INTO meta (key,value) SELECT 'pr:'||run, CAST(substr(u, instr(u,'/pull/')+6) AS INTEGER)
     FROM (SELECT run, json_extract(output, CASE json_type(output) WHEN 'text' THEN '$' ELSE '$.url' END) u FROM steps WHERE run IN (SELECT id FROM runs WHERE ended IS NULL))
     WHERE u LIKE 'http%/pull/%' GROUP BY run;`,
+  // 37: a heartbeat only moves claim_until, which nothing shows: it is no change for the stream (a claim, a takeover or any other run update still is).
+  `DROP TRIGGER IF EXISTS runs_change_update;
+  CREATE TRIGGER runs_change_update AFTER UPDATE ON runs
+    WHEN NEW.change IS OLD.change AND NOT (NEW.claim_until IS NOT OLD.claim_until AND NEW.state IS OLD.state AND NEW.owner IS OLD.owner AND NEW.epoch IS OLD.epoch AND NEW.ended IS OLD.ended) BEGIN
+      UPDATE meta SET value=value+1 WHERE key='change';
+      UPDATE runs SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
