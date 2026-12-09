@@ -201,8 +201,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // one retry that says what is missing; a second bare question fails the step with that reason.
           const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
           if (lacks) {
-            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-lacks:${run}:${sid}`, body: { text: `Your question left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.` } })) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}`), { kind: 'fatal' }), rules.classes);
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-lacks:${run}:${sid}`, body: { text: `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.` } })) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}: ${q.text.slice(0, 1500)}`), { kind: 'fatal' }), rules.classes);
           }
           const round = await raise(db, ticket.id, { ...q, attachments }, adapters, rules);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });

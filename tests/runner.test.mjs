@@ -555,6 +555,8 @@ test('a blocked agent that gives no recommendation or evidence is told what is m
   assert.match(res.error, /without a recommendation and its evidence/);
   assert.equal(seen.length, 2, 'one retry');
   assert.match(seen[1].join('\n'), /left out a recommendation and its evidence/);
+  assert.match(seen[1].join('\n'), /Which one\?/, 'the retry keeps the first question');
+  assert.match(res.error, /: Which one\?$/, 'the failure carries the question');
   assert.equal(db.entries('B-1', 'question').length, 0, 'nothing was asked on a default');
 });
 
