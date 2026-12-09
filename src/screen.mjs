@@ -1,13 +1,14 @@
 // The outbound screen (rule 5): before the engine pushes or writes anything public, it reads what would leave.
 // A pure module: text and paths in, stops out; it imports nothing of the engine (src/engine.mjs wraps each outbound
 // adapter method with it once). A diff stops on a changed path that is protected (a rename, a mode change, a binary
-// or a symlink counts, by its old and new path), too many removed lines, a host the base never named, or a private
-// word; a public text (branch name, pull request title and body, ticket text, comment, release notes) stops on a
+// or a symlink counts, by its old and new path), too many removed lines, a host the base never named, an added
+// credential (a token or private key header), or a private word; a public text (branch name, pull request title and body, ticket text, comment, release notes) stops on a
 // private word. A stop is approved once for its exact lines (a hash), so a new diff needs a new approval. When
 // unsure (an unreadable word list, a diff that cannot be read) it refuses. A word list that is not set at all is
 // the owner's choice of none: screenState says so, and the other rules run.
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { KEY_SHAPES } from './key-shapes.mjs';
 
 const MAX_DELETIONS = 150; // net removed lines a change may carry without an approval
 
@@ -66,6 +67,7 @@ export async function screenDiff(diff, { protected: protect = [], maxDeletions =
   const fresh = [];
   for (const h of new Set(lines.filter(l => l.sign === '+').flatMap(l => hostsOf(l.text)))) if (!old.has(h) && !(await known(h))) fresh.push(h);
   add('new-host', lines.filter(l => l.sign === '+' && hostsOf(l.text).some(h => fresh.includes(h))));
+  add('secret', lines.filter(l => l.sign === '+' && KEY_SHAPES.some(p => p.test(l.text))));
   const hit = s => words.some(w => w.test(s));
   add('private-words', [...lines.filter(l => l.sign !== '-' && hit(l.text)), ...paths.filter(hit).map(p => ({ path: p, sign: 'path', text: p }))]);
   return stops;
