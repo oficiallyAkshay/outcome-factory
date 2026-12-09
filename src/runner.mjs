@@ -95,7 +95,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // Failed checks go back the same way, with the failing checks named.
         // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
         const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
-        if (cwd && transientLeft(prior, policy) && (await settleGenerated({ cwd, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
+        if (cwd && transientLeft(prior, policy) && (await settleGenerated({ cwd, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote, push: () => (adapters.githubFor?.(ticket) ?? adapters.github).push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id }) }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
         // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
         // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
         if (e?.checksFailed && e.head) {

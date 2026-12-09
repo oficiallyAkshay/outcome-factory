@@ -53,7 +53,7 @@ test('a run whose pull request conflicts only in generated files goes on waiting
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
   const runbook = { id: 'build', steps: [{ id: 'agent', kind: 'code', run: 'noop' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'agent' }] };
   const waits = { merged: async () => { throw Object.assign(new Error('merge conflict'), { conflict: true, kind: 'conflict' }); } };
-  const r = await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), code: { noop: () => 1 }, waits, adapters: { agent: { dir: async () => work } } });
+  const r = await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), code: { noop: () => 1 }, waits, adapters: { agent: { dir: async () => work }, github: { push: async ({ branch }) => git(work, 'push', 'origin', `refs/heads/${branch}`) } } });
   assert.equal(r.state, 'waiting');
   assert.equal(db.entries('T-1', 'instruction').length, 0);
   assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1'));

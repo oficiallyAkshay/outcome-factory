@@ -1,6 +1,7 @@
 // Questions over many rounds. A note is read for what it asks, never matched to the offered choices.
 // No timers: a question stays open until a note answers it. A ticket has at most one open question.
 import { openQuestion } from './router.mjs';
+import { approvalKey, refusal } from './screen.mjs';
 
 // The owner's classes: what a stop or a question touches. An install's config may give its own list; a class
 // outside the list is 'other'.
@@ -171,4 +172,22 @@ export function takeInstructions(db, ticket, run, step, taken = []) {
 // Mark the instructions a finished agent step received as given.
 export function giveInstructions(db, ticket, run, step, keys) {
   for (const k of keys) db.addEntry({ ticket, kind: 'instruction', body: { given: k, run, step }, key: `g:${k}` });
+}
+
+// Let the stops of the outbound screen through only with an approval of this exact key. With none, the run stops with
+// a typed question (Approve or Refuse) that carries the key; a Refuse answer is a refusal with the reason. A private
+// word is never quoted in the question, nor a file name that may hold one.
+const APPROVE = 'Approve', REFUSE = 'Refuse';
+export function cleared(db, ticket, stops) {
+  if (!stops.length) return;
+  const key = approvalKey(stops);
+  const q = db.entries(ticket, 'question').find(e => e.body?.screen === key);
+  const a = q && db.entries(ticket, 'answer').find(x => x.round === q.round);
+  const reason = stops.map(s => `${s.rule} (${s.lines.length} ${s.lines.length === 1 ? 'line' : 'lines'})`).join(', ');
+  if (choiceOf(q?.body, a?.body) === APPROVE) return;
+  if (a) throw refusal(`${reason}; the owner refused`);
+  const quote = s => s.rule === 'private-words' ? s.lines.map(l => (l.sign === 'text' ? `the ${l.path} holds a private word` : 'a changed line or file name holds a private word'))
+    : s.rule === 'deletions' ? [`${s.lines.length} removed lines`] : s.lines.map(l => `${l.path} ${l.sign}${l.text}`);
+  const text = [`The outbound screen stopped this change: ${reason}.`, ...[...new Set(stops.flatMap(quote))]].join('\n');
+  throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text, choices: [APPROVE, REFUSE], screen: key, class: 'security', suggestion: REFUSE, evidence: `the screen's rules that stopped it: ${reason}` } });
 }

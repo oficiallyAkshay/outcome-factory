@@ -10,7 +10,8 @@ import { linear } from '../adapters/tracker/linear.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { github } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
-import { privateWords } from './screen.mjs';
+import { privateWords, screenText, screenDiff, refusal } from './screen.mjs';
+import { cleared } from './questions.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
@@ -62,8 +63,47 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     generated: a.github?.generated,
     agentBase: a.agent?.base, agentRemote: a.agent?.remote,
   };
-  const { code, waits } = await allSteps(cfg, adapters, { ...rules, policy: pol });
-  return { runbooks: cfg.runbooks, adapters, rules, code, waits, policy: pol };
+  const out = screened(adapters, { screen: rules.screen, db });
+  const { code, waits } = await allSteps(cfg, out, { ...rules, policy: pol });
+  return { runbooks: cfg.runbooks, adapters: out, rules, code, waits, policy: pol };
+}
+
+// The outbound screen (src/screen.mjs), applied once, here: every adapter method that sends text or code out of the
+// engine (tracker comment, chat post, code-host push, pull request, release) runs it first. A stop with a ticket
+// asks the owner (a typed question tied to the exact lines); with no ticket or no database it refuses. A push or
+// pull request names its ticket in its arguments. The screen reads the push's diff and changed paths itself.
+export function screened(adapters, { screen = {}, db } = {}) {
+  const gate = (ticket, stops) => {
+    if (!stops.length) return;
+    if (!db || !ticket) throw refusal(`${stops.map(s => s.rule).join(', ')}; there is no ticket to ask`);
+    cleared(db, ticket, stops);
+  };
+  const say = (ticket, texts) => gate(ticket, screenText(texts, privateWords(screen.wordsFile)));
+  const wrap = (obj, fns) => obj && { ...obj, ...Object.fromEntries(Object.keys(fns).filter(k => obj[k]).map(k => [k, (...a) => fns[k](obj[k].bind(obj), ...a)])) };
+  const made = new WeakMap(); // one screened wrapper for each adapter, so a hub stays one object
+  const code = g => g && (made.get(g) ?? made.set(g, wrapCode(g)).get(g));
+  const wrapCode = g => wrap(g, {
+    async push(go, a) {
+      const words = privateWords(screen.wordsFile), stops = screenText({ branch: a.branch }, words);
+      if (g.diff) {
+        let diff;
+        try { diff = await g.diff(a); }
+        catch (e) { throw refusal(`the diff cannot be read: ${e.message}`); }
+        stops.push(...await screenDiff(diff, { ...screen, words }, host => g.named(host, a)));
+      }
+      gate(a.ticket, stops);
+      return go(a);
+    },
+    async openPr(go, a) { say(a.ticket, { branch: a.branch, title: a.title, body: a.body }); return go(a); },
+    async release(go, a) { say(a.ticket, { tag: a.tag, title: a.title, notes: a.notes }); return go(a); },
+  });
+  return {
+    ...adapters,
+    tracker: wrap(adapters.tracker, { async comment(go, ticket, text, key) { say(ticket, { comment: text }); return go(ticket, text, key); } }),
+    chat: wrap(adapters.chat, { async post(go, text, o) { say(null, { post: text }); return go(text, o); } }),
+    github: code(adapters.github),
+    githubFor: adapters.githubFor && (t => code(adapters.githubFor(t))),
+  };
 }
 
 // The built-in steps, the workflow steps, and the config's own code module, in that order of override.

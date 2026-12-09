@@ -207,7 +207,7 @@ test('the github code steps push, merge and release with the right arguments', a
   await code['github.push'](ctx({ step: { cwd: '/w' } }));
   await code['github.pr.merge'](ctx({ step: { auto: true } }));
   await code['github.release'](ctx({ step: { tag: 'v2', notes: 'n' } }));
-  assert.deepEqual(seen, [['push', { branch: 'of/T-1', cwd: '/w' }], ['merge', 9, { auto: true }], ['release', { tag: 'v2', title: undefined, notes: 'n', target: undefined }]]);
+  assert.deepEqual(seen, [['push', { branch: 'of/T-1', base: undefined, cwd: '/w', ticket: 'T-1' }], ['merge', 9, { auto: true }], ['release', { tag: 'v2', title: undefined, notes: 'n', target: undefined, ticket: 'T-1' }]]);
 });
 
 test('a wait check that throws stops the job as failed', async () => {

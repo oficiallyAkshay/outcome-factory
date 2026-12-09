@@ -1,16 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { builtins } from '../src/steps.mjs';
+import { screened } from '../src/engine.mjs';
 import { runJob } from '../src/runner.mjs';
 import { answer, takeNote } from '../src/questions.mjs';
 import { open } from '../src/db.mjs';
 import { github } from '../adapters/github.mjs';
 import { exec } from '../adapters/exec.mjs';
+import { screenDiff, screenState } from '../src/screen.mjs';
+import { replyJob } from '../src/questions.mjs';
 
+// The steps over adapters that carry the engine's outbound screen.
+const wire = (adapters, screen, db) => builtins(screened(adapters, { screen, db }), { screen });
 const dir = () => mkdtempSync(join(tmpdir(), 'of-screen-'));
 const wordsFile = (...w) => { const f = join(dir(), 'words.txt'); writeFileSync(f, ['# private words', ...w].join('\n')); return f; };
 const diffOf = (path, lines) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, '@@ -1 +1 @@', ...lines].join('\n');
@@ -20,7 +25,7 @@ const hubWith = (diff, known = []) => {
   return { pushed, diff: async () => diff, named: async h => known.includes(h), push: async a => { pushed.push(a.branch); return a.branch; }, openPr: async () => 'https://github.com/o/r/pull/1' };
 };
 const push = async (hub, screen = {}, { db = open(':memory:'), branch = 'of/T-1' } = {}) => {
-  const { code } = builtins({ github: hub }, { screen });
+  const { code } = wire({ github: hub }, screen, db);
   return code['github.push']({ db, ticket: { id: 'T-1' }, outputs: {}, step: { branch } });
 };
 const stopOf = async p => { try { await p; } catch (e) { return e; } assert.fail('the screen let it through'); };
@@ -84,8 +89,8 @@ test('outbound-screen-private-word-in-public-text-stops-the-write', async () => 
   const tracker = { comment: async (id, t) => posted.push(t), create: async t => { made.push(t); return { id: `N-${made.length}` }; } };
   const opened = [];
   const hub = { openPr: async a => { opened.push(a); return 'https://github.com/o/r/pull/1'; } };
-  const { code } = builtins({ github: hub, tracker }, { screen: { wordsFile: words } });
   const db = open(':memory:');
+  const { code } = wire({ github: hub, tracker }, { wordsFile: words }, db);
   db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
   const ctx = x => ({ db, run: 'r1', ticket: { id: 'T-1', title: 'Fix the page' }, outputs: {}, step: {}, ...x });
   for (const step of [{ title: 'The secret project page' }, { body: 'For the Secret Project.' }]) {
@@ -120,7 +125,7 @@ test('outbound-screen-approval-is-bound-to-the-changed-lines', async () => {
   db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
   let diff = diffOf('deploy/a.conf', ['+a = 1']);
   const hub = { ...hubWith(''), diff: async () => diff };
-  const { code } = builtins({ github: hub }, { screen: { protected: ['deploy/**'] } });
+  const { code } = wire({ github: hub }, { protected: ['deploy/**'] }, db);
   const runbook = { id: 'ship', steps: [{ id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-1' } }] };
   const go = run => runJob(db, { run, runbook, ticket: { id: 'T-1' }, code });
   // The stop is a typed question that carries the key of its lines.
@@ -197,11 +202,81 @@ test('outbound-screen-a-typed-approval-clears-the-stop', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
   const hub = { ...hubWith(''), diff: async () => diffOf('deploy/a.conf', ['+a = 1']) };
-  const { code } = builtins({ github: hub }, { screen: { protected: ['deploy/**'] } });
+  const { code } = wire({ github: hub }, { protected: ['deploy/**'] }, db);
   const runbook = { id: 'ship', steps: [{ id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-1' } }] };
   const go = run => runJob(db, { run, runbook, ticket: { id: 'T-1' }, code });
   assert.equal((await go('r1')).state, 'waiting');
   await takeNote(db, 'T-1', { id: 'n1', text: 'yes, approved' });
   assert.equal((await go('r1')).state, 'done');
   assert.deepEqual(hub.pushed, ['of/T-1']);
+});
+
+test('outbound-screen-sees-a-rename-a-mode-change-and-a-binary-by-path', async () => {
+  const rename = 'diff --git a/README.md b/.github/workflows/ci.yml\nsimilarity index 100%\nrename from README.md\nrename to .github/workflows/ci.yml\n';
+  const mode = 'diff --git a/.github/run.sh b/.github/run.sh\nold mode 100644\nnew mode 100755\n';
+  const binary = 'diff --git a/.github/x.bin b/.github/x.bin\nBinary files a/.github/x.bin and b/.github/x.bin differ\n';
+  for (const d of [rename, mode, binary]) {
+    const stops = await screenDiff(d, { protected: ['.github/**'] });
+    assert.deepEqual(stops.map(s => s.rule), ['protected']);
+  }
+  // A rename out of a protected path counts by its old path; a rename onto a private word counts by its new path.
+  const out = 'diff --git a/.github/ci.yml b/docs/ci.yml\nsimilarity index 100%\nrename from .github/ci.yml\nrename to docs/ci.yml\n';
+  assert.equal((await screenDiff(out, { protected: ['.github/**'] })).length, 1);
+  const word = 'diff --git a/a.md b/secret-project.md\nsimilarity index 100%\nrename from a.md\nrename to secret-project.md\n';
+  assert.deepEqual((await screenDiff(word, { words: [/secret.?project/i] })).map(s => s.rule), ['private-words']);
+  // A change outside the protected paths is clean.
+  assert.deepEqual(await screenDiff('diff --git a/a.md b/b.md\nsimilarity index 100%\nrename from a.md\nrename to b.md\n', { protected: ['.github/**'] }), []);
+});
+
+test('outbound-screen-the-git-adapter-diff-carries-a-pure-rename-into-a-protected-path', async () => {
+  const root = dir(), remote = join(root, 'remote.git'), repo = join(root, 'repo');
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'init.defaultBranch=main', ...a], { stdio: 'pipe' });
+  g('init', '-q', '--bare', remote);
+  g('clone', '-q', remote, repo);
+  writeFileSync(join(repo, 'README.md'), 'hello world, a file long enough to be a rename\n');
+  g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'base'); g('-C', repo, 'push', '-q', 'origin', 'HEAD:main');
+  g('-C', repo, 'remote', 'set-head', 'origin', 'main');
+  g('-C', repo, 'checkout', '-qb', 'of/T-1');
+  g('-C', repo, 'config', 'diff.renames', 'false'); // the install's own setting must not hide a rename
+  mkdirSync(join(repo, '.github'));
+  g('-C', repo, 'mv', 'README.md', '.github/ci.yml'); g('-C', repo, 'commit', '-qm', 'move');
+  const hub = github({ cwd: repo, run: exec, guard: { before: async () => {}, exhausted() {} } });
+  const pushed = [];
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
+  const adapters = screened({ github: { ...hub, push: async a => pushed.push(a.branch) } }, { screen: { protected: ['.github/**'] }, db });
+  const e = await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }));
+  assert.equal(e.blocked, true);
+  assert.match(e.question.text, /protected/);
+  assert.deepEqual(pushed, []);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('outbound-screen-wraps-every-outbound-method-once', async () => {
+  const words = wordsFile('secret project');
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
+  const sent = [];
+  const out = screened({
+    tracker: { comment: async (id, t) => sent.push(['comment', t]) }, chat: { post: async t => sent.push(['chat', t]) },
+    github: { openPr: async () => 'u', release: async a => sent.push(['release', a.notes]) },
+  }, { screen: { wordsFile: words }, db });
+  // A comment, a release note and a reply on a ticket stop with a typed question; a chat post has no ticket and refuses.
+  assert.equal((await stopOf(out.tracker.comment('T-1', 'the Secret Project'))).blocked, true);
+  assert.equal((await stopOf(out.github.release({ tag: 'v1', notes: 'the secret project', ticket: 'T-1' }))).blocked, true);
+  assert.equal((await stopOf(out.github.openPr({ branch: 'of/T-1', title: 'x', body: 'the secret project', ticket: 'T-1' }))).blocked, true);
+  assert.equal((await stopOf(out.chat.post('the secret project'))).kind, 'refused');
+  const reply = await stopOf(replyJob(db, 'T-1', { id: 'n1', text: 'why?' }, { agent: { reply: async () => 'it is the Secret Project' }, tracker: out.tracker }));
+  assert.equal(reply.blocked, true);
+  assert.deepEqual(sent, []);
+  await out.tracker.comment('T-1', 'plain'); await out.chat.post('plain');
+  assert.deepEqual(sent, [['comment', 'plain'], ['chat', 'plain']]);
+});
+
+test('outbound-screen-state-says-whether-private-words-are-screened', () => {
+  assert.match(screenState({}).detail, /no private word list set/);
+  assert.match(screenState({ wordsFile: wordsFile('a', 'b') }).detail, /2 private word patterns/);
+  const bad = screenState({ wordsFile: join(dir(), 'gone.txt') });
+  assert.equal(bad.ok, false);
+  assert.match(bad.detail, /cannot be read/);
 });
