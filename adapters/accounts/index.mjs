@@ -4,7 +4,8 @@
 //   (passed on as ANTHROPIC_API_KEY); the key itself never sits in the config. env: any other variables to set.
 //   unit: what limit counts, 'runs' (default) or a field of the proof entry's usage (tokens, cost_usd ...).
 // The pool picks the account with the most headroom, records usage per run, marks an account exhausted on a
-// limit error and retries on another, and adds a `capacity` event when every account is exhausted.
+// limit error and retries on another. When every account is exhausted it writes the pause (db.setCapacityUntil) and
+// throws an error that carries retryAt, which the runner waits out.
 import { open } from '../../src/db.mjs';
 
 const KINDS = ['subscription', 'api-key'];
@@ -19,13 +20,12 @@ function check(a) {
   return a;
 }
 
-export function accountPool({ accounts = [], db: given, now = given?.now ?? Date.now, environ = process.env, resetMs = 60 * 60_000 } = {}) {
+export function accountPool({ accounts = [], db: given, now = given?.now ?? Date.now, environ = process.env, resetMs = 60 * 60_000, recheckMs = 10 * 60_000 } = {}) {
   const list = accounts.map(check);
   const byName = Object.fromEntries(list.map(a => [a.name, a]));
   // Without a work database the pool keeps its state in a database of its own in memory: one code path for both.
   const db = given ?? open(':memory:', { now });
   let seq = 0;
-  let lastCapacity = null;
 
   const windowMs = a => (a.windowHours ?? 24) * 3600_000;
   const used = a => {
@@ -38,12 +38,6 @@ export function accountPool({ accounts = [], db: given, now = given?.now ?? Date
   const headroom = a => (a.limit - used(a)) / a.limit;
   const live = a => until(a) <= now() && headroom(a) > 0;
 
-  function capacity(state, extra = {}) {
-    if (lastCapacity === state) return;
-    lastCapacity = state;
-    given?.addEvent?.({ key: `capacity:${state}:${now()}:${++seq}`, source: 'accounts', type: 'capacity', payload: { state, ...extra } });
-  }
-
   const pool = {
     accounts: list,
     status: () => list.map(a => ({ name: a.name, kind: a.kind, used: used(a), limit: a.limit, headroom: headroom(a), exhausted: !live(a) })),
@@ -51,15 +45,15 @@ export function accountPool({ accounts = [], db: given, now = given?.now ?? Date
     pick() {
       const best = list.filter(live).sort((x, y) => headroom(y) - headroom(x) || x.name.localeCompare(y.name))[0] ?? null;
       if (!best) pool.reportExhausted();
-      else if (lastCapacity === 'exhausted') capacity('ok');
+      else db.setCapacityUntil(null);
       return best;
     },
     reportExhausted() {
       // Only a reset time in the future counts. An account out by measured usage has none: the pause is then null, and
-      // the controller applies its own recheck floor, so the pause is never already over.
+      // the pause lasts one recheck, so it is never already over.
       const future = list.map(until).filter(t => t > now());
       const next = future.length === list.length ? Math.min(...future) : null;
-      capacity('exhausted', { until: next });
+      db.setCapacityUntil(next ?? now() + recheckMs);
     },
     envFor(name) {
       const a = byName[name];
@@ -83,7 +77,7 @@ export function accountPool({ accounts = [], db: given, now = given?.now ?? Date
     async env(go, { key } = {}) {
       for (;;) {
         const a = pool.pick();
-        if (!a) throw new Error('capacity: every account is exhausted');
+        if (!a) throw Object.assign(new Error('capacity: every account is exhausted'), { retryAt: db.capacityUntil() });
         try {
           const out = await go(pool.envFor(a.name), a);
           pool.record(a.name, pool.amount(a, out), { key: key && `${key}:${a.name}` });

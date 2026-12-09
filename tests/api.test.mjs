@@ -1266,7 +1266,7 @@ test('a capacity pause shows in stats, why and next; a guard reason shows in sta
   const get = async p => (await fetch(`${base}${p}`)).json();
   try {
     assert.match((await get('/api/tickets/ABC-1/why')).why, /starts next/);
-    db.meta('capacity_until', db.now() + 3_600_000);
+    db.setCapacityUntil(db.now() + 3_600_000);
     assert.deepEqual(await get('/api/next'), []);
     assert.match((await get('/api/tickets/ABC-1/why')).why, /capacity/);
     assert.ok((await get('/api/stats')).capacity_until > db.now());

@@ -218,16 +218,15 @@ test('the github waits hand a short GitHub fault to the runner as transient inst
 // A fake agent that records the runs whose worktree it was asked to remove.
 const recorder = () => { const gone = []; return { gone, agent: { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run, done }) => gone.push([run, done]) } }; };
 
-test("a run's worktree is removed whenever the run ends: done, failed, cancelled or paused", async () => {
+test("a run's worktree is removed whenever the run ends: done, failed or cancelled", async () => {
   const db = open(':memory:');
   const { gone, agent } = recorder();
   const engine = { runbooks: {
     ok: { id: 'ok', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] },
     bad: { id: 'bad', steps: [{ id: 'a', kind: 'code', run: 'boom' }] },
-    full: { id: 'full', steps: [{ id: 'a', kind: 'code', run: 'full' }] },
     wait: { id: 'wait', steps: [{ id: 'w', kind: 'wait', until: 'never' }] },
-  }, code: { boom: () => { throw new Error('boom'); }, full: () => { throw new Error('capacity: every account is busy'); } }, waits: { never: () => false }, adapters: { agent } };
-  for (const job of ['ok', 'bad', 'full', 'wait']) {
+  }, code: { boom: () => { throw new Error('boom'); } }, waits: { never: () => false }, adapters: { agent } };
+  for (const job of ['ok', 'bad', 'wait']) {
     db.upsertTicket({ id: `T-${job}`, source: 'test', job });
     db.startRun({ id: `T-${job}#1`, ticket: `T-${job}`, job });
     await executeRun(db, `T-${job}#1`, engine);
@@ -236,9 +235,8 @@ test("a run's worktree is removed whenever the run ends: done, failed, cancelled
   db.startRun({ id: 'T-stop#1', ticket: 'T-stop', job: 'ok' });
   db.moveRun('T-stop#1', ['running'], 'cancelling');
   await executeRun(db, 'T-stop#1', engine);
-  assert.equal(db.run('T-full#1').state, 'paused');
   assert.equal(db.run('T-stop#1').state, 'cancelled');
-  assert.deepEqual(gone, [['T-ok#1', true], ['T-bad#1', false], ['T-full#1', false], ['T-stop#1', false]], 'a waiting run keeps its worktree');
+  assert.deepEqual(gone, [['T-ok#1', true], ['T-bad#1', false], ['T-stop#1', false]], 'a waiting run keeps its worktree');
 });
 
 test('a paused run ends as superseded when a new run starts for its ticket, and a run ended outside its job loses its worktree', async () => {
@@ -399,7 +397,7 @@ test('a capacity pause lists no claim or wait deadline that its early return can
   await runJob(db, { run: 'r1', runbook, ticket: { id: 'T-1' }, waits });
   db.moveRun('r1', ['running'], 'waiting', { keepStage: true });
   t += 100_000;
-  db.addEvent({ key: 'cap', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: t + 3 * 3600_000 } });
+  db.setCapacityUntil(t + 3 * 3600_000);
   await ctl.tick();
   assert.equal(ctl.nextDue(), 3 * 3600_000, 'the only timer in a pause is its end');
 });

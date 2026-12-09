@@ -82,7 +82,7 @@ test('pause-still-stops-an-urgent-ticket', async () => {
   let t = 1000; const now = () => t;
   const db = open(':memory:', { now });
   const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], runbooks: { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'noop' }] } }, code: { noop: () => 1 } });
-  db.addEvent({ key: 'cap1', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: now() + 60_000 } });
+  db.setCapacityUntil(now() + 60_000);
   db.addEvent({ key: 't1', source: 't', type: 'ticket.upsert', payload: { id: 'U-1', job: 'build', priority: 1 } });
   assert.equal(await ctl.tick(), 0, 'a capacity pause starts no job, an Urgent one included');
   t += 61_000;
