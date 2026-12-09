@@ -451,3 +451,37 @@ test('an answer event that drives nothing is kept as a note, and a late answer t
   assert.equal(db.entries('E-1', 'note')[0].body.text, 'B: changed my mind');
   assert.equal(db.ticket('E-1').stage, 'waiting');
 });
+
+test('a question whose tracker post keeps failing leaves one alarm after the push tries; a post that lands clears it', async () => {
+  const db = fresh();
+  db.upsertTicket(T('T-1'));
+  let fail = true;
+  const tracker = { comment: async () => { if (fail) throw new Error('tracker down'); } };
+  const round = await raise(db, 'T-1', { text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
+  assert.deepEqual(db.alarms(), [], 'one failure is only counted');
+  await repost(db, { tracker }); await repost(db, { tracker });
+  assert.equal(db.alarms().length, 1);
+  assert.match(db.alarms()[0].text, /question 1 is not posted to the tracker after 3 tries: tracker down/);
+  assert.equal(db.alarms()[0].ticket, 'T-1');
+  fail = false;
+  await repost(db, { tracker });
+  assert.deepEqual(db.alarms(), []);
+  assert.equal(db.keyed(`qt:T-1:${round}`).length, 1);
+});
+
+test('a question the outbound screen refuses to post leaves its alarm at once, not after retries', async () => {
+  const db = fresh();
+  db.upsertTicket(T('T-2'));
+  const tracker = { comment: async () => { throw Object.assign(new Error('outbound screen stopped: private-words (1 line)'), { blocked: true }); } };
+  await raise(db, 'T-2', { text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
+  assert.match(db.alarms()[0].text, /not posted to the tracker: outbound screen stopped/);
+});
+
+test('a chat post that never answers ends after the call time instead of waiting on the network library\'s default', async () => {
+  const hang = (url, init) => new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason)));
+  const started = Date.now(), alive = setTimeout(() => {}, 5000); // the abort timer does not keep the loop alive by itself
+  await assert.rejects(chat({ webhook: 'http://127.0.0.1:1/x', fetchImpl: hang, timeoutMs: 30 }).post('hello'), e => e.name === 'TimeoutError');
+  await assert.rejects(chat({ token: 't', channel: 'c', fetchImpl: hang, timeoutMs: 30 }).post('hello'), e => e.name === 'TimeoutError');
+  clearTimeout(alive);
+  assert.ok(Date.now() - started < 3000);
+});

@@ -249,6 +249,20 @@ test('a step restart after a wait or a redo does not count as a crash cut-off', 
   assert.equal(db.step('r', 's').attempts, 2);
 });
 
+test('the count of crash cut-offs of a step stays across a wait or a planned stop, and a redo starts it again', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'a', source: 'test', job: 'build', outcome: 'x' });
+  db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100 });
+  db.setStep('r', 's', 'running'); db.setStep('r', 's', 'running'); db.setStep('r', 's', 'running'); // two crashes
+  assert.equal(db.step('r', 's').attempts, 3);
+  db.setStep('r', 's', 'waiting', { retryAt: 1 }); db.setStep('r', 's', 'running');
+  assert.equal(db.step('r', 's').attempts, 3, 'a wait does not forget the crashes');
+  db.interruptSteps('r'); db.setStep('r', 's', 'running');
+  assert.equal(db.step('r', 's').attempts, 3, 'a planned stop neither adds nor forgets');
+  db.setStep('r', 's', 'redo'); db.setStep('r', 's', 'running');
+  assert.equal(db.step('r', 's').attempts, 1, 'a redo is a new round');
+});
+
 test('tx keeps the original error when SQLite already rolled the transaction back', () => {
   const db = open();
   const boom = new Error('disk full');
@@ -274,6 +288,30 @@ test('a snapshot is kept before a migration climb and the newest few are kept', 
     for (let i = 0; i < 8; i++) { db.snapshot(); }
     assert.ok(snapshots(path).length <= 5);
     db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the tick reads only the cancelled runs that opened a pull request and are not yet disarmed, and a waiting run reads its ticket events through an index', () => {
+  const db = open(':memory:');
+  for (const id of ['a', 'b', 'c']) { db.upsertTicket({ id: `T-${id}`, source: 'test', job: 'build', intent: 'open' }); db.startRun({ id, ticket: `T-${id}`, job: 'build' }); db.moveRun(id, ['running'], 'cancelled'); }
+  db.meta('pr:a', 5); db.meta('pr:b', 6); db.meta('disarmed:b', 1);
+  assert.deepEqual(db.armedRuns('cancelled').map(r => r.id), ['a']);
+  const plan = db.raw.prepare(`EXPLAIN QUERY PLAN SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).all('T-a', 0, '[]').map(r => r.detail).join(' ');
+  assert.match(plan, /events_ticket_at/);
+});
+
+test('a boot whose migration fails again and again leaves the good snapshots as they were', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'bad.db');
+    const first = open(path);
+    for (let i = 0; i < 3; i++) { first.snapshot(); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3); }
+    first.raw.exec(`UPDATE meta SET value='32' WHERE key='version'`); // the last step adds a column that is already there: it fails
+    first.close();
+    const before = snapshots(path);
+    assert.equal(before.length, 3);
+    for (let i = 0; i < 8; i++) assert.throws(() => open(path), /duplicate column/);
+    assert.deepEqual(snapshots(path), before);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } 
 import { basename, join, resolve } from 'node:path';
 import { exec } from '../exec.mjs';
 import { isShortFault, GIT_LOCK_TEXT } from '../../src/error-kind.mjs';
+import { DEFAULT_POLICY } from '../../src/policy.mjs';
 
 // A ticket id as a git branch name: only letters, digits, '.', '_' and '-', no '..', no leading or trailing '.'.
 export function branchFor(ticket, prefix = 'of/') {
@@ -24,12 +25,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // lockStaleMs: a lock file older than this belongs to a git process that was killed (a live git holds its lock for
 // seconds), so it is removed; a younger one is contention, which clears by itself.
-export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run: runRaw = exec, lockStaleMs = 60_000 }) {
+// policy: a read of the remote (ls-remote, fetch) ends after policy.callTimeout, every other git call (checkout, worktree add,
+// merge, status) after policy.pushTimeout, so a half-open connection or a hung volume never holds a run slot for the exec default.
+export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', run: runRaw = exec, lockStaleMs = 60_000, policy = DEFAULT_POLICY }) {
   // A git call that hits a lock tries again a few times with a short jitter (runs of one repo start in the same tick
   // and contend for the same ref and config locks), and first removes a stale lock a killed git left behind.
   const run = async (cmd, args, o) => {
     for (let i = 0; ; i++) {
-      try { return await runRaw(cmd, args, o); }
+      try { return await runRaw(cmd, args, { timeout: policy.pushTimeout, ...o }); }
       catch (e) {
         if (cmd !== 'git' || i >= 3 || !GIT_LOCK_TEXT.test(String(e?.message ?? e))) throw e;
         let cleared = false;
@@ -46,6 +49,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
   const ticketOf = id => { const s = String(id), i = s.indexOf('#'); return i >= 0 ? s.slice(0, i) : s; };
   const branch = (id, ticket) => branchFor(ticket ?? ticketOf(id), prefix);
   const git = (...a) => run('git', ['-C', repo, ...a]);
+  const net = (...a) => run('git', ['-C', repo, ...a], { timeout: policy.callTimeout });
   const ok = p => p.then(() => true, () => false);
   const has = b => ok(git('rev-parse', '--verify', '--quiet', `refs/heads/${b}`));
   // The run a ticket branch was last started for (git config, so no table holds it).
@@ -58,12 +62,12 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     if (base === 'HEAD') return 'HEAD';
     let head = base;
     if (!head) {
-      const sym = await git('ls-remote', '--symref', remote, 'HEAD').catch(e => { throw kinded(e, `cannot read ${remote}'s default branch`); });
+      const sym = await net('ls-remote', '--symref', remote, 'HEAD').catch(e => { throw kinded(e, `cannot read ${remote}'s default branch`); });
       head = String(sym).match(/^ref:\s+refs\/heads\/(\S+)\s+HEAD/m)?.[1];
       if (!head) throw Object.assign(new Error(`${remote} names no default branch`), { kind: 'fatal' });
     }
     head = head.replace(/^refs\/heads\//, '').replace(new RegExp(`^${remote}/`), '');
-    await git('fetch', '--quiet', remote, `+refs/heads/${head}:refs/remotes/${remote}/${head}`).catch(e => { throw kinded(e, `cannot fetch ${remote}/${head}`); });
+    await net('fetch', '--quiet', remote, `+refs/heads/${head}:refs/remotes/${remote}/${head}`).catch(e => { throw kinded(e, `cannot fetch ${remote}/${head}`); });
     return `refs/remotes/${remote}/${head}`;
   }
 
@@ -125,6 +129,9 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       // which is removed and made again, never reused.
       const ready = async () => String(await git('config', '--get', `branch.${b}.of-ready`).catch(() => '')).trim() === String(id);
       if (existsSync(path)) {
+        // A job killed in the middle of the agent's `git add` or `git commit` leaves its index.lock. A run has one job at a
+        // time and its agent group dies with it, so no process owns that lock now: it goes before the first git call of the resume.
+        try { rmSync(join(String(await run('git', ['-C', path, 'rev-parse', '--absolute-git-dir'])).trim(), 'index.lock'), { force: true }); } catch { /* not a worktree yet: the add below remakes it */ }
         if (await ready()) return path;
         // A worktree made under an older naming sits on its own branch and predates the marker: it stays.
         const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
@@ -188,8 +195,8 @@ export const GENERATED = [
 // the branch now holds main. Any other conflict undoes the merge and gives false: the session resolves it.
 // branch is the run's own branch: a worktree on any other branch (the agent moved it) is left alone, and only that branch is pushed.
 // push(): how the merged branch goes out (the engine passes its screened push); the default is a plain git push of the branch.
-export async function settleGenerated({ cwd, branch, generated = GENERATED, remote = 'origin', base, run = exec, push }) {
-  const git = (...a) => run('git', a, { cwd });
+export async function settleGenerated({ cwd, branch, generated = GENERATED, remote = 'origin', base, run = exec, push, timeout = DEFAULT_POLICY.pushTimeout }) {
+  const git = (...a) => run('git', a, { cwd, timeout });
   if (String(await git('rev-parse', '--abbrev-ref', 'HEAD')).trim() !== branch) return false;
   // The base the run started from (agent.base); not set: the remote's default branch, main only when git cannot say.
   base = String(base ?? await git('symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`).then(s => String(s).trim().replace(new RegExp(`^${remote}/`), ''), () => 'main')).replace(/^refs\/heads\//, '').replace(new RegExp(`^${remote}/`), '');
@@ -208,7 +215,7 @@ export async function settleGenerated({ cwd, branch, generated = GENERATED, remo
         writeFileSync(join(cwd, f), String(await git('merge-file', '-p', '--union', o, b, t)));
       } else {
         await git('checkout', '--theirs', '--', f);
-        if (how(f).run) await run('sh', ['-c', how(f).run], { cwd });
+        if (how(f).run) await run('sh', ['-c', how(f).run], { cwd, timeout });
       }
       await git('add', '--', f);
     }

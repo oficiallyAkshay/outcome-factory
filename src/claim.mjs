@@ -1,6 +1,6 @@
 // One engine per Mac. A running engine claims <home>/engine.json (home is OF_HOME, else ~/.outcome-factory) so a
 // second `serve` stands down and anything that wants the engine reads its address from there instead of guessing a port.
-import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, openSync, closeSync, writeSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, openSync, closeSync, writeSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -66,6 +66,8 @@ export function lock({ home = engineHome(), pid = process.pid, except = [] } = {
       let text; try { text = readFileSync(lockFile(home), 'utf8'); } catch { continue; } // gone meanwhile: try again
       const [held, started] = holder(text);
       if (held === pid) return true;
+      // A file with no pid yet is a starter between its create and its write (a moment): it holds the lock. A file that stays so is a dead starter's.
+      if (!held && Date.now() - statSync(lockFile(home), { throwIfNoEntry: false })?.mtimeMs < 2000) return false;
       if (Number.isInteger(held) && held > 0 && same(held, started) && !except.includes(held)) return false;
       // stale (or half-written by a dead process): take it over, alone
       try { create(guardFile, stamp); }

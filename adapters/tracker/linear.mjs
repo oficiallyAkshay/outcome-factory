@@ -4,10 +4,10 @@
 // The interface every tracker adapter follows is in README.md next to this file.
 import { createHash } from 'node:crypto';
 import { intentOf as intentOfState, tickLine } from '../../src/stage.mjs';
+import { PUSH_TRIES } from '../../src/policy.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
-const PUSH_TRIES = 3;
 
 // Inbound: a Linear state (by name first, then by type) maps to the ticket's intent: open, closed or cancelled (or
 // a stage name that stands for one: done is closed, stopped is cancelled, ready, running and waiting are open).

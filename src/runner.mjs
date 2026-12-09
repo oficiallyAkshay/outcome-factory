@@ -8,7 +8,7 @@ import { takeInstructions, giveInstructions, raise, classOf, answerInstruction }
 import { httpError } from './http-error.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
-import { classify, isLocalFault } from './error-kind.mjs';
+import { classify, isLocalFault, isServerFault } from './error-kind.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -82,7 +82,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
         // checks again after a backoff that grows with each fault in a row.
         // A run of them longer than limits.transientTries fails the step, as a code step does.
-        if (kindOf(e) === 'transient') return transientLeft(prior, policy) ? holdTransient(db, { run, sid, prior, e, policy }) : failStep(db, run, sid, e, rules.classes);
+        if (kindOf(e) === 'transient') return transientLeft(prior, policy, e) ? holdTransient(db, { run, sid, prior, e, policy }) : failStep(db, run, sid, e, rules.classes);
         // A billing refusal is no fault of the branch: no agent round. One question per repository tells the owner once; its finding entry is the hold.
         if (kindOf(e) === 'billing') {
           if (!billingHold(db, ticket.repo)) {
@@ -95,7 +95,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // Failed checks go back the same way, with the failing checks named.
         // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
         const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
-        if (cwd && transientLeft(prior, policy) && (await settleGenerated({ cwd, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote, push: () => (adapters.githubFor?.(ticket) ?? adapters.github).push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id }) }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
+        if (cwd && transientLeft(prior, policy, e) && (await settleGenerated({ cwd, timeout: policy.pushTimeout, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote, push: () => (adapters.githubFor?.(ticket) ?? adapters.github).push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id }) }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
         // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
         // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
         if (e?.checksFailed && e.head) {
@@ -209,7 +209,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return { state: 'waiting', step: sid, asked: round };
         }
         // A short fault waits and tries again, a bounded number of times in a row; earlier steps stay done.
-        if (kindOf(e) === 'transient' && transientLeft(prior, policy))
+        if (kindOf(e) === 'transient' && transientLeft(prior, policy, e))
           return holdTransient(db, { run, sid, prior, e, policy });
         if (tries++ < (step.retries ?? 0)) continue;
         // A code step the repository refuses (a push its hooks reject) goes back to the agent with the reason (onFail).
@@ -231,16 +231,19 @@ function noteProof(db, ticket, at, proof) {
   if (proof) db.addEntry({ ticket: ticket.id, kind: 'proof', body: proof, key: `proof:${at}:${proof.sessionId}` });
 }
 
-// True while the step may wait out one more short fault in a row (limits.transientTries counts them).
-function transientLeft(prior, policy = {}) {
-  return (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1;
+// True while the step may wait out one more short fault in a row (limits.transientTries counts them). An outage (the
+// network or the service is down) is no count: the step keeps waiting, with the capped back-off, until it ends.
+function transientLeft(prior, policy = {}, e) {
+  return isServerFault(e) || (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1;
 }
 
-// The step waits out a short fault: the controller resumes the run once retryAt has passed.
+// The step waits out a short fault: the controller resumes the run once retryAt has passed. `faults` grows the back-off
+// with every fault in a row; `tries` counts only the faults that are no outage.
 function holdTransient(db, { run, sid, prior, e, policy = {} }) {
-  const tries = (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) + 1;
-  const retryAt = e?.retryAt ?? db.now() + backoff(tries, policy.stepBackoff, policy.stepBackoffMax);
-  db.setStep(run, sid, 'waiting', { retryAt, tries, kind: 'transient', error: String(e?.message ?? e) });
+  const was = prior?.state === 'waiting' ? prior.output ?? {} : {};
+  const faults = (was.faults ?? was.tries ?? 0) + 1, tries = (was.tries ?? 0) + (isServerFault(e) ? 0 : 1);
+  const retryAt = e?.retryAt ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
+  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
 

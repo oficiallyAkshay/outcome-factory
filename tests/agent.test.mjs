@@ -84,6 +84,17 @@ test('an error result still records proof, then fails', async () => {
   await assert.rejects(cliAgent({ run: async () => err }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), e => /error_max_turns/.test(e.message) && e.proof.costUsd === 0.5);
 });
 
+test('a stopped session is classified from what the CLI reports, never from the agent\'s own words', async () => {
+  const { classify } = await import('../src/error-kind.mjs');
+  const ask = line => cliAgent({ run: async () => line }).run({ index: 'i.md', ticket, outputs: {} }).catch(e => e);
+  const line = (subtype, extra, result) => JSON.stringify({ type: 'result', subtype, is_error: true, result, session_id: 's', usage: { input_tokens: 1, output_tokens: 2 }, ...extra });
+  assert.equal(classify(await ask(line('error_max_turns', {}, 'I fixed the retry of HTTP 503 and the rate limit, then ran out of turns'))), 'fatal');
+  assert.equal(classify(await ask(line('success', { api_error_status: 503 }, 'API Error'))), 'transient');
+  const limited = await ask(line('success', { api_error_status: 429 }, 'API Error'));
+  assert.equal(classify(limited), 'transient');
+  assert.equal(limited.status, 429);
+});
+
 test('the other presets are data only and build their own command lines', async () => {
   assert.deepEqual(JSON.parse(JSON.stringify(PRESETS)), PRESETS);
   assert.ok(PRESETS.codex && PRESETS['gemini-cli']);
@@ -129,6 +140,31 @@ test("making a run's worktree runs none of the repository's checkout hooks (an i
   const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
   await wt.open('run/h');
   assert.ok(!existsSync(mark));
+});
+
+test('a resumed run starts with no index.lock left by the killed job, so its first git add works', async () => {
+  const { repo, g } = gitRepo();
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
+  const p = await wt.open('run/lock');
+  const gitdir = String(g('-C', p, 'rev-parse', '--absolute-git-dir')).trim();
+  writeFileSync(join(gitdir, 'index.lock'), '');
+  assert.throws(() => g('-C', p, 'add', '-A'), /index\.lock/, 'the lock blocks git');
+  assert.equal(await wt.open('run/lock'), p);
+  assert.ok(!existsSync(join(gitdir, 'index.lock')));
+  g('-C', p, 'add', '-A');
+});
+
+test('a read of the remote ends after the call time and every other git call after the push time, never the exec default', async () => {
+  const { repo, g } = gitRepo();
+  g('remote', 'add', 'origin', repo); // the repository is its own remote: the fetch and the read of its default branch work
+  const seen = [];
+  const run = async (cmd, args, o) => { seen.push([args.find(a => ['fetch', 'ls-remote', 'worktree', 'config'].includes(a)), o?.timeout]); return realExec(cmd, args, o); };
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')), run, policy: { callTimeout: 111_000, pushTimeout: 222_000 } });
+  await wt.open('run/t');
+  const by = k => seen.filter(([a]) => a === k).map(([, t]) => t);
+  assert.ok(by('fetch').length && by('ls-remote').length);
+  for (const t of [...by('fetch'), ...by('ls-remote')]) assert.equal(t, 111_000);
+  for (const t of [...by('worktree'), ...by('config')]) assert.equal(t, 222_000);
 });
 
 test('one git worktree per run: created, reused on resume, removed when done', async () => {

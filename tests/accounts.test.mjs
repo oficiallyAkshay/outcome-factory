@@ -160,3 +160,19 @@ test('a pause the pool writes tells the app once, and an unchanged write tells n
   db.setCapacityUntil(null);
   assert.equal(db.capacityUntil(), null);
 });
+
+test("the pool's recheck wait is the policy's recheck, not a default of its own", async () => {
+  const { buildEngine } = await import('../src/engine.mjs');
+  const { resolvePolicy } = await import('../src/policy.mjs');
+  const db = open(':memory:');
+  const cfg = { adapters: { agent: {}, accounts: [{ name: 'a', kind: 'subscription', configDir: '/a', limit: 1, usedNow: 1 }] }, runbooks: {}, workflows: {}, base: process.cwd(), policy: resolvePolicy({ recheckMinutes: 1 }) };
+  const { adapters } = await buildEngine(cfg, { db });
+  await assert.rejects(adapters.agent.run({ db, run: 'r', step: {}, index: 'i.md', ticket: { id: 'T-1' }, outputs: {} }), e => /capacity/.test(e.message));
+  assert.ok(db.capacityUntil() - db.now() <= 60_000, 'the pause lasts the policy recheck of one minute');
+});
+
+test('a limit is read from the status an error carries first; an error tagged fatal carries the agent\'s words and is never read', () => {
+  assert.ok(isLimitError(Object.assign(new Error('agent stopped'), { status: 429 })));
+  assert.ok(!isLimitError(Object.assign(new Error('rate limit'), { status: 503 })));
+  assert.ok(!isLimitError(Object.assign(new Error('agent stopped: the quota service test fails with 429'), { kind: 'fatal' })));
+});

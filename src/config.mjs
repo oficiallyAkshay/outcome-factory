@@ -240,7 +240,7 @@ function signature(path) {
   return parts.join('|');
 }
 
-export function watchConfig(file, onChange, log = () => {}, { interval = 1000, debounce = 200, validate } = {}) {
+export function watchConfig(file, onChange, log = () => {}, { interval = 1000, debounce = 200, validate, settled = () => {} } = {}) {
   const path = resolve(file);
   let timer = null;
   let last = null;
@@ -255,10 +255,11 @@ export function watchConfig(file, onChange, log = () => {}, { interval = 1000, d
       const keys = last ? restartKeys(last, next) : [];
       last = next;
       onChange(next);
+      settled(null);
       log(`config reloaded from ${path}`);
       for (const k of keys) log(`restart needed: ${k}`);
     }
-    catch (e) { log(`config not reloaded, old config kept: ${e.message}`); }
+    catch (e) { log(`config not reloaded, old config kept: ${e.message}`); settled(e); }
   };
   const poll = setInterval(() => {
     const cur = signature(path);

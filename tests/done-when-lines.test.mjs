@@ -41,6 +41,16 @@ test('the review records a verdict for each line with its value, evidence and ru
     [['met', 'loads in 1s', 'opened the page', 'r1'], ['not met', '3', null, 'r1'], ['met', null, null, 'r1']]);
 });
 
+test('one review files at most startFails x reviewRounds tickets, and files none when it asks for more', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
+  const many = n => ({ verdict: 'more', tickets: Array.from({ length: n }, (_, i) => ({ title: `Piece ${i}` })), lines: [{ line: 1, met: false }] });
+  const run = n => builtins({ tracker: local({ db }) }, { policy: { startFails: 2, reviewRounds: 2 } }).code['outcome.apply']({ db, run: 'r1', ticket: db.ticket('G'), outputs: { review: many(n) }, step: {} });
+  await assert.rejects(run(5), /5 tickets; one review files at most 4/);
+  assert.equal(db.children('G').length, 0);
+  assert.equal((await run(4)).made.length, 4);
+});
+
 test('an outcome is met only when every line is met', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });

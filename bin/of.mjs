@@ -14,12 +14,12 @@ import { createApi } from '../src/api.mjs';
 import { schedule } from '../src/router.mjs';
 import { modeOf, layoutOf } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
-import { serial, periodic, pullAndTick, trackerHealth } from '../src/intake.mjs';
+import { serial, periodic, pullAndTick, trackerHealth, fault, healed, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
-import { install, doctor, format } from '../src/setup.mjs';
+import { install, doctor, format, bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
 import { running, lock, claim, release, newToken } from '../src/claim.mjs';
 import { importLessons, learn } from '../src/lessons.mjs';
@@ -58,6 +58,9 @@ function openOnly() {
 async function boot() {
   const cfg0 = loadConfig(o.config);
   mkdirSync(dirname(cfg0.db), { recursive: true });
+  try { const b = await bootOne(cfg0); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; } // the reason stays where doctor and status read it
+}
+async function bootOne(cfg0) {
   const db = open(cfg0.db);
   const cfg = guardBoot(db, cfg0); // a lane the file turns live against a held cutover decision stays held
   let b;
@@ -170,7 +173,7 @@ const commands = {
     const why = await standDown({ except });
     if (why) return console.log(why);
     process.once('exit', () => release());
-    const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); release(); process.exit(1); };
+    const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); try { bootFailed(loadConfig(o.config).db, e); } catch {} release(); process.exit(1); };
     if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
     const b = await boot();
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
@@ -191,7 +194,8 @@ const commands = {
     // A stray failure in an event callback is logged; the serve loop stays up.
     process.on('uncaughtException', e => console.error('uncaught:', e?.stack ?? e));
     process.on('unhandledRejection', e => console.error('unhandled rejection:', e?.stack ?? e));
-    const one = serial(e => console.error(e.message)); // one tick at a time
+    const one = serial(e => { console.error(e.message); fault(b.db, 'tick', e); }); // one tick at a time; a tick that throws leaves its reason as an alarm
+    tickFinished(b.db); // the clock of the stalled-tick check starts with the engine
     const work = tracker(); // the periodic chains below: a stop or a restart waits for them (bounded) before the database closes
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
@@ -204,8 +208,8 @@ const commands = {
       const ms = b.ctl.nextDue?.();
       if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(Math.max(ms + 5, 1000), 2 ** 31 - 1)); dueTimer.unref?.(); }
     };
-    const loop = one(async () => { try { platform.rotateLog(); await pullAndTick(b); } finally { arm(); } });
-    const wake = one(async () => { try { await pullAndTick(b, { pull: false }); } finally { arm(); } }); // tick, then push at once; a paused tick is cheap and holds the sessions at once
+    const loop = one(async () => { try { platform.rotateLog(); await pullAndTick(b); tickFinished(b.db); } finally { arm(); } });
+    const wake = one(async () => { try { await pullAndTick(b, { pull: false }); tickFinished(b.db); } finally { arm(); } }); // tick, then push at once; a paused tick is cheap and holds the sessions at once
     sched.listen(b.db, 'event', wake); // a new event wakes the controller at once
     loop();
     // The pull beat re-reads the live config each time, so a changed pullEverySeconds applies at the next beat.
@@ -232,18 +236,19 @@ const commands = {
     const learnOne = serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent, b.cfg.learn));
     // Stray pull requests (an open one on the engine's branches with no live run): closed with a comment, or adopted
     // with "github": { "strays": "adopt" }; once an hour ("strays": { "everyHours": n } changes it), never inside the tick.
-    const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix }));
+    const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix, limit: b.cfg.policy.startFails }));
     const due = periodic({
       update: { hours: () => b.cfg.update.everyHours ?? 6, first: 60_000, run: work.track('update', check) },
       learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: work.track('learn', learnOne) },
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
     }, { paused: () => b.cfg.paused });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
-    sched.interval(() => { try { b.db.snapshot(); } catch (e) { console.error(`snapshot failed: ${e.message}`); } }, 3_600_000).unref(); // an hourly copy of the work database
+    sched.interval(() => { try { b.db.snapshot(); healed(b.db, 'snapshot'); } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(b.db, 'snapshot', e); } }, 3_600_000).unref();
+    sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own // an hourly copy of the work database
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
     // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
     sched.own(watchConfig(o.config, cfg => { cfg = bootView(b.pinned, guardReload(b.db, b.cfg, cfg, b.pinned.cutover)); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
-      if (!restartKeys(b.pinned, cfg, ['boot']).length) { b.proc.config = pinConfig(o.config, cfg.text).path; b.pinned = cfg; } prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }) }));
+      if (!restartKeys(b.pinned, cfg, ['boot']).length) { b.proc.config = pinConfig(o.config, cfg.text).path; b.pinned = cfg; } prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }), settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
   },
   async update() {
     const r = await update({ install: !o.check });
@@ -261,8 +266,9 @@ const commands = {
     const next = schedule(db, layoutOf(cfg.lanes, cfg.slots, cfg.pools)).live.map(p => `${p.ticket.id}@${p.lane}`);
     const tracker = trackerHealth(db);
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
+    const faults = engineFaults(cfg.db), age = tickAge(db);
     const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';
-    console.log(o.json ? JSON.stringify({ engine, stages: by, next, screen: screenState(cfg.screen), ...(tracker && { tracker }) }) : [line, `tickets ${t.length} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...failing].join('\n'));
+    console.log(o.json ? JSON.stringify({ engine, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, ...(tracker && { tracker }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${t.length} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...failing, ...faults.map(f => `fault: ${f}`)].join('\n'));
   },
   schema([sub, ...files]) {
     if (sub !== 'check' || !files.length) return console.log('outcome-factory schema check <file...> [--schema config|runbook|workflow|lane|ticket|entry|event]');

@@ -1,7 +1,7 @@
 // One engine per Mac: the claim file, the refusal of a second serve, stale claims, and the planned restart.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
@@ -107,6 +107,15 @@ test('of tick refuses to run a second controller while an engine runs, and ticks
     await first.exited;
     assert.equal(cli('tick').status, 0);
   } finally { first.kill('SIGKILL'); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a lock file with no pid yet belongs to a starter that is writing it; one left empty for long is stale', () => {
+  const home = tmp();
+  writeFileSync(lockFile(home), '');
+  assert.equal(lock({ home, pid: process.pid + 1 }), false, 'a second starter does not take a lock that is being written');
+  const old = new Date(Date.now() - 10_000);
+  utimesSync(lockFile(home), old, old);
+  assert.equal(lock({ home, pid: process.pid + 1 }), true, 'an empty lock left by a dead starter is taken over');
 });
 
 test('the engine lock is exclusive while its pid lives, and stale when the pid is dead or replaced', () => {

@@ -56,7 +56,7 @@ test('doctor passes a good setup and names the fix for each failure', async () =
   const src = configRepo();
   const good = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k' }, node: '22.13.0' });
   assert.deepEqual(good.lines.filter(l => !l.ok).map(l => l.name), []);
-  assert.deepEqual(good.lines.map(l => l.name), ['node', 'node:sqlite', 'gh auth', 'agent cli', 'tracker key', 'config', 'outbound screen', 'port']);
+  assert.deepEqual(good.lines.map(l => l.name), ['node', 'node:sqlite', 'gh auth', 'agent cli', 'tracker key', 'config', 'outbound screen', 'engine faults', 'port']);
 
   const busy = createServer().listen(0, '127.0.0.1');
   await new Promise(r => busy.once('listening', r));

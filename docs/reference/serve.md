@@ -17,6 +17,22 @@ Every command reads `--config <file>` (default `outcome-factory.json` in the cur
 
 Back to the [README](../../README.md) · [all commands](./)
 
-Stray pull requests: once an hour, `serve` looks for open pull requests on the engine's branches (`adapters.agent.branchPrefix`, `of/` by default) whose ticket has no live run and whose last run did not end done. Each is closed with a comment and a finding on its ticket. With `"github": { "strays": "adopt" }` under `adapters`, an open ticket keeps its pull request instead: the ticket starts again and its run reuses the pull request; one no open ticket can take is still closed.
+Stray pull requests: once an hour, `serve` looks for open pull requests on the engine's branches (`adapters.agent.branchPrefix`, `of/` by default) whose ticket has no live run and whose last run did not end done. Each is closed with a comment and a finding on its ticket. With `"github": { "strays": "adopt" }` under `adapters`, an open ticket keeps its pull request instead: the ticket starts again and its run reuses the pull request; one no open ticket can take is still closed. A ticket whose last `limits.startFails` runs (5 by default) all failed is not adopted again: its pull request is closed, and the finding says why.
 
 Learning: with `"learn": { "everyHours": 24 }` in the config, `serve` runs the learning pass on that interval (off by default). The pass reads the runs that ended since the last pass and asks the agent for lessons; each one is stored as proposed, with the runs it came from. `outcome-factory learn` runs one pass now. `outcome-factory lessons import <folder> [--scope all|repo:<name>|board:<name>]` fills the store from a folder of markdown lesson files (one lesson per list item, or per heading with no list under it) as kept lessons; a text already stored is not added again. Kept lessons go into every agent prompt of their scope. The owner keeps or retires lessons through `POST /api/lessons/:id`.
+
+Faults: an engine fault leaves one reason where `status`, `doctor` and the API read it. A tick that throws, a config reload that fails, a snapshot that fails, a job that cannot load and a tick that has not finished for `limits.recheckMinutes` each keep one alarm, keyed `engine:<what>`, with a count; the next success clears it. `GET /api/stats` returns `tick_age_ms`, the time since the last tick finished. A boot that fails (a bad migration, a runbook the check refuses, a port in use) writes its reason to `boot-failed.txt` beside the work database, and the next good boot removes it. A migration that fails drops the copy it took first and prunes nothing, so a boot that fails again and again never rotates the good snapshots away.
+
+What grows and what prunes it:
+
+| Store | Pruned |
+| --- | --- |
+| `events` | Never. A kernel trigger keeps them append only, on purpose; the questions the engine asks of them read an index. |
+| `entries`, `steps`, `runs`, `run_inputs`, `blobs`, `outcomes`, `lines`, `lessons` | Never. Each tick reads only the open runs, the unhandled events and the runs that still need a disarm. |
+| `alarms` | One row per key; a recovered alarm keeps its row with count 0. |
+| `meta`, intake `kv` | One row per cancelled run that opened a pull request (`disarmed:`) and one per tracker issue; never pruned. |
+| Snapshots of the work database (`<db>.snapshots/`) | The newest 5 are kept. |
+| Pinned configs (`.config-*.json`) | Removed after an hour, by the serving engine. |
+| `serve.log` | Rotated at 10 MB, 5 files kept. |
+| Worktrees | Removed when the run ends; a run that waits keeps its worktree. |
+| `of/*` branches | Deleted only for a done run whose tip is on the remote. |

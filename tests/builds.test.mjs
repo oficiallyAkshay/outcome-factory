@@ -184,7 +184,7 @@ test('a short fault in a code step waits and tries again; it fails with its kind
   const db = open(':memory:');
   const runbook = { id: 'b', steps: [{ id: 'push', kind: 'code', run: 'push' }] };
   let n = 0;
-  const code = { push: () => { n++; throw Object.assign(new Error('connection reset'), { kind: 'transient' }); } };
+  const code = { push: () => { n++; throw Object.assign(new Error('Another git process seems to be running'), { kind: 'transient' }); } };
   let res;
   for (let i = 0; i < TRANSIENT_TRIES; i++) res = await runJob(db, { run: 'r', runbook, ticket: { id: 'T-8' }, code });
   assert.equal(n, TRANSIENT_TRIES);
@@ -397,6 +397,19 @@ test('a capacity pause lists no claim or wait deadline that its early return can
   db.setCapacityUntil(t + 3 * 3600_000);
   await ctl.tick();
   assert.equal(ctl.nextDue(), 3 * 3600_000, 'the only timer in a pause is its end');
+});
+
+test('the sweep moves its watermark only after it has handled the runs, so a crash in the middle forgets none', async () => {
+  const db = open(':memory:');
+  const seen = [];
+  const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async () => { seen.push(db.meta('swept_at')); } };
+  db.upsertTicket({ id: 'T-32', source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
+  db.startRun({ id: 'T-32#1', ticket: 'T-32', job: 'build' });
+  db.moveRun('T-32#1', ['running'], 'cancelled');
+  db.meta('swept_at', 1);
+  await createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, adapters: { agent } }).tick();
+  assert.deepEqual(seen, ['1'], 'while the removal ran the watermark still held its old value');
+  assert.ok(Number(db.meta('swept_at')) > 1);
 });
 
 test('a failed worktree removal, and the sweep watermark, survive an engine restart', async () => {

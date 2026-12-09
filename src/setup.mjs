@@ -1,7 +1,7 @@
 // Set up an install: `install` takes a config repository (a git url or a folder),
 // checks the tools it lists and writes the service; `doctor` checks that the machine can run the engine.
 // Every check returns a line: ok or not, what it saw, and the fix.
-import { existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve, dirname, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createServer } from 'node:net';
@@ -12,6 +12,22 @@ import * as platform from '../adapters/platform/index.mjs';
 import { loadConfig, DEFAULTS } from './config.mjs';
 import { checkConfig } from './workflows.mjs';
 import { screenState } from './screen.mjs';
+import { open } from './db.mjs';
+
+// The reason the last boot failed (a bad migration, a bad runbook, a port in use) sits in a file beside the database, where
+// the database itself may be what failed. A boot that works removes it. Doctor and status read it, with the engine's alarms.
+const bootFile = db => join(dirname(db), 'boot-failed.txt');
+export const bootFailed = (db, e) => { try { writeFileSync(bootFile(db), `${new Date().toISOString()} ${e?.message ?? e}\n`); } catch {} };
+export const bootWorked = db => rmSync(bootFile(db), { force: true });
+export function engineFaults(dbPath) {
+  const out = [];
+  try { out.push(`boot failed ${readFileSync(bootFile(dbPath), 'utf8').trim()}`); } catch {}
+  if (existsSync(dbPath)) {
+    let db;
+    try { db = open(dbPath); out.push(...db.alarms().filter(a => a.key.startsWith('engine:')).map(a => `${a.text} (x${a.count})`)); } catch (e) { out.push(`the work database does not open: ${e.message}`); } finally { try { db?.close(); } catch {} }
+  }
+  return out;
+}
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isUrl = s => /^(\w+:\/\/|git@)/.test(s) || s.endsWith('.git');
@@ -106,6 +122,7 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
       'add the index files and clone the repos, or fix the "index" of those agent steps and the paths in adapters.repos');
   }
   if (cfg) { const st = screenState(cfg.screen); line('outbound screen', st.ok, st.detail, 'fix screen.wordsFile in the config: the list is a file of one pattern a line'); }
+  if (cfg) { const faults = engineFaults(cfg.db); line('engine faults', !faults.length, faults.join('; ') || 'none recorded', 'fix what the line says, then restart the engine'); }
   const port = cfg?.port ?? DEFAULTS.port;
   line('port', await portFree(port), `127.0.0.1:${port}`, `stop what holds port ${port}, or set "port" to a free one`);
   return { ok: lines.every(l => l.ok), lines };

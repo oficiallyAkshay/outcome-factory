@@ -31,7 +31,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   let pool;
   const poolOf = () => (pool ??= (async () => {
     const accounts = a.accounts ?? (claude && swap ? await detect() : null);
-    return accounts?.length ? accountPool({ accounts, db: db ?? open(':memory:') }) /* with no work database the pool keeps its state in memory */ : null;
+    return accounts?.length ? accountPool({ accounts, db: db ?? open(':memory:'), recheckMs: pol.recheck }) /* with no work database the pool keeps its state in memory */ : null;
   })());
   // Each lane's ability catalog (lanes[].abilities) goes into the prompt of a run in that lane. Every worktree lives under
   // one parent folder beside the database (agent.worktrees to name another); macOS Spotlight skips a folder named *.noindex.
@@ -50,7 +50,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     // Every repository's GitHub adapter, for the sweeps that span them (stray pull requests).
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy })) : null,
     githubFor: a.repos ? (t => { const r = repoOf(a.repos, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy }); }) : null,
-    chat: chat(a.chat ?? {}),
+    chat: chat({ timeoutMs: pol.callTimeout, ...(a.chat ?? {}) }),
   };
   // What a run follows, beside its adapters (the doors): the outbound screen's settings (protected paths, deletion cap,
   // known hosts, private word list file), the engine's address that links in posts point at (the public one when set),

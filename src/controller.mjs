@@ -160,14 +160,15 @@ export function createController(db, cfg) {
         db.meta('loadfaults', g);
         const wait = backoff(g, pol('stepBackoff'), pol('stepBackoffMax'));
         db.moveRun(runId, ['running'], 'running', { claimUntil: db.now() + wait });
-        log(`${runId} job could not load (fault ${g}); ${g === 1 ? 'ALARM: ' : ''}resumes in ${Math.round(wait / 1000)} s, not charged to the run`);
+        db.alarm({ key: 'engine:load', text: `a job could not load (fault ${g}): the runs resume after ${Math.round(wait / 1000)} s and are not charged` });
+        log(`${runId} job could not load (fault ${g}); resumes in ${Math.round(wait / 1000)} s, not charged to the run`);
         return;
       }
       const wrote = db.runSteps(runId).some(s => s.at >= launched);
       const progressed = wrote && !localFault;
       const n = progressed ? 0 : db.startFails(runId) + 1;
       db.setStartFails(runId, n);
-      if (progressed) db.meta('loadfaults', null); // a job that wrote steps shows the loader works again
+      if (progressed) { db.meta('loadfaults', null); db.clearAlarm('engine:load'); } // a job that wrote steps shows the loader works again
       if (n >= pol('startFails')) {
         const error = `job ${runId} died ${n} times ${wrote ? 'on a local fault' : 'before any step wrote'} (${signal ?? code})`;
         if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
@@ -194,8 +195,7 @@ export function createController(db, cfg) {
   // Each such run's worktree is removed here; the runner removes the worktree of a run it ends itself.
   async function sweep() {
     if (!adapters.agent?.finish) return;
-    const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback'));
-    db.meta('swept_at', db.now());
+    const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')), mark = db.now();
     // A done run is here too: its job may have died between the end of the run and the removal.
     const runs = new Map(db.runsEndedSince(since).map(r => [r.id, r]));
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
@@ -205,6 +205,7 @@ export function createController(db, cfg) {
       catch (e) { unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`); }
     }
     keepUnswept();
+    db.meta('swept_at', mark); // after the runs are handled and the failed ones kept: a crash before this repeats the sweep, it never forgets a run
   }
 
   // Runs that a job from an earlier engine process still holds (an update handed them over): the machine stays
@@ -275,12 +276,12 @@ export function createController(db, cfg) {
   // A live run's arm step then reads MERGE_LATER.
   const disarmedHold = new Set();
   async function disarmArmed(states, why) {
-    for (const { id: run, state } of db.runsIn(...states).filter(r => db.pr(r.id) !== null)) {
+    for (const { id: run, state } of db.armedRuns(...states)) {
       const live = OPEN_RUN.includes(state);
       // The once-per-pause memory is keyed by run and state: a run that moves to 'cancelled' in the pause (its in-flight
       // arm landed after the first disarm) is disarmed again, under the ended-run record.
       const holdKey = `${run}:${state}`;
-      if (disarmedHold.has(holdKey) || (!live && db.meta(`disarmed:${run}`))) continue;
+      if (disarmedHold.has(holdKey)) continue;
       // A short fault waits out its retry time; it never counts toward the give-up.
       if (Number(db.meta(`disarmwait:${run}`) ?? 0) > db.now()) continue;
       const ticket = db.ticket(db.run(run).ticket);
