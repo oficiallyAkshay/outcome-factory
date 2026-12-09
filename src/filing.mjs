@@ -200,7 +200,13 @@ export function namePicksPlan(plan, { sourceTitle, names = null }) {
 
 // Where the owner's picks are filed (owner ruling, 2026-12-09): into the ONE compound fix outcome the config names (`filing.compound`),
 // never a new top outcome per audit. With none named, or it closed, the outcome an earlier filing from this source made beside it, else a new one beside it.
+// A source that `filing.apart` names (or any ticket under it) keeps a fix outcome of its own, under that title, and never
+// feeds the compound (owner, 2026-12-09: the CI audit, the full audit and the design reviews each get their own).
 export function picksTarget(rules, db, source) {
+  for (let at = source, n = 0; at && n < 8; at = db.ticket(at)?.parent, n++) {
+    const title = rules?.filing?.apart?.[at];
+    if (title) return { into: db.tickets().find(t => open(t) && t.title?.endsWith(title))?.id ?? null, beside: true, title };
+  }
   const id = rules?.filing?.compound, t = id ? db.ticket(id) : null;
   if (t && open(t)) return { into: id, beside: false };
   return { into: fixOutcomeFor(db, source), beside: true };
