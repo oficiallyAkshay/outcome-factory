@@ -3,7 +3,9 @@ import { privateWords, screenText } from './screen.mjs';
 import { cleared } from './questions.mjs';
 
 // A stop raises its question on the parent.
+// A child ticket goes to the tracker, which is private: with screen.tracker false (the owner's tracker) its words are not screened.
 export function screenChildren(db, screen, parent, specs) {
+  if (screen?.tracker === false) return;
   cleared(db, parent, screenText(Object.fromEntries(specs.flatMap((t, i) => [[`ticket ${i + 1} title`, t.title], [`ticket ${i + 1} body`, t.body]])), privateWords(screen?.wordsFile)));
 }
 

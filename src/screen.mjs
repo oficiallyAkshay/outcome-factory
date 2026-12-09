@@ -91,6 +91,10 @@ export function screenText(texts, words = []) {
 // The words of the list that a text holds, as written in the text (the owner wants the question to name them, 2026-12-09).
 export const found = (words, s) => [...new Set(words.flatMap(w => { const g = new RegExp(w.source, w.flags.includes('g') ? w.flags : `${w.flags}g`); return [...String(s).matchAll(g)].map(m => m[0]); }))].slice(0, 5);
 
+// A public text with a private name is written again with a generic phrase, so no one has to approve it. Pure: text and words in, text out.
+export const GENERIC = 'a private repository';
+export const generalize = (text, words = []) => words.reduce((t, w) => t.replace(new RegExp(w.source, w.flags.includes('g') ? w.flags : `${w.flags}g`), GENERIC), String(text ?? ''));
+
 export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => [l.path, l.sign, l.text])]))).digest('hex');
 
 export function screenState(screen = {}) {

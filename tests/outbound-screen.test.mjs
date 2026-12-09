@@ -14,6 +14,7 @@ import { exec } from '../adapters/exec.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { screenDiff, screenState, screenHistory } from '../src/screen.mjs';
 import { replyJob } from '../src/questions.mjs';
+import { screenChildren } from '../src/child.mjs';
 
 // The steps over adapters that carry the engine's outbound screen.
 const wire = (adapters, screen, db) => builtins(screened(adapters, { screen, db }), { screen });
@@ -110,19 +111,65 @@ test('outbound-screen-private-word-in-public-text-stops-the-write', async () => 
   const { code } = wire({ github: hub, tracker }, { wordsFile: words }, db);
   db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
   const ctx = x => ({ db, run: 'r1', ticket: { id: 'T-1', title: 'Fix the page' }, outputs: {}, step: {}, ...x });
-  for (const step of [{ title: 'The secret project page' }, { body: 'For the Secret Project.' }]) {
-    const e = await stopOf(code['github.pr.open'](ctx({ step })));
-    assert.match(e.question.text, /private-words/);
-  }
+  // A public pull request is written again with a generic phrase, so it does not stop (see the rewrite test below).
   assert.equal((await stopOf(code['tracker.comment'](ctx({ outputs: { make: { result: 'did the secret project' } } })))).blocked, true);
   const review = { verdict: 'more', tickets: [{ title: 'Next part of the secret project' }] };
   assert.equal((await stopOf(code['outcome.apply'](ctx({ outputs: { review } })))).blocked, true);
-  assert.deepEqual([opened, posted, made], [[], [], []]);
+  assert.deepEqual([posted, made], [[], []]);
   // Clean text goes out.
   await code['github.pr.open'](ctx());
   await code['tracker.comment'](ctx({ outputs: { make: { result: 'fixed the page' } } }));
   assert.equal(opened.length, 1);
   assert.equal(posted.length, 1);
+});
+
+test('private-names-in-a-public-pull-request-and-release-are-written-as-a-generic-phrase', async () => {
+  const words = wordsFile('astra', 'nirman');
+  const opened = [], released = [];
+  const hub = { visibility: async () => 'public', openPr: async a => { opened.push(a); return 'u'; }, release: async a => { released.push(a); return 'u'; } };
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
+  const g = screened({ github: hub }, { screen: { wordsFile: words }, db }).github;
+  await g.openPr({ ticket: 'T-1', branch: 'of/T-1', title: 'Speed up Astra CI', body: 'Same as Nirman.' });
+  await g.release({ ticket: 'T-1', tag: 'v1', title: 'v1', notes: 'Built for Astra' });
+  assert.deepEqual([opened[0].title, opened[0].body, released[0].notes], ['Speed up a private repository CI', 'Same as a private repository.', 'Built for a private repository']);
+  assert.equal(db.entries('T-1', 'question').length, 0);
+  // A word in a branch name cannot be rewritten, so that still asks.
+  assert.equal((await stopOf(g.openPr({ ticket: 'T-1', branch: 'of/astra-fix', title: 'x', body: 'y' }))).blocked, true);
+});
+
+test('a-private-repository-is-not-screened-for-private-words', async () => {
+  const words = wordsFile('astra');
+  const opened = [], pushed = [];
+  const hub = { visibility: async () => 'private', diff: async () => diffOf('a.md', ['+Astra notes']), named: async () => true, push: async a => { pushed.push(a.branch); return a.branch; }, openPr: async a => { opened.push(a); return 'u'; } };
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
+  const g = screened({ github: hub }, { screen: { wordsFile: words }, db }).github;
+  await g.push({ ticket: 'T-1', branch: 'of/T-1' });
+  await g.openPr({ ticket: 'T-1', branch: 'of/T-1', title: 'Astra CI', body: 'Astra' });
+  assert.deepEqual([pushed, opened[0].title], [['of/T-1'], 'Astra CI']);
+  // The other rules still run there.
+  const secret = screened({ github: { ...hub, diff: async () => diffOf('a.md', ['+sk-' + 'a'.repeat(30)]) } }, { screen: { wordsFile: words }, db }).github;
+  assert.equal((await stopOf(secret.push({ ticket: 'T-1', branch: 'of/T-1' }))).blocked, true);
+  // A public one still asks about a private word in its diff.
+  const open2 = screened({ github: { ...hub, visibility: async () => 'public' } }, { screen: { wordsFile: words }, db }).github;
+  assert.equal((await stopOf(open2.push({ ticket: 'T-1', branch: 'of/T-1' }))).blocked, true);
+});
+
+test('child-tickets-for-the-private-tracker-are-not-screened-for-private-words', async () => {
+  const words = wordsFile('astra');
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
+  const specs = [{ title: 'Audit Astra', body: 'Astra CI' }];
+  assert.throws(() => screenChildren(db, { wordsFile: words }, 'T-1', specs), e => e.blocked === true);
+  screenChildren(db, { wordsFile: words, tracker: false }, 'T-1', specs);
+});
+
+test('the-github-adapter-reads-whether-its-repository-is-private', async () => {
+  const run = out => async () => out;
+  assert.equal(await github({ repo: 'o/r', run: run('{"private":true}'), guard: { before: async () => {} } }).visibility(), 'private');
+  assert.equal(await github({ repo: 'o/r', run: run('{"private":false}'), guard: { before: async () => {} } }).visibility(), 'public');
+  assert.equal(await github({ repo: 'o/r', run: async () => { throw new Error('nope'); }, guard: { before: async () => {} } }).visibility(), null);
 });
 
 test('outbound-screen-refuses-when-the-word-list-cannot-be-read', async () => {
@@ -295,8 +342,10 @@ test('outbound-screen-wraps-every-outbound-method-once', async () => {
   }, { screen: { wordsFile: words }, db });
   // A comment, a release note and a reply on a ticket stop with a typed question; a chat post has no ticket and refuses.
   assert.equal((await stopOf(out.tracker.comment('T-1', 'the Secret Project'))).blocked, true);
-  assert.equal((await stopOf(out.github.release({ tag: 'v1', notes: 'the secret project', ticket: 'T-1' }))).blocked, true);
-  assert.equal((await stopOf(out.github.openPr({ branch: 'of/T-1', title: 'x', body: 'the secret project', ticket: 'T-1' }))).blocked, true);
+  // A public release or pull request is written again with a generic phrase instead of stopping.
+  await out.github.release({ tag: 'v1', notes: 'the secret project', ticket: 'T-1' });
+  assert.deepEqual(sent.splice(0), [['release', 'the a private repository']]);
+  assert.equal((await stopOf(out.github.openPr({ branch: 'of/secret-project', title: 'x', body: 'y', ticket: 'T-1' }))).blocked, true);
   assert.equal((await stopOf(out.chat.post('the secret project'))).kind, 'refused');
   const reply = await stopOf(replyJob(db, 'T-1', { id: 'n1', text: 'why?' }, { agent: { reply: async () => 'it is the Secret Project' }, tracker: out.tracker }));
   assert.equal(reply.blocked, true);
