@@ -113,6 +113,19 @@ test('the stream pushes each committed change, entries included, and nothing tha
   srv.close();
 });
 
+test('a heartbeat that only renews the claim is no change for the stream; a takeover is one', () => {
+  const now = clock(), db = open(':memory:', { now });
+  db.upsertTicket(T('A-1'));
+  db.startRun({ id: 'r1', ticket: 'A-1', job: 'ship', ttl: 1, owner: 'o' });
+  const epoch = db.run('r1').epoch, top = () => db.topChange('runs');
+  const before = top();
+  assert.equal(db.renewClaim('r1', epoch, 1), true);
+  assert.equal(top(), before);
+  now.jump(100);
+  assert.equal(db.claim('r1', { owner: 'p', ttl: 60_000 }), true);
+  assert.ok(top() > before);
+});
+
 test('a write from another process wakes the engine at once', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-wake-'));
   const engine = open(join(dir, 'work.db'));

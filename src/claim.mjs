@@ -17,11 +17,11 @@ export function readClaim(home = engineHome()) {
   } catch { return null; }
 }
 
-export const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 // The pid is the process that was recorded, not a later one that reused the number: alive, and (when a start time was
 // recorded) the same start time. A record without a start time (an older engine) is judged by the pid alone.
-export const same = (pid, started) => alive(pid) && (!started || startOf(pid) === started);
+const same = (pid, started) => alive(pid) && (!started || startOf(pid) === started);
 
 // The engine that holds the claim, or null when there is none, its process is gone, or it does not answer.
 // `except` lists pids that may not count (the engine this one replaces during a planned restart).

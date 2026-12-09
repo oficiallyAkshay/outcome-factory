@@ -5,6 +5,6 @@ outcome-factory update [--check]
 outcome-factory version
 ```
 
-`update` checks the latest GitHub release and installs it with npm when it is newer and this engine is a global npm install. A copy from git says that an update is available; update it with git. `--check` only checks. A running `serve` restarts on the new version at its next check, and its running jobs keep running through the restart (see [serve](serve.md)). `version` prints the installed version.
+`update` checks the latest GitHub release and installs it with npm when it is newer and this engine is a global npm install. A copy from git says that an update is available; update it with git. When `OF_ENGINE_HOME` is set (an app that manages the engine), the new version unpacks into `<OF_ENGINE_HOME>/<version>` and the `current` link moves to it in one rename, with no npm (see [serve](serve.md)). `--check` only checks. A release answer that is not ok (other than a missing release) is a failed check, not "current"; a failed check or install raises the `engine:update` alarm until a later check works. A running `serve` restarts on the new version at its next check, and its running jobs keep running through the restart (see [serve](serve.md)). `version` prints the installed version.
 
 Back to the [README](../../README.md) · [all commands](./)

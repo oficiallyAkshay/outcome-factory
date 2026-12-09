@@ -68,6 +68,21 @@ test('outbound-screen-new-host-stops-the-push', async () => {
   assert.deepEqual(listed.pushed, ['of/T-1']);
 });
 
+test('outbound-screen-an-added-credential-stops-the-push-and-is-never-quoted', async () => {
+  const token = `ghp_${'a'.repeat(36)}`, pem = `${['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' ')}`;
+  for (const line of [`+token = "${token}"`, `+${pem}`]) {
+    const hub = hubWith(diffOf('src/a.js', [line]));
+    const e = await stopOf(push(hub));
+    assert.match(e.question.text, /secret \(1 line\)/);
+    assert.doesNotMatch(e.question.text, /ghp_|PRIVATE/);
+    assert.deepEqual(hub.pushed, []);
+  }
+  // A credential that a diff removes, or text that only looks near one, is no stop.
+  const ok = hubWith(diffOf('src/a.js', [`-token = "${token}"`, '+token = process.env.TOKEN', '+const risk_assessment_of_everything = 1']));
+  await push(ok);
+  assert.deepEqual(ok.pushed, ['of/T-1']);
+});
+
 test('outbound-screen-private-word-in-diff-file-name-or-branch-stops-the-push', async () => {
   const words = wordsFile('secret[- ]?project', 'ACME-\\d+');
   for (const [diff, branch] of [[diffOf('a.md', ['+about Secret Project']), 'of/T-1'], [diffOf('notes/acme-12.md', ['+plain']), 'of/T-1'], [diffOf('a.md', ['+plain']), 'of/ACME-7']]) {

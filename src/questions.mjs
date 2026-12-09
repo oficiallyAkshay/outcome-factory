@@ -7,7 +7,7 @@ import { PUSH_TRIES } from './policy.mjs';
 
 // The owner's classes: what a stop or a question touches. An install's config may give its own list; a class
 // outside the list is 'other'.
-export const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
+const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
 
 // Record a question: text, choices ({ label, description? }; a plain string is a label), the owner's class, a
@@ -189,7 +189,7 @@ export function cleared(db, ticket, stops) {
   const reason = stops.map(s => `${s.rule} (${s.lines.length} ${s.lines.length === 1 ? 'line' : 'lines'})`).join(', ');
   if (choiceOf(q?.body, a?.body) === APPROVE) return;
   if (a) throw refusal(`${reason}; the owner refused`);
-  const quote = s => s.rule === 'private-words' ? s.lines.map(l => (l.sign === 'text' ? `the ${l.path} holds a private word` : 'a changed line or file name holds a private word'))
+  const quote = s => s.rule === 'secret' ? s.lines.map(l => `${l.path} adds a line that looks like a credential`) : s.rule === 'private-words' ? s.lines.map(l => (l.sign === 'text' ? `the ${l.path} holds a private word` : 'a changed line or file name holds a private word'))
     : s.rule === 'deletions' ? [`${s.lines.length} removed lines`] : s.lines.map(l => `${l.path} ${l.sign}${l.text}`);
   const text = [`The outbound screen stopped this change: ${reason}.`, ...[...new Set(stops.flatMap(quote))]].join('\n');
   throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text, choices: [APPROVE, REFUSE], screen: key, class: 'security', suggestion: REFUSE, evidence: `the screen's rules that stopped it: ${reason}` } });

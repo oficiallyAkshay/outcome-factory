@@ -27,7 +27,7 @@ own rank, and takes a free slot of its lane before any lane's minimum; a build t
 it. Its open blockers rank as Urgent too. It needs no outcome: a scoped install still reads it. A pause still stops it.
 
 A `ticket.upsert` event may state intent by a stage name: `done` is closed, `stopped` is cancelled, any other is
-open. The engine heals a stored stage that differs from the derived one when it starts. A reopen is a restart: when the tracker moves
+open. A reopen is a restart: when the tracker moves
 a closed or cancelled ticket to an open state, or a restart lifts a stop, the run that ended before it no longer
 makes the ticket `done` or `stopped`.
 

@@ -17,6 +17,15 @@ test('the latest release needs its npm package to count', async () => {
   assert.equal(await latest({ repo: 'o/r', fetchImpl: release('v0.2.0', ['OutcomeFactory.dmg']) }), null);
 });
 
+test('a release answer that is not ok is a failed check, except a missing release', async () => {
+  const answer = status => async () => ({ ok: false, status });
+  assert.equal(await latest({ repo: 'o/r', fetchImpl: answer(404) }), null);
+  assert.equal((await update({ current: '0.1.0', repo: 'o/r', fetchImpl: answer(404) })).state, 'current');
+  const r = await update({ current: '0.1.0', repo: 'o/r', fetchImpl: answer(403) });
+  assert.equal(r.state, 'failed');
+  assert.match(r.error, /403/);
+});
+
 test('a newer release installs from its tarball; a current one or a git copy does not', async () => {
   const calls = [];
   const exec = (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { status: 0, stdout: '', stderr: '' }; };

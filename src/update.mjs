@@ -33,7 +33,8 @@ export function compare(a, b) {
 export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
   if (!repo) return null;
   const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) return null;
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`the release answer was ${res.status}`);
   const rel = await res.json();
   const asset = (rel.assets ?? []).find(a => /^outcome-factory-.*\.tgz$/.test(a.name));
   return asset ? { version: String(rel.tag_name).replace(/^v/, ''), tarball: asset.browser_download_url, ...(/^sha256:[0-9a-f]{64}$/.test(asset.digest) && { digest: asset.digest.slice(7) }) } : null;
@@ -49,7 +50,7 @@ function globalInstall({ root = ROOT, exec = spawnSync } = {}) {
 // Whether the code in `dir` runs: it makes a scratch config with its own `init`, serves it on a spare port with a
 // scratch home (so it meets no claim, database or log of the running engine), and must answer /api/version with
 // `version`. Resolves to null when healthy, else the reason.
-export async function probe(dir, version, { timeout = 30_000 } = {}) {
+async function probe(dir, version, { timeout = 30_000 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'of-probe-')), bin = join(dir, 'bin', 'of.mjs');
   const why = t => { const ls = String(t ?? '').trim().split('\n'); return ls.find(l => /Error\b/.test(l)) ?? ls.pop(); }; // a crash's last line is node's version
   const env = { ...process.env, HOME: tmp, OF_HOME: join(tmp, 'home') };

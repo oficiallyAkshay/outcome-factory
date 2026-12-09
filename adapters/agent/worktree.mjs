@@ -172,7 +172,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         if (!done && b) {
           await commitWip(path);
         }
-        await git('worktree', 'remove', '--force', '--force', path);
+        await git('worktree', 'remove', '--force', '--force', path).catch(() => rmSync(path, { recursive: true, force: true }));
         await git('worktree', 'prune');
       }
       b ??= branch(id, ticket);
@@ -184,7 +184,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
 
 // Generated files whose conflicts settle without a session: a lock file takes main's version and is regenerated
 // (run), a changelog keeps both sides' lines (union). Config: adapters.github.generated.
-export const GENERATED = [
+const GENERATED = [
   { name: 'package-lock.json', take: 'main', run: 'npm install --package-lock-only --ignore-scripts' },
   { name: 'pnpm-lock.yaml', take: 'main', run: 'pnpm install --lockfile-only --ignore-scripts' },
   { name: 'yarn.lock', take: 'main', run: 'yarn install --mode update-lockfile' },

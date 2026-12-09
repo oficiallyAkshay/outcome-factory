@@ -3,7 +3,7 @@
 import { join, dirname } from 'node:path';
 import { open } from './db.mjs';
 import { loadConfig } from './config.mjs';
-import { resolvePolicy } from './policy.mjs';
+import { resolvePolicy, MODEL_MS } from './policy.mjs';
 import { builtins } from './steps.mjs';
 import { loadCodeSteps, workflowSteps } from './workflows.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
@@ -38,7 +38,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const pol = cfg.policy ?? resolvePolicy();
   const lim = { callMs: pol.callTimeout, pushMs: pol.pushTimeout, grace: pol.killGrace };
   // The planner's model call ends 20 s before the API route's deadline (api.modelSeconds), so a longer deadline reaches the call too.
-  const agentCfg = { policy: pol, completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? 200_000) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
+  const agentCfg = { policy: pol, completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }) }; // agent.base and agent.remote reach every consumer
   const adapters = {
     // No tracker set (or kind "local"): the engine's own database is the board.
