@@ -66,6 +66,7 @@ export function loadConfig(file, { job = false } = {}) {
     paused: cfg.paused === true,
     adapters: resolveAdapterPaths(cfg.adapters, base),
     companions: cfg.companions ?? {},
+    filing: cfg.filing ?? {},
     update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {},
     cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {},
     screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {},

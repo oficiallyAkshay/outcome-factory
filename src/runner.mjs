@@ -259,7 +259,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (tries++ < (step.retries ?? 0)) continue;
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail,
-            text: `The ${step.id} step failed. Fix the cause in this branch, run only the test files of the files you changed, by path, and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
+            text: e?.reask ?? `The ${step.id} step failed. Fix the cause in this branch, run only the test files of the files you changed, by path, and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
           if (r) return r;
         }
         return failStep(db, run, sid, e, rules.classes);

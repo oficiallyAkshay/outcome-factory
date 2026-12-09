@@ -12,6 +12,7 @@ import { answer, takeInstructions } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { rolesOf, isPickGated } from '../src/roles.mjs';
+import { settle } from './fixtures/conductor-review.mjs';
 
 const FINDINGS = [
   { key: 'no-security-policy', title: 'No SECURITY.md', problem: 'The repository has no SECURITY.md.', evidence: 'repo root' },
@@ -29,7 +30,7 @@ function setup({ out = OUT, labels = [], runbook = 'build', tracker, repo = 'ens
   const reported = [];
   const code = { report: () => { reported.push(1); return 'ok'; } };
   const go = () => runJob(db, { run: 'OSS-2#1', runbook: RB(runbook), ticket: db.ticket('OSS-2'), adapters, code, rules, ...(size ? { cap: size } : {}) });
-  const filed = () => db.children('OSS-1').filter(t => t.id !== 'OSS-2').flatMap(h => db.children(h.id)); // the picks sit under one outcome head
+  const filed = async () => { await settle(db, adapters, rules, 'OSS-1'); return db.children('OSS-1').filter(t => t.id !== 'OSS-2').flatMap(h => db.children(h.id)); }; // the owner's picks wait for the conductor's review; a review with no plan files them under one outcome head
   return { db, go, reported, filed, adapters };
 }
 
@@ -83,12 +84,16 @@ test('the pick is filed once, in Backlog, under the conductor, with its reposito
   await go();
   answer(db, 'OSS-2', { round: db.openQuestion('OSS-2').round, text: 'no-security-policy; stale-pull-request' });
   assert.equal((await go()).state, 'done');
-  const kids = filed();
+  await filed();
   const head = db.children('OSS-1').find(t => t.id !== 'OSS-2');
-  assert.deepEqual(kids.map(k => [k.parent, k.intent, k.repo]).sort(), [[head.id, 'held', 'astra'], [head.id, 'held', 'ensemble']]);
-  assert.equal(head.parent, 'OSS-1', 'the head sits under the conductor');
-  assert.equal(db.entries('OSS-1', 'made').length, 1, 'the outcome head is recorded by its key on the conductor');
-  assert.equal(db.entries(head.id, 'made').length, 2, 'each pick is recorded by its key on the head');
+  assert.equal(head.parent, 'OSS-1', 'the compound head sits under the conductor');
+  // Two repositories: the audit-pick preference gives one outcome per repository under the one compound outcome.
+  const groups = db.children(head.id);
+  assert.deepEqual(groups.map(g => [g.parent, g.job, g.intent, g.repo]).sort(), [[head.id, 'review', 'held', 'astra'], [head.id, 'review', 'held', 'ensemble']]);
+  const kids = groups.flatMap(g => db.children(g.id));
+  assert.deepEqual(kids.map(k => [k.intent, k.repo]).sort(), [['held', 'astra'], ['held', 'ensemble']]);
+  assert.equal(db.entries('OSS-1', 'made').length, 1, 'the compound head is recorded by its key on the conductor');
+  assert.equal(db.entries(head.id, 'made').length, 2, 'each per-repository outcome is recorded by its key on the head');
 });
 
 test('an answer that names no finding asks again and files nothing', async () => {
@@ -98,13 +103,13 @@ test('an answer that names no finding asks again and files nothing', async () =>
   answer(db, 'OSS-2', { round: first, text: 'all of them please' });
   const res = await go();
   assert.equal(res.state, 'waiting');
-  assert.equal(filed().length, 0);
+  assert.equal((await filed()).length, 0);
   const again = db.openQuestion('OSS-2');
   assert.ok(again && again.round > first, 'a new round is open');
   assert.match(again.body.text, /did not match/);
   answer(db, 'OSS-2', { round: again.round, text: 'stale-pull-request' });
   assert.equal((await go()).state, 'done');
-  assert.deepEqual(filed().map(k => k.title), ['A stale pull request'], 'the title is the finding sentence, not its key');
+  assert.deepEqual((await filed()).map(k => k.title), ['A stale pull request'], 'the title is the finding sentence, not its key');
 });
 
 test('"Something else" with no words asks again', async () => {
@@ -112,7 +117,7 @@ test('"Something else" with no words asks again', async () => {
   await go();
   answer(db, 'OSS-2', { round: db.openQuestion('OSS-2').round, choice: 'Something else', text: '' });
   assert.equal((await go()).state, 'waiting');
-  assert.equal(filed().length, 0);
+  assert.equal((await filed()).length, 0);
 });
 
 test('the answer is not handed to a later agent step as an instruction', async () => {
@@ -135,10 +140,10 @@ test('an outbound-screen stop on a pick raises its own question and does not fai
   assert.equal(res.state, 'waiting', res.error);
   const q = db.openQuestion('OSS-2');
   assert.ok(q?.body.screen, 'the screen question is open');
-  assert.equal(filed().length, 0);
+  assert.equal((await filed()).length, 0);
   answer(db, 'OSS-2', { round: q.round, choice: 'Approve', text: '' });
   assert.equal((await go()).state, 'done');
-  assert.equal(filed().length, 1);
+  assert.equal((await filed()).length, 1);
 });
 
 // ---- The Linear adapter -------------------------------------------------------------------------------------------

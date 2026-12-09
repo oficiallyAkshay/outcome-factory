@@ -11,11 +11,11 @@ export function nextId(db, prefix, taken = () => false) {
   return `${prefix}-${n}`;
 }
 
-function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work', backlog = false, repo = null }) {
+function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work', backlog = false, repo = null, noRepo = false }) {
   const p = parent ? db.ticket(parent) : null;
   return { id: nextId(db, parent ?? 'T'), source: 'local', title, body: body ?? null, parent: parent ?? null, blockers,
     job: kind === 'gate' ? null : job, kind, outcome: p?.parent && doneWhenDetail(p.body).length ? parent : p?.outcome ?? parent ?? null, // a child of a nested outcome head belongs to that head, whose lines it serves
-    repo: repo ?? p?.repo ?? null, ...(backlog ? { intent: 'held' } : {}) }; // backlog: filed, not started
+    repo: noRepo ? null : repo ?? p?.repo ?? null, ...(backlog ? { intent: 'held' } : {}) }; // backlog: filed, not started
 }
 
 export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 'build' }) {
@@ -42,7 +42,11 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
       const t = db.ticket(id);
       if (t?.blockers.includes(blocker)) db.upsertTicket({ id, source: t.source, blockers: t.blockers.filter(b => b !== blocker) });
     },
-    async updateBody(id, body) { const t = db.ticket(id); if (t) db.upsertTicket({ id, source: t.source, body }); },
+    // The ticket's text replaced (a reused outcome gains new Done-when lines).
+    async updateBody(id, body) {
+      const t = db.ticket(id);
+      if (t) db.upsertTicket({ id, source: t.source, body });
+    },
     async tick(id, line, text) {
       const t = db.ticket(id);
       const body = tickLine(t?.body, line, text);

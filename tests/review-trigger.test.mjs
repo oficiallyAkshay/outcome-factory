@@ -10,6 +10,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { answer } from '../src/questions.mjs';
 import { reopenForPicks, findingsOf, pickQuestion } from '../src/picks.mjs';
 import { runJob } from '../src/runner.mjs';
+import { settle } from './fixtures/conductor-review.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -167,7 +168,8 @@ test('an audit that stopped at the outbound screen after its findings is taken b
   const res = await runJob(db, { run: 'A#1', runbook: FULL, ticket: db.ticket('A'), adapters, code: { push: never, pr: never, report: () => 'reported' } });
   assert.equal(res.state, 'done', res.error);
   assert.equal(db.step('A#1', 'build/pr').output, 'no-change');
-  assert.deepEqual(db.children('G').filter(t => t.id !== 'A').flatMap(h => db.children(h.id)).map(t => t.title), ['a-first']);
+  await settle(db, adapters, {}, 'G');
+  assert.deepEqual(db.children('G').filter(t => t.id !== 'A').flatMap(h => db.children(h.id)).map(t => t.title), ['A first']);
 });
 
 // ---- Picks carry the line their audit serves ------------------------------------------------------------------------------
@@ -179,6 +181,7 @@ test('the outcome filed for a pick serves the Done-when line its audit serves, a
   const r = reopenForPicks(db, 'A');
   answer(db, 'A', { round: r.round, text: 'a-first; b-second' });
   await runJob(db, { run: r.run, runbook: BUILD, ticket: db.ticket('A'), adapters: { tracker: local({ db }), agent: { run: async () => { throw new Error('no'); } } }, code: { report: () => 'x' } });
+  await settle(db, { tracker: local({ db }) }, {}, 'G');
   const [head, ...more] = db.children('G').filter(t => t.id !== 'A');
   assert.equal(more.length, 0, 'one outcome head holds the picks');
   assert.equal(head.line, 2, 'the outcome serves the line its audit serves');

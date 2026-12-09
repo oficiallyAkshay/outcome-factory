@@ -1,7 +1,10 @@
 // One way to file a new outcome from inside the engine: a compound outcome is a head ticket that holds the goal and its
 // "## Done when" lines (never the work), and child tickets that each serve one of those lines. The outcome review's `files`
 // verdict and an approved audit pick both file through fileOutcome, so the rules are written once:
-//  - an open outcome of the same title under the same parent is reused, never twinned (the children join it);
+//  - the shape is a plan tree (src/filing.mjs): a node with children is an outcome head, a node without is a ticket; heads nest;
+//  - a head the plan says to reuse (`reuse`: an open outcome id the agent was shown) is extended, never twinned: its new Done-when
+//    lines are appended through the tracker's updateBody; a reuse that is closed, unknown, not a candidate or an ancestor is refused
+//    and the node is filed new;
 //  - the head and every child are filed in Backlog; the head runs the outcome review, the children run the default job;
 //  - a child names the line it serves (1 is the first line of the head) and carries its own checkable "## Done when";
 //  - a child has no blocker unless its spec lists `needs` (keys of earlier children): an unordered child is not held;
@@ -9,75 +12,118 @@
 // A repeat of the same key files nothing more: the head is recorded as made on the parent, each child on the head.
 import { fileChild, screenChildren } from './child.mjs';
 import { isGate } from './router.mjs';
-import { doneWhenDetail, doneWhenEnd } from './stage.mjs';
+import { doneWhenDetail } from './stage.mjs';
+import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable } from './filing.mjs';
 
 export const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
-const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const text = x => String(x ?? '').trim();
 export const doneSection = lines => `## Done when\n${(lines?.length ? lines : [FALLBACK_DONE]).map(d => `- ${d}`).join('\n')}\n`;
 
 // A head's text: the goal in words, then its Done-when lines. The work is in the children.
 export const headBody = (why, lines) => `${text(why)}\n\n${doneSection(lines)}`;
 
-// The head's text with the Done-when lines it lacks added after its last one; null when it has them all.
-export function withLines(body, lines) {
-  const have = new Set(doneWhenDetail(body).map(l => norm(l.text)));
-  const add = lines.filter(l => !have.has(norm(l)));
-  if (!add.length) return null;
-  const at = doneWhenEnd(body);
-  if (at === null) return `${text(body)}\n\n${doneSection(add)}`;
-  const rows = String(body).split('\n');
-  rows.splice(at, 0, ...add.map(l => `- ${l}`));
+// The text with `lines` added to its Done-when section (one `- line` each); a body with no section gets one.
+export function appendLines(body, lines) {
+  if (!lines.length) return String(body ?? '');
+  const rows = String(body ?? '').split('\n');
+  const at = rows.findIndex(l => /^\s*(#+\s*)?(done when|kept true when)\b/i.test(l));
+  if (at < 0) return `${String(body ?? '').trimEnd()}\n\n${doneSection(lines)}`;
+  let end = at;
+  for (let i = at + 1; i < rows.length; i++) { if (/^\s*[-*]\s/.test(rows[i]) || (/^\s+\S/.test(rows[i]) && end > at)) end = i; else if (rows[i].trim() === '' || /^\s*#/.test(rows[i])) break; else end = i; }
+  rows.splice(end + 1, 0, ...lines.map(l => `- ${l}`));
   return rows.join('\n');
 }
 
-// An open outcome of this title under this parent (it has Done-when lines or children, and is not closed).
-function reusable(db, parent, title) {
-  const want = norm(title);
-  return db.children(parent).find(t => !isGate(t) && t.stage !== 'done' && t.intent !== 'closed' && norm(t.title) === want
-    && (db.children(t.id).length > 0 || doneWhenDetail(t.body).length > 0 || db.lines(t.id).length > 0)) ?? null;
+const keyOf = (c, i) => text(c.key) || `c${i}`;
+const isHeadNode = n => Array.isArray(n.children) && n.children.length > 0;
+
+// plan: a tree of nodes (schemas/plan.json): { title, goal, lines, line, repo, reuse, children: [node] }. A node with children is an
+// outcome head; one without is a ticket { title, body, done, repo, line, needs, job }. line: the line of the parent's Done-when
+// list a node serves (1 is the first). key: the idempotency key of the whole filing. candidates: the ids a reuse may name (the ones
+// the agent was shown); with none given, the engine lists them itself. Returns { head, children: [ids under the head], reused,
+// all: [every id filed], refused: [{ id, why }] }.
+export async function fileTree(db, adapters, rules, { key, parent, plan, source = null, answer = null, line = null, candidates = null, need = true, screened = false }) {
+  if (!key || !parent || !text(plan?.title)) throw new Error('an outcome needs a key, a parent and a title');
+  if (!isHeadNode(plan)) throw new Error('an outcome needs at least one child ticket');
+  const hint = { title: planLeaves(plan).map(n => n.title).concat(plan.title).join(' '), goal: plan.goal ?? plan.why, lines: plan.lines, repo: plan.repo };
+  const allowed = new Set((candidates ?? candidatesFor(db, parent, hint, { parentJob: adapters.tracker?.parentJob ?? 'review' }).map(c => c.id)));
+  const skip = [parent, source, ...ancestorsOf(db, parent), ...(source ? ancestorsOf(db, source) : [])].filter(Boolean);
+  const shape = (n, K) => ({ ...n, K, title: readable(n.title), children: n.children?.map((c, i) => shape(c, `${K}:${keyOf(c, i)}`)) });
+  const tree = shape(plan, key);
+  // One screen over every text the filing writes, before any ticket is written.
+  const texts = [];
+  const gather = n => { texts.push({ title: n.title, body: isHeadNode(n) ? headBody(n.goal ?? n.why, n.lines) : `${text(n.body)}\n\n${doneSection(n.done)}` }); n.children?.forEach(gather); };
+  gather(tree);
+  if (!screened) screenChildren(db, rules?.screen, source ?? parent, texts); // screened: the owner's own words were screened (and approved) when they were recorded
+  const all = [], refused = [];
+  let reusedTop = false;
+
+  async function fileHead(n, parentId, serve, top) {
+    const kids = n.children;
+    const lines = n.lines?.length ? n.lines.map(text).filter(Boolean) : kids.map(c => `Fixed: ${text(c.title)}`);
+    const headKey = `${n.K}:outcome`;
+    const made = db.entries(parentId, 'made').find(e => e.key === headKey);
+    let head = made?.body.id ?? null;
+    if (!head && n.reuse) {
+      const why = reuseRefusal(db, n.reuse, { allowed, skip });
+      if (why) refused.push({ id: n.reuse, why, title: n.title });
+      else {
+        head = n.reuse;
+        if (top) reusedTop = true;
+        const t = db.ticket(head);
+        const have = new Set(doneWhenDetail(t.body).map(l => norm(l.text)));
+        const add = lines.filter(l => !have.has(norm(l)));
+        if (add.length) {
+          const next = appendLines(t.body, add);
+          if (adapters.tracker?.updateBody) await adapters.tracker.updateBody(head, next);
+          db.upsertTicket({ id: head, source: t.source, body: next });
+        }
+        if (!db.entries(parentId, 'made').some(e => e.key === headKey)) db.addEntry({ ticket: parentId, kind: 'made', key: headKey, body: { id: head } });
+      }
+    }
+    if (!head) {
+      const repos = [...new Set(planLeaves(n).map(c => c.repo).filter(Boolean))];
+      head = await fileChild(db, adapters, parentId, { key: headKey, title: text(n.title), body: headBody(n.goal ?? n.why, lines), job: adapters.tracker?.parentJob ?? 'review',
+        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, backlog: true });
+    }
+    all.push(head);
+    // The head's own Done-when lines are the ones a child can serve; a reused head may hold the same line at another number.
+    const mine = db.lines(head).map(l => norm(l.text)), count = mine.length || doneWhenDetail(db.ticket(head)?.body).length;
+    const lineOf = (c, i) => {
+      const want = Number.isInteger(c.line) && c.line >= 1 ? c.line : n.lines?.length ? null : i + 1;
+      if (want === null) return null;
+      const at = mine.indexOf(norm(lines[want - 1]));
+      return at >= 0 ? at + 1 : want <= count ? want : null;
+    };
+    const ids = {}, out = [];
+    for (const [i, c] of kids.entries()) {
+      const ck = keyOf(c, i), line = lineOf(c, i);
+      const blockers = (c.needs ?? []).map(k => ids[k]).filter(Boolean);
+      if (isHeadNode(c)) ids[ck] = (await fileHead(c, head, line, false)).head;
+      else {
+        ids[ck] = await fileChild(db, adapters, head, { key: c.K, title: text(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}`, repo: c.repo ?? null, line,
+          blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', backlog: true });
+        all.push(ids[ck]);
+      }
+      out.push(ids[ck]);
+    }
+    return { head, children: out };
+  }
+
+  const done = await fileHead(tree, parent, line, true);
+  if (need && source && !db.entries(source, 'need').some(e => e.key === `need:${key}`))
+    db.addEntry({ ticket: source, kind: 'need', key: `need:${key}`, body: { kind: 'new-outcome', title: readable(plan.title), why: text(plan.goal ?? plan.why), source, answer: answer == null ? null : text(answer), outcome: done.head, plan } });
+  return { ...done, reused: reusedTop, all, refused };
 }
 
-// spec: { key, parent, title, why, lines: [text], children: [{ key, title, body, done: [text], repo, line (1-based, into lines), needs: [child keys], job }],
-//         source (a ticket id), answer (the owner's words), line (the parent's Done-when line the head serves), repo, reuse = true }
-// Returns { head, children: [ids], reused }.
+// The one-level form: spec: { key, parent, title, why, lines: [text], children: [{ key, title, body, done: [text], repo, line (1-based, into lines), needs: [child keys], job }],
+//         source (a ticket id), answer (the owner's words), line (the parent's Done-when line the head serves), reuse (an open outcome id to extend), candidates }
 export async function fileOutcome(db, adapters, rules, spec) {
-  const { key, parent, title, why = '', children = [], source = null, answer = null, reuse = true } = spec;
+  const { key, parent, title, why = '', children = [], source = null, answer = null } = spec;
   if (!key || !parent || !text(title)) throw new Error('an outcome needs a key, a parent and a title');
   if (!children.length) throw new Error('an outcome needs at least one child ticket');
-  const lines = spec.lines?.length ? spec.lines.map(text).filter(Boolean) : children.map(c => `Fixed: ${text(c.title)}`);
-  const headKey = `${key}:outcome`;
-  const made = db.entries(parent, 'made').find(e => e.key === headKey);
-  const found = made ? null : reuse ? reusable(db, parent, title) : null;
-  const repos = [...new Set(children.map(c => c.repo).filter(Boolean))];
-  const specs = children.map((c, i) => ({ ...c, line: c.line ?? (spec.lines?.length ? null : i + 1), body: `${text(c.body)}\n\n${doneSection(c.done)}` }));
-  screenChildren(db, rules?.screen, source ?? parent, [{ title, body: headBody(why, lines) }, ...specs.map(c => ({ title: c.title, body: c.body }))]);
-  let head = made?.body.id ?? found?.id;
-  if (!head) {
-    head = await fileChild(db, adapters, parent, { key: headKey, title: text(title), body: headBody(why, lines), job: adapters.tracker?.parentJob ?? 'review',
-      repo: repos.length === 1 ? repos[0] : null, line: Number.isInteger(spec.line) && spec.line >= 1 ? spec.line : null, backlog: true });
-  }
-  // A reused head gains the Done-when lines it lacks: in the tracker and in the engine (its own text is read again at once).
-  if (found) {
-    const body = withLines(db.ticket(head)?.body, lines);
-    if (body !== null) {
-      await adapters.tracker.updateBody?.(head, body);
-      db.upsertTicket({ id: head, source: db.ticket(head).source, body });
-    }
-  }
-  // The head's own Done-when lines are the ones a child can serve; a child names a line of this spec's list, found by its text in the head.
-  const have = db.lines(head).length || doneWhenDetail(db.ticket(head)?.body).length;
-  const places = doneWhenDetail(db.ticket(head)?.body).map(l => norm(l.text));
-  const place = n => (found && spec.lines?.length !== 0 ? places.indexOf(norm(lines[n - 1])) + 1 || null : n);
-  const ids = {};
-  const out = [];
-  for (const c of specs) {
-    const line = Number.isInteger(c.line) && c.line >= 1 && c.line <= have ? place(c.line) : null;
-    ids[c.key] = await fileChild(db, adapters, head, { key: `${key}:${c.key}`, title: text(c.title), body: c.body, repo: c.repo ?? null, line,
-      blockers: (c.needs ?? []).map(k => ids[k]).filter(Boolean), job: c.job ?? adapters.tracker?.defaultJob ?? 'build', backlog: true });
-    out.push(ids[c.key]);
-  }
-  if (source && !db.entries(source, 'need').some(e => e.key === `need:${key}`))
-    db.addEntry({ ticket: source, kind: 'need', key: `need:${key}`, body: { kind: 'new-outcome', title: text(title), why: text(why), source, answer: answer == null ? null : text(answer), outcome: head } });
-  return { head, children: out, reused: !!found };
+  const lines = spec.lines?.length ? spec.lines.map(text).filter(Boolean) : null;
+  const plan = { title: text(title), goal: text(why), ...(lines ? { lines } : {}), ...(spec.reuse ? { reuse: spec.reuse } : {}), ...(spec.repo ? { repo: spec.repo } : {}),
+    children: children.map((c, i) => ({ ...c, key: c.key ?? `c${i}`, line: c.line ?? (lines ? undefined : i + 1) })) };
+  return fileTree(db, adapters, rules, { key, parent, plan, source, answer, line: spec.line, candidates: spec.candidates });
 }
