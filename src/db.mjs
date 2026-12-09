@@ -355,9 +355,16 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'), // wake the controller with no new event (work done beside the tick)
     now,
-    // One transaction; a tx inside a tx joins the outer one.
+    // One transaction; a tx inside a tx is a savepoint of the outer one: an inner error that the caller catches
+    // undoes the inner writes only.
     tx(fn) {
-      if (depth) return fn();
+      if (depth) {
+        const sp = `sp${depth}`, kept = held.length;
+        db.exec(`SAVEPOINT ${sp}`); depth++;
+        try { const out = fn(); db.exec(`RELEASE ${sp}`); return out; }
+        catch (e) { try { db.exec(`ROLLBACK TO ${sp}; RELEASE ${sp}`); } catch { /* the outer transaction is already gone */ } held.length = kept; throw e; }
+        finally { depth--; }
+      }
       db.exec('BEGIN IMMEDIATE'); depth++;
       let out;
       try { out = fn(); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back (full disk, IO error) */ } held = []; throw e; } finally { depth--; }
