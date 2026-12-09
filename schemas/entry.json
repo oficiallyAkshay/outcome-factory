@@ -7,7 +7,7 @@
   "note":{"type":"object","additionalProperties":false,"properties":{"text":{"type":["string","null"]},"read":{},"posted":{"type":"string"},"unpushed":{"type":"string"},"error":{"type":"string"}}},
   "finding":{"type":"object","properties":{"error":{"type":"string"},"text":{"type":"string"},"by":{"type":"string"},"kind":{"type":"string"},"class":{"type":"string"},"repo":{"type":["string","null"]}}},
   "proof":{"type":"object"},
-  "stage":{"type":"object","additionalProperties":false,"required":["stage"],"properties":{"stage":{"$ref":"ticket#/properties/stage"}}},
+  "stage":{"type":"object","additionalProperties":false,"required":["stage"],"properties":{"stage":{"$ref":"ticket#/$defs/stage"}}},
   "plan":{"type":"object","additionalProperties":false,"required":["lane"],"properties":{"lane":{"type":"string"},"job":{"type":["string","null"]},"rank":{"type":["number","null"]}}},
   "made":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},
   "withdrawn":{"type":"object","additionalProperties":false,"required":["run"],"properties":{"run":{"type":"string"},"paused":{"type":"boolean"}}},

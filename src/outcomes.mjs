@@ -14,11 +14,10 @@ export const REVIEW_JOB = 'review';
 // The review rounds an outcome may write before it asks its owner whether to go on.
 export const REVIEW_ROUNDS = DEFAULT_POLICY.reviewRounds; // the policy default, not a second literal
 
-// Make (or update) an outcome head: no parent, work, and the review job. A new one is ready unless a stage is given;
-// an update keeps the stage it has.
+// Make (or update) an outcome head: no parent, work, and the review job. A new one is open; an update keeps its intent.
 export function createOutcome(db, t, { job } = {}) {
   job ||= REVIEW_JOB;
-  return db.upsertTicket({ ...(db.ticket(t.id) ? {} : { stage: 'ready' }), ...t, parent: null, kind: 'work', job });
+  return db.upsertTicket({ ...t, parent: null, kind: 'work', job });
 }
 
 // A typed goal: a parent ticket G-<n> that runs the outcome review. Its first line is the title; the whole text is the body.
@@ -33,7 +32,7 @@ export function addGoal(db, { text, repo = null } = {}, { repos = null, source =
   // The id is read and written in one transaction (BEGIN IMMEDIATE takes the write lock first), so two processes on one database cannot pick the same G-n.
   // The goal and its keyed event are one transaction: a retry finds both or neither. The payload keeps the request, so a reused key can be told from a replay.
   return db.tx(() => {
-    const t = createOutcome(db, { id: nextId(db, 'G'), source: 'local', title, body, blockers: [], stage: 'ready', repo: repo ?? names[0] ?? null }, { job });
+    const t = createOutcome(db, { id: nextId(db, 'G'), source: 'local', title, body, blockers: [], repo: repo ?? names[0] ?? null }, { job });
     db.addEvent({ key: key ?? `goal:${t.id}`, source, type: 'goal', ticket: t.id, payload: { text: body, repo: repo ?? null } }); // wakes the controller
     return t;
   });

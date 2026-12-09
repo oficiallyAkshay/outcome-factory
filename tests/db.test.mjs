@@ -133,7 +133,7 @@ test('plan() over 10,000 tickets with blockers does not read the database once p
   db.tx(() => {
     for (let i = 0; i < N; i++) {
       const blockers = i % 3 === 0 && i > 0 ? [`t${i - 1}`] : i % 7 === 0 && i > 10 ? [`t${i - 10}`, `t${i - 5}`] : [];
-      db.upsertTicket(T(`t${i}`, { outcome: i % 2 ? 'a' : 'b', rank: i % 13, blockers, stage: i % 5 === 0 ? 'done' : 'new' }));
+      db.upsertTicket(T(`t${i}`, { outcome: i % 2 ? 'a' : 'b', rank: i % 13, blockers, intent: i % 5 === 0 ? 'closed' : 'open' }));
     }
     for (let i = 0; i < 200; i++) db.addEntry({ ticket: `t${i * 17}`, kind: 'question', round: 1, body: { text: 'why' } });
   });

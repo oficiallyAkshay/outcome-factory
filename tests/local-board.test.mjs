@@ -34,7 +34,7 @@ test('a tracker of kind local is the local board too', async () => {
 
 test('local create makes parent-n ids under the parent, with the parent repo and the blockers', async () => {
   const db = open();
-  db.upsertTicket({ id: 'G-1', source: 'local', job: 'review', repo: 'app', stage: 'running' });
+  db.upsertTicket({ id: 'G-1', source: 'local', job: 'review', repo: 'app', intent: 'open' });
   const t = local({ db });
   const a = await t.create({ title: 'A', body: 'do a', parent: 'G-1', blockers: [] });
   const b = await t.create({ title: 'B', parent: 'G-1', blockers: [a.id] });
@@ -200,7 +200,7 @@ test('attachment links use the public address when one is set, else the local on
 test('a retried child filing with the same key makes one child and one made record', async () => {
   const { fileChild } = await import('../src/child.mjs');
   const db = open();
-  db.upsertTicket({ id: 'G-1', source: 'local', title: 'goal', stage: 'ready' });
+  db.upsertTicket({ id: 'G-1', source: 'local', title: 'goal', intent: 'open' });
   const adapters = { tracker: local({ db }) };
   const a = await fileChild(db, adapters, 'G-1', { title: 'piece', key: 'made:r1:0' });
   const b = await fileChild(db, adapters, 'G-1', { title: 'piece', key: 'made:r1:0' });

@@ -91,7 +91,7 @@ test('outbound-screen-private-word-in-public-text-stops-the-write', async () => 
   const hub = { openPr: async a => { opened.push(a); return 'https://github.com/o/r/pull/1'; } };
   const db = open(':memory:');
   const { code } = wire({ github: hub, tracker }, { wordsFile: words }, db);
-  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
   const ctx = x => ({ db, run: 'r1', ticket: { id: 'T-1', title: 'Fix the page' }, outputs: {}, step: {}, ...x });
   for (const step of [{ title: 'The secret project page' }, { body: 'For the Secret Project.' }]) {
     const e = await stopOf(code['github.pr.open'](ctx({ step })));
@@ -122,7 +122,7 @@ test('outbound-screen-refuses-when-the-word-list-cannot-be-read', async () => {
 
 test('outbound-screen-approval-is-bound-to-the-changed-lines', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
   let diff = diffOf('deploy/a.conf', ['+a = 1']);
   const hub = { ...hubWith(''), diff: async () => diff };
   const { code } = wire({ github: hub }, { protected: ['deploy/**'] }, db);
@@ -200,7 +200,7 @@ test('outbound-screen-history-names-each-commit-with-a-private-word', () => {
 
 test('outbound-screen-a-typed-approval-clears-the-stop', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
   const hub = { ...hubWith(''), diff: async () => diffOf('deploy/a.conf', ['+a = 1']) };
   const { code } = wire({ github: hub }, { protected: ['deploy/**'] }, db);
   const runbook = { id: 'ship', steps: [{ id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-1' } }] };
@@ -243,7 +243,7 @@ test('outbound-screen-the-git-adapter-diff-carries-a-pure-rename-into-a-protecte
   const hub = github({ cwd: repo, run: exec, guard: { before: async () => {}, exhausted() {} } });
   const pushed = [];
   const db = open(':memory:');
-  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
   const adapters = screened({ github: { ...hub, push: async a => pushed.push(a.branch) } }, { screen: { protected: ['.github/**'] }, db });
   const e = await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }));
   assert.equal(e.blocked, true);
@@ -255,7 +255,7 @@ test('outbound-screen-the-git-adapter-diff-carries-a-pure-rename-into-a-protecte
 test('outbound-screen-wraps-every-outbound-method-once', async () => {
   const words = wordsFile('secret project');
   const db = open(':memory:');
-  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', stage: 'new' });
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
   const sent = [];
   const out = screened({
     tracker: { comment: async (id, t) => sent.push(['comment', t]) }, chat: { post: async t => sent.push(['chat', t]) },

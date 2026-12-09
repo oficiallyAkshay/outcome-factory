@@ -28,8 +28,16 @@ test('schema: unknown fields are refused (additionalProperties false)', () => {
   assert.ok(has(errs('runbook', { id: 'r', steps: [{ id: 's', kind: 'code', run: 'x' }], extra: 1 }), '$.extra', 'unknown field'));
 });
 
-test('schema: a stored ticket row (with updated) still validates', () => {
-  assert.deepEqual(errs('ticket', { id: 'A-1', source: 's', blockers: [], rank: 0, stage: 'new', updated: 5, title: null }), []);
+test('schema: the derived ticket fields (stage, updated, change) are refused as input; the kernel sets them', async () => {
+  for (const k of ['stage', 'updated', 'change']) assert.ok(has(errs('ticket', { id: 'A-1', source: 's', [k]: k === 'stage' ? 'ready' : 5 }), `$.${k}`, 'unknown field'), k);
+  assert.deepEqual(errs('ticket', { id: 'A-1', source: 's', blockers: [], rank: 0, title: null }), []);
+  const { open } = await import('../src/db.mjs');
+  const db = open();
+  assert.throws(() => db.upsertTicket({ id: 'A-1', source: 's', stage: 'done' }), /stage/);
+  assert.ok(!db.ticket('A-1'));
+  db.upsertTicket({ id: 'A-1', source: 's' });
+  const t = db.ticket('A-1');
+  assert.ok(t.stage && t.updated > 0 && t.change > 0, 'the kernel sets them');
 });
 
 test('schema: pattern refuses ids with spaces', () => {

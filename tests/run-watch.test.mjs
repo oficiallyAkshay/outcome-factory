@@ -23,17 +23,17 @@ test('pause-ends-running-sessions-and-disarms-armed-merges', async () => {
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
   // A running session whose job this engine does not hold, and a run that waits on its armed merge.
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   db.moveRun('T-1#1', ['running'], 'running', { claimUntil: 0 });
-  db.upsertTicket({ id: 'T-2', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-2', source: 'test', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build' });
   db.setStep('T-2#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/7');
   db.setPr('T-2#1', 7);
   db.setStep('T-2#1', 'build/arm', 'done', 'armed');
   db.setStep('T-2#1', 'build/merged', 'waiting', { wake: ['pr.merged'] });
   db.moveRun('T-2#1', ['running'], 'waiting');
-  db.upsertTicket({ id: 'T-3', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-3', source: 'test', job: 'build', intent: 'open' });
   const disarmed = [];
   const github = { disarmMerge: async n => disarmed.push(n) };
   const agent = { run: async () => 'ok' };
@@ -54,7 +54,7 @@ test('pause-disarms-the-merge-of-a-run-it-withdraws', async () => {
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
   // A run that is 'running' (re-checking its merge wait) while its pull request is armed.
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/9');
   db.setPr('T-1#1', 9);
@@ -80,7 +80,7 @@ test('pause-disarms-a-pull-request-whose-arm-step-holds-no-armed-record', async 
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
   for (const [i, out] of [[1, MERGE_LATER], [2, null]]) {
-    db.upsertTicket({ id: `T-${i}`, source: 'test', job: 'build', stage: 'ready' });
+    db.upsertTicket({ id: `T-${i}`, source: 'test', job: 'build', intent: 'open' });
     db.startRun({ id: `T-${i}#1`, ticket: `T-${i}`, job: 'build' });
     db.setStep(`T-${i}#1`, 'build/open', 'done', `https://example.invalid/o/r/pull/${i}0`);
     db.setPr(`T-${i}#1`, Number(`${i}0`));
@@ -100,7 +100,7 @@ test('pause-disarms-a-pull-request-whose-arm-step-holds-no-armed-record', async 
 
 test('a-cancelled-required-check-runs-again-once', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   const url = 'https://example.invalid/o/r/actions/runs/42/job/9';
   const reruns = [];
   const hub = { pr: async () => ({ state: 'open', checks: { failing: ['test'], pending: [], cancelled: [url] } }), rerun: async u => reruns.push(u), checks: async () => ({ state: 'fail', failing: ['test'], pending: [] }) };
@@ -116,7 +116,7 @@ test('a-cancelled-required-check-runs-again-once', async () => {
 
 const diskCase = async disk => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   const logs = [];
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'ok' }] } };
   const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, code: { ok: async () => 'ok' }, disk, minFreeGb: 5, log: m => logs.push(m) });
@@ -161,7 +161,7 @@ test('disk-guard-reads-the-worktree-volume-not-the-cwd', async () => {
 test('pause-disarms-an-ended-run-once', async () => {
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   db.setStep('T-1#1', 'build/open', 'done', { url: 'https://example.invalid/o/r/pull/5' });
   db.setPr('T-1#1', 5);
@@ -180,7 +180,7 @@ test('pause-disarms-an-ended-run-once', async () => {
 test('a-tracker-cancel-of-a-waiting-run-disarms-its-armed-merge', async () => {
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/5');
   db.setPr('T-1#1', 5);
@@ -209,7 +209,7 @@ test('pr-number-ignores-a-pull-request-url-inside-an-agent-result', async () => 
 test('a-disarm-that-keeps-failing-is-given-up-after-five-tries-with-one-alarm', async () => {
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/4');
   db.setPr('T-1#1', 4);
@@ -229,7 +229,7 @@ test('a-transient-disarm-fault-never-gives-up-the-merge-and-waits-for-its-retry-
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/4');
   db.setPr('T-1#1', 4);
@@ -254,7 +254,7 @@ test('a-disarm-that-succeeds-clears-its-transient-fault-count', async () => {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/4');
   db.setPr('T-1#1', 4);
@@ -275,7 +275,7 @@ test('a-disarm-that-succeeds-clears-its-transient-fault-count', async () => {
 test('a-live-run-disarmed-in-a-pause-is-disarmed-again-when-it-ends-cancelled', async () => {
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   db.setStep('T-1#1', 'build/open', 'done', 'https://example.invalid/o/r/pull/4');
   db.setPr('T-1#1', 4);

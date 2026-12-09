@@ -93,7 +93,7 @@ test('a note from the UI becomes a note event on the ticket', async () => {
 
 test('the dashboard counts slots like the planner: a run that only re-checks its wait holds none', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'W', source: 't', stage: 'waiting' });
+  db.upsertTicket({ id: 'W', source: 't', intent: 'open' });
   db.upsertTicket({ id: 'C', source: 't' });
   db.startRun({ id: 'w#1', ticket: 'W', job: 'build', lane: 'main' });
   db.setStep('w#1', 'build/merged', 'waiting');
@@ -110,8 +110,8 @@ test('the dashboard counts slots like the planner: a run that only re-checks its
 test('stats give stage counts, slots per lane, and claim-to-done times', async () => {
   let t = 0;
   const db = open(':memory:', { now: () => t });
-  db.upsertTicket({ id: 'A', source: 't', stage: 'done' });
-  db.upsertTicket({ id: 'B', source: 't', stage: 'done' });
+  db.upsertTicket({ id: 'A', source: 't', intent: 'closed' });
+  db.upsertTicket({ id: 'B', source: 't', intent: 'closed' });
   db.upsertTicket({ id: 'C', source: 't' });
   for (let i = 0; i < 10; i++) { t = i * 1000; db.startRun({ id: `d${i}`, ticket: 'A', job: 'build', lane: 'main' }); t += (i + 1) * 10; db.moveRun(`d${i}`, ['running','waiting'], 'done'); }
   db.startRun({ id: 'live', ticket: 'C', job: 'build', lane: 'main' });
@@ -538,7 +538,7 @@ test('/api/next and /why follow the controller: a lane that is off, plan-only or
   const cfg = { slots: 3, lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }, { id: 'rest', catchAll: true, slots: 1 }] };
   writeFileSync(file, JSON.stringify(cfg));
   const db = open();
-  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', stage: 'ready' });
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', intent: 'open' });
   const { srv, base } = await serve(db, { ...JSON.parse(JSON.stringify(cfg)), configFile: file });
   const next = async () => (await (await fetch(`${base}/api/next`)).json()).map(x => x.ticket);
   const why = async () => (await (await fetch(`${base}/api/tickets/ABC-1/why`)).json()).why;
@@ -625,7 +625,7 @@ test('the ticket and run lists take since and return only the rows changed after
     const last = Math.max(...all.rows.map(t => t.change), ...(await get('/api/runs')).rows.map(r => r.change));
     assert.ok(Number.isInteger(last) && last > 0);
     assert.deepEqual(await get(`/api/tickets?since=${last}`), { total: '0', rows: [] });
-    db.upsertTicket({ ...db.ticket('T-2'), title: 'new title' });
+    db.upsertTicket({ id: 'T-2', source: db.ticket('T-2').source, title: 'new title' });
     db.moveRun('r1', ['running'], 'done');
     const tickets = await get(`/api/tickets?since=${last}`);
     // T-1 changed too: its run ended, and the move wrote its stage.
@@ -881,7 +881,7 @@ test('the ticket list pages by an after cursor that never skips a row while rank
       if (!page.rows.length) break;
       seen.push(...page.rows.map(t => t.id));
       after = page.rows.at(-1).change;
-      db.upsertTicket({ ...db.ticket('P-000'), rank: 1000 + n });
+      db.upsertTicket({ id: 'P-000', source: db.ticket('P-000').source, rank: 1000 + n });
     }
     assert.equal(new Set(seen).size, 150);
     assert.equal((await fetch(`${base}/api/tickets?after=x`)).status, 400);
@@ -1205,7 +1205,7 @@ test('a bad PUT /api/lanes body answers 400 with its code and the problem list i
 
 test('a capacity pause shows in stats, why and next; a guard reason shows in stats', async () => {
   const db = open();
-  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', stage: 'ready' });
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', intent: 'open' });
   const { srv, base } = await serve(db, { slots: 1, lanes: [{ id: 'rest', catchAll: true, slots: 1 }] });
   const get = async p => (await fetch(`${base}${p}`)).json();
   try {

@@ -480,7 +480,7 @@ test('every write a job makes through its handle is refused once its run was tak
     recordInputs: () => h.recordInputs('rz', 's', { command: 'x' }),
     alarm: () => h.alarm({ key: 'k', ticket: 'z', text: 'late' }),
     setIntent: () => h.setIntent('z', 'closed'),
-    upsertTicket: () => h.upsertTicket({ ...db.ticket('z'), title: 'late' }),
+    upsertTicket: () => h.upsertTicket({ id: 'z', source: db.ticket('z').source, title: 'late' }),
     addEntry: () => h.addEntry({ ticket: 'z', kind: 'finding', body: { late: 1 } }),
     tx: () => h.tx(() => db.noteRun('rz', { cost: 7 })),
   })) assert.throws(f, e => e.lost === true, name);

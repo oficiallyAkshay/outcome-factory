@@ -366,7 +366,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       // An update the tracker made before the one stored is old news: the ticket keeps the newer data.
       if (t.seen && cur.seen && t.seen < cur.seen) return api.ticket(t.id);
       const m = { rank: 0, priority: 0, blockers: [], labels: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
-      const intent = t.intent ?? (t.stage !== undefined && t.stage !== cur.stage ? intentOfStage(t.stage) : cur.intent ?? 'open');
+      const intent = t.intent ?? cur.intent ?? 'open';
       // A reopen (closed or cancelled, then open) is a restart: a run that stopped before it no longer stops the ticket.
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
@@ -426,7 +426,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // The tracker's intent for a ticket: open, held, closed or cancelled. The stage follows from it and the runs.
     setIntent(id, intent) {
       const t = api.ticket(id);
-      if (t) api.upsertTicket({ ...t, intent });
+      if (t) api.upsertTicket({ id, source: t.source, intent });
       return api.ticket(id)?.stage ?? null;
     },
     // Restart a stopped ticket: a ticket the tracker cancelled is open again, and a run that stopped before now no
@@ -442,7 +442,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // A ticket stated by a stage name (done, stopped, or open), then its stage refreshed. lane: the lane it runs in.
     setStage(id, stage, extra = {}) {
       const t = api.ticket(id);
-      if (t) api.upsertTicket({ ...t, ...extra, intent: intentOfStage(stage) });
+      if (t) api.upsertTicket({ id, source: t.source, ...extra, intent: intentOfStage(stage) });
     },
     // An outcome's Done-when lines in order: { line, text, state, value, evidence, run, at }. line counts from 1.
     lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
