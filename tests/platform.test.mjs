@@ -30,6 +30,13 @@ test('secret reads the macOS Keychain first', async () => {
   assert.equal(calls[0], 'security find-generic-password -s outcome-factory -a linear-key -w');
 });
 
+test('the Keychain read is bounded, so a dialog no one answers cannot hold serve', async () => {
+  let opts;
+  const p = createPlatform({ os: 'darwin', home: tempHome(), run: async (c, a, o) => { opts = o; return 'k\n'; }, env: {} });
+  await p.secret('linear-key');
+  assert.ok(opts?.timeout <= 10_000);
+});
+
 test('secret falls back to env on macOS when the Keychain has no item', async () => {
   const { run } = fakeRun({ 'security': new Error('item not found') });
   const p = createPlatform({ os: 'darwin', home: tempHome(), run, env: { LINEAR_KEY: 'k-env' } });

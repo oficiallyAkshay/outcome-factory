@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 6610,
+ "lines": 6624,
  "files": 49,
  "dependencies": 0,
  "node": "22.13",
@@ -8,7 +8,7 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 679
+   "lines": 694
   },
   {
    "file": "src/api.mjs",
@@ -20,7 +20,7 @@
   },
   {
    "file": "bin/of.mjs",
-   "lines": 356
+   "lines": 354
   },
   {
    "file": "src/runner.mjs",
@@ -75,11 +75,11 @@
    "lines": 136
   },
   {
-   "file": "src/intake.mjs",
-   "lines": 134
+   "file": "src/setup.mjs",
+   "lines": 135
   },
   {
-   "file": "src/setup.mjs",
+   "file": "src/intake.mjs",
    "lines": 134
   },
   {
