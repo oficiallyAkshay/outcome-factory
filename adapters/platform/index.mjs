@@ -76,6 +76,13 @@ export function createPlatform({
     throw new Error(`no secret ${name}: set it in ${where}${envNames(name).slice(1).join(' or ')}`);
   }
 
+  // Puts a secret into env under its own name when env has none, so the code that reads env (the Linear tracker, and
+  // every job process, which inherits it) finds a key that only the Keychain holds: the Mac app stores the Linear key there.
+  async function envSecret(name) {
+    if (env[name]) return true;
+    try { env[name] = await secret(name); return true; } catch { return false; }
+  }
+
   const launchd = {
     target: `gui/${uid}`,
     async start(path) { await run('launchctl', ['bootstrap', this.target, path]); },
@@ -185,5 +192,5 @@ export function createPlatform({
     get holds() { return holds; },
   };
 
-  return { os, logPath, secret, service, rotateLog, busy, awake };
+  return { os, logPath, secret, envSecret, service, rotateLog, busy, awake };
 }
