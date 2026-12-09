@@ -475,17 +475,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (r.changes === 1) changed('entry');
       return r.changes === 1;
     },
-    // Replace the body of a stored entry and publish the change; false when no entry has the key.
-    setEntryBody(key, body) {
-      const r = st('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), key);
-      if (r.changes === 1) changed('entry');
-      return r.changes === 1;
-    },
-    // Questions whose tracker post is recorded as unposted and has no landed post (qt:).
-    unpostedQuestions() {
-      return st(`SELECT ticket, round FROM entries f WHERE kind='note' AND key LIKE 'qf:%'
-        AND NOT EXISTS (SELECT 1 FROM entries WHERE key = 'qt:' || substr(f.key, 4))`).all();
-    },
     // An engine fault: one alarm per key; a repeat counts up and keeps the latest text.
     alarm({ key, ticket = null, text }) {
       st(`INSERT INTO alarms (key,ticket,text,count,first,last) VALUES (?,?,?,1,?,?) ON CONFLICT(key) DO UPDATE
@@ -645,7 +634,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'unpostedQuestions', 'openQuestion', 'openQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };

@@ -30,51 +30,37 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
 
 // Ask and post: a new question goes to the tracker (a comment) and to chat. An open question is not posted again.
 // One channel that fails does not stop the other. base: the engine's address, which attachment links point at.
+// The tracker post is owed while the question is open and no qt: entry records the landed comment (repost reads that).
 export async function raise(db, ticket, q, { tracker, chat, base = '', classes } = {}) {
   const before = openQuestion(db, ticket);
-  // Write ahead: the intent to post (qf:) is committed with the question, so a crash before the post leaves a
-  // trace that repost reads. toTracker writes qt: when the comment lands.
-  const round = db.tx(() => {
-    const r = ask(db, ticket, { classes, ...q });
-    if (!before && tracker?.comment) db.addEntry({ ticket, kind: 'note', round: r, body: { unposted: 'tracker', pending: true }, key: `qf:${ticket}:${r}` });
-    return r;
-  });
+  const round = ask(db, ticket, { classes, ...q });
   if (before) return round;
   const text = questionText(ticket, round, openQuestion(db, ticket).body, base);
-  const [, posted] = await Promise.allSettled([
+  await Promise.allSettled([
     toTracker(db, ticket, round, { tracker, base }),
     chat?.post?.(`${ticket}: ${text}`),
   ]);
-  const thread = posted.status === 'fulfilled' ? posted.value?.thread : undefined;
-  if (thread) db.addEntry({ ticket, kind: 'note', round, body: { posted: 'chat', thread }, key: `qp:${ticket}:${round}` });
   return round;
 }
 
-// Post a question to the tracker under its stable key. The intent (qf:) is written with the question; repost posts
-// again each question that has it and no landed post (qt:), so a failed post and a crash before the post are alike; the key keeps a retry from posting twice.
+// Post a question to the tracker under its stable key, then record that it landed (qt:). A failed post, and a crash
+// before the post, leave the question open with no qt: entry, so repost posts it again; the key keeps a retry from
+// posting twice.
 async function toTracker(db, ticket, round, { tracker, base = '' }) {
   if (!tracker?.comment) return;
   try {
     await tracker.comment(ticket, questionText(ticket, round, openQuestion(db, ticket).body, base), `q:${ticket}:${round}`);
     db.addEntry({ ticket, kind: 'note', round, body: { posted: 'tracker' }, key: `qt:${ticket}:${round}` });
-  } catch (e) {
-    const body = { unposted: 'tracker', error: String(e.message ?? e) };
-    // The write-ahead entry holds the key already: a failure adds the error to it.
-    if (!db.addEntry({ ticket, kind: 'note', round, body, key: `qf:${ticket}:${round}` }))
-      db.setEntryBody(`qf:${ticket}:${round}`, body);
-  }
+  } catch { /* still owed: repost tries again */ }
 }
 
-// Post again each open question whose tracker post failed.
+// Post again each open question whose tracker post has not landed.
 export async function repost(db, adapters) {
-  const failed = db.unpostedQuestions();
-  for (const { ticket, round } of failed)
-    if (openQuestion(db, ticket)?.round === round) await toTracker(db, ticket, round, adapters);
-}
-
-// The chat thread a question was posted in, if chat returned one.
-export function questionThread(db, ticket, round) {
-  return db.entries(ticket, 'note').find(e => e.key === `qp:${ticket}:${round}`)?.body.thread ?? null;
+  if (!adapters?.tracker?.comment) return;
+  for (const ticket of db.openQuestionIds()) {
+    const round = openQuestion(db, ticket)?.round;
+    if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, adapters);
+  }
 }
 
 export function questionText(ticket, round, { text, choices = [], suggestion = null, evidence = null, attachments = [], class: cls }, base = '') {

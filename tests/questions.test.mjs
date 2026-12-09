@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { ask, raise, answer, takeNote, replyJob, takeInstructions, giveInstructions, questionThread, repost } from '../src/questions.mjs';
+import { ask, raise, answer, takeNote, replyJob, takeInstructions, giveInstructions, repost } from '../src/questions.mjs';
 import { runJob } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -56,7 +56,6 @@ test('a question is posted to the tracker as a comment and to chat', async () =>
   assert.match(f.comments[0].body, /Which name\?/);
   assert.match(f.comments[0].body, /x \/ y/);
   assert.match(f.posts[0].text, /a: Which name\?/);
-  assert.equal(questionThread(db, 'a', 1), 't1');
 });
 
 test('a question still posts to chat when the tracker fails', async () => {
@@ -73,7 +72,7 @@ test('the reply job answers a note that is a question and posts where the note c
   db.upsertTicket(T('a'));
   const f = fakes();
   await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Which name?', choices: ['x', 'y'] }, f);
-  const thread = questionThread(db, 'a', 1);
+  const thread = 't1'; // the thread the fake chat opened for the question
   // From chat, in the question's thread: the reply goes to that thread.
   const r1 = await takeNote(db, 'a', { id: 'n1', text: 'what does x mean?', source: 'chat', thread }, { interpret: f.agent.interpret, reply: f });
   assert.equal(r1.kind, 'question');
@@ -276,7 +275,6 @@ test('a blocked agent asks the way a review does: its question reaches the track
   assert.equal(f.comments.length, 1);
   assert.match(f.comments[0].body, /Which colour\?\nChoices: Blue \/ Green/);
   assert.equal(f.posts.length, 1);
-  assert.equal(questionThread(db, 'L-1', 1), 't1');
 });
 
 test('a typed answer reaches the blocked agent as its choice and text when the run resumes', async () => {
@@ -362,7 +360,6 @@ test('a question whose tracker post fails is recorded and posted again under its
   const tracker = { comment: async (id, body, key) => { if (down) throw new Error('tracker down'); keys.push(key); } };
   const c = createController(db, { adapters: { tracker } });
   await raise(db, 'a', { text: 'Which one?', suggestion: 'The first', evidence: 'it is the smaller change' }, { tracker });
-  assert.equal(db.entries('a', 'note').find(e => e.key === 'qf:a:1')?.body.error, 'tracker down');
   await c.tick();
   assert.deepEqual(keys, []);
   down = false;
@@ -391,19 +388,6 @@ test('a-question-carries-class-recommendation-and-evidence', async () => {
   assert.deepEqual([body.class, body.suggestion, body.evidence], ['money', 'Yes', ['costs rose 20%']]);
   assert.equal(db.entries('d', 'question')[0].body.class, 'other'); // a class outside the list
   assert.match(posted[0], /Class: money\n[\s\S]*Suggested: Yes\nEvidence: costs rose 20%/);
-});
-
-test('a post failure that updates the stored question entry publishes the entry change', async () => {
-  const db = fresh();
-  db.upsertTicket(T('pub'));
-  const tracker = { comment: async () => { throw new Error('tracker down'); } };
-  const seen = [];
-  db.on('change', k => seen.push(k));
-  await raise(db, 'pub', { text: 'Which one?', suggestion: 'The first', evidence: 'smaller' }, { tracker });
-  seen.length = 0;
-  await repost(db, { tracker });
-  assert.equal(db.entries('pub', 'note').find(e => e.key === 'qf:pub:1')?.body.error, 'tracker down');
-  assert.ok(seen.includes('entry'), 'the stream sees the new error text');
 });
 
 test('an instruction an agent step never finished with is given again to the next run', async () => {
