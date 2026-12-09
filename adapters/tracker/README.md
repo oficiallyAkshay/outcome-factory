@@ -13,7 +13,6 @@ A person adds a goal with `outcome-factory goal` or `POST /api/goals`.
 
 ## The interface
 
-The members the engine calls on every door (tracker, agent, GitHub, chat) are listed in `adapters/contracts.mjs`, and `buildEngine` checks them at boot.
 
 An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 
