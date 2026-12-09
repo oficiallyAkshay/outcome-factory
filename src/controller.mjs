@@ -33,7 +33,6 @@ export function createController(db, cfg) {
     minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir) } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   const bound = p => withDeadline(() => p, pol('callTimeout'), 'call');
-  // Hot reload: swap lanes, pools, slots, paused and runbooks between ticks; a running job keeps what it started with.
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); };
   const proc = cfg.process ?? null;
   const live = new Map(); // run id -> { done: Promise, child? }
@@ -68,7 +67,6 @@ export function createController(db, cfg) {
       // A stopped ticket the tracker moves to a state mapped to 'ready' starts again; an "In Progress" echo does not.
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id, ev.source);
     }
-    if (ev.type === 'ticket.done' && ev.ticket) db.setIntent(ev.ticket, 'closed');
     if (ev.type === 'cancel') { try { cancelRun(db, p.run); } catch (e) { if (!e.apiError) throw e; } }
     if (ev.type === 'restart') db.reopen(ev.ticket);
     if (ev.type === 'answer' && !answer(db, ev.ticket, p)) db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });

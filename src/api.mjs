@@ -43,8 +43,7 @@ function labeler(db) {
   const labelsOf = run => {
     if (cache.has(run)) return cache.get(run);
     const m = new Map();
-    let rb = null;
-    try { rb = db.runbookOf(run); } catch {}
+    const rb = db.runbookOf(run);
     for (const book of rb ? [rb, ...Object.values(rb.children ?? {})] : [])
       for (const s of book.steps ?? []) if (typeof s.label === 'string' && !m.has(`${book.id}/${s.id}`)) m.set(`${book.id}/${s.id}`, s.label);
     if (cache.size > 2000) cache.clear();
@@ -56,8 +55,7 @@ function labeler(db) {
 
 function nowOf(db, label) {
   const out = new Map();
-  for (const r of db.raw.prepare(`SELECT r.ticket, r.id run, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id
-    WHERE r.state IN ('running','waiting') AND s.state IN ('running','waiting') ORDER BY s.at, s.rowid`).all())
+  for (const r of db.activeSteps())
     out.set(r.ticket, { run: r.run, step: r.step, label: label(r.run, r.step), state: r.state, at: r.at });
   return out;
 }

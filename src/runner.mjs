@@ -111,7 +111,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
     }
-    // A step left 'running' was cut off by a crash or a kill. It runs again, but not forever.
     const limit = (step.retries ?? 0) + 1 + resumes;
     if (step.kind !== 'workflow' && prior?.state === 'running' && prior.attempts >= limit) {
       const error = `step cut off ${prior.attempts} times`;
@@ -204,7 +203,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
   return { state: 'done', outputs };
 }
 
-// The agent's proof of a session (its cost, usage and turns) is a record of the ticket, written once per session.
 function noteProof(db, ticket, at, proof) {
   if (proof) db.addEntry({ ticket: ticket.id, kind: 'proof', body: proof, key: `proof:${at}:${proof.sessionId}` });
 }
