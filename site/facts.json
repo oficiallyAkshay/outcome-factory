@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 6897,
+ "lines": 6893,
  "files": 49,
  "dependencies": 0,
  "node": "22.13",
@@ -8,7 +8,7 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 707
+   "lines": 711
   },
   {
    "file": "src/api.mjs",
@@ -16,7 +16,7 @@
   },
   {
    "file": "src/controller.mjs",
-   "lines": 541
+   "lines": 538
   },
   {
    "file": "src/runner.mjs",
@@ -32,7 +32,7 @@
   },
   {
    "file": "adapters/tracker/linear.mjs",
-   "lines": 330
+   "lines": 326
   },
   {
    "file": "src/router.mjs",
@@ -48,7 +48,7 @@
   },
   {
    "file": "src/questions.mjs",
-   "lines": 183
+   "lines": 182
   },
   {
    "file": "src/steps.mjs",
