@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | restart <id> | service | schema check | runbook check | workflow plan <id> | lanes | lane | lessons import <folder> | learn | compare | screen history <repo>
+// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | restart <id> | service | schema check | runbook check | workflow plan <id> | lanes | lane | lessons import <folder> | learn | screen history <repo>
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
@@ -29,14 +29,13 @@ import { settleStrays } from '../src/strays.mjs';
 import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
-import { compareLane, formatCompare, guardReload, guardBoot, decideLaneMode } from '../src/compare.mjs';
 import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, lane: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, force: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -53,9 +52,8 @@ async function boot() {
   mkdirSync(dirname(cfg0.db), { recursive: true });
   try { const b = await bootOne(cfg0); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; }
 }
-async function bootOne(cfg0) {
-  const db = open(cfg0.db, { copyTo: cfg0.snapshotCopyTo });
-  const cfg = guardBoot(db, cfg0); // a lane the file turns live against a held cutover decision stays held
+async function bootOne(cfg) {
+  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo });
   let b;
   const { adapters, rules, code, waits } = await buildEngine(cfg, { db });
   // A runbook that names a missing step, a wait check or a fix target is refused at boot, not found by a run halfway.
@@ -83,7 +81,7 @@ async function toEngine(path, body) {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> [--force] | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | webhooks register | compare [--lane <id>] [--since <date>] [--json] | screen history <repo> | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | webhooks register | screen history <repo> | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -172,7 +170,7 @@ const commands = {
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
-      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, cutover: b.cfg.cutover, limits: b.cfg.apiLimits });
+      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, limits: b.cfg.apiLimits });
     b.gate = () => api.changed();
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
     api.listen(port, '127.0.0.1', () => {
@@ -239,7 +237,7 @@ const commands = {
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
     // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
-    sched.own(watchConfig(o.config, cfg => { cfg = bootView(b.pinned, guardReload(b.db, b.cfg, cfg, b.pinned.cutover)); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
+    sched.own(watchConfig(o.config, cfg => { cfg = bootView(b.pinned, cfg); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
       if (!restartKeys(b.pinned, cfg, ['boot']).length) { b.proc.config = pinConfig(o.config, cfg.text).path; b.pinned = cfg; } prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }), settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
   },
   async update() {
@@ -256,7 +254,7 @@ const commands = {
     mkdirSync(dirname(cfg.db), { recursive: true });
     const db = open(cfg.db);
     const by = db.stageCounts(), total = Object.values(by).reduce((a, b) => a + b, 0);
-    const next = schedule(db, layoutOf(cfg.lanes, cfg.slots, cfg.pools)).live.map(p => `${p.ticket.id}@${p.lane}`);
+    const next = schedule(db, layoutOf(cfg.lanes, cfg.slots, cfg.pools)).map(p => `${p.ticket.id}@${p.lane}`);
     const tracker = trackerHealth(db);
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
     const faults = engineFaults(cfg.db), age = tickAge(db);
@@ -339,32 +337,14 @@ const commands = {
     console.log(hits.length ? `${hits.length} commits hold a private word` : 'history clean');
     if (hits.length) process.exitCode = 1;
   },
-  // Each lane's cutover gates beside the incumbent worker's: owner stops per 100 done, median time to merge, failures by kind.
-  compare() {
-    const cfg = loadConfig(o.config);
-    const since = o.since ? Date.parse(o.since) : 0;
-    if (Number.isNaN(since)) { console.error(`--since ${o.since} is not a date`); process.exit(1); }
-    const ids = o.lane ? [o.lane] : [...cfg.lanes, ...cfg.pools].map(l => l.id);
-    const db = open(cfg.db);
-    try {
-      const all = ids.map(id => compareLane(db, id, { ...cfg.cutover, since }));
-      console.log(o.json ? JSON.stringify(all) : all.map(formatCompare).join('\n\n'));
-    } finally { db.close(); }
-  },
   async lane([id, mode]) {
-    if (!id || !mode) return console.log('usage: lane <id> <live|plan-only|off>');
+    if (!id || !mode) return console.log('usage: lane <id> <live|off>');
     const cfg = loadConfig(o.config), lane = [...cfg.lanes, ...cfg.pools].find(l => l.id === id);
     if (!lane) throw new Error(`no lane or pool ${id}`);
-    // Going live goes through the same cutover gate as the API: a decision is recorded; --force overrides it. A serving engine decides it through its API.
-    try { if (await toEngine(`/api/lanes/${encodeURIComponent(id)}`, { mode, force: o.force === true })) return console.log(`lane ${id} is ${mode}`); }
-    catch (e) { if (e.details?.engine) console.log(formatCompare(e.details)); console.log(`lane ${id} stays ${lane.mode ?? 'live'}: ${e.message} (use --force to override)`); process.exitCode = 1; return; }
-    const db = open(cfg.db);
-    let d;
-    try { d = decideLaneMode(db, lane, mode, { cutover: cfg.cutover, force: o.force === true, by: 'cli' }); } finally { db.close(); }
-    if (d.gate) console.log(formatCompare(d.gate));
-    if (!d.ok) { console.log(`lane ${id} stays ${lane.mode ?? 'live'}: the cutover gate is not met (use --force to override)`); process.exitCode = 1; return; }
+    try { if (await toEngine(`/api/lanes/${encodeURIComponent(id)}`, { mode })) return console.log(`lane ${id} is ${mode}`); }
+    catch (e) { console.log(`lane ${id} stays ${lane.mode ?? 'live'}: ${e.message}`); process.exitCode = 1; return; }
     setLaneMode(o.config, id, mode);
-    console.log(`lane ${id} is ${mode}${d.forced ? ' (forced)' : ''}`);
+    console.log(`lane ${id} is ${mode}`);
   },
 };
 

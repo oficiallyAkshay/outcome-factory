@@ -501,11 +501,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
     runsOf: ticket => st('SELECT * FROM runs WHERE ticket=? ORDER BY started, id').all(ticket),
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
-    laneRuns: (lane, since) => st('SELECT id, ticket, state, started, ended FROM runs WHERE lane=? AND started >= ? ORDER BY started, rowid').all(lane, since),
     // The cursor is an end time and the row number of the last run read.
     runsEndedAfter: (since, seen, max) => st(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
       WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen, max),
-    placedIn: lane => st(`SELECT ticket FROM entries WHERE kind='plan' AND json_extract(body,'$.lane')=? UNION SELECT ticket FROM runs WHERE lane=?`).all(lane, lane).map(r => r.ticket),
     openRuns: () => st(`SELECT * FROM runs WHERE state IN (${OPEN_RUN.map(() => '?').join(',')})`).all(...OPEN_RUN),
     // A run whose job only re-checks a wait does no work and holds no slot.
     checkingRuns: () => new Set(st(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run)),
@@ -553,7 +551,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'startFails', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'laneRuns', 'runsEndedAfter', 'placedIn',
+        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter', 'placedIn',
         'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };
       for (const m of Object.keys(api))

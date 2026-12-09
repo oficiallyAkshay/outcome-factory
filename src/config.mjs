@@ -1,23 +1,23 @@
-// Load an install's config: settings, lanes, and the runbook slots (runbooks/*.json from the config repository).
-// The engine ships no runbooks of its own.
+// The engine ships no runbooks of its own: the config repository fills them.
 import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
-import { join, dirname, resolve, isAbsolute } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { assertValid, SCHEMAS } from './schema.mjs';
-import { layoutOf, checkLanes, KEYS, MODES, modeOf } from './lanes.mjs';
+import { layoutOf, checkLanes, KEYS, MODES } from './lanes.mjs';
 import { resolvePolicy } from './policy.mjs';
+import { httpError } from './http-error.mjs';
 
-// The app's pages: an app-managed engine (OF_ENGINE_HOME) serves the page build the app installs beside it.
+// An app-managed engine (OF_ENGINE_HOME) serves the page build the app installs beside it.
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
 
-// Defaults live once, in the config schema; every reader takes them from here.
+// Defaults live once, in the config schema.
 export const DEFAULTS = Object.fromEntries(['port', 'slots'].map(k => [k, SCHEMAS.config.properties[k].default]));
 
-// The port the engine listens on: OF_PORT (set by `serve --port` too, so job processes see it) over the file over the default.
+// OF_PORT (set by `serve --port` too, so job processes see it) wins over the file.
 const portOf = cfg => Number(process.env.OF_PORT || cfg.port || DEFAULTS.port);
 
-// Every path an adapter takes is read against the config folder, as db is, so a service started with any working
-// folder (launchd sets none) and a shell run from anywhere mean the same place. The agent's home defaults to it.
+// Adapter paths are read against the config folder, so a service with no working folder (launchd sets none) and a
+// shell run from anywhere mean the same place. The agent's home defaults to it.
 function resolveAdapterPaths(a = {}, base) {
   const at = v => (typeof v === 'string' ? resolve(base, v) : v);
   const out = { ...a };
@@ -27,48 +27,61 @@ function resolveAdapterPaths(a = {}, base) {
   return out;
 }
 
-// A job process passes { job: true }: it runs from the run's stored runbook snapshot, so a live runbook or workflow
-// file that does not load is skipped with a warning instead of failing the job. Strict loading stays for the controller and `runbook check`.
+// A job process (job: true) runs from the run's stored runbook snapshot, so it skips a file that does not load and the
+// controller refuses it.
+function readDir(dir, schema, job, taken = {}) {
+  const out = Object.create(null); // an id `constructor` is no runbook
+  if (!existsSync(dir)) return out;
+  for (const f of readdirSync(dir).filter(f => f.endsWith('.json'))) {
+    try {
+      const x = assertValid(schema, JSON.parse(readFileSync(join(dir, f), 'utf8')));
+      if (x.id in out) throw new Error(`duplicate ${schema} id ${x.id} (in ${f})`);
+      if (x.id in taken) throw new Error(`${schema} id ${x.id} is also a runbook id (in ${f})`);
+      out[x.id] = x;
+    } catch (e) {
+      if (!job) throw e;
+      console.error(`skipping ${schema} file ${f}: ${e.message}`);
+    }
+  }
+  return out;
+}
+
 export function loadConfig(file, { job = false } = {}) {
   const path = resolve(file);
   const base = dirname(path);
   const text = readFileSync(path, 'utf8');
   const cfg = assertValid('config', JSON.parse(text));
-  const runbooks = Object.create(null); // a job named `constructor` is no runbook
-  const dir = join(base, cfg.runbooks ?? 'runbooks');
-  if (existsSync(dir)) for (const f of readdirSync(dir).filter(f => f.endsWith('.json'))) {
-    let rb;
-    try { rb = assertValid('runbook', JSON.parse(readFileSync(join(dir, f), 'utf8'))); } catch (e) { if (!job) throw e; console.error(`skipping runbook file ${f}: ${e.message}`); continue; }
-    // An agent step's index file lives in the config folder; the agent runs elsewhere (a worktree), so the path is made absolute.
-    for (const s of rb.steps) if (s.kind === 'agent' && s.index && !isAbsolute(s.index)) s.index = resolve(base, s.index);
-    // Two files with one runbook id would overwrite each other without a word: refuse the file.
-    if (rb.id in runbooks) { if (job) { console.error(`skipping runbook file ${f}: duplicate id ${rb.id}`); continue; } throw new Error(`duplicate runbook id ${rb.id} (in ${f})`); }
-    runbooks[rb.id] = rb;
-  }
-  const workflows = Object.create(null);
-  const wdir = join(base, cfg.workflows ?? 'workflows');
-  if (existsSync(wdir)) for (const f of readdirSync(wdir).filter(f => f.endsWith('.json'))) {
-    let wf;
-    try { wf = assertValid('workflow', JSON.parse(readFileSync(join(wdir, f), 'utf8'))); } catch (e) { if (!job) throw e; console.error(`skipping workflow file ${f}: ${e.message}`); continue; }
-    if (wf.id in workflows) { if (job) { console.error(`skipping workflow file ${f}: duplicate id ${wf.id}`); continue; } throw new Error(`duplicate workflow id ${wf.id} (in ${f})`); }
-    // A workflow whose id is a runbook id would be dropped silently by the runbook of the same id.
-    if (wf.id in runbooks) { if (job) { console.error(`skipping workflow file ${f}: id ${wf.id} is also a runbook id`); continue; } throw new Error(`workflow id ${wf.id} is also a runbook id (in ${f})`); }
-    workflows[wf.id] = wf;
-    // A workflow is a runbook made of other runbooks, so the runner treats it as one.
-    // A workflow that files tickets files them first, in a durable step of its own.
+  const runbooks = readDir(join(base, cfg.runbooks ?? 'runbooks'), 'runbook', job);
+  // An agent step's index file lives in the config folder, but the agent runs in a worktree.
+  for (const rb of Object.values(runbooks)) for (const s of rb.steps) if (s.kind === 'agent' && s.index) s.index = resolve(base, s.index);
+  const workflows = readDir(join(base, cfg.workflows ?? 'workflows'), 'workflow', job, runbooks);
+  // The runner treats a workflow as a runbook of steps that run other runbooks.
+  for (const wf of Object.values(workflows)) {
     const file = wf.files?.length ? [{ id: 'file', kind: 'code', run: 'workflow.file', with: { workflow: wf.id } }] : [];
     runbooks[wf.id] = { id: wf.id, steps: [...file, ...wf.runbooks.map((r, i) => ({ id: `${i + 1}-${r}`, kind: 'workflow', workflow: r }))] };
   }
-  // A value in two lanes or mixed key kinds refuse the file.
   const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? DEFAULTS.slots, cfg.pools ?? []);
-  return { text, base, db: join(base, cfg.db ?? 'state/work.db'), snapshotCopyTo: cfg.snapshots?.copyTo ? resolve(base, cfg.snapshots.copyTo) : null, slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key, port: portOf(cfg), web: cfg.web ? resolve(base, cfg.web) : installedWeb(), paused: cfg.paused === true, minFreeGb: cfg.minFreeGb, adapters: resolveAdapterPaths(cfg.adapters, base), companions: cfg.companions ?? {}, guard: cfg.guard, tools: cfg.tools, code: cfg.code, update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {}, pullEverySeconds: cfg.pullEverySeconds, pullBackoffSeconds: cfg.pullBackoffSeconds, pullBackoffMaxMinutes: cfg.pullBackoffMaxMinutes, cors: cfg.cors ?? [], classes: cfg.classes, webhooks: cfg.webhooks ?? {}, cutover: { ...cfg.cutover, incumbent: cfg.cutover?.incumbent ? resolve(base, cfg.cutover.incumbent) : null }, screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {}, runbooks, workflows, policy: resolvePolicy(cfg.limits), apiLimits: apiLimits(cfg.api) };
+  return {
+    ...cfg, text, base, runbooks, workflows,
+    db: join(base, cfg.db ?? 'state/work.db'),
+    snapshotCopyTo: cfg.snapshots?.copyTo ? resolve(base, cfg.snapshots.copyTo) : null,
+    slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key,
+    port: portOf(cfg),
+    web: cfg.web ? resolve(base, cfg.web) : installedWeb(),
+    paused: cfg.paused === true,
+    adapters: resolveAdapterPaths(cfg.adapters, base),
+    companions: cfg.companions ?? {},
+    update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {},
+    cors: cfg.cors ?? [], webhooks: cfg.webhooks ?? {},
+    screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile) } : cfg.screen ?? {},
+    policy: resolvePolicy(cfg.limits),
+    apiLimits: apiLimits(cfg.api),
+  };
 }
 
-// The settings the app's page reads and writes: paused and the companions (the helper program chosen for each
-// role; null when none is set).
-// The config text the engine validated, saved under a name of its content hash beside the config file (so the
-// relative paths in it mean the same), and its path. A job loads this copy, never the live file: an edit that is
-// half done, or one the engine has not accepted, then cannot fail or change a job. Only the serving engine removes older copies (prunePins), and never the one its jobs still use.
+// The validated config text, saved under its content hash beside the config file (so relative paths mean the same).
+// A job loads this copy, never the live file: an edit that is half done, or one the engine has not accepted, cannot
+// fail or change a job.
 export function pinConfig(file, text) {
   const base = dirname(resolve(file));
   const hash = createHash('sha256').update(text).digest('hex').slice(0, 16);
@@ -77,8 +90,7 @@ export function pinConfig(file, text) {
   return { path, hash };
 }
 
-// Remove pinned copies older than an hour, except the paths in keep: the serving engine passes the copy its jobs
-// still launch with (it stays on an old pin while a boot key differs). A CLI boot never calls this.
+// Only the serving engine prunes, and never the copy its jobs still launch with (it stays on an old pin while a boot key differs).
 export function prunePins(file, keep) {
   const base = dirname(resolve(file));
   const kept = new Set(keep.map(k => resolve(k)));
@@ -90,22 +102,21 @@ export function prunePins(file, keep) {
   } catch {}
 }
 
+// What the app's page reads and writes: paused, and the companion (helper program) chosen for each role, or null.
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
   return { paused: raw.paused === true, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
 }
 
-// Change paused or companions in the config file: checked against the config schema first, then written whole
-// through a rename, so the engine's reload never reads half a file. Any other key is refused (status 400).
+// Written whole through a rename, so the engine's reload never reads half a file.
 export function saveSettings(file, change) {
-  const bad = (m, details) => { throw Object.assign(new Error(m), { status: 400 }, details ? { details } : {}); };
-  if (!change || typeof change !== 'object' || Array.isArray(change)) bad('body must be an object');
+  if (!change || typeof change !== 'object' || Array.isArray(change)) throw httpError(400, 'body must be an object');
   const other = Object.keys(change).filter(k => !['paused', 'companions'].includes(k));
-  if (other.length) bad(`unknown key: ${other.join(', ')}`);
+  if (other.length) throw httpError(400, `unknown key: ${other.join(', ')}`);
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
   const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }) };
-  try { assertValid('config', next); } catch (e) { bad(e.message, e.errors); }
+  try { assertValid('config', next); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
   writeConfig(file, next);
   return settings(file);
 }
@@ -116,7 +127,7 @@ function writeConfig(file, raw) {
   renameSync(tmp, resolve(file));
 }
 
-// The API's own request limits, in the milliseconds createApi takes; a key left out keeps createApi's default.
+// In the milliseconds createApi takes; a key left out keeps createApi's default.
 function apiLimits(a = {}) {
   const l = {};
   if (a.modelSeconds != null) l.model = a.modelSeconds * 1000;
@@ -126,7 +137,6 @@ function apiLimits(a = {}) {
   return l;
 }
 
-// Set one lane's mode in the config file. The file is checked before it is written, and written whole.
 export function setLaneMode(file, id, mode) {
   if (!MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(', ')}`);
   const path = resolve(file);
@@ -138,95 +148,52 @@ export function setLaneMode(file, id, mode) {
   return lane;
 }
 
-// Save lanes and pools to the config file (the page's lane editor). body: { key, lanes: [{ id, values, slots, catchAll? }],
-// pools: [{ id, jobs, slots }] }. A lane or pool keeps its mode, description and abilities; a new id starts plan-only. Checked before it is written; written whole.
+// The page's lane editor. body: { key, lanes: [{ id, values, slots, catchAll? }], pools: [{ id, jobs, slots }] }.
+// A lane or pool keeps its mode, description and abilities.
 export function saveLanes(file, body) {
-  const bad = (m, details) => { throw Object.assign(new Error(m), { status: 400 }, details ? { details } : {}); };
-  if (!body || typeof body !== 'object') bad('body must be an object');
-  const { key } = body;
-  if (!KEYS.includes(key)) bad(`key must be one of ${KEYS.join(', ')}`);
-  if (!Array.isArray(body.lanes)) bad('lanes must be a list');
-  if (body.pools !== undefined && !Array.isArray(body.pools)) bad('pools must be a list');
-  const path = file ? resolve(file) : null;
-  const raw = path ? JSON.parse(readFileSync(path, 'utf8')) : {};
+  const path = resolve(file);
+  if (!KEYS.includes(body?.key)) throw httpError(400, `key must be one of ${KEYS.join(', ')}`);
+  if (!Array.isArray(body.lanes)) throw httpError(400, 'lanes must be a list');
+  const raw = JSON.parse(readFileSync(path, 'utf8'));
   const old = Object.fromEntries([...(raw.lanes ?? []), ...(raw.pools ?? [])].map(x => [x.id, x]));
   // A lane by outcomes cannot be written as a row without losing its outcomes, rank, min and jobs, and its outcomes would have no lane.
-  for (const l of raw.lanes ?? []) if (l.outcomes?.length) bad(`lane ${l.id} is a lane by outcomes: edit the config file, this editor would drop its outcomes`);
-  // A lane or pool id the file does not hold yet (a new row or a rename) starts plan-only, so this door cannot skip the cutover
-  // gate; going live is POST /api/lanes/:id. A file with no lanes yet (first setup) has nothing to gate.
-  const fresh = id => !old[id] && Object.keys(old).length > 0;
-  const keep = id => ({ ...Object.fromEntries(['description', 'abilities'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]])),
-    ...(old[id]?.mode !== undefined ? { mode: old[id].mode } : fresh(id) ? { mode: 'plan-only' } : {}) });
-  const lanes = body.lanes.map(l => {
-    if (!l || typeof l.id !== 'string' || !l.id) bad('each lane needs an id');
-    if (l.catchAll) return { id: l.id, catchAll: true, slots: l.slots, ...keep(l.id) };
-    if (l.key !== undefined && l.key !== key) bad(`lanes mix key kinds: ${key} and ${l.key}; use one kind per install`);
-    if (!Array.isArray(l.values) || !l.values.every(v => typeof v === 'string' && v)) bad(`lane ${l.id}: values must be a list of names`);
-    return { id: l.id, key, values: [...l.values], slots: l.slots, ...keep(l.id) };
-  });
-  const pools = (body.pools ?? []).map(p => {
-    if (!p || typeof p.id !== 'string' || !p.id) bad('each pool needs an id');
-    if (!Array.isArray(p.jobs) || !p.jobs.every(j => typeof j === 'string' && j)) bad(`pool ${p.id}: jobs must be a list of job names`);
-    return { id: p.id, jobs: [...p.jobs], slots: p.slots, ...keep(p.id) };
-  });
-  const problems = checkLanes(lanes, pools);
-  if (problems.length) bad(problems.join('; '), problems);
-  // The cutover gate (rule 8): a value or pool job that joins a lane or pool already live, and was not in a live one before, goes
-  // live at once with no measured comparison. Refuse it: set the target plan-only first, then go live with POST /api/lanes/:id.
-  const liveOld = new Set(), liveJobs = new Set();
-  for (const l of raw.lanes ?? []) if (!l.catchAll && modeOf(l) === 'live' && l.key === key) for (const v of l.values ?? []) liveOld.add(v);
-  for (const p of raw.pools ?? []) if (modeOf(p) === 'live') for (const j of p.jobs ?? []) liveJobs.add(j);
-  if (Object.keys(old).length > 0) {
-    const gate = [];
-    for (const l of lanes) if (!l.catchAll && modeOf(l) === 'live') for (const v of l.values) if (!liveOld.has(v)) gate.push(`value ${v} joins live lane ${l.id}`);
-    for (const p of pools) if (modeOf(p) === 'live') for (const j of p.jobs) if (!liveJobs.has(j)) gate.push(`job ${j} joins live pool ${p.id}`);
-    // The other way in: a value or job that leaves a plan-only or off lane or pool (or one that is removed) falls to the live
-    // catch-all lane, or runs live in the outcome's lane. Its effective mode goes live with no measured comparison. Refuse it too.
-    const effValue = (ls, v) => { const l = ls.find(x => !x.catchAll && x.key === key && (x.values ?? []).includes(v)) ?? ls.find(x => x.catchAll); return l ? modeOf(l) : 'off'; };
-    const effJob = (ps, j) => { const p = ps.find(x => (x.jobs ?? []).includes(j)); return p ? modeOf(p) : 'live'; };
-    const values = new Set([...(raw.lanes ?? []), ...lanes].flatMap(l => (l.catchAll ? [] : l.values ?? [])));
-    const jobs = new Set([...(raw.pools ?? []), ...pools].flatMap(p => p.jobs ?? []));
-    for (const v of values) if (effValue(lanes, v) === 'live' && effValue(raw.lanes ?? [], v) !== 'live') gate.push(`value ${v} falls to a live lane`);
-    for (const j of jobs) if (effJob(pools, j) === 'live' && effJob(raw.pools ?? [], j) !== 'live') gate.push(`job ${j} runs live`);
-    if (gate.length) throw Object.assign(new Error(`cutover gate: ${gate.join('; ')}; set the lane or pool to plan-only first, then go live with POST /api/lanes/:id`),
-      { status: 409, code: 'cutover_gate', details: gate });
-  }
-  if (path) {
-    raw.lanes = lanes;
-    raw.pools = pools;
-    delete raw.slots; // the machine total is the sum of the slots
-    try { assertValid('config', raw); } catch (e) { bad(e.message, e.errors); }
-    writeConfig(path, raw);
-  }
-  return layoutOf(lanes, 0, pools);
+  for (const l of raw.lanes ?? []) if (l.outcomes?.length) throw httpError(400, `lane ${l.id} is a lane by outcomes: edit the config file, this editor would drop its outcomes`);
+  const keep = id => Object.fromEntries(['description', 'abilities', 'mode'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
+  const other = body.lanes.find(l => l?.key !== undefined && l.key !== body.key);
+  if (other) throw httpError(400, `lanes mix key kinds: ${body.key} and ${other.key}; use one kind per install`);
+  raw.lanes = body.lanes.map(l => ({ id: l?.id, ...(l?.catchAll ? { catchAll: true } : { key: body.key, values: l?.values }), slots: l?.slots, ...keep(l?.id) }));
+  raw.pools = (body.pools ?? []).map(p => ({ id: p?.id, jobs: p?.jobs, slots: p?.slots, ...keep(p?.id) }));
+  delete raw.slots; // the machine total is the sum of the slots
+  try { assertValid('config', raw); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
+  const problems = checkLanes(raw.lanes, raw.pools);
+  if (problems.length) throw httpError(400, problems.join('; '), { details: problems });
+  writeConfig(path, raw);
+  return layoutOf(raw.lanes, 0, raw.pools);
 }
 
-// Watch the config file. On a change: load and check it, then hand it over. A bad file keeps the old config.
-// The file is polled by its stat, so a file that an editor or setLaneMode replaces is still seen.
-// The schema marks each top-level key x-reload: live (takes effect on the next tick), job (only job processes,
-// which re-read the file, see it) or boot (needs a restart). restartKeys lists the changed keys that need more than a reload.
+// The schema marks each top-level key x-reload: live (takes effect on the next tick), job (only job processes, which
+// re-read the file, see it) or boot (needs a restart). restartKeys lists the changed keys that need more than a reload.
 export function restartKeys(before, after, levels = ['job', 'boot']) {
   const props = SCHEMAS.config.properties;
   const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-  // Compare the config file as written: a loaded config renames limits to policy and holds the runbook and workflow
-  // folders as parsed objects, so its own keys do not match the schema's.
+  // A loaded config renames limits to policy and holds the runbook and workflow folders as parsed objects, so compare the file text.
   const raw = c => { try { return JSON.parse(c.text); } catch { return c; } };
   before = raw(before); after = raw(after);
   return Object.keys(props).filter(k => levels.includes(props[k]['x-reload']) && !same(before?.[k], after?.[k]));
 }
 
-// The loaded-config fields that come from a boot key (x-reload boot). A reload keeps these at the values the engine
-// booted with, so the controller, the stray sweep, the pull cadence and the cutover gate agree with the running jobs
-// until a restart. (The runbooks folder name is a boot key too, but the runbook files in it are live, so it is not pinned.)
-const BOOT_FIELDS = ['adapters', 'webhooks', 'cutover', 'cors', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
+// A reload keeps the fields of boot keys at the values the engine booted with, so the controller, the stray sweep
+// and the pull cadence agree with the running jobs until a restart. (The runbooks folder name is a boot key too, but
+// the runbook files in it are live, so it is not pinned.)
+const BOOT_FIELDS = ['adapters', 'webhooks', 'cors', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
 export function bootView(pinned, next) {
   const out = { ...next };
   for (const k of BOOT_FIELDS) if (k in pinned) out[k] = pinned[k]; else delete out[k];
   return out;
 }
 
-// What the watcher compares: the stat of the config file and of every runbook and workflow file with the folder itself,
-// so an edit to a runbook alone is seen too. A missing path counts as empty.
+// The stat of the config file and of every runbook and workflow file with the folder itself, so an edit to a
+// runbook alone is seen. The watcher polls by stat, so a file that an editor replaces is still seen.
 function signature(path) {
   const st = p => { try { const s = statSync(p); return `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { return '-'; } };
   const parts = [st(path)];

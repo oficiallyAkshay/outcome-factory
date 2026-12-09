@@ -49,7 +49,6 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
 | `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |
 | `screen` | `{}` | The outbound screen: `protected` paths, `maxDeletions`, known `hosts`, and `wordsFile`, the private word list. |
-| `cutover` | `{}` | `incumbent`: the results file of the worker this engine replaces; `minDone`: how many done tickets each side needs. A lane goes live from another mode only when its gate is met. With no `incumbent` file the gate is never met, so going live needs `force` (recorded as an override). |
 | `cors` | `[]` | Origins that may call the API from a browser. |
 | `webhooks` | `{}` | `publicUrl`: the public address of this engine; `fallbackMinutes` (default 10): the tracker pull interval once webhooks exist. See `outcome-factory webhooks register`. |
 | `pullEverySeconds` | `30` | Seconds between tracker pulls. A live key: a change applies at the next pull. The `serve --every` flag overrides it. |
@@ -69,7 +68,7 @@ the slots of every lane and pool.
 | `values` | The repositories or teams of this lane. A value is in one lane only. |
 | `catchAll` | `true` for the one lane that takes every outcome no other lane names. It has no `key` or `values`. |
 | `slots` | How many of this lane's tickets run at the same time. |
-| `mode` | `live` (the default), `plan-only` or `off`. See `outcome-factory lane`. |
+| `mode` | `live` (the default) or `off`. See `outcome-factory lane`. |
 
 An outcome lives in one lane, chosen by its home: the outcome's own `repo` (or `team`), else the most common one
 among its tickets. All its build tickets run in that lane. Inside a lane, free slots go to outcomes by their

@@ -17,38 +17,23 @@ const T = (id, repo, o = {}) => ({ id, source: 'test', job: 'build', outcome: `o
 const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'ok' }] } };
 const code = { ok: async () => ({ ok: true }) };
 const lane = (id, mode, o = {}) => ({ id, key: 'repo', values: [id], slots: 5, ...(mode ? { mode } : {}), ...o });
-// The plan-only decisions, oldest first.
-const plans = db => db.raw.prepare(`SELECT ticket, json_extract(body,'$.lane') lane FROM entries WHERE kind='plan' ORDER BY at, rowid`).all();
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 25)); } return false; };
 
-test('a plan-only lane records what it would start and starts nothing', async () => {
-  const db = open(':memory:', { now: clock() });
-  db.upsertTicket(T('s1', 'sh')); db.upsertTicket(T('s2', 'sh'));
-  const ctl = createController(db, { lanes: [lane('sh', 'plan-only')], slots: 2, runbooks, code });
-  assert.equal(await ctl.tick(), 0);
-  assert.equal(db.runs().length, 0);
-  assert.equal(db.ticket('s1').stage, 'ready');
-  assert.deepEqual(plans(db).map(d => [d.ticket, d.lane]), [['s1', 'sh'], ['s2', 'sh']]);
-  await ctl.tick(); // a second tick records the same decision once
-  assert.equal(plans(db).length, 2);
-});
-
-test('a plan-only lane takes no slot from a live lane', async () => {
+test('an off lane takes no slot from a live lane', async () => {
   const db = open(':memory:', { now: clock() });
   db.upsertTicket(T('s1', 'sh')); db.upsertTicket(T('l1', 'li'));
-  const ctl = createController(db, { lanes: [lane('sh', 'plan-only'), lane('li', 'live', { slots: 1 })], slots: 1, runbooks, code });
+  const ctl = createController(db, { lanes: [lane('sh', 'off'), lane('li', 'live', { slots: 1 })], slots: 1, runbooks, code });
   assert.equal(await ctl.tick(), 1);
   await ctl.settle();
   assert.equal(db.ticket('l1').stage, 'done');
   assert.equal(db.ticket('s1').stage, 'ready');
 });
 
-test('an off lane neither starts nor records work; going back is one setting', async () => {
+test('an off lane starts nothing; going back is one setting', async () => {
   const db = open(':memory:', { now: clock() });
   db.upsertTicket(T('o1', 'x'));
   const ctl = createController(db, { lanes: [lane('x', 'off')], slots: 1, runbooks, code });
   assert.equal(await ctl.tick(), 0);
-  assert.equal(plans(db).length, 0);
   ctl.configure({ lanes: [lane('x', 'live')] });
   assert.equal(await ctl.tick(), 1);
   await ctl.settle();
@@ -65,8 +50,8 @@ test('setting a lane mode writes the config file and refuses a bad mode or lane'
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   const f = join(dir, 'c.json');
   writeFileSync(f, JSON.stringify({ lanes: [lane('x')] }, null, 2));
-  setLaneMode(f, 'x', 'plan-only');
-  assert.equal(loadConfig(f).lanes[0].mode, 'plan-only');
+  setLaneMode(f, 'x', 'off');
+  assert.equal(loadConfig(f).lanes[0].mode, 'off');
   assert.throws(() => setLaneMode(f, 'x', 'maybe'), /mode/);
   assert.throws(() => setLaneMode(f, 'nope', 'live'), /no lane or pool/);
 });
@@ -74,7 +59,7 @@ test('setting a lane mode writes the config file and refuses a bad mode or lane'
 test('the config reloads on change; a bad file keeps the old config and says why', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   const f = join(dir, 'c.json');
-  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')] }));
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'off')] }));
   const seen = [], logs = [];
   const w = watchConfig(f, cfg => seen.push(cfg), m => logs.push(m), { interval: 30, debounce: 20 });
   try {
@@ -93,12 +78,12 @@ test('the CLI lists lanes with their mode and sets one', () => {
   cpSync(join(root, 'template'), dir, { recursive: true });
   const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home') } }); // its own empty home: no engine serves, so no real engine on this Mac answers
   assert.match(cli('lanes'), /main\s+lane live/);
-  cli('lane', 'reviews', 'plan-only');
-  assert.match(cli('lanes'), /reviews\s+pool plan-only/);
-  assert.equal(JSON.parse(readFileSync(join(dir, 'outcome-factory.json'), 'utf8')).pools.find(l => l.id === 'reviews').mode, 'plan-only');
+  cli('lane', 'reviews', 'off');
+  assert.match(cli('lanes'), /reviews\s+pool off/);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'outcome-factory.json'), 'utf8')).pools.find(l => l.id === 'reviews').mode, 'off');
 });
 
-test('status lists no next ticket for a lane that is off or plan-only', () => {
+test('status lists no next ticket for a lane that is off', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   cpSync(join(root, 'template'), dir, { recursive: true });
   const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home') } }); // its own empty home: no engine serves, so no real engine on this Mac answers
@@ -108,19 +93,16 @@ test('status lists no next ticket for a lane that is off or plan-only', () => {
   db.raw.close();
   const next = () => JSON.parse(cli('status', '--json')).next;
   assert.deepEqual(next(), ['X-1@main']);
-  for (const mode of ['off', 'plan-only']) {
-    cli('lane', 'main', mode);
-    assert.deepEqual(next(), [], `a ${mode} lane starts nothing, so status lists nothing`);
-  }
+  cli('lane', 'main', 'off');
+  assert.deepEqual(next(), [], 'an off lane starts nothing, so status lists nothing');
 });
 
-test('a catch-all plan-only lane does not take tickets of another lane', async () => {
+test('a catch-all lane that is off does not take tickets of another lane', async () => {
   const db = open(':memory:', { now: clock() });
   db.upsertTicket(T('l1', 'li'));
-  const all = { id: 'all', catchAll: true, slots: 5, mode: 'plan-only' };
+  const all = { id: 'all', catchAll: true, slots: 5, mode: 'off' };
   const ctl = createController(db, { lanes: [all, lane('li', 'off')], slots: 1, runbooks, code });
-  await ctl.tick();
-  assert.equal(plans(db).length, 0);
+  assert.equal(await ctl.tick(), 0);
 });
 
 test('a running build whose lane goes off stops at once and is ready again when the lane is live', async () => {
@@ -226,8 +208,8 @@ test('a claim that has begun no step is released when other work ranks ahead of 
   assert.equal(db.run('low#1').state, 'cancelling');
 });
 
-test('a waiting run does not resume while its lane is off or plan-only, or its ticket is held', async () => {
-  for (const [name, change] of [['lane off', c => c.configure({ lanes: [lane('x', 'off')] })], ['plan-only', c => c.configure({ lanes: [lane('x', 'plan-only')] })], ['held', (c, db) => db.setIntent('w', 'held')]]) {
+test('a waiting run does not resume while its lane is off, or its ticket is held', async () => {
+  for (const [name, change] of [['lane off', c => c.configure({ lanes: [lane('x', 'off')] })], ['held', (c, db) => db.setIntent('w', 'held')]]) {
     const db = open(':memory:', { now: clock() });
     db.upsertTicket(T('w', 'x'));
     db.startRun({ id: 'w#1', ticket: 'w', job: 'build', lane: 'x', ttl: 60_000, owner: 'o' });
@@ -263,9 +245,7 @@ test('a live install with lanes by outcomes still loads and keeps each lane, its
   O('c1-0', 'TA-2036'); O('c5-0', 'TB-678'); O('x-0', 'XYZ-1');
   const ctl = () => createController(db, { ...loadConfig(f), runbooks, code });
   assert.equal(await ctl().tick(), 0, 'every lane is off: nothing starts');
-  assert.equal(plans(db).length, 0);
-  // Going live is one lane at a time; a plan-only lane records its picks in its own lane.
-  setLaneMode(f, 'column-5', 'plan-only');
+  // Going live is one lane at a time.
   setLaneMode(f, 'column-4', 'live');
   setLaneMode(f, 'column-1', 'live');
   const picks = [];
@@ -274,7 +254,7 @@ test('a live install with lanes by outcomes still loads and keeps each lane, its
   for (const r of db.runs()) picks.push([r.ticket, r.lane]);
   assert.deepEqual(picks[0], ['c1-0', 'column-1'], 'the higher-ranked lane goes first');
   assert.ok(picks.slice(1).every(([t, l]) => t.startsWith('c4-') && l === 'column-4'), JSON.stringify(picks));
-  assert.deepEqual(plans(db).map(d => [d.ticket, d.lane]), [['c5-0', 'column-5']]);
+  assert.equal(db.ticket('c5-0').stage, 'ready', 'a lane that stays off starts nothing');
   assert.equal(db.ticket('x-0').stage, 'ready', 'an outcome no lane lists gets no lane');
   await c.settle();
 });
@@ -282,14 +262,13 @@ test('a live install with lanes by outcomes still loads and keeps each lane, its
 test('a reload logs "restart needed" for a changed key that is not live, and not for a live one', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   const f = join(dir, 'c.json');
-  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')], guard: { maxLoad: 4 } }));
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'off')], guard: { maxLoad: 4 } }));
   const logs = [];
   const w = watchConfig(f, () => {}, m => logs.push(m), { interval: 30, debounce: 20 });
   try {
     await new Promise(r => setTimeout(r, 100));
-    writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'live')], guard: { maxLoad: 4 }, cutover: { minDone: 5 }, port: 7500 }));
+    writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'live')], guard: { maxLoad: 4 }, port: 7500 }));
     assert.ok(await until(() => logs.some(m => /restart needed: port/.test(m))), 'port is named');
-    assert.ok(logs.some(m => /restart needed: cutover/.test(m)), 'cutover is named');
     assert.ok(!logs.some(m => /restart needed: (lanes|guard)/.test(m)), 'live keys are not named');
   } finally { w.close(); }
 });
@@ -300,13 +279,13 @@ test('a limits edit logs "restart needed: limits", and a runbook file edit does 
   mkdirSync(join(dir, 'runbooks'));
   const rb = n => writeFileSync(join(dir, 'runbooks', 'a.json'), JSON.stringify({ id: 'a', steps: [{ id: 's', kind: 'code', run: 'x', with: { n } }] }));
   rb(1);
-  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')], limits: { resumes: 3 } }));
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'off')], limits: { resumes: 3 } }));
   const logs = [];
   const w = watchConfig(f, () => {}, m => logs.push(m), { interval: 30, debounce: 20 });
   try {
     await new Promise(r => setTimeout(r, 100));
     rb(2);
-    writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')], limits: { resumes: 9 } }));
+    writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'off')], limits: { resumes: 9 } }));
     assert.ok(await until(() => logs.some(m => /restart needed: limits/.test(m))), 'limits is named');
     assert.ok(!logs.some(m => /restart needed: runbooks/.test(m)), 'a runbook file edit is live');
   } finally { w.close(); }
@@ -344,7 +323,7 @@ test('an edit to a runbook file alone reloads the config', async () => {
   mkdirSync(join(dir, 'runbooks'));
   const rb = n => writeFileSync(join(dir, 'runbooks', 'a.json'), JSON.stringify({ id: 'a', steps: [{ id: 's', kind: 'code', run: 'x', with: { n } }] }));
   rb(1);
-  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')] }));
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'off')] }));
   const seen = [];
   const w = watchConfig(f, cfg => seen.push(cfg), () => {}, { interval: 30, debounce: 20 });
   try {
@@ -369,13 +348,12 @@ test('restartKeys can list only the boot keys', async () => {
 
 test('a reload keeps the boot-key fields at their boot values and takes the live ones', async () => {
   const { bootView } = await import('../src/config.mjs');
-  const pinned = { adapters: { agent: { branchPrefix: 'of/' }, github: { strays: 'close' } }, webhooks: { fallbackMinutes: 10 }, cutover: { minDone: 5 }, paused: false, slots: 2 };
-  const next = { adapters: { agent: { branchPrefix: 'bot/' }, github: { strays: 'adopt' } }, webhooks: { fallbackMinutes: 1 }, cutover: { minDone: 0 }, paused: true, slots: 4 };
+  const pinned = { adapters: { agent: { branchPrefix: 'of/' }, github: { strays: 'close' } }, webhooks: { fallbackMinutes: 10 }, paused: false, slots: 2 };
+  const next = { adapters: { agent: { branchPrefix: 'bot/' }, github: { strays: 'adopt' } }, webhooks: { fallbackMinutes: 1 }, paused: true, slots: 4 };
   const v = bootView(pinned, next);
   assert.equal(v.adapters.agent.branchPrefix, 'of/');
   assert.equal(v.adapters.github.strays, 'close');
   assert.equal(v.webhooks.fallbackMinutes, 10);
-  assert.equal(v.cutover.minDone, 5);
   assert.equal(v.paused, true);
   assert.equal(v.slots, 4);
 });
@@ -434,20 +412,4 @@ test('a build whose ticket the tracker closed keeps running once it has a pull r
   assert.equal(db.runs()[0].state, 'running', 'a closed ticket whose build has a pull request finishes');
   release();
   await ctl.settle();
-});
-
-test('saveLanes refuses a save that drops a plan-only lane or pool into a live fallback', async () => {
-  const { saveLanes } = await import('../src/config.mjs');
-  const dir = mkdtempSync(join(tmpdir(), 'of-leave-'));
-  const f = join(dir, 'c.json');
-  const base = { lanes: [{ id: 'web', key: 'repo', values: ['web'], slots: 1, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }],
-    pools: [{ id: 'reviews', jobs: ['review'], slots: 1, mode: 'plan-only' }] };
-  writeFileSync(f, JSON.stringify(base));
-  const cat = { id: 'rest', catchAll: true, slots: 1 };
-  assert.throws(() => saveLanes(f, { key: 'repo', lanes: [cat], pools: base.pools }), e => e.status === 409 && e.code === 'cutover_gate');
-  assert.throws(() => saveLanes(f, { key: 'repo', lanes: base.lanes, pools: [] }), e => e.status === 409 && e.code === 'cutover_gate');
-  assert.equal(JSON.parse(readFileSync(f, 'utf8')).lanes.length, 2, 'file unchanged');
-  // a lane that was live and is removed into a live catch-all still saves
-  writeFileSync(f, JSON.stringify({ ...base, lanes: [{ ...base.lanes[0], mode: undefined }, cat] }));
-  saveLanes(f, { key: 'repo', lanes: [cat], pools: base.pools });
 });

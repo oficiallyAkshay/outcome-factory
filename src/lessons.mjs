@@ -1,13 +1,12 @@
-// Lessons from outside the store: a folder of markdown lesson files (import), and the learning pass that reads
-// finished runs and proposes lessons through the agent (learn).
+// Lessons from outside the store: markdown files (import) and the learning pass over finished runs (learn).
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ITEM = /^(?:[-*+]|\d+[.)])\s+(.*)$/;
 const HEADING = /^#{2,6}\s+(.*?)\s*#*$/;
 
-// The lessons in one markdown text: each top-level list item (with its indented lines), and each heading (below the
-// title) whose section holds no list, as "heading: its text".
+// Each top-level list item (with its indented lines), and each heading below the title whose section holds no list,
+// as "heading: its text".
 function parseLessons(md) {
   const out = [];
   let item = null, head = null;
@@ -24,8 +23,7 @@ function parseLessons(md) {
   return out.map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean);
 }
 
-// Fill the store from every .md file under a folder: kept lessons, each with its file as source. A text already in
-// the store is not added again. Returns { found, added }.
+// Kept lessons, each with its file as source; a text already in the store is not added again.
 export function importLessons(db, dir, { scope = 'all' } = {}) {
   const files = readdirSync(dir, { recursive: true }).filter(f => f.endsWith('.md')).sort();
   const before = db.lessons().length;
@@ -39,17 +37,14 @@ export function importLessons(db, dir, { scope = 'all' } = {}) {
   return { found, added: db.lessons().length - before };
 }
 
-// Why a proposed lesson is refused, or null: too short or too long, a private word in it (the screen.wordsFile list,
-// matched as whole words, case aside), or a text the store already holds (case and spaces aside).
+// Why a proposed lesson is refused, or null.
 function checkLesson(db, text) {
   const id = db.lessonId(text);
   return db.lessonRefusal(text) ?? (db.lessons().some(l => l.id === id) ? 'duplicate' : null);
 }
 
-// The learning pass: one agent call over the runs that ended since the last pass (at most `max`), each with its ticket
-// and the errors of its failed steps. The lessons it returns are proposed, with the runs they came from as sources.
-// Each lesson is checked first (checkLesson); a refused one is returned with its reason, never stored.
-// The cursor moves only when the call succeeds, so a failed pass reads the same runs again.
+// A refused lesson is returned with its reason, never stored. The cursor moves only when the call succeeds, so a
+// failed pass reads the same runs again.
 export async function learn(db, agent, { max = 30 } = {}) {
   // The cursor is `ended:rowid` of the last run read, so two runs that end in the same millisecond are each read once.
   const [since, seen] = String(db.kv('learn') ?? '0').split(':').map(Number);

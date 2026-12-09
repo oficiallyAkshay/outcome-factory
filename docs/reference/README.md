@@ -17,7 +17,6 @@ One page per command of the `outcome-factory` CLI.
 | [workflow](workflow.md) | A dry run of a workflow: prints its tree and the tickets it would file, with the parameters filled in. |
 | [lanes](lanes.md) | Lists the lanes with their mode, slots and what each one takes. |
 | [lane](lane.md) | Sets one lane's mode in the config. |
-| [compare](compare.md) | Prints each lane's cutover gates for the engine and the worker it replaces: owner stops per 100 done, median time to merge, failures by kind. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
 | [lessons](lessons.md) | Fills the lesson store from a folder of markdown lesson files. |
 | [learn](learn.md) | Runs one learning pass now: reads the runs finished since the last pass and proposes lessons. |
