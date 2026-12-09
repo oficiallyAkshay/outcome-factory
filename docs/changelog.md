@@ -2,6 +2,7 @@
 
 ## Next
 
+- A Done-when line the engine adds goes after the lines already there, also when the tracker keeps a blank line under the heading; before, the older lines disappeared.
 - `filing.apart` (owner, 2026-12-09): `{ "<source ticket>": "<title>" }`. The picks of that source, or of any ticket under it, go to a fix outcome of their own with that title, never into `filing.compound`. Later picks extend it.
 - Every ticket says which new outcomes it filed (owner, 2026-12-09: the card says "Filed new outcome <id>"): `filed`, a list of `{ id, at }`, on `GET /api/tickets` and `GET /api/tickets/:id`.
 - Work for the owner's look merges only after his yes (owner, 2026-12-09): a ticket filed under one for his look is for his look too, and its merge waits for a "Merge it" answer.
