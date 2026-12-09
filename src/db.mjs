@@ -26,6 +26,32 @@ const KNOWN = [['runs', 'state', 'run state', `${OPEN},${ENDED}`], ['steps', 'st
 const ABORT = (name, on, table, when, text) =>
   `CREATE TRIGGER ${name} BEFORE ${on} ON ${table} ${when ? `WHEN ${when} ` : ''}BEGIN SELECT RAISE(ABORT, '${text}'); END;`;
 const RUN_ENDED = `EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN (${ENDED}))`, STEP_OPEN = 'a step is written only while its run is open';
+const TRIGGERS = `${COUNTED.flatMap(t => [['INSERT', ''], ['UPDATE', `WHEN NEW.change IS OLD.change${t !== 'runs' ? '' : ` AND NOT (NEW.claim_until IS NOT OLD.claim_until
+      AND NEW.state IS OLD.state AND NEW.owner IS OLD.owner AND NEW.epoch IS OLD.epoch AND NEW.ended IS OLD.ended)`}`]].map(([on, when]) =>
+    `CREATE TRIGGER ${t}_change_${on.toLowerCase()} AFTER ${on} ON ${t} ${when} BEGIN
+      UPDATE meta SET value=value+1 WHERE key='change';
+      UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`)).join('\n  ')}
+  ${ABORT('runs_end_once', 'UPDATE OF state', 'runs', `OLD.state IN (${ENDED}) AND NEW.state IS NOT OLD.state`, 'a run ends once')}
+  ${ABORT('events_append_only', 'UPDATE', 'events', `NEW.key IS NOT OLD.key OR NEW.source IS NOT OLD.source OR NEW.type IS NOT OLD.type
+    OR NEW.ticket IS NOT OLD.ticket OR NEW.payload IS NOT OLD.payload OR NEW.at IS NOT OLD.at`, 'events are append only')}
+  ${ABORT('events_never_deleted', 'DELETE', 'events', '', 'events are append only')}
+  ${ABORT('entries_decision_kept', 'UPDATE', 'entries', `OLD.kind IN ('question','answer') AND (NEW.key IS NOT OLD.key OR NEW.ticket IS NOT OLD.ticket
+    OR NEW.kind IS NOT OLD.kind OR NEW.round IS NOT OLD.round OR NEW.body IS NOT OLD.body OR NEW.at IS NOT OLD.at)`,
+    'a question and an answer are never changed')}
+  ${ABORT('entries_decision_never_deleted', 'DELETE', 'entries', `OLD.kind IN ('question','answer')`, 'a question and an answer are never deleted')}
+  ${ABORT('steps_run_open', 'INSERT', 'steps', RUN_ENDED, STEP_OPEN)}
+  ${ABORT('steps_done_final', 'UPDATE OF state', 'steps', `OLD.state='done' AND NEW.state NOT IN ('done','redo')`, 'a done step is final')}
+  ${ABORT('steps_run_open_update', 'UPDATE', 'steps', RUN_ENDED, STEP_OPEN)}
+  ${KNOWN.flatMap(([t, c, what, vals]) => [['INSERT', ''], ['UPDATE OF ' + c, '_update']].map(([on, n]) =>
+    ABORT(`${t}_${c}_known${n}`, on, t, `NEW.${c} NOT IN (${vals})`, `a ${what} is not known`)).join('\n  ')).join('\n  ')}
+  CREATE TRIGGER lesson_status_new AFTER INSERT ON lessons BEGIN
+    INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, NEW.at); END;
+  CREATE TRIGGER lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
+    INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`;
+const PR_KEYS = `INSERT OR IGNORE INTO meta (key,value) SELECT 'pr:'||run, CAST(substr(u, instr(u,'/pull/')+6) AS INTEGER)
+  FROM (SELECT run, json_extract(output, CASE json_type(output) WHEN 'text' THEN '$' ELSE '$.url' END) u FROM steps
+    WHERE run IN (SELECT id FROM runs WHERE ended IS NULL))
+  WHERE u LIKE 'http%/pull/%' GROUP BY run;`;
 // The backfills run before the triggers exist, so rows from the release keep change 0. Of two triggers that abort a write, the one
 // created later fires first: the state triggers come last, so a value the kernel does not know is refused by that name.
 const FROM_V030 = `${Object.entries(ADDED).flatMap(([t, cols]) => cols.map(c => `ALTER TABLE ${t} ADD COLUMN ${c};`)).join('\n  ')}
@@ -54,10 +80,7 @@ const FROM_V030 = `${Object.entries(ADDED).flatMap(([t, cols]) => cols.map(c => 
     (SELECT 1 FROM steps s WHERE s.run=runs.id AND json_valid(s.output) AND json_extract(s.output,'$.keepOpen')=1);
   UPDATE runs SET end_reason='withdrawn' WHERE EXISTS (SELECT 1 FROM entries e WHERE e.ticket=runs.ticket AND e.key='withdrawn:' || runs.id);
   UPDATE runs SET state='superseded' WHERE state='paused';
-  INSERT OR IGNORE INTO meta (key,value) SELECT 'pr:'||run, CAST(substr(u, instr(u,'/pull/')+6) AS INTEGER)
-    FROM (SELECT run, json_extract(output, CASE json_type(output) WHEN 'text' THEN '$' ELSE '$.url' END) u FROM steps
-      WHERE run IN (SELECT id FROM runs WHERE ended IS NULL))
-    WHERE u LIKE 'http%/pull/%' GROUP BY run;
+  ${PR_KEYS}
   INSERT OR IGNORE INTO meta (key,value) VALUES ('change','0');
   ${COUNTED.map(t => `CREATE INDEX ${t}_change ON ${t}(change);`).join('\n  ')}
   CREATE INDEX steps_state ON steps(state);
@@ -70,28 +93,7 @@ const FROM_V030 = `${Object.entries(ADDED).flatMap(([t, cols]) => cols.map(c => 
   CREATE INDEX alarms_ticket ON alarms(ticket);
   CREATE INDEX lesson_status_lesson ON lesson_status(lesson);
   CREATE UNIQUE INDEX runs_one_open ON runs(ticket) WHERE state IN (${OPEN});
-  ${COUNTED.flatMap(t => [['INSERT', ''], ['UPDATE', `WHEN NEW.change IS OLD.change${t !== 'runs' ? '' : ` AND NOT (NEW.claim_until IS NOT OLD.claim_until
-      AND NEW.state IS OLD.state AND NEW.owner IS OLD.owner AND NEW.epoch IS OLD.epoch AND NEW.ended IS OLD.ended)`}`]].map(([on, when]) =>
-    `CREATE TRIGGER ${t}_change_${on.toLowerCase()} AFTER ${on} ON ${t} ${when} BEGIN
-      UPDATE meta SET value=value+1 WHERE key='change';
-      UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`)).join('\n  ')}
-  ${ABORT('runs_end_once', 'UPDATE OF state', 'runs', `OLD.state IN (${ENDED}) AND NEW.state IS NOT OLD.state`, 'a run ends once')}
-  ${ABORT('events_append_only', 'UPDATE', 'events', `NEW.key IS NOT OLD.key OR NEW.source IS NOT OLD.source OR NEW.type IS NOT OLD.type
-    OR NEW.ticket IS NOT OLD.ticket OR NEW.payload IS NOT OLD.payload OR NEW.at IS NOT OLD.at`, 'events are append only')}
-  ${ABORT('events_never_deleted', 'DELETE', 'events', '', 'events are append only')}
-  ${ABORT('entries_decision_kept', 'UPDATE', 'entries', `OLD.kind IN ('question','answer') AND (NEW.key IS NOT OLD.key OR NEW.ticket IS NOT OLD.ticket
-    OR NEW.kind IS NOT OLD.kind OR NEW.round IS NOT OLD.round OR NEW.body IS NOT OLD.body OR NEW.at IS NOT OLD.at)`,
-    'a question and an answer are never changed')}
-  ${ABORT('entries_decision_never_deleted', 'DELETE', 'entries', `OLD.kind IN ('question','answer')`, 'a question and an answer are never deleted')}
-  ${ABORT('steps_run_open', 'INSERT', 'steps', RUN_ENDED, STEP_OPEN)}
-  ${ABORT('steps_done_final', 'UPDATE OF state', 'steps', `OLD.state='done' AND NEW.state NOT IN ('done','redo')`, 'a done step is final')}
-  ${ABORT('steps_run_open_update', 'UPDATE', 'steps', RUN_ENDED, STEP_OPEN)}
-  ${KNOWN.flatMap(([t, c, what, vals]) => [['INSERT', ''], ['UPDATE OF ' + c, '_update']].map(([on, n]) =>
-    ABORT(`${t}_${c}_known${n}`, on, t, `NEW.${c} NOT IN (${vals})`, `a ${what} is not known`)).join('\n  ')).join('\n  ')}
-  CREATE TRIGGER lesson_status_new AFTER INSERT ON lessons BEGIN
-    INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, NEW.at); END;
-  CREATE TRIGGER lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
-    INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`;
+  ${TRIGGERS}`;
 const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
     parent TEXT, blockers TEXT NOT NULL DEFAULT '[]', rank REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT 'new',
@@ -167,10 +169,22 @@ function checkWhole(db, path, existed) {
   } else if (snapshots(path).length) refuse(path, 'is missing but snapshots of it exist');
 }
 
+// The step-by-step chain that v0.3.1 to v0.3.5 shipped ended at 33. Such a database has the tables already: it takes the
+// columns that chain lacked and this build's triggers in place of its own, and then carries this build's number.
+const RELEASED = 33;
+function fromReleased(db) {
+  for (const { name } of db.prepare(`SELECT name FROM sqlite_master WHERE type='trigger'`).all()) db.exec(`DROP TRIGGER "${name}"`);
+  db.exec(`ALTER TABLE tickets ADD COLUMN labels TEXT NOT NULL DEFAULT '[]'; ALTER TABLE alarms ADD COLUMN until INTEGER;
+    UPDATE runs SET state='superseded' WHERE state='paused';
+    ${PR_KEYS}
+    CREATE INDEX IF NOT EXISTS events_ticket_at ON events(ticket, at, type);
+    ${TRIGGERS}`);
+}
+
 function migrate(db, path) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const at = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0);
-  if (at() > SCHEMA_VERSION)
+  if (at() > SCHEMA_VERSION && at() !== RELEASED)
     throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION}) or from another build of it: restore a snapshot or start a new database`);
   if (at() === SCHEMA_VERSION) return;
   // A copy before the climb, so a bad step can be undone by a restore. A climb that fails drops its copy and prunes nothing,
@@ -179,7 +193,8 @@ function migrate(db, path) {
   // One write lock for the whole climb, so two processes opening at once never apply a step twice.
   db.exec('BEGIN IMMEDIATE');
   try {
-    for (let v = at(); v < SCHEMA_VERSION; v++) typeof MIGRATIONS[v] === 'string' ? db.exec(MIGRATIONS[v]) : MIGRATIONS[v](db);
+    if (at() === RELEASED) fromReleased(db);
+    else for (let v = at(); v < SCHEMA_VERSION; v++) typeof MIGRATIONS[v] === 'string' ? db.exec(MIGRATIONS[v]) : MIGRATIONS[v](db);
     db.prepare(`INSERT INTO meta (key,value) VALUES ('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
       .run(String(SCHEMA_VERSION));
     db.exec('COMMIT');
