@@ -50,7 +50,7 @@ export function writeService(opts) {
 }
 
 export function createPlatform({
-  os = nodeOs.platform(), home = nodeOs.homedir(), run = exec, env = process.env, spawnImpl = spawn,
+  os = nodeOs.platform(), home = nodeOs.homedir(), run = exec, spawnImpl = spawn,
   sys = nodeOs, uid = nodeOs.userInfo().uid, pid = process.pid,
 } = {}) {
   const logPath = logPathFor(home);
@@ -109,7 +109,7 @@ export function createPlatform({
     },
   };
 
-  // Copy-then-truncate, so the service keeps writing to the same open file. Returns true when it rotated.
+  // Copy-then-truncate, so the service keeps writing to the same open file.
   function rotateLog({ path = logPath, maxBytes = 10 * 1024 * 1024, keep = 5 } = {}) {
     if (!existsSync(path) || statSync(path).size <= maxBytes) return false;
     rmSync(`${path}.${keep}`, { force: true });
@@ -130,7 +130,7 @@ export function createPlatform({
     } catch { return sys.freemem(); }
   }
 
-  // Busy when the 1-minute load per CPU passes maxLoad (default 1.75: a Mac in normal use stays under it) or free memory falls under minFree (a share of the total).
+  // maxLoad 1.75 per CPU: a Mac in normal use stays under it. minFree is a share of the total memory.
   async function busy({ maxLoad = 1.75, minFree = 0.05 } = {}) {
     const load = sys.loadavg()[0] / Math.max(1, sys.cpus().length);
     const freeRatio = (await freeBytes()) / sys.totalmem();

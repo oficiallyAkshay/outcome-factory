@@ -1,5 +1,4 @@
-// The Linear tracker adapter: Linear holds what a ticket is (title, text, parent, blockers, order);
-// the engine holds what it does. It turns issues and comments into events, and writes back only
+// The Linear tracker adapter: Linear holds what a ticket is, the engine holds what it does. It writes back only
 // comments (each one marked, so a pull never reads them as notes) and, if configured, state moves.
 // The interface every tracker adapter follows is in README.md next to this file.
 import { createHash } from 'node:crypto';
@@ -25,7 +24,8 @@ const intentOf = v => (v === 'new' ? 'held' : intentOfState(v));
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
-  jobLabels = {}, defaultJob = 'build', outcomeFrom = 'project', parentJob = 'review', // parentJob: the job a parent ticket runs (the outcome review), so every outcome is reviewable // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
+  jobLabels = {}, defaultJob = 'build', parentJob = 'review', // parentJob: the job a parent ticket runs (the outcome review), so every outcome is reviewable
+  outcomeFrom = 'project', // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
   states = {}, pushFrom = 'now', repos = null, // repos: the known repo names; a ticket outside them is not work here
   teamRepos = {}, // by team key: the repository a ticket with no repo: label lands in
   skipTitles = [], // title patterns never built
@@ -215,14 +215,12 @@ export function linear({
         return null;
       },
     },
-    // A webhook on each team for issues and comments, signed with secret (webhooks register).
     async webhook(url, secret) {
       for (const key of teams) {
         const teamId = await teamIdOf(key);
         await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue', 'Comment'] } });
       }
     },
-    // Make an issue under a parent, with its blockers; returns it as a ticket. The outcome review calls it.
     // key: a stable key for the write; a retry with the same key makes no second issue and no second link.
     // kind 'gate': the issue carries the first gate label, so a pull reads it back as a gate.
     async create({ title, body, parent, blockers = [], job = null, kind = 'work', key }) {
@@ -245,13 +243,12 @@ export function linear({
       const { issue } = await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: made?.issueCreate.issue.identifier ?? id });
       return { ...api.toTicket(issue), ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) };
     },
-    // Release a block: delete the "blocks" relation from blocker to blocked. A closed outcome calls it.
     async unblock(blocker, blocked) {
       const { issue } = await gql(`query($id:String!){issue(id:$id){relations{nodes{id type relatedIssue{identifier}}}}}`, { id: blocker });
       for (const r of issue?.relations?.nodes ?? [])
         if (r.type === 'blocks' && r.relatedIssue?.identifier === blocked) await gql(`mutation($id:String!){issueRelationDelete(id:$id){success}}`, { id: r.id });
     },
-    // Tick a met Done-when line in the issue's description; nothing else in it changes.
+    // Ticks a met Done-when line; nothing else in the description changes.
     async tick(issueId, line, text) {
       const { issue } = await gql(`query($id:String!){issue(id:$id){description}}`, { id: issueId });
       const body = tickLine(issue?.description, line, text);
@@ -279,7 +276,6 @@ export function linear({
     // written here: raising it posts it once, as a comment.
     // Returns how many entries it sent. The first push starts at "now" unless pushFrom is 'start'.
     async push(db) {
-      // The push cursor lives in the work database, beside the entries it indexes.
       const stored = db.kv('linear:pushed') ?? undefined;
       const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : db.entrySeq());
       const keep = n => db.kv('linear:pushed', n);
