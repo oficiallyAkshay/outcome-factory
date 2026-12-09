@@ -121,15 +121,14 @@ test('doctor refuses a Node 22 release older than the one that loads node:sqlite
   assert.equal(r.lines.find(l => l.name === 'node').ok, false);
 });
 
-test('status and doctor read why new runs wait: the disk or load guard and an unexpired capacity pause', () => {
+test('status and doctor read an unexpired capacity pause, never a guard reason a stopped engine left behind', () => {
   const path = join(tmp('of-wait-'), 'work.db');
   const db = open(path);
   assert.deepEqual(engineFaults(path), []);
   db.setGuardReason('low disk: 1.2 GB free'); db.setCapacityUntil(Date.now() + 3.6e6);
   db.close();
   const faults = engineFaults(path);
-  assert.equal(faults.length, 2);
-  assert.match(faults.join('\n'), /low disk: 1\.2 GB free/);
+  assert.equal(faults.length, 1, 'the guard reason says nothing once the engine stopped');
   assert.match(faults.join('\n'), /every account is at its limit/);
   const past = open(path); past.setGuardReason(null); past.setCapacityUntil(Date.now() - 1000); past.close();
   assert.deepEqual(engineFaults(path), [], 'an expired pause is not shown');
