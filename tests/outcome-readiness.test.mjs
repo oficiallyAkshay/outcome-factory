@@ -12,7 +12,6 @@ import { isReady, plan, explain } from '../src/router.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { takeNote } from '../src/questions.mjs';
-import { fromLinear } from '../src/intake.mjs';
 import { createOutcome, addGoal, REVIEW_JOB } from '../src/outcomes.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -130,7 +129,7 @@ test('a Linear webhook keeps a known parent on its review job', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'review', stage: 'new' });
   db.upsertTicket({ id: 'T-2', source: 'linear', parent: 'T-1', job: 'build', stage: 'new' });
-  const ev = fromLinear({ type: 'Issue', action: 'update', data: { id: 'uuid-T-1', identifier: 'T-1', title: 'Outcome', updatedAt: '2026-12-02T00:00:00.000Z',
+  const ev = linear({}).hook.event({ type: 'Issue', action: 'update', webhookTimestamp: Date.now(), data: { id: 'uuid-T-1', identifier: 'T-1', title: 'Outcome', updatedAt: '2026-12-02T00:00:00.000Z',
     state: { name: 'Todo', type: 'unstarted' }, team: { key: 'T' }, labels: [] } }, { db });
   assert.equal(ev.payload.job, REVIEW_JOB);
 });

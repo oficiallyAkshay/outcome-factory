@@ -119,6 +119,7 @@ A child ticket can itself be an outcome: a goal of goals is the same review, one
 | `tracker.skipTitles` | Linear only: title patterns (regular expressions) never built. A skipped child still holds its outcome's review; a closing ticket is a gate instead. |
 | `tracker.gateTitles` | Title patterns (regular expressions) that make a child a gate: it never runs and never holds its outcome's review, and it closes with the outcome. None by default. |
 | `tracker.gateLabels` | Linear only: labels that make a child a gate. A gate the review files gets the first one. None by default. |
+| `tracker.commenters` | Linear only: account ids, besides the account that owns the API key, whose comments may answer a question or instruct a run. A comment from any other account is kept as a note. None by default. |
 | `tracker.parentJob` | Linear only: the job a parent ticket runs. `review` by default, so every outcome is reviewed. |
 | `tracker.outcomes` | Linear only: the outcome ids this install works. When set, only those outcomes and their child tickets are read. |
 | `tracker.apiKey` | Linear only. Leave it out. The key comes from `LINEAR_API_KEY` in the environment. |

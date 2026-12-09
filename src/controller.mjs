@@ -83,9 +83,10 @@ export function createController(db, cfg) {
     }
     if (ev.type === 'ticket.done' && ev.ticket) db.setIntent(ev.ticket, 'closed');
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own);
-    // any other note is kept as it is. Reading every comment on a busy board costs one agent call each.
+    // any other note is kept as it is, and so is a note the intake marked untrusted (its author may not drive a run).
+    // Reading every comment on a busy board costs one agent call each.
     const worked = t => openQuestion(db, t) || db.runs('ticket=?', t).length > 0;
-    if (ev.type === 'note' && ev.ticket && ev.source !== 'chat' && !worked(ev.ticket)) {
+    if (ev.type === 'note' && ev.ticket && ev.source !== 'chat' && (p.untrusted || !worked(ev.ticket))) {
       db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` });
       return null;
     }

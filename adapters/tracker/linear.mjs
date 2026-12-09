@@ -32,6 +32,7 @@ export function linear({
   // A child is a gate (a closing ticket, a round review) when its title matches one of gateTitles (regular expressions)
   // or it carries one of gateLabels. A gate never holds its outcome's review, never runs, and closes with the outcome.
   gateTitles = [], gateLabels = [],
+  commenters = [], // account ids besides the API key's own whose comments may answer a question or instruct a run
   outcomes = null, // outcomes: the outcome ids this install works; set, only those and their child tickets are read
   minRemaining = 5, now = () => Date.now(),
 } = {}) {
@@ -89,7 +90,7 @@ export function linear({
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}}`;
   const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter,includeArchived:true){
     pageInfo{hasNextPage endCursor} nodes{id identifier title description sortOrder priority updatedAt archivedAt state{name type} parent{identifier} project{name}
-    labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}} comments(last:20){nodes{id body createdAt}}}}}`;
+    labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}} comments(last:20){nodes{id body createdAt user{id}}}}}}`;
 
   function pickJob(i) {
     const names = i.labels?.nodes?.map(l => l.name) ?? [];
@@ -116,6 +117,7 @@ export function linear({
     return scope.get(id);
   }
 
+  let self; // the id of the account that owns the API key
   const teamStates = {}, teamIds = {};
   // A state by its name; a default name (Todo, In Progress, Done, Canceled) the team does not use falls back to the team's state of that type.
   const TYPE_OF = { Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Canceled: 'canceled' };
@@ -163,7 +165,7 @@ export function linear({
             if (c.body?.includes(MARKER)) continue; // the engine's own comment, never a note
             // Comments written before the first pull are history, not notes: a real board has thousands.
             if (!since || c.createdAt < since) continue;
-            events.push({ key: `linear:comment:${c.id}`, source: 'linear', type: 'note', ticket: i.identifier, payload: { text: c.body } });
+            events.push({ key: `linear:comment:${c.id}`, source: 'linear', type: 'note', ticket: i.identifier, payload: { text: c.body, author: c.user?.id ?? null } });
           }
           if (!newest || i.updatedAt > newest) newest = i.updatedAt;
         }
@@ -175,6 +177,41 @@ export function linear({
         if (db && newest && newest !== db.kv('linear:since')) db.kv('linear:since', newest);
       };
       return events;
+    },
+    // The accounts whose comments may answer a question or instruct a run: the one that owns the API key, and the
+    // configured commenters. Any other comment is kept as a note (src/intake.mjs). The key's account is read once.
+    async owners() {
+      self ??= (await gql('query{viewer{id}}').catch(() => null))?.viewer?.id;
+      return new Set([self, ...commenters].filter(Boolean));
+    },
+    // The webhook door at /hooks/linear: Linear signs the body in this header, and a timestamp in the body (an old one
+    // is a replay). The issue goes through toTicket (job labels, state map), so a webhook and a pull make the same
+    // ticket. A webhook carries no blockers, so it leaves them as they are.
+    hook: {
+      name: 'linear', signature: h => h['linear-signature'],
+      event(body, { db, now = Date.now }) {
+        if (typeof body.webhookTimestamp !== 'number' || Math.abs(now() - body.webhookTimestamp) > 60_000) return { refuse: 'stale' };
+        const d = body.data;
+        if (!d) return null;
+        if (body.type === 'Issue' && ['create', 'update', 'remove'].includes(body.action)) {
+          const removed = body.action === 'remove';
+          if (d.id && d.identifier) db.kv(`linear-id:${d.id}`, d.identifier);
+          const parent = d.parent?.identifier ?? (d.parentId ? db.kv(`linear-id:${d.parentId}`) : null);
+          // A webhook carries no children: a parent the engine knows (it has a child) stays a parent, so it keeps its review job.
+          const kids = d.identifier ? db.tickets('parent=?', d.identifier).length : 0;
+          const issue = { ...d, ...(removed ? { removed } : {}), project: d.project ?? null, parent: parent ? { identifier: parent } : null,
+            inverseRelations: { nodes: [] }, labels: { nodes: d.labels ?? [] }, children: { nodes: kids ? [{ id: 'known' }] : [] } };
+          const { blockers, parent: _, ...t } = api.toTicket(issue);
+          // A removal keeps its own key: the last update of the same issue shares its updatedAt.
+          return { key: `linear:${d.identifier}:${d.updatedAt}${removed ? ':removed' : ''}`, source: 'linear', type: 'ticket.upsert', ticket: d.identifier, payload: { ...t, ...(parent ? { parent } : {}) } };
+        }
+        if (body.type === 'Comment' && body.action === 'create') {
+          if (d.body?.includes(MARKER)) return null; // the engine's own comment, never a note
+          const ticket = d.issue?.identifier ?? (d.issueId ? db.kv(`linear-id:${d.issueId}`) : null);
+          return { key: `linear:comment:${d.id}`, source: 'linear', type: 'note', ticket, payload: { text: d.body, author: d.userId ?? d.user?.id ?? null } };
+        }
+        return null;
+      },
     },
     // A webhook on each team for issues and comments, signed with secret (webhooks register).
     async webhook(url, secret) {
