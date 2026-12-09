@@ -9,6 +9,7 @@
 import { isGate, settled } from './router.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { choiceOf } from './questions.mjs';
+import { httpError } from './http-error.mjs';
 import { nextId } from '../adapters/tracker/local.mjs';
 
 export const REVIEW_JOB = 'review';
@@ -25,10 +26,10 @@ export function createOutcome(db, t, { job } = {}) {
 // repos: the config's adapters.repos. With one repo the goal takes it; with several the goal must name one.
 // The id is the next free G-<n>, counting goals whose event waits for the controller, so two doors never take one id.
 export function planGoal(db, { text, repo = null } = {}, { repos = null } = {}) {
-  if (typeof text !== 'string' || !text.trim()) throw Object.assign(new Error('text is required: what the goal is and when it is done'), { status: 400 });
+  if (typeof text !== 'string' || !text.trim()) throw httpError(400, 'text is required: what the goal is and when it is done');
   const names = Object.keys(repos ?? {});
-  if (repo && names.length && !names.includes(repo)) throw Object.assign(new Error(`no repo ${repo}; known: ${names.join(', ')}`), { status: 400 });
-  if (!repo && names.length > 1) throw Object.assign(new Error(`name a repo with --repo: ${names.join(', ')}`), { status: 400 });
+  if (repo && names.length && !names.includes(repo)) throw httpError(400, `no repo ${repo}; known: ${names.join(', ')}`);
+  if (!repo && names.length > 1) throw httpError(400, `name a repo with --repo: ${names.join(', ')}`);
   const body = text.trim();
   const waiting = new Set(db.pendingEvents().filter(e => e.type === 'goal').map(e => e.ticket));
   return { id: nextId(db, 'G', id => waiting.has(id)), title: body.split('\n')[0].trim().slice(0, 200), body, repo: repo ?? names[0] ?? null };

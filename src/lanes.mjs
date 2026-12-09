@@ -4,6 +4,7 @@
 // the sum of all slots.
 //
 // A lane (or pool) is live (the engine starts its work) or off (it starts nothing); without a mode it is live.
+import { httpError } from './http-error.mjs';
 
 export const MODES = ['live', 'off'];
 export const modeOf = l => l.mode ?? 'live';
@@ -42,7 +43,7 @@ export function checkLanes(lanes = [], pools = []) {
 // The layout the router reads: { key, lanes, pools, total }. A bad layout throws.
 export function layoutOf(lanes = [], slots = 2, pools = []) {
   const problems = checkLanes(lanes, pools);
-  if (problems.length) throw Object.assign(new Error(`lanes: ${problems.join('; ')}`), { status: 400, details: problems });
+  if (problems.length) throw httpError(400, `lanes: ${problems.join('; ')}`, { details: problems });
   const key = lanes.find(l => !l.catchAll)?.key ?? 'repo';
   const sum = [...lanes, ...pools].reduce((n, x) => n + x.slots, 0);
   // Lanes by outcomes share the machine total (slots); every other layout's total is the sum of its slots.
