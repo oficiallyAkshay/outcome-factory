@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -274,7 +274,29 @@ test('a snapshot is kept before a migration climb and the newest few are kept', 
     assert.equal(copy.prepare(`SELECT id FROM tickets`).get().id, 'kept');
     copy.close();
     for (let i = 0; i < 8; i++) { db.snapshot(); }
-    assert.ok(snapshots(path).length <= 5);
+    assert.equal(snapshots(path).length, 6, 'the newest 5 and the pre-migration copy');
+    assert.ok(snapshots(path).includes(snaps[0]));
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('pruning keeps the newest 5, the newest pre-migration copy and the newest copy of each of the last 7 days', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db');
+    const db = open(path);
+    const folder = `${path}.snapshots`;
+    mkdirSync(folder, { recursive: true });
+    const day = 86_400_000, today = Math.floor(Date.now() / day);
+    const at = (d, h) => (today - d) * day + h * 3_600_000; // d days ago, at hour h (UTC) of that day
+    const put = (t, v) => writeFileSync(join(folder, `${String(t).padStart(15, '0')}-v${v}.db`), 'x');
+    put(at(40, 12), 10); put(at(30, 12), 11); // the later of the two is the newest pre-migration copy
+    for (let d = 1; d <= 9; d++) { put(at(d, 12), SCHEMA_VERSION); put(at(d, 13), SCHEMA_VERSION); } // two a day
+    db.snapshot();
+    const kept = snapshots(path).map(f => f.slice(f.lastIndexOf('/') + 1).replace(/^0*(\d+)-v(\d+)\.db$/, '$1:$2'));
+    const old = kept.filter(n => Number(n.split(':')[0]) < at(0, 0)); // the copy this call took is from today
+    assert.equal(kept.length, old.length + 1);
+    assert.deepEqual(old.sort(), [`${at(30, 12)}:11`, ...[[1, 12], [1, 13], [2, 12], [2, 13], [3, 13], [4, 13], [5, 13], [6, 13]].map(([d, h]) => `${at(d, h)}:${SCHEMA_VERSION}`)].sort());
     db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
