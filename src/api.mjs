@@ -177,10 +177,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)) });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   let L = layoutOf(lanes, slots, pools);
-    const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
+  const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
   // The one pause is the controller's: the engine passes `paused`, a function that asks it. A file the watcher has not accepted is no pause.
-  const guardReason = () => db.guardReason() || false;
-  const isPaused = () => paused() || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : guardReason());
+  const isPaused = () => paused() || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : db.guardReason() || false);
   const laneView = () => {
     const used = usage(db, L);
     return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
@@ -194,14 +193,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // outcome head (a goal, or a parent with no parent) also carries its order, its position from 0 inside its lane.
   // The shared state of a batch is built once and passed to every row.
   const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }), now: nowOf(db, labelOf) });
-  const placed = (tickets, { B, isHead, why, now } = placeCtx()) => {
-    return tickets.map(t => {
-      const p = B.place.get(outcomeKey(t));
-      const out = { ...t, line: t.line ?? null, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null };
-      if (!isHead(t)) return out;
-      return p ? { ...out, order: p.pos } : out;
-    });
-  };
+  const placed = (tickets, { B, isHead, why, now } = placeCtx()) => tickets.map(t => {
+    const p = B.place.get(outcomeKey(t));
+    const out = { ...t, line: t.line ?? null, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null };
+    return p && isHead(t) ? { ...out, order: p.pos } : out;
+  });
   const outcomeKeyOf = (id, ctx) => {
     if (ctx.B.place.has(id) && db.outcome(id)) return id;
     const t = db.ticket(id);
