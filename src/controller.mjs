@@ -22,8 +22,6 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 // A job that dies before any step writes is resumed with a growing wait, and fails the run after this many tries.
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 
-// A tick call to an adapter ends after this long, so one hung call cannot stall the serial chain.
-export const TICK_CALL_MS = DEFAULT_POLICY.callTimeout;
 const bounded = (p, ms) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`timed out after ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
 
 export const START_FAILS = DEFAULT_POLICY.startFails;

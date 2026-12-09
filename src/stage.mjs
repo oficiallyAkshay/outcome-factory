@@ -13,7 +13,7 @@ export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
 const INTENTS = ['open', 'held', 'closed', 'cancelled'];
 
 // The stage names a state map may use (an older config states a ticket by stage).
-export const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
+const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
 
 // The intent a tracker's state value stands for: an intent passes through; a stage name maps by intentOfStage. A
 // word that is neither (a typo) is held, never the most permissive intent: a held ticket is not built.

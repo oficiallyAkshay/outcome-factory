@@ -41,7 +41,7 @@ export function builtins(adapters) {
     },
     // A push passes the screen first: the branch name, and the diff against the base.
     'github.push': async ({ db, ticket, outputs, step }) => {
-      const h = hub(ticket), branch = branchOf(ticket, outputs, step), at = { branch, base: step.base, cwd: step.cwd };
+      const h = hub(ticket), branch = branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), at = { branch, base: step.base, cwd: step.cwd };
       const w = words(), stops = screenText({ branch }, w);
       if (h.diff) {
         let diff;
@@ -53,13 +53,12 @@ export function builtins(adapters) {
       return h.push({ branch, cwd: step.cwd });
     },
     'github.pr.open': async ({ db, ticket, outputs, step }) => {
-      const pr = { branch: branchOf(ticket, outputs, step), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
+      const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
       say(db, ticket, { branch: pr.branch, title: pr.title, body: pr.body });
       return hub(ticket).openPr(pr);
     },
     'github.pr.arm': async ({ ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(prNumber(outputs))),
     'github.pr.merge': async ({ ticket, outputs, step }) => hub(ticket).merge(prNumber(outputs), { auto: !!step.auto }),
-    'github.pr.conflicts': async ({ ticket, outputs }) => ({ conflicting: await hub(ticket).conflicts(prNumber(outputs)) }),
     // The outcome review. children: what the review reads. apply: act on its verdict (met, more or ask).
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
@@ -175,11 +174,12 @@ const patient = check => async ctx => {
   catch (e) { if (e.rateLimited) return false; throw e; }
 };
 
-function branchOf(ticket, outputs, step) {
+// With no branch named, the ticket's own branch: the agent adapter's prefix, as its worktrees and the stray sweep use.
+function branchOf(ticket, outputs, step, prefix) {
   if (step.branch) return step.branch;
   if (typeof outputs.branch === 'string') return outputs.branch;
   for (const v of Object.values(outputs)) if (v && typeof v.branch === 'string') return v.branch;
-  return branchFor(ticket.id);
+  return branchFor(ticket.id, prefix);
 }
 
 // The pull request number comes only from an output that IS a pull request URL: a string that is exactly the URL

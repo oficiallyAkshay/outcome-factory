@@ -9,7 +9,7 @@ const HEADING = /^#{2,6}\s+(.*?)\s*#*$/;
 
 // The lessons in one markdown text: each top-level list item (with its indented lines), and each heading (below the
 // title) whose section holds no list, as "heading: its text".
-export function parseLessons(md) {
+function parseLessons(md) {
   const out = [];
   let item = null, head = null;
   const endHead = () => { if (head && !head.list) out.push(head.text.length ? `${head.title}: ${head.text.join(' ')}` : head.title); head = null; };
@@ -42,7 +42,7 @@ export function importLessons(db, dir, { scope = 'all' } = {}) {
 
 // Why a proposed lesson is refused, or null: too short or too long, a private word in it (the screen.wordsFile list,
 // matched as whole words, case aside), or a text the store already holds (case and spaces aside).
-export function checkLesson(db, text) {
+function checkLesson(db, text) {
   const id = db.lessonId(text);
   return db.lessonRefusal(text) ?? (db.lessons().some(l => l.id === id) ? 'duplicate' : null);
 }

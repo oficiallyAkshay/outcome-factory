@@ -71,7 +71,7 @@ export const MERGE_LATER = 'merge-when-green';
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
 // requiredCheck: the one check that decides a merge; empty = every check counts.
-export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, sleep = ms => new Promise(r => setTimeout(r, ms)), minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {} } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {} } = {}) {
   const { callMs = 120_000, pushMs = 300_000, grace } = limits; // the policy's call and push timeouts and kill grace (the engine passes them)
   // The repository's base branch and remote (adapters.agent.base and remote): the one value every push, diff and pull
   // request here uses, the same one the run's worktree started from. Not set: the remote's default branch, origin.

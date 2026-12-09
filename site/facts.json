@@ -1,7 +1,7 @@
 {
- "date": "2026-12-08",
- "lines": 7395,
- "files": 50,
+ "date": "2026-12-09",
+ "lines": 7359,
+ "files": 49,
  "dependencies": 0,
  "node": "22.13",
  "license": "MIT",
@@ -16,15 +16,15 @@
   },
   {
    "file": "src/controller.mjs",
-   "lines": 541
-  },
-  {
-   "file": "src/runner.mjs",
-   "lines": 357
+   "lines": 539
   },
   {
    "file": "bin/of.mjs",
    "lines": 353
+  },
+  {
+   "file": "src/runner.mjs",
+   "lines": 351
   },
   {
    "file": "adapters/tracker/linear.mjs",
@@ -47,24 +47,24 @@
    "lines": 216
   },
   {
-   "file": "src/workflows.mjs",
-   "lines": 207
+   "file": "src/steps.mjs",
+   "lines": 203
   },
   {
-   "file": "src/steps.mjs",
-   "lines": 204
+   "file": "src/workflows.mjs",
+   "lines": 198
   },
   {
    "file": "adapters/platform/index.mjs",
    "lines": 189
   },
   {
-   "file": "src/intake.mjs",
-   "lines": 187
+   "file": "src/questions.mjs",
+   "lines": 188
   },
   {
-   "file": "src/questions.mjs",
-   "lines": 181
+   "file": "src/intake.mjs",
+   "lines": 187
   },
   {
    "file": "src/planner.mjs",
@@ -80,7 +80,7 @@
   },
   {
    "file": "src/schema.mjs",
-   "lines": 131
+   "lines": 130
   },
   {
    "file": "src/config.mjs",
@@ -135,6 +135,10 @@
    "lines": 75
   },
   {
+   "file": "adapters/exec.mjs",
+   "lines": 61
+  },
+  {
    "file": "src/restart.mjs",
    "lines": 52
   },
@@ -143,16 +147,8 @@
    "lines": 49
   },
   {
-   "file": "adapters/exec.mjs",
-   "lines": 44
-  },
-  {
    "file": "src/policy.mjs",
    "lines": 42
-  },
-  {
-   "file": "adapters/agent/proc.mjs",
-   "lines": 41
   },
   {
    "file": "adapters/group-track.mjs",

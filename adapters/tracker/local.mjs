@@ -9,7 +9,7 @@
 import { createOutcome, tickLine } from '../../src/outcomes.mjs';
 
 // The next free id of the form <prefix>-<n>, counting the tickets already under that prefix.
-export function nextId(db, prefix, taken = () => false) {
+function nextId(db, prefix, taken = () => false) {
   let n = db.raw.prepare(`SELECT count(*) n FROM tickets WHERE id GLOB ? AND id NOT GLOB ?`).get(`${prefix}-[0-9]*`, `${prefix}-[0-9]*-*`).n + 1;
   while (db.ticket(`${prefix}-${n}`) || taken(`${prefix}-${n}`)) n++;
   return `${prefix}-${n}`;

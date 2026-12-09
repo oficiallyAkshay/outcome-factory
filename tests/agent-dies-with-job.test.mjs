@@ -10,7 +10,7 @@ const alive = pid => { try { process.kill(pid, 0); return true; } catch { return
 test('an agent group ends when its job is killed with SIGKILL', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-'));
   const pidFile = join(dir, 'agent.pid');
-  const procUrl = new URL('../adapters/agent/proc.mjs', import.meta.url).href;
+  const procUrl = new URL('../adapters/exec.mjs', import.meta.url).href;
   const code = `import { runTree } from ${JSON.stringify(procUrl)};
 runTree('sh', ['-c', 'echo $$ > ' + ${JSON.stringify(pidFile)} + '; sleep 120'], { timeout: 300000 }).catch(() => {});`;
   const job = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'ignore' });

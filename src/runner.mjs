@@ -9,7 +9,6 @@ import { httpError } from './integrations.mjs';
 import { settleGenerated } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault } from './error-kind.mjs';
-export { isLocalFault };
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -30,7 +29,7 @@ export const kindOf = classify;
 export const backoff = (n, base = DEFAULT_POLICY.stepBackoff, max = DEFAULT_POLICY.stepBackoffMax) => Math.min(base * 2 ** Math.max(0, n - 1), max);
 
 // A step output larger than the cap is kept as its first part, marked as cut.
-export function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
+function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
   if (out === undefined) return null;
   const json = JSON.stringify(out);
   if (json === undefined || json.length <= cap) return out ?? null;
@@ -51,13 +50,13 @@ export function bundleOf(runbooks, job) {
 }
 
 // A call that never settles must not hold its lane slot for ever (the heartbeat keeps its claim alive): past `limit` ms
-// it fails with a transient error, so the step waits and tries again. No limit (0 or none) leaves the call as it is.
-async function withDeadline(call, limit, what, onLate) {
+// it fails with an error of `kind` (transient: the step waits and tries again). No limit (0 or none) leaves the call as it is.
+async function withDeadline(call, limit, what, onLate, kind = 'transient') {
   if (!(limit > 0)) return call();
   limit = Math.min(limit, 2 ** 31 - 1); // a larger timer delay fires after 1 ms
   let stuck;
   try {
-    return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => { onLate?.(); no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind: 'transient' })); }, limit); })]);
+    return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => { onLate?.(); no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind })); }, limit); })]);
   } finally { clearTimeout(stuck); }
 }
 // The runner's last bound on an agent step is the limit the adapter reports for it (agent.limitMs(step)) plus two kill
@@ -150,12 +149,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // fails after its own `timeout` or the policy's step timeout. A step with a command has its own kill at
           // that time, so this runs a little later.
           const limit = step.timeout ? step.timeout * 1000 : policy.stepTimeout;
-          let stuck;
-          try {
-            out = await (limit > 0
-              ? Promise.race([fn(ctx), new Promise((_, no) => { stuck = setTimeout(() => no(new Error(`step ${step.id} did not finish within ${Math.round(limit / 1000)} s`)), limit + (step.command ? Math.min(limit, 10_000) : 0)); })])
-              : fn(ctx));
-          } finally { clearTimeout(stuck); }
+          out = await withDeadline(() => fn(ctx), limit > 0 ? limit + (step.command ? Math.min(limit, 10_000) : 0) : 0, `step ${step.id}`, undefined, 'fatal');
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
           const taken = [];

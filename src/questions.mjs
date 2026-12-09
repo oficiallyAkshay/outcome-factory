@@ -77,7 +77,7 @@ export function questionThread(db, ticket, round) {
   return db.entries(ticket, 'note').find(e => e.key === `qp:${ticket}:${round}`)?.body.thread ?? null;
 }
 
-export function questionText(ticket, round, { text, choices = [], suggestion = null, evidence = null, attachments = [], class: cls }, base = '') {
+function questionText(ticket, round, { text, choices = [], suggestion = null, evidence = null, attachments = [], class: cls }, base = '') {
   return [`Question ${round} on ${ticket}: ${text}`,
     choices.length ? `Choices: ${choices.map(c => (c.description ? `${c.label} (${c.description})` : c.label)).join(' / ')}` : '',
     cls ? `Class: ${cls}` : '',

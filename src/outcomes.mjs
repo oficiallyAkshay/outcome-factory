@@ -20,7 +20,7 @@ export function createOutcome(db, t, { job } = {}) {
 }
 
 // The engine's own doors: the app and the API ('ui') and the command line ('cli'). A tracker sets its own parents' job.
-export const OWN_SOURCES = ['ui', 'cli'];
+const OWN_SOURCES = ['ui', 'cli'];
 
 // A head that came in through the engine's own doors with no job, or a job no runbook names (such as 'ongoing'):
 // an outcome to review. runbooks: the install's runbooks; with none known, only a missing job counts.

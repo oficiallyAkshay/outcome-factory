@@ -12,7 +12,7 @@
 import { PRESETS } from './presets.mjs';
 import { parseStream } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
-import { runTree } from './proc.mjs';
+import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees } from './worktree.mjs';
 import { readFileSync, realpathSync } from 'node:fs';
@@ -30,7 +30,7 @@ function inside(root, paths) {
 
 // The prompt budget: when the inputs together pass `budget` characters, the largest are cut first, each to one shared
 // size, so the small ones stay whole. Returns the parts as they fit and the characters cut from each ({} when none).
-export function fitBudget(parts, budget) {
+function fitBudget(parts, budget) {
   const sizes = Object.values(parts).map(v => v.length).sort((a, b) => b - a);
   let cap = Infinity, rest = sizes.reduce((a, b) => a + b, 0);
   if (rest > budget) for (let i = 0; i < sizes.length; i++) {
@@ -82,6 +82,7 @@ export function cliAgent(cfg = {}) {
 
   return {
     name: preset,
+    branchPrefix,
     limitMs,
     async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], lessons = [], merges = [], signal }) {
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;

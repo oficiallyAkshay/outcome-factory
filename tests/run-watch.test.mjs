@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { runTree } from '../adapters/agent/proc.mjs';
+import { runTree } from '../adapters/exec.mjs';
 import { kindOf } from '../src/runner.mjs';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';

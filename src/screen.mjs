@@ -7,8 +7,8 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { choiceOf } from './questions.mjs';
 
-export const MAX_DELETIONS = 150; // net removed lines a change may carry without an approval
-export const APPROVE = 'Approve', REFUSE = 'Refuse';
+const MAX_DELETIONS = 150; // net removed lines a change may carry without an approval
+const APPROVE = 'Approve', REFUSE = 'Refuse';
 
 // The private words: one regular expression a line (a line starting # is a comment), from a file kept outside the
 // repository. A file that is set but unreadable throws, so the screen refuses.
@@ -25,7 +25,7 @@ const HOST = /\b(?:https?|wss?|ftp):\/\/([a-z0-9.-]+\.[a-z]{2,})/gi;
 const hostsOf = text => [...text.matchAll(HOST)].map(m => m[1].toLowerCase());
 
 // The changed lines of a unified diff: { path, sign, text } for each added (+) or removed (-) line.
-export function changedLines(diff) {
+function changedLines(diff) {
   const out = [];
   let from = null, path = null;
   for (const line of String(diff).split('\n')) {
@@ -60,7 +60,7 @@ export function screenText(texts, words = []) {
 }
 
 // The approval key of a set of stops: a hash of every stopped line, exactly.
-export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => [l.path, l.sign, l.text])]))).digest('hex');
+const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => [l.path, l.sign, l.text])]))).digest('hex');
 
 // Let the stops through only with an approval of this exact key. With none, the run stops with a typed question
 // (Approve or Refuse) that carries the key; a Refuse answer is a refusal with the reason. A private word is never
