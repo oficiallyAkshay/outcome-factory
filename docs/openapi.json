@@ -1406,30 +1406,6 @@
         }
       }
     },
-    "/api/questions": {
-      "get": {
-        "summary": "List questions as records, oldest first: one row per ticket and round, with the typed body, answered and the answer.",
-        "parameters": [
-          { "name": "state", "in": "query", "schema": { "type": "string", "enum": ["open", "answered", "all"], "default": "all" } },
-          { "name": "ticket", "in": "query", "schema": { "type": "string" }, "description": "Only this ticket's questions." },
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }, "description": "Most items to return (default 100)." },
-          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 }, "description": "Items to skip." }
-        ],
-        "responses": {
-          "200": {
-            "description": "The questions.",
-            "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "properties": {
-              "ticket": { "type": "string" }, "round": { "type": "integer" }, "text": { "type": "string" },
-              "choices": { "type": "array", "items": { "type": "object" } }, "class": { "type": "string" },
-              "suggestion": { "type": ["string", "null"] }, "evidence": {}, "attachments": { "type": "array", "items": { "type": "object" } },
-              "at": { "type": "integer" }, "answered": { "type": "boolean" },
-              "answer": { "type": ["object", "null"], "properties": { "choice": { "type": ["string", "null"] }, "text": { "type": "string" }, "at": { "type": "integer" } } } } } } } },
-            "headers": { "x-total-count": { "description": "All items, before paging.", "schema": { "type": "integer" } } }
-          },
-          "400": { "description": "Bad state, limit or offset.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
-        }
-      }
-    },
     "/api/tickets/{id}/answer": {
       "post": {
         "summary": "Answer an open question: a choice it offers and free text, recorded with no agent in between.",
@@ -1526,44 +1502,6 @@
           },
           "400": {
             "description": "Bad limit or offset.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/runs/{id}": {
-      "get": {
-        "summary": "One run's record: model, account, cost, tokens, the commit it started from, the hash of each input, and the inputs that changed when it resumed.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "The run id, URL-encoded (it holds a '#')."
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The run record.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RunRecord"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such run.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1722,98 +1660,6 @@
         }
       }
     },
-      "/api/outcomes": {
-        "get": {
-          "summary": "Every outcome with its lane, order, lines, rounds, releases and children.",
-        "parameters": [
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 1000
-            },
-            "description": "Most items to return (default 100). The total is in the x-total-count header."
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 0
-            },
-            "description": "Items to skip."
-          }
-        ],
-          "security": [
-            {
-              "bearer": []
-            }
-          ],
-          "responses": {
-            "200": {
-              "description": "The outcomes.",
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "type": "array",
-                    "items": {
-                      "allOf": [
-                        {
-                          "$ref": "#/components/schemas/Ticket"
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "rounds": {
-                              "type": "integer"
-                            },
-                            "released": {
-                              "type": "array",
-                              "items": {
-                                "type": "object"
-                              }
-                            },
-                            "children": {
-                              "type": "object",
-                              "properties": {
-                                "total": {
-                                  "type": "integer"
-                                },
-                                "done": {
-                                  "type": "integer"
-                                },
-                                "ids": {
-                                  "type": "array",
-                                  "items": {
-                                    "type": "string"
-                                  }
-                                }
-                              }
-                            }
-                          }
-                        }
-                      ]
-                    }
-                  }
-                }
-              }
-            },
-            "401": {
-              "description": "No token or a wrong one.",
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/Error"
-                  }
-                }
-              }
-            }
-          }
-        }
-      },
       "/api/outcomes/{id}": {
         "get": {
           "summary": "One outcome.",
@@ -1982,21 +1828,6 @@
                 }
               }
             }
-          }
-        }
-      }
-    },
-    "/api/alarms": {
-      "get": {
-        "summary": "The open engine alarms, newest first.",
-        "parameters": [
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }, "description": "Most items to return (default 1000)." },
-          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 }, "description": "Items to skip." }
-        ],
-        "responses": {
-          "200": {
-            "description": "Alarms: key, ticket, text, count, first, last, change.",
-            "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } }
           }
         }
       }

@@ -290,22 +290,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!['ready', 'running', 'waiting'].includes(db.ticket(params.id).stage) && !db.reopen(params.id, 'ui')) throw httpError(409, 'the ticket is not stopped');
       json(res, 200, placed([db.ticket(params.id)])[0]);
     } },
-    // Questions as records: one row per ticket and round, with the typed body, `answered` and the answer.
-    // ?state=open|answered|all (default all), ?ticket=<id>, paged (limit default 100, total in x-total-count).
-    { method: 'GET', path: '/api/questions', handler: ({ url, res }) => {
-      const { limit, offset } = page(url, 100);
-      const state = url.searchParams.get('state') ?? 'all';
-      if (!['open', 'answered', 'all'].includes(state)) throw httpError(400, 'state must be open, answered or all');
-      const ticket = url.searchParams.get('ticket');
-      // 'open' is the kernel's definition (the current question of a ticket with no answer of its round); 'answered' has an answer of its round.
-      const openIds = db.openQuestionIds();
-      const from = `FROM entries q LEFT JOIN entries a ON a.ticket=q.ticket AND a.kind='answer' AND a.round=q.round
-        WHERE q.kind='question'${state === 'open' ? ` AND a.key IS NULL AND q.ticket IN (${openIds.map(() => '?').join(',') || "''"}) AND q.round = (SELECT max(round) FROM entries WHERE ticket=q.ticket AND kind='question')` : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
-      const args = [...(state === 'open' ? openIds : []), ...(ticket ? [ticket] : [])];
-      const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
-        .map(r => ({ ticket: r.ticket, round: r.round, ...JSON.parse(r.body), at: r.at, answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
-      json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
-    } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const { round, choice = null, text = '' } = await body(req);
@@ -335,11 +319,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const [where, order, args] = since(url, 'started DESC, id');
       json(res, 200, db.runs(`${where} ORDER BY ${order} LIMIT ? OFFSET ?`, ...args, limit, offset), { 'x-total-count': count('runs', where, ...args) });
     } },
-    { method: 'GET', path: '/api/runs/:id', handler: ({ params, res }) => {
-      const r = db.runRecord(params.id);
-      if (!r) throw httpError(404, 'no run');
-      json(res, 200, r);
-    } },
     { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
       cancelRun(db, params.id);
       json(res, 200, db.runRecord(params.id)); // the same run a read of it gives
@@ -365,14 +344,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
       watcher.config();
       json(res, 200, laneView());
-    } },
-    // Every outcome (a row of the outcomes table that has tickets), in its order. Read one with GET /api/outcomes/:id.
-    // Paged like every list (?limit=&offset=, default 100; x-total-count). The board and the explainer are built once per request.
-    { method: 'GET', path: '/api/outcomes', handler: ({ url, res }) => {
-      const { limit, offset } = page(url, 100);
-      const ctx = placeCtx();
-      const all = db.outcomes().filter(o => ctx.B.place.has(o.id));
-      json(res, 200, all.slice(offset, offset + limit).map(o => outcomeView(o.id, ctx)), { 'x-total-count': all.length });
     } },
     // The id is the outcome key; a head ticket's id reads its outcome too.
     { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
@@ -411,11 +382,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/next', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 1000);
       const all = schedule(db, L, { paused: isPaused() }).live.map(x => ({ ticket: x.ticket.id, lane: x.lane }));
-      json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
-    } },
-    { method: 'GET', path: '/api/alarms', handler: ({ url, res }) => {
-      const { limit, offset } = page(url, 1000);
-      const all = db.alarms();
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },

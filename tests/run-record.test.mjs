@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { open } from '../src/db.mjs';
-import { createApi } from '../src/api.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { runJob } from '../src/runner.mjs';
 
@@ -70,23 +69,6 @@ test('resume-records-changed-inputs: a resumed run whose inputs changed records 
   assert.equal(rec.inputs.length, 3);
 });
 
-test('GET /api/runs/:id returns the run record, and 404 for an unknown run', async () => {
-  const { db, go } = setup();
-  await go();
-  const srv = createApi(db).listen(0);
-  await new Promise(r => srv.once('listening', r));
-  const base = `http://127.0.0.1:${srv.address().port}`;
-  try {
-    const rec = await (await fetch(`${base}/api/runs/${encodeURIComponent('T-1#1')}`)).json();
-    assert.equal(rec.id, 'T-1#1');
-    assert.equal(rec.model, 'claude-sonnet-5-5');
-    assert.equal(rec.tokens, 48917);
-    assert.deepEqual(rec.inputs.map(i => i.role), ['runbook', 'rules', 'brief']);
-    assert.deepEqual(rec.changed, []);
-    assert.equal((await fetch(`${base}/api/runs/nothing`)).status, 404);
-  } finally { srv.close(); }
-});
-
 test('run-package-carries-recent-merges: the prompt names the merges on the named files and the run records them as an input', async () => {
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', body: 'Fix src/parse.mjs.', job: 'build' });
@@ -109,17 +91,13 @@ test('supplied-commands-fingerprinted: a code step records the hash of its comma
   assert.deepEqual(db.runInputs('T-1#1').map(i => [i.step, i.role, i.hash]), [['check', 'command', sha('npm test')]]);
 });
 
-test('run-record-carries-steps: GET /api/runs/:id lists the run\'s steps, so a late reader sees them without the stream', async () => {
+test('run-record-carries-steps: the run record lists the run\'s steps, so a late reader sees them without the stream', () => {
   const { db } = setup();
   db.setStep('T-1#1', 'code', 'running');
   db.setStep('T-1#1', 'code', 'done', { ok: true });
-  const srv = createApi(db).listen(0);
-  await new Promise(r => srv.once('listening', r));
-  try {
-    const rec = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/runs/${encodeURIComponent('T-1#1')}`)).json();
-    assert.equal(rec.steps.length, 1);
-    assert.equal(rec.steps[0].id, 'code');
-    assert.equal(rec.steps[0].state, 'done');
-    assert.deepEqual(rec.steps[0].output, { ok: true });
-  } finally { srv.close(); }
+  const rec = db.runRecord('T-1#1');
+  assert.equal(rec.steps.length, 1);
+  assert.equal(rec.steps[0].id, 'code');
+  assert.equal(rec.steps[0].state, 'done');
+  assert.deepEqual(rec.steps[0].output, { ok: true });
 });

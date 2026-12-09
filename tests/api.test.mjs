@@ -765,21 +765,19 @@ test('stats and lanes count a run that only re-checks a wait as using no slot, a
   srv.close();
 });
 
-test('GET /api/outcomes lists the heads with state, lines, rounds and children; GET /api/outcomes/:id reads one and 404s on a child', async () => {
+test('GET /api/outcomes/:id reads a head with its lane, rounds and children, and 404s on a child', async () => {
   const db = open();
   db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app', body: '## Done when\n- [ ] it works' });
   db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1' });
   db.upsertTicket({ id: 'ABC-3', source: 't', job: 'review', repo: 'web-app' });
   const { srv, base } = await serve(db, LANES);
   try {
-    const list = await (await fetch(`${base}/api/outcomes`)).json();
-    assert.deepEqual(list.map(o => o.id).sort(), ['ABC-1', 'ABC-3']);
-    const one = list.find(o => o.id === 'ABC-1');
+    const one = await (await fetch(`${base}/api/outcomes/ABC-1`)).json();
     assert.equal(one.lane, 'web');
     assert.equal(typeof one.order, 'number');
     assert.equal(one.rounds, 0);
     assert.deepEqual(one.children, { total: 1, done: 0, ids: ['ABC-2'] });
-    assert.deepEqual((await (await fetch(`${base}/api/outcomes/ABC-1`)).json()).children.ids, ['ABC-2']);
+    assert.equal((await fetch(`${base}/api/outcomes/ABC-3`)).status, 200);
     assert.equal((await fetch(`${base}/api/outcomes/ABC-2`)).status, 404);
     assert.equal((await fetch(`${base}/api/outcomes/NOPE-1`)).status, 404);
   } finally { srv.close(); }
@@ -795,21 +793,6 @@ test('GET /api/outcomes/:id counts the children by parent, as the engine does, w
     const one = await (await fetch(`${base}/api/outcomes/W-1`)).json();
     assert.deepEqual(one.children.ids.sort(), ['W-2', 'W-3']);
     assert.equal(one.children.total, 2);
-  } finally { srv.close(); }
-});
-
-test('GET /api/outcomes is paged like every list: limit, offset and x-total-count', async () => {
-  const db = open();
-  for (const n of [1, 2, 3]) db.upsertTicket({ id: `PG-${n}`, source: 't', job: 'review', repo: 'web-app' });
-  const { srv, base } = await serve(db, LANES);
-  try {
-    const all = await fetch(`${base}/api/outcomes`);
-    assert.equal(all.headers.get('x-total-count'), '3');
-    const ids = (await all.json()).map(o => o.id);
-    const r = await fetch(`${base}/api/outcomes?limit=1&offset=1`);
-    assert.equal(r.headers.get('x-total-count'), '3');
-    assert.deepEqual((await r.json()).map(o => o.id), [ids[1]]);
-    assert.equal((await fetch(`${base}/api/outcomes?limit=0`)).status, 400);
   } finally { srv.close(); }
 });
 
@@ -980,7 +963,7 @@ test('real replies match the response schemas in docs/openapi.json, so a shape c
   db.startRun({ id: 'r1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setStep('r1', 's1', 'running'); db.setStage('ABC-2', 'running');
   const { srv, base } = await serve(db, { ...LANES, configFile: file });
   try {
-    for (const path of ['/api/version', '/api/tickets', '/api/tickets/ABC-2', '/api/tickets/ABC-2/why', '/api/runs', '/api/runs/r1',
+    for (const path of ['/api/version', '/api/tickets', '/api/tickets/ABC-2', '/api/tickets/ABC-2/why', '/api/runs',
       '/api/lanes', '/api/next', '/api/stats', '/api/lessons', '/api/config', '/api/metrics?ticket=ABC-1']) {
       const r = await fetch(`${base}${path}`);
       assert.equal(r.status, 200, path);
@@ -1013,7 +996,7 @@ test('a reconnect replay stops and closes a client whose buffer passes the bound
   await new Promise(r => srv.close(r));
 });
 
-test('a replay and the outcomes list build the board view once per batch, not once per row', async () => {
+test('a replay builds the board view once per batch, not once per row', async () => {
   const db = open();
   for (let i = 0; i < 30; i++) db.upsertTicket({ id: `B-${i}`, source: 't', job: 'review', repo: 'web-app' });
   const prepare = db.raw.prepare.bind(db.raw);
@@ -1025,11 +1008,6 @@ test('a replay and the outcomes list build the board view once per batch, not on
     const replay = await readStream(base, { 'last-event-id': '0' }, t => (t.match(/event: ticket/g) ?? []).length >= 30);
     assert.equal((replay.match(/event: ticket/g) ?? []).length, 30);
     assert.equal(builds, 1, 'one head test for the whole replay');
-    builds = 0;
-    const outs = await (await fetch(`${base}/api/outcomes`)).json();
-    assert.equal(outs.length, 30);
-    assert.equal(builds, 1, 'one head test for the whole outcomes list');
-
   } finally { srv.close(); }
 });
 
@@ -1129,7 +1107,7 @@ test('POST /api/runs/:id/cancel is idempotent: a repeat on a cancelling or cance
     assert.equal(r.status, 200);
     const run = await r.json();
     assert.equal(run.state, 'cancelled');
-    assert.deepEqual(run, await (await fetch(`${base}/api/runs/C-1%231`)).json(), 'cancel answers the run a read of it gives');
+    assert.deepEqual(run, db.runRecord('C-1#1'), 'cancel answers the run record');
   } finally { srv.close(); }
 });
 
@@ -1160,18 +1138,14 @@ test('a question or billing entry alone sends a board signal; a plain note entry
   } finally { srv.close(); }
 });
 
-test('an alarm is a stream message with a board signal and is listed at GET /api/alarms; a cleared alarm has count 0', async () => {
+test('an alarm is a stream message with a board signal; a cleared alarm has count 0', async () => {
   const db = open();
   const { srv, base } = await serve(db);
   try {
     const s = await readStream(base, {}, t => t.includes('event: board'), { act: () => db.alarm({ key: 'tick:G-1:1', ticket: 'G-1', text: 'tracker down' }) });
     assert.match(s, /event: alarm\ndata: .*"key":"tick:G-1:1"/);
-    const list = await (await fetch(`${base}/api/alarms`)).json();
-    assert.equal(list.length, 1);
-    assert.equal(list[0].count, 1);
     const c = await readStream(base, {}, t => t.includes('event: board'), { act: () => db.clearAlarm('tick:G-1:1') });
     assert.match(c, /"count":0/);
-    assert.equal((await (await fetch(`${base}/api/alarms`)).json()).length, 0);
   } finally { srv.close(); }
 });
 
@@ -1197,22 +1171,7 @@ test('a client key reused for another request answers 409 idempotency_conflict, 
   } finally { srv.close(); }
 });
 
-test('GET /api/outcomes reads only the page of heads from the database, and counts the heads in SQL', async () => {
-  const db = open();
-  for (let n = 0; n < 30; n++) db.upsertTicket({ id: `HD-${n}`, source: 't', job: 'review', repo: 'web-app', rank: 100 - n });
-  db.upsertTicket({ id: 'HD-C', source: 't', job: 'build', parent: 'HD-0', outcome: 'HD-0' });
-  const real = db.ticket; let reads = 0;
-  db.ticket = id => { reads++; return real(id); };
-  const { srv, base } = await serve(db, LANES);
-  try {
-    const r = await fetch(`${base}/api/outcomes?limit=2&offset=1`);
-    assert.equal(r.headers.get('x-total-count'), '30');
-    assert.deepEqual((await r.json()).map(o => o.id), ['HD-1', 'HD-2']);
-    assert.ok(reads <= 6, `read ${reads} tickets for a page of 2`);
-  } finally { srv.close(); }
-});
-
-test('GET /api/tickets/:id, /api/next and /api/alarms are paged and give totals', async () => {
+test('GET /api/tickets/:id and /api/next are paged and give totals', async () => {
   const db = open();
   db.upsertTicket({ id: 'DT-1', source: 't', job: 'review', repo: 'web-app' });
   for (let i = 0; i < 5; i++) db.addEntry({ ticket: 'DT-1', kind: 'note', body: { text: `n${i}` }, key: `dt:n${i}` });
@@ -1227,9 +1186,6 @@ test('GET /api/tickets/:id, /api/next and /api/alarms are paged and give totals'
     const n = await fetch(`${base}/api/next?limit=1`);
     assert.ok(n.headers.get('x-total-count') !== null);
     assert.equal((await fetch(`${base}/api/next?limit=0`)).status, 400);
-    const a = await fetch(`${base}/api/alarms?limit=1`);
-    assert.equal(a.headers.get('x-total-count'), '0');
-    assert.equal((await fetch(`${base}/api/alarms?offset=-1`)).status, 400);
   } finally { srv.close(); }
 });
 
@@ -1281,18 +1237,14 @@ test('the events door refuses a ticket.upsert for a ticket another source owns',
   } finally { srv.close(); }
 });
 
-test('an outcome grouped by project is listed, read and placed by its outcome key, with the head ticket as an optional field', async () => {
+test('an outcome grouped by project is read and placed by its outcome key, with the head ticket as an optional field', async () => {
   const db = open();
   db.upsertTicket({ id: 'WEB-1', source: 't', job: 'build', repo: 'web-app', outcome: 'Web' });
   db.upsertTicket({ id: 'WEB-2', source: 't', job: 'build', repo: 'web-app', outcome: 'Web' });
   const { srv, base } = await serve(db, LANES);
   try {
-    const list = await (await fetch(`${base}/api/outcomes`)).json();
-    assert.deepEqual(list.map(o => o.id), ['Web']);
-    assert.equal(list[0].lane, 'web');
-    assert.equal(list[0].members, 2);
-    assert.equal(list[0].head, null);
-    assert.equal((await (await fetch(`${base}/api/outcomes/Web`)).json()).id, 'Web');
+    const one = await (await fetch(`${base}/api/outcomes/Web`)).json();
+    assert.deepEqual([one.id, one.lane, one.members, one.head], ['Web', 'web', 2, null]);
     const r = await put(base, '/api/outcomes/Web/place', { order: 4 });
     assert.equal(r.status, 200);
     const o = await r.json();
@@ -1308,7 +1260,7 @@ test('PUT /api/outcomes/:id/place with before or after moves one outcome in one 
   db.upsertTicket({ id: 'XYZ-1', source: 't', job: 'review', repo: 'docs' });
   const { srv, base } = await serve(db, LANES);
   try {
-    const lane = async () => (await (await fetch(`${base}/api/outcomes`)).json()).filter(o => o.lane === 'web').sort((a, b) => a.order - b.order).map(o => o.id);
+    const lane = async () => (await Promise.all(['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4'].map(async id => (await fetch(`${base}/api/outcomes/${id}`)).json()))).sort((a, b) => a.order - b.order).map(o => o.id);
     assert.deepEqual(await lane(), ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4']);
     assert.equal((await put(base, '/api/outcomes/ABC-4/place', { before: 'ABC-1' })).status, 200);
     assert.deepEqual(await lane(), ['ABC-4', 'ABC-1', 'ABC-2', 'ABC-3']);
@@ -1328,14 +1280,13 @@ test('an outcome with no head ticket and an outcome with one both match the Outc
   db.upsertTicket({ id: 'H-1', source: 't', job: 'review', repo: 'web-app', title: 'With a head' });
   const { srv, base } = await serve(db);
   try {
-    const list = await (await fetch(`${base}/api/outcomes`)).json();
-    assert.ok(list.some(o => o.head === null), 'the list holds a headless outcome');
-    assert.ok(list.some(o => o.head === 'H-1'), 'the list holds an outcome with a head');
     const schema = { $ref: '#/components/schemas/OutcomeView' };
-    for (const o of list) assert.deepEqual(violations(spec, schema, o), [], o.id);
-    const one = list.find(o => o.head === null);
-    const r = await fetch(`${base}/api/outcomes/${one.id}`);
-    assert.deepEqual(violations(spec, schema, await r.json()), [], 'GET /api/outcomes/:id');
+    const headless = await (await fetch(`${base}/api/outcomes/P-1`)).json();
+    assert.equal(headless.head, null);
+    assert.deepEqual(violations(spec, schema, headless), [], 'headless');
+    const headed = await (await fetch(`${base}/api/outcomes/H-1`)).json();
+    assert.equal(headed.head, 'H-1');
+    assert.deepEqual(violations(spec, schema, headed), [], 'with a head');
   } finally { srv.close(); }
 });
 
