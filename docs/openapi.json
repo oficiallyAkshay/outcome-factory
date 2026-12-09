@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.6.2",
+    "version": "0.6.3",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -53,7 +53,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, idempotency_conflict, answer_conflict, ticket_owned, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, idempotency_conflict, answer_conflict, ticket_owned, no_outcome, no_line, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them (the cutover gate is a Gate)."
@@ -1380,6 +1380,37 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/tickets/{id}/line": {
+      "put": {
+        "summary": "Set the Done-when line (from 1) of its outcome that a ticket serves, or clear it with null. Any source's ticket: the field is the engine's, and a tracker pull never clears it.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The ticket id." }
+        ],
+        "security": [
+          { "bearer": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["line"],
+                "properties": {
+                  "line": { "type": ["integer", "null"], "minimum": 1, "description": "The Done-when line number of the ticket's outcome, counted from 1; null for none." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "The ticket, the same view GET /api/tickets/{id} gives (with line).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Ticket" } } } },
+          "202": { "description": "No such ticket yet: the line is kept pending for 7 days and applied when the ticket first arrives, if its outcome has that Done-when line.", "content": { "application/json": { "schema": { "type": "object", "required": ["pending"], "properties": { "pending": { "type": "boolean", "const": true } } } } } },
+          "400": { "description": "line is not a whole number from 1 or null; or code no_outcome (the ticket has no outcome or parent to serve); or code no_line (the outcome has no Done-when line with that number).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

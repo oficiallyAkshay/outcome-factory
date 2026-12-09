@@ -70,6 +70,76 @@ test('POST /api/events sets line on an app ticket; a bad line is a 400', async (
   } finally { srv.close(); }
 });
 
+test('PUT /api/tickets/:id/line sets and clears the line, keeps it across a tracker pull, and takes a tracker ticket', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'L-1', source: 'linear', title: 'Goal', job: 'review', body: 'Goal\n\nDone when:\n- [ ] one\n- [ ] two' });
+  db.upsertTicket({ id: 'L-2', source: 'linear', parent: 'L-1', outcome: 'L-1', job: 'build', title: 'Child' });
+  db.upsertTicket({ id: 'L-3', source: 'linear', job: 'build', title: 'Loose' });
+  const { srv, base } = await serve(db);
+  try {
+    const put = (id, b, raw) => fetch(`${base}/api/tickets/${id}/line`, { method: 'PUT', body: raw ?? JSON.stringify(b) });
+    const before = db.raw.prepare('SELECT max(change) n FROM tickets').get().n;
+    const r = await put('L-2', { line: 2 });
+    assert.equal(r.status, 200);
+    const view = await r.json();
+    assert.equal(view.id, 'L-2'); assert.equal(view.line, 2); assert.equal(view.source, 'linear');
+    assert.equal(db.ticket('L-2').line, 2);
+    assert.ok(db.raw.prepare('SELECT change n FROM tickets WHERE id=?').get('L-2').n > before, 'the change counter moved');
+    assert.equal((await (await fetch(`${base}/api/tickets/L-2`)).json()).line, 2);
+    // a tracker-style upsert that does not name line keeps it
+    db.upsertTicket({ id: 'L-2', source: 'linear', parent: 'L-1', outcome: 'L-1', job: 'build', title: 'Child renamed' });
+    assert.equal(db.ticket('L-2').line, 2);
+    // clear
+    const c = await put('L-2', { line: null });
+    assert.equal(c.status, 200); assert.equal((await c.json()).line, null); assert.equal(db.ticket('L-2').line, null);
+    // refusals
+    for (const b of [{ line: 0 }, { line: -1 }, { line: 1.5 }, { line: '1' }, {}]) assert.equal((await put('L-2', b)).status, 400, JSON.stringify(b));
+    assert.equal((await put('L-2', null, 'not json')).status, 400);
+    assert.equal((await put('nope', {})).status, 400, 'a bad body is a 400 even for an unknown ticket');
+    const no = await put('L-3', { line: 1 });
+    assert.equal(no.status, 400); assert.equal((await no.json()).code, 'no_outcome');
+    const gone = await put('L-2', { line: 3 });
+    assert.equal(gone.status, 400); assert.equal((await gone.json()).code, 'no_line');
+    assert.equal(db.ticket('L-2').line, null, 'a refused write changes nothing');
+  } finally { srv.close(); }
+});
+
+test('a line asked for before the ticket is known is kept pending: applied on arrival, dropped when invalid, expired after 7 days', async () => {
+  let t = 1_000_000;
+  const logs = [];
+  const db = open(':memory:', { now: () => t, log: m => logs.push(m) });
+  db.upsertTicket({ id: 'G-1', source: 'linear', title: 'Goal', job: 'review', body: 'Goal\n\nDone when:\n- [ ] one\n- [ ] two' });
+  const { srv, base } = await serve(db);
+  try {
+    const put = (id, b) => fetch(`${base}/api/tickets/${id}/line`, { method: 'PUT', body: JSON.stringify(b) });
+    const kid = id => ({ id, source: 'linear', parent: 'G-1', outcome: 'G-1', job: 'build', title: id });
+    // pending, then it arrives: applied
+    const r = await put('K-1', { line: 2 });
+    assert.equal(r.status, 202); assert.deepEqual(await r.json(), { pending: true });
+    assert.ok(!db.ticket('K-1'), 'no ticket is made');
+    db.upsertTicket(kid('K-1'));
+    assert.equal(db.ticket('K-1').line, 2);
+    assert.equal(db.pendingLine('K-1'), null, 'the pending row is deleted');
+    // pending but invalid for its outcome on arrival: dropped and logged
+    await put('K-2', { line: 5 });
+    db.upsertTicket(kid('K-2'));
+    assert.equal(db.ticket('K-2').line, null); assert.equal(db.pendingLine('K-2'), null);
+    assert.equal(logs.length, 1); assert.match(logs[0], /K-2/);
+    // a later arrival of the same id does not reapply anything
+    db.upsertTicket({ ...kid('K-1'), title: 'again' }); assert.equal(db.ticket('K-1').line, 2);
+    // expiry: older than 7 days is dropped, on arrival and when another is set
+    await put('K-3', { line: 1 }); await put('K-4', { line: 1 });
+    t += 7 * 24 * 3600 * 1000 + 1;
+    await put('K-5', { line: 1 });
+    assert.equal(db.kv('pendingLine:K-4'), null, 'setting another pending line prunes the expired ones');
+    db.upsertTicket(kid('K-3'));
+    assert.equal(db.ticket('K-3').line, null, 'an expired pending line is not applied');
+    // a null for an unknown ticket clears its pending line
+    assert.equal((await put('K-5', { line: null })).status, 202);
+    assert.equal(db.pendingLine('K-5'), null);
+  } finally { srv.close(); }
+});
+
 test('every ticket carries now: the current step of its open run with its runbook label; step rows carry label', async () => {
   const db = open();
   const runbook = { id: 'build', steps: [{ id: 'make', label: 'Writing the change', kind: 'agent', index: 'b.md' }, { id: 'merged', label: 'Waiting for the merge', kind: 'wait', until: 'x' }, { id: 'report', kind: 'code', run: 'tracker.comment' }],
