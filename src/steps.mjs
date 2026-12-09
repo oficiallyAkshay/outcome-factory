@@ -62,11 +62,11 @@ export function builtins(adapters) {
     'github.pr.conflicts': async ({ ticket, outputs }) => ({ conflicting: await hub(ticket).conflicts(prNumber(outputs)) }),
     // The outcome review. children: what the review reads. apply: act on its verdict (met, more or ask).
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
-    // its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
+    // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
     'outcome.children': ({ db, ticket }) => {
       const alarmed = t => { const a = db.alarms(t.id); return a.length ? { ...t, alarms: a } : t; };
       const own = db.alarms(ticket.id);
-      return [...db.tickets('parent=?', ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, blockers: t.blockers })),
+      return [...db.tickets('parent=?', ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, blockers: t.blockers })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : [])];
     },
     // with.rounds: the review rounds that may write work before the outcome asks its owner (default 3).
@@ -149,7 +149,7 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
   const ids = [];
   for (const [i, t] of r.tickets.entries()) {
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);
-    ids.push(await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), key: `made:${run}:${i}` }));
+    ids.push(await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), line: t.line ?? null, key: `made:${run}:${i}` }));
   }
   return { verdict: 'more', made: ids, keepOpen: true };
 }
