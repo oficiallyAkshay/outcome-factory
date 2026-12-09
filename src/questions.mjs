@@ -133,7 +133,7 @@ export async function takeNote(db, ticket, note, { interpret = async n => ({ kin
   }
   // The round may have been answered while the agent read the note (a typed answer): recheck in the same
   // transaction as the write, and key the answer as a typed one is, so a round never holds two answers.
-  const taken = db.tx(() => answer(db, ticket, { round: q.round, choice: choiceOf(q.body, { text: read.text }) ?? choiceOf(q.body, { text: note.text }), text: read.text, note: note.text })
+  const taken = db.tx(() => answer(db, ticket, { round: q.round, text: note.text, note: read.text })
     || (db.addEntry({ ticket, kind: 'note', body: { text: note.text, read }, key }), false));
   return taken ? { kind: read.kind, round: q.round } : { kind: 'note', round: q.round };
 }

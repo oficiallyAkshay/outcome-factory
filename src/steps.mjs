@@ -2,7 +2,6 @@
 import { exec } from '../adapters/exec.mjs';
 import { raise } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { openQuestion } from './router.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -60,17 +59,6 @@ export function builtins(adapters, rules = {}) {
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
   const waits = {
-    'question.answered': ({ db, ticket }) => openQuestion(db, ticket.id) === null,
-    // Met when every check passes; waits while any run; fails the job on a failed check or a conflict.
-    'github.checks.green': wakesOn(['check.finished'], patient(async ({ db, run, ticket, outputs, step }) => {
-      if (noPr(outputs)) return true;
-      const n = pullOf(db, run);
-      if (await hub(ticket).conflicts(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
-      const { state, failing } = await hub(ticket).checks(n);
-      if (['pass', 'fail'].includes(state)) await noteCi(db, run, ticket, hub(ticket), n);
-      if (state === 'fail') throw Object.assign(new Error(`checks failed: ${failing.join(', ')}`), { kind: 'checks-failed' });
-      return state === 'pass' || (state === 'none' && !!step.allowNone);
-    })),
     // A merge is armed once the checks pass, so a finished check wakes the merge wait too.
     'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], patient(async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
@@ -92,6 +80,7 @@ export function builtins(adapters, rules = {}) {
         again = true;
       }
       if (again) return false;
+      if (!checks.pending.length && !db.entries(ticket.id, 'ci').some(e => e.body.head === head)) await noteCi(db, run, ticket, hub(ticket), n); // the checks finished: their minutes and spend join the run record
       if (checks.failing.length && !checks.pending.length) {
         await hub(ticket).checks(n); // not discarded: the adapter's check read throws a billing error when the failure is a billing refusal
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head });

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { ask, raise, answer, takeNote, replyJob, takeInstructions, giveInstructions, repost } from '../src/questions.mjs';
+import { ask, raise, answer, takeNote, choiceOf, replyJob, takeInstructions, giveInstructions, repost } from '../src/questions.mjs';
 import { runJob } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -484,4 +484,16 @@ test('a chat post that never answers ends after the call time instead of waiting
   await assert.rejects(chat({ token: 't', channel: 'c', fetchImpl: hang, policy: { callTimeout: 30 } }).post('hello'), e => e.name === 'TimeoutError');
   clearTimeout(alive);
   assert.ok(Date.now() - started < 3000);
+});
+
+test('a note binds a choice only from the owner\'s own words, never from the reader agent\'s', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  ask(db, 'a', { text: 'Push this?', choices: ['Approve', 'Refuse'], suggestion: 'Refuse', evidence: 'the screen', class: 'security' });
+  await takeNote(db, 'a', { id: 'n1', text: 'hmm, not sure, maybe later' }, { interpret: async () => ({ kind: 'answer', text: 'Approve' }) });
+  assert.equal(choiceOf(db.entries('a', 'question')[0].body, db.entries('a', 'answer')[0].body), null);
+  ask(db, 'a', { text: 'Push again?', choices: ['Approve', 'Refuse'], suggestion: 'Refuse', evidence: 'the screen', class: 'security' });
+  await takeNote(db, 'a', { id: 'n2', text: 'approve' }, { interpret: async () => ({ kind: 'answer', text: 'something else' }) });
+  const second = db.entries('a', 'answer').find(x => x.round === 2);
+  assert.equal(choiceOf(db.entries('a', 'question').find(x => x.round === 2).body, second.body), 'Approve');
 });

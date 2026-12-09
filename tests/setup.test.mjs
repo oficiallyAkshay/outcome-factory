@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { install, doctor } from '../src/setup.mjs';
+import { install, doctor, engineFaults } from '../src/setup.mjs';
+import { open } from '../src/db.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { loadConfig } from '../src/config.mjs';
 
@@ -118,4 +119,18 @@ test('doctor refuses a Node 22 release older than the one that loads node:sqlite
   const src = mkdtempSync(join(tmpdir(), 'of-node-'));
   const r = await doctor(join(src, 'outcome-factory.json'), { run: async () => '', env: {}, node: '22.12.0' });
   assert.equal(r.lines.find(l => l.name === 'node').ok, false);
+});
+
+test('status and doctor read why new runs wait: the disk or load guard and an unexpired capacity pause', () => {
+  const path = join(tmp('of-wait-'), 'work.db');
+  const db = open(path);
+  assert.deepEqual(engineFaults(path), []);
+  db.setGuardReason('low disk: 1.2 GB free'); db.setCapacityUntil(Date.now() + 3.6e6);
+  db.close();
+  const faults = engineFaults(path);
+  assert.equal(faults.length, 2);
+  assert.match(faults.join('\n'), /low disk: 1\.2 GB free/);
+  assert.match(faults.join('\n'), /every account is at its limit/);
+  const past = open(path); past.setGuardReason(null); past.setCapacityUntil(Date.now() - 1000); past.close();
+  assert.deepEqual(engineFaults(path), [], 'an expired pause is not shown');
 });

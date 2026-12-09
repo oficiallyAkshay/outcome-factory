@@ -27,3 +27,12 @@ test('git lock contention is a short fault, so the step waits and retries', asyn
     assert.equal(classify(new Error(m)), 'transient');
   }
 });
+
+test('only a lost login holds a step as an outage: a 401 or its words; a 403 is a refusal that takes the normal ladder', async () => {
+  const { isServerFault, classify } = await import('../src/error-kind.mjs');
+  for (const e of [Object.assign(new Error('x'), { status: 401 }), new Error("fatal: Authentication failed for 'https://github.com/o/r.git/'"), new Error('gh: Bad credentials (HTTP 401)')])
+    assert.ok(isServerFault(e), e.message);
+  for (const e of [Object.assign(new Error('forbidden: team'), { status: 403 }), new Error('gh: HTTP 403: Resource not accessible by integration'), new Error("fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403"), new Error('HTTP 401 on /admin in a test')])
+    assert.ok(!isServerFault(e), e.message);
+  assert.equal(classify(Object.assign(new Error('forbidden'), { status: 403 })), 'fatal');
+});

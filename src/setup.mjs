@@ -25,7 +25,14 @@ export function engineFaults(dbPath) {
   if (existsSync(dbPath)) {
     let db;
     // A reader never writes: open() would migrate the database of an engine that still runs the old version.
-    try { db = new DatabaseSync(dbPath, { readOnly: true }); out.push(...db.prepare(`SELECT text, count FROM alarms WHERE key NOT LIKE 'tracker:%' AND count>0 ORDER BY last DESC, key`).all().map(a => `${a.text} (x${a.count})`)); } catch (e) { out.push(`the work database does not open: ${e.message}`); } finally { try { db?.close(); } catch {} }
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      out.push(...db.prepare(`SELECT text, count FROM alarms WHERE key NOT LIKE 'tracker:%' AND count>0 ORDER BY last DESC, key`).all().map(a => `${a.text} (x${a.count})`));
+      // Why new runs wait (the disk or load guard, an unexpired capacity pause): the controller says it only in the API.
+      const meta = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value;
+      if (meta('guard_reason')) out.push(`new runs wait: ${meta('guard_reason')}`);
+      if (Number(meta('capacity_until')) > Date.now()) out.push(`new runs wait until ${new Date(Number(meta('capacity_until'))).toISOString()}: every account is at its limit`);
+    } catch (e) { out.push(`the work database does not open: ${e.message}`); } finally { try { db?.close(); } catch {} }
   }
   return out;
 }
