@@ -19,7 +19,7 @@ const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
 export const TRANSIENT_TRIES = DEFAULT_POLICY.transientTries; // a name for callers; the value is the policy default
 
 // The kind of a step's error, which decides retry or stop: transient (the step waits and tries again), conflict and
-// checks-failed (the run goes back to fix them), billing (GitHub would not run the checks: the run stops and its
+// checks-failed (the run goes back to fix them), billing (the code host would not run the checks: the run stops and its
 // repository takes no new work until the owner answers), refused (a push the remote turned away), silent (a process
 // alive with no output past its limit: stopped as hung), or fatal. An adapter sets the kind on its error; an error
 // with none is fatal.
@@ -86,7 +86,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A billing refusal is no fault of the branch: no agent round. One question per repository tells the owner once; its finding entry is the hold.
         if (kindOf(e) === 'billing') {
           if (!billingHold(db, ticket.repo)) {
-            const round = await raise(db, ticket.id, { text: `GitHub would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: ['Billing fixed'], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
+            const round = await raise(db, ticket.id, { text: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: ['Billing fixed'], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
             db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
           }
           return failStep(db, run, sid, e, rules.classes);

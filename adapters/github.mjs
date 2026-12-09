@@ -158,9 +158,16 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       }
       return out.trim().split('\n').at(-1);
     },
+    // The pull request as the engine reads it, in no host's words: state ('open', 'merged' or 'closed'), whether it
+    // conflicts with the base, whether it is behind the base, its checks (failing and pending names, and the links of
+    // the cancelled ones), its branch and its head commit.
     async pr(number) {
-      const p = await json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,url,headRefName,headRefOid');
-      return p && { ...p, statusCheckRollup: required(p.statusCheckRollup) };
+      const p = await json('pr', 'view', String(number), '--json', 'state,mergeable,mergeStateStatus,statusCheckRollup,headRefName,headRefOid');
+      if (!p) return p;
+      const rollup = required(p.statusCheckRollup);
+      const { failing, pending } = summarizeChecks(rollup);
+      return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
+        checks: { failing, pending, cancelled: (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => c.detailsUrl) }, branch: p.headRefName, head: p.headRefOid };
     },
     // Deletes a merged branch on GitHub; one that is already gone is no error.
     async deleteBranch(branch) {
@@ -270,12 +277,12 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // Turns auto-merge off again (a pause): the pull request stays open and unmerged.
     async disarmMerge(number) {
       // A pull request that is merged or closed has no armed merge: it counts as already disarmed.
-      try { const pr = await this.pr(number); if (pr?.state && pr.state !== 'OPEN') return; } catch { /* read failed: try the disarm itself */ }
+      try { const pr = await this.pr(number); if (pr?.state && pr.state !== 'open') return; } catch { /* read failed: try the disarm itself */ }
       await gh('pr', 'merge', String(number), '--disable-auto');
     },
     // Merges main into a branch that is behind it (a repository that wants branches up to date).
     async updateBranch(number) { await gh('pr', 'update-branch', String(number)); },
-    async merged(number) { return (await this.pr(number)).state === 'MERGED'; },
+    async merged(number) { return (await this.pr(number)).state === 'merged'; },
     // The pull requests merged in the last `days` days that touched a named path (a file, or a folder and what is in it).
     async recentMerges(paths, { days = 14, now = Date.now() } = {}) {
       if (!paths?.length) return [];

@@ -102,9 +102,8 @@ test('a-cancelled-required-check-runs-again-once', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', stage: 'ready' });
   const url = 'https://example.invalid/o/r/actions/runs/42/job/9';
-  const rollup = [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: url }];
   const reruns = [];
-  const hub = { pr: async () => ({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: rollup }), rerun: async u => reruns.push(u), checks: async () => ({ state: 'fail', failing: ['test'], pending: [] }) };
+  const hub = { pr: async () => ({ state: 'open', checks: { failing: ['test'], pending: [], cancelled: [url] } }), rerun: async u => reruns.push(u), checks: async () => ({ state: 'fail', failing: ['test'], pending: [] }) };
   const { waits } = builtins({ github: hub });
   db.setPr('T-1#1', 7);
   const ctx = { db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { open: 'https://example.invalid/o/r/pull/7' }, step: {} };
