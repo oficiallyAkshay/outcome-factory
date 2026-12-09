@@ -17,10 +17,10 @@ test('meta reads, writes and deletes one key; kvKeys and kvDelete work the intak
 
 test('a run that ends by any route drops its start-failure count', () => {
   const db = open();
-  for (const id of ['T1', 'T2']) { db.upsertTicket({ id, source: 'local' }); db.startRun({ id: `r-${id}`, ticket: id, job: 'build' }); db.meta(`startfails:r-${id}`, 2); }
+  for (const id of ['T1', 'T2']) { db.upsertTicket({ id, source: 'local' }); db.startRun({ id: `r-${id}`, ticket: id, job: 'build' }); db.alarm({ key: `start:r-${id}` }); db.alarm({ key: `start:r-${id}` }); }
   assert.ok(db.moveRun('r-T1', ['running'], 'failed'));
-  assert.equal(db.meta('startfails:r-T1'), null);
-  assert.equal(db.meta('startfails:r-T2'), '2'); // a run still going keeps its count
+  assert.equal(db.alarmed('start:r-T1').count, 0);
+  assert.equal(db.alarmed('start:r-T2').count, 2); // a run still going keeps its count
 });
 
 test('the account records sum inside a window, ignore a repeated key and keep the exhausted time', () => {

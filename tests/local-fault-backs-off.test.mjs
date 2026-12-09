@@ -20,7 +20,7 @@ test('a local fault after a written step backs off and counts, and the step is n
   await ctl.tick(); await ctl.settle();
   const run = db.runsIn('running')[0];
   assert.ok(run, 'the run stays running');
-  assert.equal(db.meta(`startfails:${run.id}`), '1', 'the fault is counted though step a wrote');
+  assert.equal(db.alarmed(`start:${run.id}`).count, 1, 'the fault is counted though step a wrote');
   assert.ok(run.claim_until > db.now() + 5000, 'the claim holds a back-off wait');
   assert.notEqual(db.step(run.id, 'build/b')?.state, 'running', 'the cut-off step is not left running');
   await ctl.tick(); await ctl.settle();

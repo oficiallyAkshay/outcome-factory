@@ -568,7 +568,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
-      if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) st('DELETE FROM meta WHERE key=?').run(`startfails:${id}`);
+      if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) api.clearAlarm(`start:${id}`);
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;
       });
@@ -593,7 +593,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'alarmed', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'startFails', 'pr', 'openQuestion', 'openQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'alarmed', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter', 'placedIn',
         'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
@@ -687,8 +687,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     setCapacityUntil(t) { if ((t ?? null) !== api.capacityUntil()) { api.meta('capacity_until', t ?? null); changed('gate'); } },
     guardReason: () => api.meta('guard_reason'),
     setGuardReason(r) { if ((r ?? null) !== api.guardReason()) { api.meta('guard_reason', r ?? null); changed('gate'); } },
-    startFails: run => Number(api.meta(`startfails:${run}`) ?? 0),
-    setStartFails: (run, n) => api.meta(`startfails:${run}`, n || null),
     // The run's pull request number: one fact, written by the step that opens the pull request, never read from step outputs.
     pr: run => Number(api.meta(`pr:${run}`)) || null,
     setPr: (run, n) => api.meta(`pr:${run}`, n),

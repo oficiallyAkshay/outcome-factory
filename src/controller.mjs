@@ -143,7 +143,7 @@ export function createController(db, cfg) {
   function settleExit(runId, launched, code, signal) {
     const run = db.run(runId);
     if (run?.state === 'cancelling') settleCancel(run);
-    else if (run && run.state !== 'running') db.setStartFails(runId, 0); // it moved on (a wait): the count starts again
+    else if (run && run.state !== 'running') db.clearAlarm(`start:${runId}`); // it moved on (a wait): the count starts again
     else if (run?.state === 'running') {
       // The job died: let its claim lapse so the next tick resumes the run. A job that died before any step wrote
       // (a full disk, a newer schema, a crash at load) is counted: it resumes after a growing wait, then fails the run.
@@ -152,8 +152,7 @@ export function createController(db, cfg) {
       // charged, and one global count sets a growing wait for every run.
       const localFault = code === 2;
       if (code === 3) {
-        const g = Number(db.meta('loadfaults') ?? 0) + 1;
-        db.meta('loadfaults', g);
+        const g = db.alarmed('engine:load').count + 1;
         const wait = backoff(g, pol('stepBackoff'), pol('stepBackoffMax'));
         db.moveRun(runId, ['running'], 'running', { claimUntil: db.now() + wait });
         db.alarm({ key: 'engine:load', text: `a job could not load (fault ${g}): the runs resume after ${Math.round(wait / 1000)} s and are not charged` });
@@ -162,9 +161,9 @@ export function createController(db, cfg) {
       }
       const wrote = db.runSteps(runId).some(s => s.at >= launched);
       const progressed = wrote && !localFault;
-      const n = progressed ? 0 : db.startFails(runId) + 1;
-      db.setStartFails(runId, n);
-      if (progressed) { db.meta('loadfaults', null); db.clearAlarm('engine:load'); } // a job that wrote steps shows the loader works again
+      let n = 0;
+      if (progressed) { db.clearAlarm(`start:${runId}`); db.clearAlarm('engine:load'); } // a job that wrote steps shows the loader works again
+      else n = db.alarm({ key: `start:${runId}` });
       if (n >= pol('startFails')) {
         const error = `job ${runId} died ${n} times ${wrote ? 'on a local fault' : 'before any step wrote'} (${signal ?? code})`;
         if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
