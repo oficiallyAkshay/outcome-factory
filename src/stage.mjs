@@ -27,7 +27,8 @@ export function stageOf(ticket, { open = null, last = null, asked = false } = {}
   const intent = ticket.intent ?? 'open';
   if (intent === 'closed') return 'done';
   if (intent === 'cancelled') return 'stopped';
-  if (open) return open.state === 'waiting' ? 'waiting' : 'running';
+  // A run that waits with no question and no step to wait on (a redo: its agent step starts again on its own) waits for no one; it must not read as waiting for the owner.
+  if (open) return open.state === 'waiting' && (asked || !open.redo) ? 'waiting' : 'running';
   if (asked) return 'waiting';
   // A reopen (the tracker, or a restart) comes after the end it lifts, even within the same millisecond.
   const reopened = ticket.opened != null && ticket.opened >= (last?.ended ?? 0);
@@ -53,11 +54,11 @@ export function stageFacts(raw, ids = null) {
   const args = ids ?? [];
   const facts = new Map();
   const of = id => facts.get(id) ?? facts.set(id, {}).get(id);
-  for (const r of raw.prepare(`SELECT ticket, state FROM runs WHERE state IN (${OPEN_RUN.map(s => `'${s}'`).join(',')}) ${only}
+  for (const r of raw.prepare(`SELECT ticket, state, state='waiting' AND EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND s.state='redo') AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND s.state='waiting') redo FROM runs WHERE state IN (${OPEN_RUN.map(s => `'${s}'`).join(',')}) ${only}
     ORDER BY started, rowid`).all(...args)) {
     const f = of(r.ticket);
     // A working run counts before one that waits: the ticket shows what it does now.
-    if (!f.open || f.open.state === 'waiting') f.open = r;
+    if (!f.open || f.open.state === 'waiting') f.open = { ...r, redo: !!r.redo };
   }
   for (const r of raw.prepare(`SELECT r.ticket, r.id, r.state, r.ended,
       r.end_reason='keep_open' keepOpen, r.end_reason='withdrawn' withdrawn
