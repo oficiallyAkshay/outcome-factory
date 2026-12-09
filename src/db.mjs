@@ -223,6 +223,16 @@ const MIGRATIONS = [
   `DROP TRIGGER IF EXISTS entries_kind_known;`,
   // 33: the tracker's label names, stored with the ticket for the run package.
   `ALTER TABLE tickets ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';`,
+  // 34: no code writes the run state paused any more: an old paused run ends as superseded (it never resumed), and the kernel no longer knows the state.
+  `UPDATE runs SET state='superseded' WHERE state='paused';
+  DROP TRIGGER IF EXISTS runs_state_known;
+  DROP TRIGGER IF EXISTS runs_state_known_update;
+  CREATE TRIGGER runs_state_known BEFORE INSERT ON runs
+    WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded')
+    BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;
+  CREATE TRIGGER runs_state_known_update BEFORE UPDATE OF state ON runs
+    WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded')
+    BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -619,7 +629,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // A ticket's runs, oldest first; page ({ limit, offset }) is optional.
     runsOf: (ticket, page) => st(`SELECT * FROM runs WHERE ticket=? ORDER BY started, id${page ? ' LIMIT ? OFFSET ?' : ''}`).all(ticket, ...(page ? [page.limit, page.offset] : [])),
     // The runs that ended at or after a time in a state that is no longer live.
-    runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','paused','superseded') AND ended >= ?`).all(since),
+    runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
     // The newest `limit` runs that ended done.
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
     // Runs of a lane started at or after a time, oldest first.

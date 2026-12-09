@@ -87,6 +87,22 @@ test('a database with two open runs of one ticket migrates: the newer stays open
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('an old paused run ends as superseded at the climb, and the kernel refuses the state', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-kernel-'));
+  try {
+    const file = join(dir, 'w.db');
+    const db = open(file); db.upsertTicket(T('K-5p')); db.close();
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+    const raw = new DatabaseSync(file);
+    raw.exec(`DROP TRIGGER runs_state_known; INSERT INTO runs (id,ticket,job,state,started) VALUES ('K-5p#1','K-5p','build','paused',1); UPDATE meta SET value='33' WHERE key='version';`);
+    raw.close();
+    const again = open(file);
+    assert.equal(again.run('K-5p#1').state, 'superseded');
+    assert.throws(() => again.raw.exec(`UPDATE runs SET state='paused' WHERE id='K-5p#1'`), /not known/);
+    again.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('an older tracker update never overwrites a newer one', () => {
   const db = open(':memory:');
   db.upsertTicket(T('K-6', { title: 'new title', seen: '2026-12-08T10:00:00.000Z' }));

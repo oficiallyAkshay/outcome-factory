@@ -242,22 +242,16 @@ test("a run's worktree is removed whenever the run ends: done, failed or cancell
   assert.deepEqual(gone, [['T-ok#1', true], ['T-bad#1', false], ['T-stop#1', false]], 'a waiting run keeps its worktree');
 });
 
-test('a paused run ends as superseded when a new run starts for its ticket, and a run ended outside its job loses its worktree', async () => {
+test('a run ended outside its job loses its worktree', async () => {
   const db = open(':memory:');
   const { gone, agent } = recorder();
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  db.upsertTicket({ id: 'T-11', source: 'test', job: 'build', outcome: 'a', intent: 'open' });
-  db.startRun({ id: 'T-11#old', ticket: 'T-11', job: 'build' });
-  db.moveRun('T-11#old', ['running'], 'paused');
   // A waiting run cancelled from the app ends with no job to remove its worktree.
   db.upsertTicket({ id: 'T-12', source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
   db.startRun({ id: 'T-12#1', ticket: 'T-12', job: 'build' });
   db.moveRun('T-12#1', ['running'], 'cancelled');
   const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await c.tick(); await c.settle();
-  assert.equal(db.run('T-11#old').state, 'superseded');
-  assert.equal(db.runsOf('T-11').filter(r => r.state === 'done').length, 1);
-  assert.ok(gone.some(([r]) => r === 'T-11#old'), 'the superseded run gives its worktree back');
   assert.ok(gone.some(([r]) => r === 'T-12#1'), 'the cancelled run gives its worktree back');
 });
 

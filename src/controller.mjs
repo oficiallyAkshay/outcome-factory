@@ -189,7 +189,7 @@ export function createController(db, cfg) {
     db.wake(); // the cancelled run's slot is free
   }
 
-  // A run can end outside its job: a cancel of a waiting run, a job that could not load, a paused run superseded.
+  // A run can end outside its job: a cancel of a waiting run, a job that could not load.
   // Each such run's worktree is removed here; the runner removes the worktree of a run it ends itself.
   async function sweep() {
     if (!adapters.agent?.finish) return;
@@ -440,11 +440,9 @@ export function createController(db, cfg) {
       db.addEntry({ ticket: ticket.id, kind: 'plan', body: { lane, job: ticket.job, rank: ticket.rank }, key: `plan:${lane}:${ticket.id}` });
     for (const { ticket, lane } of picks) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
-      // One transaction: the run starts, a paused run of this ticket ends as superseded (it never resumes now),
-      // and the ticket takes its lane.
+      // One transaction: the run starts and the ticket takes its lane.
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) })) return false;
-        for (const p of db.runsOf(ticket.id).filter(p => p.state === 'paused')) db.moveRun(p.id, ['paused'], 'superseded');
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
         return true;
       });
