@@ -102,11 +102,7 @@ const FROM_V030 = `${Object.entries(ADDED).flatMap(([t, cols]) => cols.map(c => 
 function addExtras(db) {
   const has = (t, c) => db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c);
   if (!has('tickets', 'paused')) db.exec('ALTER TABLE tickets ADD COLUMN paused INTEGER NOT NULL DEFAULT 0');
-  if (!has('tickets', 'roles')) {
-    db.exec(`ALTER TABLE tickets ADD COLUMN roles TEXT NOT NULL DEFAULT '[]'`);
-    // The tickets held already have no roles stored and the pull reads only what changed: one full pull fills them (the stored read position is dropped once).
-    if (db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='intake'`).get()) db.prepare(`DELETE FROM intake WHERE name='linear:since'`).run();
-  }
+  if (!has('tickets', 'roles')) db.exec(`ALTER TABLE tickets ADD COLUMN roles TEXT NOT NULL DEFAULT '[]'`);
   if (!has('runs', 'act')) db.exec('ALTER TABLE runs ADD COLUMN act TEXT');
   if (!has('runs', 'act_at')) db.exec('ALTER TABLE runs ADD COLUMN act_at INTEGER');
   db.exec('CREATE TABLE IF NOT EXISTS question_views (ticket TEXT NOT NULL, round INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (ticket, round))');

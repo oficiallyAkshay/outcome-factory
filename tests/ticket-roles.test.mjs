@@ -32,18 +32,21 @@ test('GET /api/tickets and /api/tickets/:id return roles', async () => {
   if (!serve) return assert.ok(true);
 });
 
-test('a database from before the roles column gets it, and its stored read position is dropped once so the next pull fills the roles', async () => {
+test('a database from before the roles column gets the column, and the first pull after it is a full pull that is not skipped as a repeat', async () => {
   const { mkdtempSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path'), { DatabaseSync } = await import('node:sqlite');
   const file = join(mkdtempSync(join(tmpdir(), 'roles-')), 'w.db');
   let db = open(file);
-  db.upsertTicket({ id: 'T-1', source: 'linear' });
-  db.kv('linear:since', '2026-12-09T00:00:00.000Z');
   db.close?.();
   const raw = new DatabaseSync(file); raw.exec('ALTER TABLE tickets DROP COLUMN roles'); raw.close();
   db = open(file);
-  assert.deepEqual(db.ticket('T-1').roles, []);
-  assert.equal(db.kv('linear:since'), null);
-  db.kv('linear:since', 'x'); db.close?.();
-  db = open(file);
-  assert.equal(db.kv('linear:since'), 'x'); // only the step that adds the column drops it
+  assert.deepEqual((db.upsertTicket({ id: 'T-1', source: 'linear' })).roles, []);
+  db.kv('linear:since', '2026-12-09T00:00:00.000Z'); // an older build held a read position and has stored this issue without roles
+  const queries = [];
+  const fetchImpl = async (_u, init) => { const b = JSON.parse(init.body); queries.push(b.variables.filter); return new Response(JSON.stringify({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [issue([link('design-review')])] } } }), { status: 200 }); };
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, states: { in: { 'To Do': 'ready' } } });
+  const first = await t.pull(db); first.commit();
+  assert.equal(queries[0].updatedAt, undefined); // a full pull
+  assert.match(first[0].key, /:roles$/);
+  const second = await t.pull(db);
+  assert.ok(queries[1].updatedAt); // after it, only what changed
 });

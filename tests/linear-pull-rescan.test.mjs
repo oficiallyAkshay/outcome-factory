@@ -11,7 +11,7 @@ const issue = (id, over = {}) => ({ id: `uuid-${id}`, identifier: id, title: `T 
 test('a parent or title change made in Linear while the pull skipped it is taken once the tracker is read whole again, once per version', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-20', source: 'linear', title: 'Old title', parent: 'T-1', job: 'review', intent: 'held' });
-  db.kv('linear:since', '2026-12-09T16:00:00.000Z'); // past the change: a plain pull never sees it again
+  db.kv('linear:since', '2026-12-09T16:00:00.000Z'); db.kv('linear:roles-read', 1); // a database that has already had its one full pull for roles // past the change: a plain pull never sees it again
   const filters = [];
   const fetchImpl = async (url, init) => {
     const b = JSON.parse(init.body); filters.push(b.variables?.filter?.updatedAt?.gte ?? null);

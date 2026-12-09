@@ -150,7 +150,10 @@ export function linear({
     // never trusts a file left beside it. With no database (or no position yet) the pull is a full pull.
     async pull(db) {
       const events = [];
-      const since = db?.kv('linear:since') ?? null;
+      // The tickets held before roles were stored have none: the first pull that reads the role links is a full pull (the event key names them, so a
+      // ticket that has not changed is not skipped as a repeat), and the flag below says it ran.
+      const rolesRead = !db || db.kv('linear:roles-read') !== null;
+      const since = rolesRead ? db?.kv('linear:since') ?? null : null;
       let after = null, newest = since;
       do {
         const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };
@@ -161,7 +164,7 @@ export function linear({
           // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work.
           // An Urgent issue (priority 1) needs no outcome: it always comes in.
           if (outcomes && i.priority !== 1 && !(await inScope(i.identifier, i.parent?.identifier, db))) continue;
-          events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
+          events.push({ key: `linear:${i.identifier}:${i.updatedAt}:roles`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
             if (c.body?.startsWith(MARKER)) continue; // the engine's own comment, never a note
             if (!since || c.createdAt < since) continue;
@@ -175,6 +178,7 @@ export function linear({
       // and the store reads them again; their keys make a repeat harmless.
       events.commit = () => {
         if (db && newest && newest !== db.kv('linear:since')) db.kv('linear:since', newest);
+        if (db && !rolesRead) db.kv('linear:roles-read', 1);
       };
       return events;
     },
