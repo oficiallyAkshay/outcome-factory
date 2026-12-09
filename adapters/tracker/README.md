@@ -55,7 +55,7 @@ outcome's review, and closes with its outcome. A parent ticket gets the review j
 
 Keep a cursor (the newest change time seen) and ask the tracker only for items changed at or after
 it. `pull(db)` receives the work database: store the cursor there with `db.kv`, so a restored or
-recreated database never trusts a file beside it (`cursorFile` is the fallback when no database is given). Overlap is harmless because event keys are stable.
+recreated database never trusts a file beside it (with no database every pull is a full pull). Overlap is harmless because event keys are stable.
 
 ### Rate limits
 
@@ -103,8 +103,7 @@ see `tests/linear.test.mjs`.
 }
 ```
 
-The API key comes from `LINEAR_API_KEY`. The pull cursor file is `linear-cursor.json` next to the
-database; the push cursor is kept in the database. `pushFrom: "now"` makes the first push skip history; `"start"` sends all of it.
+The API key comes from `LINEAR_API_KEY`. The pull and push cursors are kept in the database; an old `linear-cursor.json` beside it is ignored. `pushFrom: "now"` makes the first push skip history; `"start"` sends all of it.
 Defaults for `states.in` are `unstarted -> open`, `started -> open`, `completed -> done`, `canceled -> stopped`
 and `duplicate -> stopped`: backlog and triage states are held. `states.out` defaults to `ready -> Todo`,
 `running -> In Progress`, `done -> Done` and `stopped -> Canceled`; map `waiting` to a state your team has (such as

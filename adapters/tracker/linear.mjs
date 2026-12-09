@@ -2,8 +2,6 @@
 // the engine holds what it does. It turns issues and comments into events, and writes back only
 // comments (each one marked, so a pull never reads them as notes) and, if configured, state moves.
 // The interface every tracker adapter follows is in README.md next to this file.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { intentOf as intentOfState } from '../../src/stage.mjs';
 import { tickLine } from '../../src/outcomes.mjs';
@@ -30,7 +28,7 @@ export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
   jobLabels = {}, jobPrefix = 'job:', repoPrefix = 'repo:', defaultJob = 'build', jobFor, outcomeFrom = 'project', parentJob = 'review', // parentJob: the job a parent ticket runs (the outcome review), so every outcome is reviewable // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
   outcomeFor: outcomeOf = null,
-  states = {}, cursorFile = null, pushFrom = 'now', repos = null, // repos: the known repo names; a ticket outside them is not work here
+  states = {}, pushFrom = 'now', repos = null, // repos: the known repo names; a ticket outside them is not work here
   teamRepos = {}, // by team key: the repository a ticket with no repo: label lands in
   skipTitles = [], // title patterns never built
   // A child is a gate (a closing ticket, a round review) when its title matches one of gateTitles (regular expressions)
@@ -49,18 +47,6 @@ export function linear({
   const outcomeFor = outcomeOf ?? (i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? null)); // no project: no outcome, a standalone ticket (never the team key)
   const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
   const limit = { remaining: null, reset: null, retryAt: null };
-  // Several processes read the cursor (the controller and each job): a save replaces the file whole (write, then
-  // rename), and a file that cannot be read counts as no cursor rather than stopping the process.
-  const load = () => { try { return JSON.parse(readFileSync(cursorFile, 'utf8')) ?? {}; } catch { return {}; } };
-  let cursor = existsSync(cursorFile ?? '') ? load() : {};
-  const save = () => {
-    if (!cursorFile) return;
-    mkdirSync(dirname(cursorFile), { recursive: true });
-    const tmp = `${cursorFile}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(cursor));
-    renameSync(tmp, cursorFile);
-  };
-
   function readLimit(headers) {
     const rem = headers.get('x-ratelimit-requests-remaining');
     const reset = headers.get('x-ratelimit-requests-reset');
@@ -161,11 +147,11 @@ export function linear({
         outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
         ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
     },
-    // With the work database (the engine passes it) the read position lives there, beside the push cursor, so a
-    // restored or recreated database never trusts a file left beside it. Without one, the cursor file is used.
+    // The read position lives in the work database, beside the push cursor, so a restored or recreated database
+    // never trusts a file left beside it. With no database (or no position yet) the pull is a full pull.
     async pull(db) {
       const events = [];
-      const since = db ? db.kv('linear:since') : cursor.since ?? null;
+      const since = db?.kv('linear:since') ?? null;
       let after = null, newest = since;
       do {
         const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };
@@ -190,8 +176,7 @@ export function linear({
       // The read position moves only once the caller has stored these events (commit), so a crash between the read
       // and the store reads them again; their keys make a repeat harmless.
       events.commit = () => {
-        if (db) { if (newest && newest !== db.kv('linear:since')) db.kv('linear:since', newest); }
-        else if (newest !== cursor.since) { cursor.since = newest; save(); }
+        if (db && newest && newest !== db.kv('linear:since')) db.kv('linear:since', newest);
       };
       return events;
     },
