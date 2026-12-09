@@ -1924,6 +1924,36 @@
       }
     },
     "/api/lessons": {
+      "post": {
+        "summary": "Add a lesson. The same text again answers the stored lesson.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                  "text": { "type": "string" },
+                  "scope": { "type": "string", "description": "'all' (default), 'repo:<name>' or 'board:<name>'." },
+                  "status": { "type": "string", "enum": ["proposed", "kept"] },
+                  "source": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored lesson.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lesson" } } }
+          },
+          "400": {
+            "description": "No text, another status, or a text the store refuses (too short, too long, a private word).",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
       "get": {
         "summary": "Lessons, newest first, filtered by scope and status.",
         "parameters": [

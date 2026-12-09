@@ -1,14 +1,13 @@
-// Lessons: the kernel's lesson store, its routes, the planner and review keep, the run package, import and the learning pass.
+// Lessons: the kernel's lesson store, its routes, the planner and review keep, the run package and the learning pass.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { createApi } from '../src/api.mjs';
-import { importLessons, learn } from '../src/lessons.mjs';
+import { learn } from '../src/lessons.mjs';
 import { runJob } from '../src/runner.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 
@@ -86,19 +85,22 @@ test('the planner keeps the lessons the model returns as proposed lessons', asyn
   } finally { await close(); }
 });
 
-test('lessons import reads each list item and each heading with no list as one kept lesson, once', () => {
+test('POST /api/lessons adds a lesson, answers the stored one for the same text, and refuses a bad text with its reason', async () => {
   const db = open();
-  const dir = new URL('./fixtures/lessons/', import.meta.url).pathname;
-  assert.deepEqual(importLessons(db, dir, { scope: 'board:A' }), { found: 5, added: 5 });
-  assert.deepEqual(db.lessons().map(l => l.text).sort(), [
-    'Name each test after the behaviour.',
-    'Run the whole suite before a push.',
-    'Ship behind a flag first: A change people can see goes to a test link before it goes live.',
-    'Tag each release.',
-    'Write the failing test first, then the change. A nested point stays with its item.',
-  ]);
-  assert.ok(db.lessons().every(l => l.status === 'kept' && l.scope === 'board:A' && l.runs[0].startsWith('file:')));
-  assert.deepEqual(importLessons(db, dir), { found: 5, added: 0 }, 'a second import adds nothing');
+  db.setLessonRules({ privateWords: ['acme'] });
+  const { base, close } = await serve(db);
+  try {
+    const r = await post(base, '/api/lessons', { text: 'Run the tests first', scope: 'board:A', status: 'kept', source: 'file:a.md' });
+    assert.equal(r.status, 200);
+    const l = await r.json();
+    assert.deepEqual([l.text, l.scope, l.board, l.status, l.sources], ['Run the tests first', 'board', 'A', 'kept', ['file:a.md']]);
+    const again = await (await post(base, '/api/lessons', { text: 'run the tests first' })).json();
+    assert.deepEqual([again.id, again.status, db.lessons().length], [l.id, 'kept', 1], 'the same text is the stored lesson, and is not downgraded');
+    assert.equal((await post(base, '/api/lessons', { text: 'Ask Acme first' })).status, 400, 'a private word');
+    assert.equal((await post(base, '/api/lessons', { text: 'x' })).status, 400, 'too short');
+    assert.equal((await post(base, '/api/lessons', {})).status, 400, 'no text');
+    assert.equal((await post(base, '/api/lessons', { text: 'Fine lesson text', status: 'retired' })).status, 400, 'a status that is not proposed or kept');
+  } finally { await close(); }
 });
 
 test('a run package carries the kept lessons of its scope, and an agent step that returns lessons keeps them for its run', async () => {
@@ -236,17 +238,4 @@ test('a lesson edit is held to the one rule: private word, too long, duplicate t
     assert.equal(db.keepLesson({ text: 'Name the repository in the title' }), a, 'the old text is a new lesson again');
     assert.equal(db.lessons().length, 3);
   } finally { await close(); }
-});
-
-test('of lessons import holds the private-word file of the config', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'of-less-'));
-  try {
-    writeFileSync(join(dir, 'words.txt'), 'acme\n');
-    mkdirSync(join(dir, 'notes'));
-    writeFileSync(join(dir, 'notes', 'a.md'), '- Ask Acme before each deploy\n- Name the failing test in the error\n');
-    writeFileSync(join(dir, 'of.config.json'), JSON.stringify({ screen: { wordsFile: 'words.txt' } }));
-    const out = execFileSync(process.execPath, [join(import.meta.dirname, '..', 'bin', 'of.mjs'), 'lessons', 'import', join(dir, 'notes'), '--config', join(dir, 'of.config.json')], { encoding: 'utf8' });
-    assert.match(out, /1 new/);
-    assert.deepEqual(open(join(dir, 'state', 'work.db')).lessons().map(l => l.text), ['Name the failing test in the error']);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

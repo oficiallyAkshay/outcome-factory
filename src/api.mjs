@@ -347,6 +347,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         .filter(l => !scope || l.scope === scope || l.scope.split(':')[0] === scope);
       json(res, 200, all.slice(offset, offset + limit).map(lessonView), { 'x-total-count': all.length });
     } },
+    { method: 'POST', path: '/api/lessons', handler: async ({ req, res }) => {
+      const { text, scope = 'all', status = 'proposed', source } = await body(req);
+      if (typeof text !== 'string' || !text.trim()) throw httpError(400, 'text is required');
+      if (!['proposed', 'kept'].includes(status)) throw httpError(400, 'status must be proposed or kept');
+      const why = db.lessonRefusal(text);
+      if (why) throw httpError(400, `lesson text refused: ${why}`);
+      const id = db.keepLesson({ text, scope, status, source: typeof source === 'string' ? source : null });
+      json(res, 200, lessonView(db.lessons().find(l => l.id === id)));
+    } },
     { method: 'POST', path: '/api/lessons/:id', handler: async ({ params, req, res }) => {
       const { status, text } = await body(req);
       if (status != null && !['proposed', 'kept', 'retired'].includes(status)) throw httpError(400, 'status must be proposed, kept or retired');
