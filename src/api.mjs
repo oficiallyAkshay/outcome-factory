@@ -28,7 +28,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.3';
+const API_VERSION = '0.9.4';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -192,10 +192,10 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // The one ticket read shape (list, detail, replies, stream): lane is the computed lane, explain the waiting reason, and an
   // outcome head (a goal, or a parent with no parent) also carries its order, its position from 0 inside its lane.
   // The shared state of a batch is built once and passed to every row.
-  const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }), now: nowOf(db, labelOf) });
-  const placed = (tickets, { B, isHead, why, now } = placeCtx()) => tickets.map(t => {
+  const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }), now: nowOf(db, labelOf), filed: db.filedOutcomes() });
+  const placed = (tickets, { B, isHead, why, now, filed } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
-    const out = { ...t, roles: t.roles ?? [], line: t.line ?? null, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null };
+    const out = { ...t, roles: t.roles ?? [], line: t.line ?? null, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [] };
     return p && isHead(t) ? { ...out, order: p.pos } : out;
   });
   const outcomeKeyOf = (id, ctx) => {

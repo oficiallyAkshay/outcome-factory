@@ -1178,3 +1178,19 @@ test('PUT /api/tickets/:id/blockers puts and takes off blockers through the trac
   assert.deepEqual(calls.at(-1), ['unblock', 'B-1', 'B-2']);
   srv.close();
 });
+
+test('a ticket lists the new outcomes it filed, not the one it only extended', async () => {
+  let clock = 1000;
+  const db = open(':memory:', { now: () => clock });
+  for (const id of ['SRC-1', 'TOP-1']) db.upsertTicket({ id, source: 't' });
+  db.addEntry({ ticket: 'TOP-1', kind: 'note', key: 'old', body: { text: 'filed long ago' } });
+  clock = 10_000_000;
+  db.upsertTicket({ id: 'NEW-1', source: 't', parent: 'TOP-1' });
+  db.addEntry({ ticket: 'SRC-1', kind: 'made', key: 'outcome:SRC-1#filing-1:0:outcome', body: { id: 'TOP-1' } });
+  db.addEntry({ ticket: 'TOP-1', kind: 'made', key: 'outcome:SRC-1#filing-1:0:c0:outcome', body: { id: 'NEW-1' } });
+  const { srv, base } = await serve(db);
+  const t = await (await fetch(`${base}/api/tickets/SRC-1`)).json();
+  assert.deepEqual(t.filed.map(f => f.id), ['NEW-1']);
+  assert.deepEqual((await (await fetch(`${base}/api/tickets/TOP-1`)).json()).filed, []);
+  srv.close();
+});
