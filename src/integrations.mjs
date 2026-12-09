@@ -40,8 +40,6 @@ export function integrations({ run = exec, os = process.platform } = {}) {
   };
 }
 
-// The companion roles the app's page asks about, each with the tools that can fill it: the tools above, and the
-// entries of the config's tools file that name a role ({ name, role, check?, install?, recommended?, os? }).
 const ROLES = {
   agent: { name: 'Agent', question: 'Which coding agent does the work?' },
   logins: { name: 'Logins', question: 'Which program spreads runs across your logins?' },

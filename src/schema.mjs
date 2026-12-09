@@ -72,8 +72,7 @@ function walk(schema, value, path, root) {
   return errors;
 }
 
-// oneOf: exactly one choice must pass. When none passes, report the choice the value meant:
-// choices whose "const" fields (the discriminator, such as a step's kind) do not match are set aside first.
+// When no choice passes, report the one the value meant: choices whose "const" fields (a step's kind) do not match are set aside first.
 function oneOf(choices, value, path, root) {
   const results = choices.map(c => walk(c, value, path, root));
   const passed = results.filter(r => r.length === 0).length;

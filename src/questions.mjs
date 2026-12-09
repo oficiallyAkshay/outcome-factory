@@ -4,12 +4,10 @@
 import { approvalKey, refusal, KEY_SHAPES } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 
-// What a stop or a question touches; a class outside the install's list is 'other'.
 const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
 
-// A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and
-// returns the open round. Attachments are blobs in the kernel, never inline.
+// A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and returns the open round.
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
 // screen: the approval key of an outbound screen stop; its answer approves those lines only.
 export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, class: cls, classes }) {
@@ -27,8 +25,6 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
   });
 }
 
-// A new question goes to the tracker and to chat; one channel failing does not stop the other.
-// base: the engine's address, which attachment links point at.
 export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', classes } = {}) {
   const before = db.openQuestion(ticket);
   const round = ask(db, ticket, { classes, ...q });
@@ -41,10 +37,9 @@ export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', 
   return round;
 }
 
-// The tracker post is owed while the question is open and no qt: entry records that it landed. A failed post, and a crash
-// before the post, leave no qt: entry, so repost posts it again; the stable key keeps a retry from posting twice.
-// After PUSH_TRIES failures (a qf: counter), or at once for a stop of the outbound screen (a retry cannot change it), one
-// alarm says why the post is owed.
+// The tracker post is owed while the question is open and no qt: entry records that it landed (a failed post, or a crash before it,
+// leaves none, so repost posts it again; the stable key keeps a retry from posting twice). After PUSH_TRIES failures, or at once for a
+// stop of the outbound screen (a retry cannot change it), one alarm says why the post is owed.
 async function toTracker(db, ticket, round, { tracker, base = '' }) {
   if (!tracker?.comment) return;
   try {
@@ -86,7 +81,6 @@ export function choiceOf(question, a) {
 export const answerInstruction = (question, choice, text) =>
   `You asked: ${question ?? ''}\nThe owner answered: ${[choice, text].filter(Boolean).join(': ')}`;
 
-// A typed answer, with no agent in between. Only the open round takes one; false means it took none and the caller keeps the words as a note.
 export function answer(db, ticket, { round, choice = null, text = '', note }) {
   const added = db.tx(() => {
     const q = db.openQuestion(ticket);
@@ -102,7 +96,6 @@ export function answer(db, ticket, { round, choice = null, text = '', note }) {
   return added;
 }
 
-// interpret(note, question) -> { kind: 'answer' | 'question' | 'instruction', text }; the fallback treats every note as an answer.
 export async function takeNote(db, ticket, note, { interpret = async n => ({ kind: 'answer', text: n.text }), reply } = {}) {
   const q = db.openQuestion(ticket);
   // A reader that fails (an agent that is down, a prompt too large) never loses the owner's words: with a
@@ -126,7 +119,6 @@ export async function takeNote(db, ticket, note, { interpret = async n => ({ kin
   return taken ? { kind: read.kind, round: q.round } : { kind: 'note', round: q.round };
 }
 
-// Built in, no runbook: one agent step answers the note, once, where the note came from.
 export async function replyJob(db, ticket, note, { agent, tracker, chat } = {}) {
   const key = `r:${ticket}:${note.id}`;
   if (db.entries(ticket, 'reply').some(e => e.key === key)) return null;

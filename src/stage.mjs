@@ -14,7 +14,6 @@ const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
 // neither (a typo) is held, never the most permissive intent: a held ticket is not built.
 export const intentOf = v => (INTENTS.includes(v) ? v : STAGES.includes(v) ? intentOfStage(v) : 'held');
 
-// 'running' and 'waiting' are only an open ticket: a run, not the tracker, makes them.
 export function intentOfStage(stage) {
   if (stage === 'done') return 'closed';
   if (stage === 'stopped') return 'cancelled';
@@ -83,8 +82,6 @@ function items(rows) {
   return out;
 }
 
-// The text with Done-when line `line` ticked, when that line still reads `text` and has an open checkbox; else null.
-// Nothing else in the text changes.
 export function tickLine(body, line, text) {
   const rows = String(body ?? '').split('\n');
   const it = items(rows)[line - 1];

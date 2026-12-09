@@ -37,7 +37,6 @@ export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, now = 
 
 const shared = rateGuard();
 
-// What a failed check's annotations say when GitHub would not run a job for the account's billing.
 const BILLING = /account payments have failed|spending limit/i;
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
 const checkRunId = url => /\/(?:job|runs)\/(\d+)\/?$/.exec(url ?? '')?.[1];
@@ -54,7 +53,6 @@ function pushError(e, branch) {
   return Object.assign(new Error(`push of ${branch} ${kind === 'refused' ? 'refused' : 'failed'}: ${msg}`), { kind, out: e?.out, err: e?.err });
 }
 
-// GitHub's two wordings for a merge method the repository refuses.
 const NOT_ALLOWED = /merge method \w+ merging is not allowed|\w+ merges are not allowed/i;
 const METHODS = ['squash', 'rebase', 'merge'];
 
@@ -65,7 +63,6 @@ export const MERGE_LATER = 'merge-when-green';
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
-// requiredCheck: the one check that decides a merge; empty = every check counts.
 export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy } = {}) {
   const { callMs = 120_000, pushMs = 300_000, grace } = limits;
   // The base branch and remote (adapters.agent.base and remote) every push, diff and pull request here uses: the same
@@ -80,7 +77,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     try { return await run('gh', [...a, ...(repo && a[0] !== 'api' ? ['--repo', repo] : [])], cwd ? { cwd } : undefined); }
     catch (e) {
       if (isRateFault(e)) guard.exhausted();
-      // A server fault is not slept out here: the runner holds the step and tries again.
       throw withKind(e);
     }
   };
@@ -109,7 +105,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       catch (e) { throw pushError(e, branch); }
       return branch;
     },
-    // The commit the screen reads and the push then sends, so a branch the agent moves in between is not pushed.
     async tip({ branch, cwd: dir = cwd }) {
       return String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], dir ? { cwd: dir } : undefined)).trim();
     },
@@ -127,7 +122,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     async findPr(branch) {
       return (await json('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url', '--limit', '1'))?.[0] ?? null;
     },
-    // The open pull requests whose branch starts with prefix.
     async openPrs(prefix) {
       return ((await json('pr', 'list', '--state', 'open', '--json', 'number,headRefName', '--limit', '1000')) ?? [])
         .filter(p => p.headRefName.startsWith(prefix)).map(p => ({ number: p.number, head: p.headRefName }));
@@ -162,7 +156,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       try { await gh('api', '-X', 'DELETE', `${api}/git/refs/heads/${branch}`); }
       catch (e) { if (!/reference does not exist|HTTP 422|HTTP 404/i.test(String(e.message))) throw e; }
     },
-    // A failed check whose annotations say GitHub would not run it for billing throws a billing error.
     async checks(number) {
       const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
       const sum = summarizeChecks(rollup);
@@ -174,14 +167,12 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       }
       return sum;
     },
-    // Once per workflow run, not per failed check.
     async rerunFailed(number) {
       const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
       const { failing } = summarizeChecks(rollup);
       const runs = new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean));
       for (const id of runs) await gh('run', 'rerun', id, '--failed');
     },
-    // The spend is billable minutes at minuteCost by runner OS.
     async ciUsage(number) {
       const head = (await json('pr', 'view', String(number), '--json', 'headRefOid'))?.headRefOid;
       const at = `repos/${repo ?? '{owner}/{repo}'}/actions/runs`;
@@ -194,8 +185,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       }
       return { head, minutes: ms / 60_000, cost: Math.round(cost * 1e6) / 1e6 };
     },
-    // The deploy of a merged pull request's commit: null when the config names no deploy environment, else success,
-    // failure (any deployment failed or errored) or pending (none yet, or one still goes).
     async deploy(number) {
       if (!deploy) return null;
       const sha = (await json('pr', 'view', String(number), '--json', 'mergeCommit'))?.mergeCommit?.oid;
@@ -211,7 +200,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       method ??= (await allowed())[0];
       const p = await json('pr', 'view', String(number), '--json', 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository');
       const refuse = (why, more = { kind: 'refused' }) => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), more); };
-      // Already merged (a run resumed after a crash between the merge and its record): the work is on the base; done.
       if (p?.state === 'MERGED') return 'merged';
       if (p?.state === 'CLOSED') refuse('it is closed');
       if (p?.isCrossRepository) refuse('it comes from a fork');
@@ -266,7 +254,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (id) await gh('run', 'rerun', id, '--failed');
     },
     async disarmMerge(number) {
-      // A pull request that is merged or closed has no armed merge: it counts as already disarmed.
       try { const pr = await this.pr(number); if (pr?.state && pr.state !== 'open') return; } catch { /* read failed: try the disarm itself */ }
       await gh('pr', 'merge', String(number), '--disable-auto');
     },

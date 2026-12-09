@@ -8,14 +8,10 @@ import { PUSH_TRIES } from '../../src/policy.mjs';
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
 
-// Inbound: a Linear state (by name first, then by type) maps to the ticket's intent: open, closed or cancelled (or
-// a stage name that stands for one: done is closed, stopped is cancelled, ready, running and waiting are open).
-// A state not listed is held: the ticket is known but never built. The engine derives the stage from the intent
-// and its runs, so "In Progress" never makes a ticket running. A state mapped to 'ready' also starts a stopped
-// ticket again. Outbound: each engine stage the map names moves the issue to that Linear state (by default the states
-// every Linear team has; 'waiting' needs a state such as "In Review" set in the config). A stage mapped to null is not
-// written. A stopped ticket goes to Canceled, so moving it back to an open state restarts it.
-// Linear also has a 'duplicate' state type: a duplicate is never work.
+// Inbound: a Linear state (by name, then by type) maps to the ticket's intent; a state not listed is held (known, never built).
+// The engine derives the stage from the intent and its runs, so "In Progress" never makes a ticket running; a state mapped to
+// 'ready' starts a stopped ticket again. Outbound: each stage the map names moves the issue; null writes nothing.
+// A stopped ticket goes to Canceled, so moving it back to an open state restarts it. A 'duplicate' type is never work.
 const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'done', canceled: 'stopped', duplicate: 'stopped' },
   out: { ready: 'Todo', running: 'In Progress', done: 'Done', stopped: 'Canceled' } };
 // A stable id (UUID v4 shape) from a write's key, so a retried write is the same comment, issue or link.
@@ -29,14 +25,11 @@ export function linear({
   states = {}, pushFrom = 'now', repos = null, // repos: the known repo names; a ticket outside them is not work here
   teamRepos = {}, // by team key: the repository a ticket with no repo: label lands in
   skipTitles = [], // title patterns never built
-  // A child is a gate (a closing ticket, a round review) when its title matches one of gateTitles (regular expressions)
-  // or it carries one of gateLabels. A gate never holds its outcome's review, never runs, and closes with the outcome.
   gateTitles = [], gateLabels = [],
   commenters = [], // account ids besides the API key's own whose comments may answer a question or instruct a run
   outcomes = null, // outcomes: the outcome ids this install works; set, only those and their child tickets are read
   minRemaining = 5, now = () => Date.now(),
 } = {}) {
-  // team: one key, or a list: one install reads every team, and each ticket's team is the prefix of its identifier.
   const teams = [team].flat().filter(Boolean);
   function teamOfId(id) { const k = String(id ?? '').split('-')[0]; return teams.includes(k) ? k : teams[0]; }
   const skips = skipTitles.map(x => new RegExp(x));
@@ -58,7 +51,6 @@ export function linear({
 
   async function gql(query, variables) {
     if (limit.retryAt > now()) throw limited();
-    // The last answer said the budget is nearly spent: defer to its reset.
     if (limit.remaining !== null && limit.remaining < minRemaining && limit.reset > now()) { limit.retryAt = limit.reset; throw limited(); }
     const r = await fetchImpl(API, { method: 'POST', headers: { 'content-type': 'application/json', authorization: apiKey }, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(30_000) }); // a half-open connection must not stall the loop
     if (r.headers?.get) readLimit(r.headers);
@@ -99,7 +91,6 @@ export function linear({
   }
   const stageFor = s => map.in[s?.name] ?? map.in[s?.type];
 
-  // A ticket is in scope when it or any ancestor is a listed outcome: a child can itself be an outcome (a goal of goals).
   const scope = new Map();
   async function inScope(id, parentId) {
     if (outcomes.includes(id)) return true;
@@ -118,7 +109,6 @@ export function linear({
 
   let self; // the id of the account that owns the API key
   const teamStates = {}, teamIds = {};
-  // A state by its name; a default name (Todo, In Progress, Done, Canceled) the team does not use falls back to the team's state of that type.
   const TYPE_OF = { Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Canceled: 'canceled' };
   async function teamIdOf(key) {
     const id = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;
@@ -134,14 +124,11 @@ export function linear({
     name: 'linear', parentJob, defaultJob,
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
-      // An archived or removed issue is gone for the tracker: its intent is cancelled, whatever its state says.
       const gone = !!(i.archivedAt || i.removed);
       const stage = gone ? 'stopped' : stageFor(i.state);
-      // Two repo labels name no one repository: the ticket is refused (never built), and the refusal is a finding.
       const repoLabels = (i.labels?.nodes ?? []).map(l => l.name).filter(n => n.startsWith('repo:')).map(n => n.slice(5));
       const refused = repoLabels.length > 1 ? `two repo labels: ${repoLabels.join(', ')}` : null;
       const repo = refused ? undefined : repoLabels[0] ?? teamRepos[teamOfId(i.identifier)];
-      // The kind is the tracker's to say: with a gate rule set, every child carries it, so a ticket that stops matching is work again.
       const gate = !i.children?.nodes?.length && !!i.parent && isGate(i);
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, labels: (i.labels?.nodes ?? []).map(l => l.name), rank: -i.sortOrder, priority: i.priority ?? 0,
         outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
@@ -157,7 +144,6 @@ export function linear({
         const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };
         const { issues } = await gql(ISSUES, { filter, after });
         for (const i of issues.nodes) {
-          // On the first full pull, a canceled issue is not news: skip it unless the engine already knows it.
           if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type))) continue;
           // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work.
           // An Urgent issue (priority 1) needs no outcome: it always comes in.
@@ -165,7 +151,6 @@ export function linear({
           events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
             if (c.body?.includes(MARKER)) continue; // the engine's own comment, never a note
-            // Comments written before the first pull are history, not notes: a real board has thousands.
             if (!since || c.createdAt < since) continue;
             events.push({ key: `linear:comment:${c.id}`, source: 'linear', type: 'note', ticket: i.identifier, payload: { text: c.body, author: c.user?.id ?? null } });
           }
@@ -221,14 +206,11 @@ export function linear({
         await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue', 'Comment'] } });
       }
     },
-    // key: a stable key for the write; a retry with the same key makes no second issue and no second link.
-    // kind 'gate': the issue carries the first gate label, so a pull reads it back as a gate.
     async create({ title, body, parent, blockers = [], job = null, kind = 'work', key }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
       const teamId = await teamIdOf(teamOfId(parent));
       const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
         ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
-      // The runbook is a `job:` label (what a pull reads it back from); a default job needs none. A gate has no job.
       let labelIds;
       if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }
       else if (job && job !== defaultJob) labelIds = [await label(`job:${job}`)];
@@ -248,13 +230,11 @@ export function linear({
       for (const r of issue?.relations?.nodes ?? [])
         if (r.type === 'blocks' && r.relatedIssue?.identifier === blocked) await gql(`mutation($id:String!){issueRelationDelete(id:$id){success}}`, { id: r.id });
     },
-    // Ticks a met Done-when line; nothing else in the description changes.
     async tick(issueId, line, text) {
       const { issue } = await gql(`query($id:String!){issue(id:$id){description}}`, { id: issueId });
       const body = tickLine(issue?.description, line, text);
       if (body !== null) await gql(`mutation($i:String!,$d:String!){issueUpdate(id:$i,input:{description:$d}){success}}`, { i: issueId, d: body });
     },
-    // key: a stable key for the write; a write with the same key is the same comment, updated to the newest text.
     async comment(issueId, body, key) {
       const text = body.startsWith(MARKER) ? body : `${MARKER} ${body}`;
       const id = idOf(key);
@@ -265,22 +245,17 @@ export function linear({
         throw e;
       }
     },
-    // Moves the issue; false when the team has no such state (nothing a retry can fix).
     async moveTo(issueId, stateName) {
       const s = await stateId(stateName, teamOfId(issueId));
       if (!s) return false;
       await gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}`, { i: issueId, s });
       return true;
     },
-    // Write back what the engine did since the last push: stage changes on Linear tickets. A question is not
-    // written here: raising it posts it once, as a comment.
-    // Returns how many entries it sent. The first push starts at "now" unless pushFrom is 'start'.
     async push(db) {
       const stored = db.kv('linear:pushed') ?? undefined;
       const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : db.entrySeq());
       const keep = n => db.kv('linear:pushed', n);
       if (stored === undefined) keep(pushed);
-      // A team with no such state (and none of its type) is recorded once per team and state, not retried on every push.
       const move = async (id, name) => {
         if (!await api.moveTo(id, name)) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${teamOfId(id)}:${name}`, body: { error: `linear: team ${teamOfId(id)} has no workflow state "${name}": map it in states.out` } });
       };

@@ -19,7 +19,6 @@ function edges({ runbooks = {}, workflows = {} }) {
   return g;
 }
 
-// Each cycle once, as a path that starts and ends on the same name.
 export function workflowCycles(world) {
   const g = edges(world);
   const state = new Map();
@@ -69,7 +68,6 @@ function resolveParams(wf, given, { strict }) {
   return out;
 }
 
-// The dry run: nothing runs and nothing is filed.
 export function planWorkflow(id, { runbooks = {}, workflows = {}, params = {}, strict = true } = {}) {
   const g = edges({ runbooks, workflows });
   const near = reachable(g, id);
@@ -126,7 +124,6 @@ function fileOrder(files) {
   return order;
 }
 
-// Returns { key: ticket id }.
 export async function fileTickets(plan, { parent = null, db, adapters = {}, screen }) {
   const files = plan.files.map((f, i) => ({ ...f, key: keyOf(f, i) }));
   const order = fileOrder(files);
@@ -138,7 +135,6 @@ export async function fileTickets(plan, { parent = null, db, adapters = {}, scre
   return ids;
 }
 
-// The step is durable, so a finished filing never runs again.
 export function workflowSteps(adapters, cfg) {
   return {
     'workflow.file': async ({ step, ticket, db }) => {
@@ -149,7 +145,6 @@ export function workflowSteps(adapters, cfg) {
 }
 
 // Code steps and wait checks from the config's own module: `"code": "./steps.mjs"`.
-// The module exports `code` and `waits`, or a default function (adapters) => ({ code, waits }).
 export async function loadCodeSteps(cfg, adapters = {}) {
   const rel = cfg.code;
   if (!rel) return { code: {}, waits: {} };

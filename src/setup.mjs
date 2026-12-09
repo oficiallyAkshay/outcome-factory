@@ -46,7 +46,6 @@ async function fetchConfig(src, { dir, home, run }) {
   return target;
 }
 
-// Check each tool: [{ "name": "gh", "check": ["gh", "--version"], "install": "how to get it" }].
 // "optional": true never fails the install; "os" keeps a tool to one platform.
 async function checkTools(list, run) {
   const out = [];

@@ -18,8 +18,6 @@ import { chat } from '../adapters/chat.mjs';
 import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
 
 export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
-  // The companions chosen in the app fill what adapters leave unset: companions.agent names the agent preset and
-  // companions.logins says whether the cswap logins are the pool. An adapters key always wins.
   const co = cfg.companions ?? {};
   // Every lesson writer is held to the screen's word list, read at each check.
   db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen?.wordsFile) });
@@ -46,7 +44,6 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     github: github({ ...where, ...(a.github ?? {}), limits: lim }),
     agent: a.repos ? routedAgent(a.repos, agentCfg) : cliAgent(agentCfg),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
-    // Every repository's GitHub adapter, for the sweeps that span them (stray pull requests).
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy })) : null,
     githubFor: a.repos ? (t => { const r = repoOf(a.repos, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy }); }) : null,
     chat: chat({ policy: pol, ...(a.chat ?? {}) }),
@@ -63,10 +60,9 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   return { runbooks: cfg.runbooks, adapters: out, rules, code, waits, policy: pol };
 }
 
-// The outbound screen (src/screen.mjs), applied once, here: every adapter method that sends text or code out of the
-// engine (tracker comment, chat post, code-host push, pull request, release) runs it first. A stop with a ticket
-// asks the owner (a typed question tied to the exact lines); with no ticket or no database it refuses. A push or
-// pull request names its ticket in its arguments. The screen reads the push's diff and changed paths itself.
+// The outbound screen (src/screen.mjs), applied once, here: every adapter method that sends text or code out of the engine runs it
+// first. A stop with a ticket asks the owner (a typed question tied to the exact lines); with no ticket or no database it refuses.
+// A push or pull request names its ticket in its arguments. The screen reads the push's diff and changed paths itself.
 export function screened(adapters, { screen = {}, db } = {}) {
   const gate = (ticket, stops) => {
     if (!stops.length) return;
@@ -103,7 +99,6 @@ export function screened(adapters, { screen = {}, db } = {}) {
 
 // A repository by name: only a name the config lists (a ticket's `constructor` is no repository).
 const repoOf = (repos, name) => (Object.hasOwn(repos, name) ? repos[name] : undefined);
-// One agent per repository, made on first use; finish closes the run's worktree wherever it is.
 function routedAgent(repos, cfg) {
   const made = {};
   const forRepo = name => {
@@ -130,7 +125,6 @@ function routedAgent(repos, cfg) {
 const hubs = {};
 const gh = (repo, cwd, requiredCheck, minuteCost, lim, where = {}) => (hubs[repo] ??= github({ repo, cwd, requiredCheck, limits: lim, ...where, ...(minuteCost && { minuteCost }) }));
 
-// The built-in steps, the workflow steps, and the config's own code module, in that order of override.
 export async function allSteps(cfg, adapters, rules = {}) {
   const b = builtins(adapters, rules);
   const own = await loadCodeSteps(cfg, adapters);

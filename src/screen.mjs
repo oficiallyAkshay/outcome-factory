@@ -27,8 +27,6 @@ export const refusal = reason => Object.assign(new Error(`outbound screen refuse
 // Not path.matchesGlob: it does not match a dotfile with *, so a protected `*` would let .env through.
 const GLOB_PART = { '?': '[^/]', '*': '[^/]*', '**/': '(.*/)?' };
 const glob = g => new RegExp(`^${g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\/?|\*|\?/g, m => GLOB_PART[m] ?? '.*')}$`);
-// A host after a scheme (or a bare //) and a login, or in the scp form user@host:path. The login stops at ? # and a
-// backslash, where a browser starts the path.
 const HOST = /(?:(?:\b(?:https?|wss?|ftp|sftp|ssh|git):\/\/|(?<![\w:/.])\/\/)(?:[^/\s@?#\\]*@)?|\b[\w.-]+@(?=[^\s@]+:))([\p{L}\p{N}.-]+\.\p{L}{2,}|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\])/giu;
 const hostsOf = text => [...text.matchAll(HOST)].map(m => m[1].toLowerCase());
 
@@ -90,10 +88,8 @@ export function screenText(texts, words = []) {
   return hit.length ? [{ rule: 'private-words', lines: hit }] : [];
 }
 
-// A hash of every stopped line, exactly.
 export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => [l.path, l.sign, l.text])]))).digest('hex');
 
-// For doctor and status. A list that cannot be read means every outbound push and text refuses.
 export function screenState(screen = {}) {
   let words;
   try { words = screen.wordsFile ? `${privateWords(screen.wordsFile).length} private word patterns` : 'no private word list set, so private words are not screened'; }

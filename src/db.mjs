@@ -10,7 +10,6 @@ import { stageOf, stageFacts, openQuestionRows, doneWhen, OPEN_RUN } from './sta
 import { DEFAULT_POLICY } from './policy.mjs';
 
 
-// A shipped step is never edited: the next change is the next number.
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
 const COUNTED = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
 const OPEN = `'running','waiting','interrupted','cancelling'`, ENDED = `'done','failed','cancelled','superseded'`;
@@ -22,7 +21,6 @@ const ADDED = {
   events: ['attempts INTEGER NOT NULL DEFAULT 0', 'retry_at INTEGER'],
   steps: [COUNT], entries: [COUNT],
 };
-// The kernel refuses a value it does not know in these columns.
 const KNOWN = [['runs', 'state', 'run state', `${OPEN},${ENDED}`], ['steps', 'state', 'step state', `'running','waiting','done','failed','redo','interrupted'`],
   ['tickets', 'intent', 'ticket intent', `'open','held','closed','cancelled'`]];
 const ABORT = (name, on, table, when, text) =>
@@ -111,15 +109,10 @@ const MIGRATIONS = [
   CREATE INDEX IF NOT EXISTS runs_ticket ON runs(ticket);
   CREATE INDEX IF NOT EXISTS events_handled ON events(handled, at);
   CREATE INDEX IF NOT EXISTS tickets_rank ON tickets(rank DESC, id);`,
-  // 3: the owner of a run's claim, for the compare-and-set claim.
   `ALTER TABLE runs ADD COLUMN owner TEXT;`,
-  // 4: the ticket's own text (its description), so an agent step reads what the ticket asks.
   `ALTER TABLE tickets ADD COLUMN body TEXT;`,
-  // 5: the repository a ticket's work lands in (from a repo: label), for installs that span many.
   `ALTER TABLE tickets ADD COLUMN repo TEXT;`,
-  // 6: the small key-value table for intake cursors and the Linear push cursor.
   `CREATE TABLE IF NOT EXISTS intake (name TEXT PRIMARY KEY, value TEXT NOT NULL);`,
-  // 7: from a v0.3.0 database to now.
   db => {
     db.exec(FROM_V030);
     // The Done-when lines of the tickets the database holds, read once; a later write of a ticket's text keeps them.
@@ -143,7 +136,6 @@ function snapshot(db, path, version, at = Date.now()) {
   const tmp = join(dir, `${name}.part`);
   const drop = () => { rmSync(tmp, { force: true }); rmSync(`${tmp}-journal`, { force: true }); };
   drop();
-  // A copy that fails (a full disk) must not keep the last free space with its half file.
   try { db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`); } catch (e) { drop(); throw e; }
   renameSync(tmp, join(dir, name));
   return join(dir, name);
@@ -212,7 +204,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (path !== ':memory:') { checkWhole(db, path, existed); db.exec('PRAGMA journal_mode=WAL'); }
     migrate(db, path !== ':memory:' ? path : null);
   } catch (e) { try { db.close(); } catch {} throw e; }
-  // Prepared statements are reused: plan() asks thousands of small questions per pass.
   const cache = new Map();
   const st = sql => {
     let p = cache.get(sql);
@@ -226,10 +217,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
 
   let depth = 0;
-  // 'event' wakes the controller; 'change' fires on each committed write (its kind), so the app stream pushes it. A write inside a
-  // transaction is published when it commits, never when it rolls back.
-  // A process that does not listen (a job, the command line) appends the kind to the wake file beside the database on each committed
-  // write; the listening process (the engine) watches it. The engine never touches it, so its own writes do not wake it twice.
+  // 'event' wakes the controller; 'change' fires on each committed write (its kind), so the app stream pushes it; inside a transaction,
+  // when it commits. A process that does not listen (a job, the command line) appends the kind to the wake file beside the database;
+  // the engine watches it and never touches it, so its own writes do not wake it twice.
   const bus = new EventEmitter();
   const wakeFile = path === ':memory:' ? null : `${path}.wake`;
   let watcher = null;
@@ -265,7 +255,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'),
     now,
-    // One transaction; inside one it is a savepoint, so an inner error the caller catches undoes the inner writes only.
     tx(fn) {
       if (depth) {
         const sp = `sp${depth}`, kept = held.length;
@@ -281,7 +270,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       for (const k of kinds) changed(k);
       return out;
     },
-    // The stage is never taken from the caller: refreshStage derives it.
     upsertTicket(t) {
       assertValid('ticket', t);
       return api.tx(() => {
@@ -289,11 +277,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // The app's, the command line's and the local board's own tickets may be edited by them; a ticket another source owns keeps its source.
       const own = s => s === 'ui' || s === 'cli' || s === 'local';
       if (cur.source && own(t.source) && !own(cur.source)) throw new Error(`ticket ${t.id} is owned by ${cur.source}`);
-      // An update the tracker made before the one stored is old news: the ticket keeps the newer data.
       if (t.seen && cur.seen && t.seen < cur.seen) return api.ticket(t.id);
       const m = { rank: 0, priority: 0, blockers: [], labels: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
       const intent = t.intent ?? cur.intent ?? 'open';
-      // A reopen (closed or cancelled, then open) is a restart: a run that stopped before it no longer stops the ticket.
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
       const first = cur.stage ?? stageOf({ ...m, intent, opened }, stageFacts(db, [m.id]).get(m.id));
@@ -321,7 +307,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     ticket: id => row(st('SELECT * FROM tickets WHERE id=?').get(id)),
     outcome: id => { const o = st('SELECT id, ord, created FROM outcomes WHERE id=?').get(id); return o && { id: o.id, order: o.ord, created: o.created }; },
     outcomes: () => st('SELECT id, ord, created FROM outcomes ORDER BY ord, created, id').all().map(o => ({ id: o.id, order: o.ord, created: o.created })),
-    // The page's drag sets an outcome's order.
     placeOutcome(id, { order } = {}) {
       const cur = api.outcome(id);
       if (!cur) return null;
@@ -337,7 +322,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const rows = st(`SELECT * FROM ${table} ORDER BY ${order} LIMIT ? OFFSET ?`).all(limit, offset);
       return { rows: table === 'tickets' ? rows.map(row) : rows, total: st(`SELECT count(*) n FROM ${table}`).get().n };
     },
-    // Table names are interpolated: callers pass the engine's own literals.
     changesAfter: (table, after) => st(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`).all(after),
     topChange: table => st(`SELECT max(change) m FROM ${table}`).get().m ?? 0,
     countAfter: (table, after) => st(`SELECT count(*) n FROM ${table} WHERE change > ?`).get(after).n,
@@ -360,7 +344,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (t) api.upsertTicket({ id, source: t.source, intent });
       return api.ticket(id)?.stage ?? null;
     },
-    // Restart a stopped ticket: a cancelled one is open again, and a run that stopped before no longer stops it.
     reopen(id) {
       return api.tx(() => {
         if (api.ticket(id)?.stage !== 'stopped') return null;
@@ -369,7 +352,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
     },
     lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
-    // The Done-when line a ticket serves (a whole number from 1, or null for none), whatever its source: the field is the engine's, and a tracker pull never clears it.
     setLine(id, line) {
       if (line !== null && !(Number.isInteger(line) && line >= 1)) throw new Error('line must be a whole number from 1, or null');
       return api.tx(() => {
@@ -398,7 +380,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     dropPendingLine: id => api.kvDelete(`pendingLine:${id}`),
     prunePendingLines() { for (const k of api.kvKeys('pendingLine:')) api.pendingLine(k.slice('pendingLine:'.length)); },
-    // The line texts as the tracker has them: a new or changed text is an open line, a line past the end is gone.
     readLines(outcome, texts) {
       api.tx(() => {
         texts.forEach((text, i) => st(`INSERT INTO lines (outcome,line,text) VALUES (?,?,?) ON CONFLICT(outcome,line) DO UPDATE
@@ -421,7 +402,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     addEntry(e) {
       assertValid('entry', e);
-      // The kinds are the names under schemas/entry.json $defs, each the schema of its body: the one list and the one check.
       const shape = SCHEMAS.entry.$defs[e.kind];
       if (!shape) throw new Error(`an entry kind is not known: ${e.kind}`);
       const bad = validate(shape, e.body);
@@ -456,7 +436,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     entrySeq: key => (key === undefined ? st('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m : st('SELECT rowid FROM entries WHERE key=?').get(key)?.rowid ?? 0),
     entriesAfter: (seq, { ticket = null, kind = null, source = null } = {}) => st(`SELECT e.rowid seq, e.key, e.ticket, e.kind, e.body FROM entries e WHERE e.rowid > ?1 AND (?2 IS NULL OR e.ticket=?2) AND (?3 IS NULL OR e.kind=?3)
       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t WHERE t.id=e.ticket AND t.source=?4)) ORDER BY e.rowid`).all(seq, ticket, kind, source).map(r => ({ ...r, body: JSON.parse(r.body) })),
-    // The open question has one definition, in stage.mjs.
     openQuestion: ticket => openQuestionRows(db, [ticket]).map(r => ({ ...r, body: JSON.parse(r.body) }))[0] ?? null,
     openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
     putBlob(data, type = 'application/octet-stream') {
@@ -510,7 +489,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return false;
     },
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
-    // Start a run; its ticket's stage is written in the same transaction.
     startRun({ id, ticket, job, lane, ttl = DEFAULT_POLICY.claimTtl, owner, runbook }) {
       return api.tx(() => {
         const rbHash = runbook ? api.putBlob(JSON.stringify(runbook), 'application/json') : null;
@@ -541,19 +519,15 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
     },
     runs: () => st('SELECT * FROM runs').all(),
-    // One query, so a long history of cancelled runs costs the tick nothing.
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),
     runsOf: ticket => st('SELECT * FROM runs WHERE ticket=? ORDER BY started, id').all(ticket),
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
-    // The cursor is an end time and the row number of the last run read.
     runsEndedAfter: (since, seen, max) => st(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
       WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen, max),
     openRuns: () => st(`SELECT * FROM runs WHERE state IN (${OPEN_RUN.map(() => '?').join(',')})`).all(...OPEN_RUN),
-    // A run whose job only re-checks a wait does no work and holds no slot.
     checkingRuns: () => new Set(st(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run)),
-    // A shutdown stopped this run on purpose: its cut-off step is marked interrupted, which is not a crash.
     interruptSteps(run) {
       if (st(`UPDATE steps SET state='interrupted' WHERE run=? AND state='running'`).run(run).changes) changed('step');
     },
@@ -566,7 +540,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)', ...(take ? ['epoch=epoch+1'] : [])] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
-      // A reason of null clears it (an owner's cancel of a withdrawn run); undefined leaves it.
       if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
@@ -575,8 +548,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return moved;
       });
     },
-    // What an agent call of a run used: the latest model and account, its cost and tokens added up, and the repository
-    // commit the run started from (the first one kept).
     noteRun(id, { model, account, cost, tokens, commit, ciMinutes, ciCost } = {}) {
       st(`UPDATE runs SET model=coalesce(?,model), account=coalesce(?,account), cost=coalesce(cost,0)+?, tokens=coalesce(tokens,0)+?,
         repo_commit=coalesce(repo_commit,?), ci_minutes=CASE WHEN ? IS NULL THEN ci_minutes ELSE coalesce(ci_minutes,0)+? END,
@@ -602,7 +573,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {
-          // kv(name) and meta(name) with no value only read: they pass, as the reads above do.
           if (!((m === 'kv' || m === 'meta') && a[1] === undefined)) held();
           return api[m](...a);
         });
@@ -610,8 +580,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       h.moveRun = (id, from, to, o = {}) => api.moveRun(id, from, to, { ...o, epoch });
       return h;
     },
-    // A job passes the epoch it holds: the write is refused (and throws) once the run was taken over, in the same
-    // statement, so a job that lost its run cannot overwrite the new holder's step.
     setStep(run, id, state, output, epoch) {
       const r = st(`INSERT INTO steps (run,id,state,attempts,output,at) SELECT ?,?,?,?,?,? WHERE ?7 IS NULL OR (SELECT epoch FROM runs WHERE id=?1)=?7
         ON CONFLICT(run,id) DO UPDATE SET state=excluded.state, attempts=CASE WHEN steps.state='running' AND excluded.state='running' THEN steps.attempts+1 WHEN excluded.state='redo' THEN 1 ELSE steps.attempts END,
@@ -632,7 +600,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if ((words ?? []).some(w => w instanceof RegExp ? w.test(t) : new RegExp(`\\b${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(t))) return 'private word';
       return null;
     },
-    // A text seen before only gains the source; a refused text is never stored (returns null).
     keepLesson({ text, scope = 'all', status = 'proposed', source = null }) {
       if (api.lessonRefusal(text)) return null;
       const id = api.lessonId(text);
@@ -666,7 +633,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       changed('lesson');
       return api.lessons().find(l => l.id === nid) ?? null;
     },
-    // The kept lessons a ticket's run reads: those for all, its repository and its board (its team, else its source).
     lessonsFor: t => st(`SELECT * FROM lessons WHERE status='kept' AND scope IN ('all', ?, ?) ORDER BY at, id`)
       .all(`repo:${t.repo ?? ''}`, `board:${t.team ?? t.source ?? ''}`).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
     kv(name, value) {
@@ -676,7 +642,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     kvDelete: name => st('DELETE FROM intake WHERE name=?').run(name).changes === 1,
     kvKeys: prefix => st(`SELECT name FROM intake WHERE substr(name,1,?)=? ORDER BY name`).all(prefix.length, prefix).map(x => x.name),
-    // A null value deletes the key.
     meta(name, value) {
       if (value === undefined) return st('SELECT value FROM meta WHERE key=?').get(name)?.value ?? null;
       if (value === null) st('DELETE FROM meta WHERE key=?').run(name);
@@ -689,10 +654,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     setCapacityUntil(t) { if ((t ?? null) !== api.capacityUntil()) { api.meta('capacity_until', t ?? null); changed('gate'); } },
     guardReason: () => api.meta('guard_reason'),
     setGuardReason(r) { if ((r ?? null) !== api.guardReason()) { api.meta('guard_reason', r ?? null); changed('gate'); } },
-    // The run's pull request number: one fact, written by the step that opens the pull request, never read from step outputs.
     pr: run => Number(api.meta(`pr:${run}`)) || null,
     setPr: (run, n) => api.meta(`pr:${run}`, n),
-    // The next number of the one change counter (the triggers take the same counter for rows); returns it.
     bumpChange() {
       st(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
       return Number(st(`SELECT value FROM meta WHERE key='change'`).get().value);

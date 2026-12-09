@@ -17,7 +17,6 @@ export const VERSION = pkg.version;
 const stamped = (() => { try { return JSON.parse(readFileSync(join(ROOT, 'release.json'), 'utf8')).repo ?? null; } catch { return null; } })();
 const REPO = process.env.OF_RELEASE_REPO || stamped;
 
-// -1, 0 or 1. Plain x.y.z; a pre-release sorts before its release.
 export function compare(a, b) {
   const p = v => String(v).replace(/^v/, '').split('-');
   const [ma, pa] = p(a), [mb, pb] = p(b);
@@ -29,8 +28,6 @@ export function compare(a, b) {
   return pa < pb ? -1 : 1;
 }
 
-// The latest release: { version, tarball, digest? } (digest: the SHA-256 GitHub states for the asset), or null when there
-// is none or it has no npm package.
 export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
   if (!repo) return null;
   const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
@@ -41,7 +38,6 @@ export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
   return asset ? { version: String(rel.tag_name).replace(/^v/, ''), tarball: asset.browser_download_url, ...(/^sha256:[0-9a-f]{64}$/.test(asset.digest) && { digest: asset.digest.slice(7) }) } : null;
 }
 
-// Whether this engine runs from npm's global folder, so npm can replace it. A git checkout updates with git.
 function globalInstall({ root = ROOT, exec = spawnSync } = {}) {
   const r = exec('npm', ['root', '-g'], { encoding: 'utf8', timeout: NPM_TIMEOUT });
   if (r.status !== 0) return false;
@@ -77,10 +73,8 @@ async function probe(dir, version, { timeout = 30_000 } = {}) {
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
-// An app-managed engine (the Mac app sets OF_ENGINE_HOME): each version unpacks into <home>/<version>, and the
-// <home>/current link points at the one to run. The engine has no dependencies, so unpacking is the whole install.
-// The new version must pass `check` (the probe) before the link moves; when it does not, it is removed and the link
-// stays on the old version.
+// An app-managed engine (the Mac app sets OF_ENGINE_HOME): each version unpacks into <home>/<version>, and the <home>/current link
+// points at the one to run. The new version must pass `check` (the probe) before the link moves; if not, it is removed.
 async function installManaged(home, { version, tarball, digest, fetchImpl = fetch, exec = spawnSync, check = probe } = {}) {
   const dir = join(home, version), tmp = join(home, `.${version}.part`), file = join(tmpdir(), `outcome-factory-${version}-${process.pid}.tgz`);
   if (!existsSync(join(dir, 'package.json'))) {
@@ -103,7 +97,6 @@ async function installManaged(home, { version, tarball, digest, fetchImpl = fetc
   return dir;
 }
 
-// Check, and install when newer. Returns { state: 'current' | 'available' | 'installed' | 'failed', version?, error? }.
 // Either way the new code passes `check` before it replaces the running copy: a failed check changes nothing.
 export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, exec = spawnSync, fetchImpl = fetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe } = {}) {
   let rel;

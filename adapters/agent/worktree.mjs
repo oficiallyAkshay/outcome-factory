@@ -19,7 +19,6 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
   const run = (cmd, args, o) => runRaw(cmd, args, { timeout: policy.pushTimeout, ...o });
   const root = resolve(dir ?? join(repo, '.worktrees'));
   const name = id => String(id).replace(/[^\w.-]+/g, '-');
-  // A run id is <ticket>#<time>-<n>: the ticket is the part before '#'.
   const ticketOf = id => { const s = String(id), i = s.indexOf('#'); return i >= 0 ? s.slice(0, i) : s; };
   const branch = (id, ticket) => branchFor(ticket ?? ticketOf(id), prefix);
   const git = (...a) => run('git', ['-C', repo, ...a]);
@@ -61,8 +60,6 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     } catch (e) { throw Object.assign(new Error(`the worktree ${path} was kept: its edits could not be saved (${e?.message ?? e})`), { kind: 'transient' }); }
   }
 
-  // Remove any other worktree that still holds the branch (a run that ended without its close): git checks a branch
-  // out in one worktree only.
   async function release(b, keep) {
     const blocks = String(await git('worktree', 'list', '--porcelain')).split('\n\n').map(x => x.split('\n'));
     // The first block is the repository's own checkout, which is never removed.
@@ -78,7 +75,6 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
   return {
     path: id => join(root, name(id)),
     branch,
-    // The branch the run's worktree is on, which the agent may have moved.
     async branchAt(id, ticket) {
       const path = join(root, name(id));
       if (!existsSync(path)) return branch(id, ticket);
@@ -139,10 +135,9 @@ const GENERATED = [
   { name: 'CHANGELOG.md', take: 'union' }, { name: 'changelog.md', take: 'union' },
 ];
 
-// Merges the remote's main into the branch in cwd and pushes it when every conflict is in a generated file; true when
-// the branch now holds main. Any other conflict undoes the merge and gives false: the session resolves it.
-// branch is the run's own branch: a worktree on any other branch (the agent moved it) is left alone, and only that branch is pushed.
-// push(): how the merged branch goes out (the engine passes its screened push); the default is a plain git push of the branch.
+// Merges the remote's main into the branch in cwd and pushes it when every conflict is in a generated file; true when the branch now
+// holds main. Any other conflict undoes the merge and gives false: the session resolves it. Only `branch` (the run's own) is pushed,
+// through push() (the engine passes its screened push); a worktree on any other branch is left alone.
 export async function settleGenerated({ cwd, branch, generated = GENERATED, remote = 'origin', base, run = exec, push, timeout = DEFAULT_POLICY.pushTimeout }) {
   const git = (...a) => run('git', a, { cwd, timeout });
   if (String(await git('rev-parse', '--abbrev-ref', 'HEAD')).trim() !== branch) return false;
