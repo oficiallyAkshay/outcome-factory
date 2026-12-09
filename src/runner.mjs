@@ -109,8 +109,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if ((e?.conflict || e?.checksFailed) && step.onConflict) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head,
             text: e.conflict
-              ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run the tests again and commit. ${String(e.message ?? e)}`
-              : `The pull request's checks failed. Read each failing check's log, fix the cause in this branch, run those tests again and commit. ${String(e.message ?? e)}` });
+              ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run only the test files of the files you changed, by path, and commit. ${String(e.message ?? e)}`
+              : `The pull request's checks failed. Read each failing check's log, fix the cause in this branch, run only the test files of the files you changed, by path, and commit. ${String(e.message ?? e)}` });
           if (r) return r;
         }
         return failStep(db, run, sid, e, rules.classes);
@@ -215,7 +215,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A code step the repository refuses (a push its hooks reject) goes back to the agent with the reason (onFail).
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail,
-            text: `The ${step.id} step failed. Fix the cause in this branch, run the repository's checks again and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
+            text: `The ${step.id} step failed. Fix the cause in this branch, run only the test files of the files you changed, by path, and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
           if (r) return r;
         }
         return failStep(db, run, sid, e, rules.classes);
