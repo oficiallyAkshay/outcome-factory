@@ -253,11 +253,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const t = db.ticket(params.id);
       // A ticket the engine has not pulled yet: keep the line and apply it when the ticket arrives.
       if (!t) { db.setPendingLine(params.id, line); return json(res, 202, { pending: true }); }
-      if (line !== null) {
-        const outcome = t.outcome ?? t.parent;
-        if (!outcome) throw httpError(400, `${t.id} has no outcome to serve`, { code: 'no_outcome' });
-        if (!db.lines(outcome).some(l => l.line === line)) throw httpError(400, `${outcome} has no Done-when line ${line}`, { code: 'no_line' });
-      }
       db.setLine(t.id, line);
       db.wake();
       json(res, 200, placed([db.ticket(t.id)])[0]);
