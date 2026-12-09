@@ -815,5 +815,13 @@ export function open(path = ':memory:', { now = () => Date.now(), log = m => con
   // A ticket stored before the line records (or whose text no write has read since) gets its lines read now.
   for (const t of st(`SELECT id, body FROM tickets t WHERE (body LIKE '%done when%' OR body LIKE '%kept true when%')
     AND NOT EXISTS (SELECT 1 FROM lines WHERE outcome=t.id)`).all()) api.readLines(t.id, doneWhenDetail(t.body));
+  // Once, after migration 33: a ticket that has lines reads them again from its stored text, so descriptions fill in
+  // for text no pull has changed since. Titles are unchanged, so no line's state moves.
+  if (!st(`SELECT 1 FROM meta WHERE key='detailBackfill'`).get()) {
+    api.tx(() => {
+      for (const t of st(`SELECT id, body FROM tickets t WHERE EXISTS (SELECT 1 FROM lines WHERE outcome=t.id)`).all()) api.readLines(t.id, doneWhenDetail(t.body));
+      st(`INSERT INTO meta (key,value) VALUES ('detailBackfill','1')`).run();
+    });
+  }
   return api;
 }
