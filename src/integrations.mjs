@@ -65,7 +65,6 @@ export async function roles(tools, configFile, o) {
   return COMPANIONS.map(role => ({ role, ...ROLES[role], tools: all.filter(t => t.role === role).map(({ role, ...t }) => t), chosen: companions[role] }));
 }
 
-// Record the tool chosen for a role (null clears it). The tool must be one the role offers.
 export async function choose(tools, configFile, role, tool, o) {
   const view = (await roles(tools, configFile, o)).find(r => r.role === role);
   if (!view) throw httpError(404, 'no such role');
