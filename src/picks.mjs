@@ -1,0 +1,128 @@
+// Audit findings go to the owner as a pick. When an agent step ends with findings, the step does not finish: it opens one
+// multi-pick question (one option per finding, "None of these", "Something else") and waits. The owner's answer files the
+// picked findings as Backlog tickets under the ticket's conductor, and only then does the step end (owner, 2026-12-09).
+// Findings come from the result's `findings` list ({ key, title, problem, evidence }); the older comment form
+// "Four findings for the owner to pick: (1) name: text (2) name: text" is read when there is no list.
+import { fileChild, screenChildren } from './child.mjs';
+import { ask } from './questions.mjs';
+
+export const NONE = 'None of these';
+export const ELSE = 'Something else';
+
+const slug = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').split('-').slice(0, 8).join('-');
+const clip = (s, n) => (String(s).length > n ? `${String(s).slice(0, n - 3)}...` : String(s));
+
+// Older results list their findings in free forms: "(1) name: text", "1. Title. Current: ...", "1 Title: ...". The loose reader
+// takes a numbered list that runs 1, 2, 3... with each number after a sentence start. Only the repair of finished tickets uses it:
+// a live step must carry a findings list, or the phrase "for the owner to pick:" with "(n) name: text" items.
+const TAIL = /\s*(?:Lessons:|Fails:|Fails first|Recommendation:|Full list|CI time:|Tests:|No code changed|Nothing (?:is )?filed|RESULT:)[\s\S]*$/;
+function looseFindings(text) {
+  const t = String(text ?? '');
+  const marker = n => new RegExp(`(?:^|\\n|[.;:)!?]\\s+)\\(?${n}[.)]?\\s+(?=\\**[A-Za-z])`, 'g');
+  const at = [];
+  for (let n = 1; n < 200; n++) {
+    const re = marker(n); re.lastIndex = at.length ? at.at(-1).end : 0;
+    const m = re.exec(t);
+    if (!m) break;
+    at.push({ n, start: m.index, end: m.index + m[0].length });
+  }
+  if (at.length < 2) return [];
+  return at.map((m, i) => {
+    let body = t.slice(m.end, i + 1 < at.length ? at[i + 1].start + 1 : t.length).replace(/\*\*/g, '').trim();
+    if (i + 1 === at.length) body = body.replace(TAIL, '').trim();
+    const named = /^([a-z0-9][a-z0-9-]{5,}):\s+([\s\S]*)$/.exec(body);
+    const head = (named ? named[2] : body).split(/(?<=[.:])\s/)[0].replace(/[.:]$/, '');
+    const key = slug(named ? named[1] : head) || `finding-${i + 1}`;
+    return { key, title: clip(head, 120), text: (named ? named[2] : body).trim() };
+  }).filter(f => f.text);
+}
+
+export function findingsOf(out, { loose = false } = {}) {
+  if (Array.isArray(out?.findings)) {
+    return out.findings.filter(f => f && typeof f === 'object').map((f, i) => ({
+      key: slug(f.key ?? f.title) || `finding-${i + 1}`, title: String(f.title ?? f.key ?? '').trim(),
+      text: [f.problem, f.evidence && `Evidence: ${f.evidence}`].filter(Boolean).join(' ').trim() || String(f.title ?? '').trim() })).filter(f => f.key);
+  }
+  const m = /for the owner to pick:\s*([\s\S]*)$/i.exec(typeof out?.result === 'string' ? out.result : '');
+  if (!m) return loose ? looseFindings(out?.result) : [];
+  const body = m[1].replace(/\s*Nothing (?:is )?filed[\s\S]*$/i, '');
+  const parts = body.split(/\((\d+)\)\s*/).slice(1); // [n, text, n, text...]
+  const found = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const t = String(parts[i + 1] ?? '').trim();
+    const c = /^([a-z0-9][a-z0-9-]*):\s*([\s\S]*)$/i.exec(t);
+    const key = slug(c ? c[1] : t) || `finding-${found.length + 1}`;
+    found.push({ key, title: key, text: (c ? c[2] : t).trim() });
+  }
+  return found.filter(f => f.text);
+}
+
+// The question the findings make. Keys are the labels (an answer must name them exactly); the description of each is its text.
+export function pickQuestion(findings) {
+  const seen = new Set();
+  const list = findings.map(f => { let k = f.key, n = 2; while (seen.has(k)) k = `${f.key}-${n++}`; seen.add(k); return { ...f, key: k }; });
+  return {
+    text: `The audit found ${list.length} thing${list.length === 1 ? '' : 's'}. Pick each one to file as a ticket, or pick none.`,
+    choices: [...list.map(f => ({ label: f.key, description: clip(f.text, 300) })), { label: NONE }, { label: ELSE, description: 'Type what to file instead' }],
+    multi: true, class: 'other', suggestion: list[0].key,
+    evidence: list.map(f => `${f.key}: ${clip(f.text, 200)}`),
+    picks: list.map(({ key, title, text }) => ({ key, title, text })),
+  };
+}
+
+// Which findings an answer picked. Words other than a label name nothing; "None of these" wins over any label.
+export function picksOf(question, a) {
+  const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean);
+  const find = v => labels.find(l => l.toLowerCase() === String(v ?? '').toLowerCase().trim());
+  const tokens = [a?.choice, a?.text].flatMap(v => String(v ?? '').split(/[;\n,]+/)).map(find).filter(Boolean);
+  if (tokens.includes(NONE)) return { keys: [], other: '' };
+  const keys = [...new Set(tokens.filter(l => l !== ELSE))];
+  const other = tokens.includes(ELSE) ? String(a?.text ?? '').replace(new RegExp(ELSE, 'ig'), '').trim() : '';
+  return { keys, other };
+}
+
+// File each pick once (the key makes a repeat find its ticket). The text is screened first, like any filed work.
+export async function filePicks(db, adapters, rules, ticket, round, question, a) {
+  const { keys, other } = picksOf(question, a);
+  const by = new Map((question.picks ?? []).map(p => [p.key, p]));
+  const specs = keys.map(k => by.get(k)).filter(Boolean).map(p => ({ key: `pick:${ticket.id}:${round}:${p.key}`, title: p.key, body: p.text }));
+  if (other) specs.push({ key: `pick:${ticket.id}:${round}:else`, title: clip(other.split('\n')[0], 100), body: other });
+  if (!specs.length) return [];
+  const parent = ticket.parent ?? ticket.id;
+  screenChildren(db, rules?.screen, ticket.id, specs);
+  const ids = [];
+  for (const s of specs) ids.push(await fileChild(db, adapters, parent, { ...s, job: adapters.tracker?.defaultJob ?? 'build', backlog: true }));
+  return ids;
+}
+
+// Take back a ticket that finished with findings and never asked the owner (the engine before this change did that). It opens
+// again, a new waiting run holds the pick question, and the steps the old run finished stay finished: the answer files the
+// picks and the run ends. The findings are the make step's result of the ticket's last run, or `result` (a comment's text)
+// when the caller gives it. A ticket already taken back, or with an open question, is left alone: a repeat changes nothing.
+export function reopenForPicks(db, id, { result = null, findings = null } = {}) {
+  const t = db.ticket(id);
+  if (!t) return { added: false, reason: 'no ticket' };
+  if (db.keyed(`picks-reopen:${id}`).length) return { added: false, reason: 'already taken back' };
+  if (db.openQuestion(id)) return { added: false, reason: 'a question is open' };
+  const last = db.runsOf(id).filter(r => r.state === 'done').at(-1);
+  if (!last) return { added: false, reason: 'no finished run' };
+  const steps = db.runSteps(last.id);
+  const make = steps.find(s => s.id.endsWith('/make') && s.output && typeof s.output === 'object') ?? steps.find(s => s.output && typeof s.output === 'object' && typeof s.output.result === 'string');
+  const out = findings ? { status: 'done', result: make?.output?.result ?? 'findings', findings } : result ? { status: 'done', result } : make?.output;
+  const found = findingsOf(out, { loose: true });
+  // The step's own output keeps the findings it was given, so the answer files from the question, never from a second reading.
+  if (!found.length) return { added: false, reason: 'no findings' };
+  if (t.stage !== 'done' && t.stage !== 'ready' && t.stage !== 'new') return { added: false, reason: `the ticket is ${t.stage}` };
+  const run = `${id}#picks-${db.now()}`;
+  const round = db.tx(() => {
+    if (t.stage === 'done' && !db.reopenDone(id)) return null;
+    if (!db.startRun({ id: run, ticket: id, job: last.job, lane: last.lane })) return null;
+    for (const s of steps) if (s !== make && s.state === 'done') db.setStep(run, s.id, 'done', s.output);
+    const r = ask(db, id, pickQuestion(found));
+    db.setStep(run, make?.id ?? `${last.job}/make`, 'waiting', { picks: { round: r, out } });
+    db.moveRun(run, ['running'], 'waiting', { keepStage: true });
+    db.addEntry({ ticket: id, kind: 'note', key: `picks-reopen:${id}`, body: { text: `Taken back for the owner's picks: ${found.length} findings, question round ${r}, run ${run}.` } });
+    return r;
+  });
+  return round == null ? { added: false, reason: 'could not reopen' } : { added: true, round, run, findings: found.length };
+}

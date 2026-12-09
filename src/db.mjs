@@ -387,6 +387,15 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         return api.refreshStage(id);
       });
     },
+    // A finished ticket the engine takes back (findings that still wait for the owner's picks): open again, now. False when it is not done.
+    reopenDone(id) {
+      return api.tx(() => {
+        if (api.ticket(id)?.stage !== 'done') return false;
+        st(`UPDATE tickets SET intent='open', opened=? WHERE id=?`).run(now(), id);
+        api.refreshStage(id);
+        return true;
+      });
+    },
     lines: outcome => st('SELECT line, text, detail, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
     // Pause or start a ticket (an outcome pauses everything under it). True when the ticket exists.
     setPaused(id, paused) {

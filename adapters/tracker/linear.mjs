@@ -206,7 +206,7 @@ export function linear({
         await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue', 'Comment'] } });
       }
     },
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work', key }) {
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work', key, backlog = false }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
       const teamId = await teamIdOf(teamOfId(parent));
       const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
@@ -214,7 +214,8 @@ export function linear({
       let labelIds;
       if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }
       else if (job && job !== defaultJob) labelIds = [await label(`job:${job}`)];
-      const input = { teamId, title, ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
+      const backlogId = backlog ? await stateId('Backlog', teamOfId(parent)) : null; // backlog: filed in the Backlog state, not started
+      const input = { teamId, title, ...(backlogId ? { stateId: backlogId } : {}), ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
       const id = idOf(key);
       const made = await once(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input: { ...input, id } }, 'issue', id);
       const issueId = made?.issueCreate.issue.id ?? id;

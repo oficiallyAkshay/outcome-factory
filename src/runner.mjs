@@ -4,6 +4,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
+import { findingsOf, pickQuestion, filePicks } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
@@ -111,6 +112,18 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
     }
+    // A step that ended with findings waits for the owner's picks: the answer files them, then the step ends with its own output.
+    if (prior?.state === 'waiting' && prior.output?.picks) {
+      const { round, out: made } = prior.output.picks;
+      const a = db.entries(ticket.id, 'answer').find(x => x.round === round);
+      if (!a) return { state: 'waiting', step: sid, asked: round };
+      const q = db.entries(ticket.id, 'question').find(x => x.round === round)?.body;
+      let filed;
+      try { filed = await filePicks(db, adapters, rules, db.ticket(ticket.id) ?? ticket, round, q, a.body ?? {}); }
+      catch (e) { if (isLocalFault(e)) throw e; return failStep(db, run, sid, e, rules.classes); }
+      const out = { ...made, picked: filed };
+      db.setStep(run, sid, 'done', out); outputs[step.id] = out; continue;
+    }
     const limit = (step.retries ?? 0) + 1 + resumes;
     if (step.kind !== 'workflow' && prior?.state === 'running' && prior.attempts >= limit) {
       const error = `step cut off ${prior.attempts} times`;
@@ -169,6 +182,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         noteProof(db, ticket, `${run}:${step.id}`, out?.proof);
         out = capOutput(out, cap);
+        if (step.kind === 'agent' && out?.status === 'done') {
+          const found = findingsOf(out);
+          if (found.length) {
+            const round = await raise(db, ticket.id, pickQuestion(found), adapters, rules);
+            db.setStep(run, sid, 'waiting', { picks: { round, out } });
+            return { state: 'waiting', step: sid, asked: round };
+          }
+        }
         db.setStep(run, sid, 'done', out);
         outputs[step.id] = out;
         break;

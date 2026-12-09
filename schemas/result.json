@@ -12,4 +12,4 @@
  "tickets":{"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"body":{"type":["string","null"]},"blockedBy":{"type":"array","items":{"type":"string"}},"job":{"type":"string"},"kind":{"type":"string"}}}},
  "question":{"type":"object"},
  "lessons":{"type":"array","items":{"type":"string"}},
- "findings":{"type":"integer"}}}
+ "findings":{"anyOf":[{"type":"integer"},{"type":"array","items":{"type":"object","required":["key","title","problem"],"properties":{"key":{"type":"string"},"title":{"type":"string"},"problem":{"type":"string"},"evidence":{"type":"string"}}}}]}}}

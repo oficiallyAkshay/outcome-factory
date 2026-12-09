@@ -1498,6 +1498,109 @@
         }
       }
     },
+    "/api/tickets/{id}/picks": {
+      "post": {
+        "summary": "Take back a finished ticket whose audit findings never went to the owner. It opens again, asks the pick question (one choice per finding, 'None of these', 'Something else') and waits; the owner's answer files the picked findings as Backlog tickets under the conductor, then the ticket finishes. The findings are read from the ticket's last run, or from `result` (the findings text) when given. A repeat changes nothing: 200 with `added: false` and a `reason`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "result": {
+                    "type": "string",
+                    "description": "The text that holds the findings, when the last run has none."
+                  },
+                  "findings": {
+                    "type": "array",
+                    "description": "The findings as a list, when neither the last run nor a text holds them.",
+                    "items": {
+                      "type": "object",
+                      "required": ["key", "problem"],
+                      "properties": {
+                        "key": { "type": "string" },
+                        "title": { "type": "string" },
+                        "problem": { "type": "string" },
+                        "evidence": { "type": "string" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Nothing changed: { added: false, reason }.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The question is open: { added: true, round, run, findings }.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "result is not text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such ticket.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tickets/{id}/restart": {
       "post": {
         "summary": "Restart a stopped ticket: it becomes 'ready', so a new run can start. A ticket the tracker cancelled is open again. A repeat on an open ticket answers 200 with it; 409 when it is done.",

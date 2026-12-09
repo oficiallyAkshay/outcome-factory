@@ -13,6 +13,7 @@ import { httpError } from './http-error.mjs';
 import { VERSION } from './update.mjs';
 import { settings, saveSettings, saveLanes, setLaneMode } from './config.mjs';
 import { assertValid } from './schema.mjs';
+import { reopenForPicks } from './picks.mjs';
 import { MODEL_MS } from './policy.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
@@ -273,6 +274,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...add])].filter(x => !remove.includes(x)) });
       db.wake();
       json(res, 200, placed([db.ticket(t.id)])[0]);
+    } },
+    // Take back a finished ticket whose audit findings never went to the owner: it opens its pick question and waits for the answer.
+    // The findings are read from the ticket's last run; a repeat changes nothing. 200 { added, round?, run?, findings? | reason }.
+    { method: 'POST', path: '/api/tickets/:id/picks', handler: async ({ params, req, res }) => {
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      const b = await body(req);
+      if (b.result !== undefined && typeof b.result !== 'string') throw httpError(400, 'result is the text of the findings');
+      if (b.findings !== undefined && !(Array.isArray(b.findings) && b.findings.every(f => f && typeof f.key === 'string' && typeof f.problem === 'string'))) throw httpError(400, 'findings is a list of { key, title, problem, evidence }');
+      const r = reopenForPicks(db, params.id, { result: b.result ?? null, findings: b.findings ?? null });
+      json(res, r.added ? 201 : 200, r);
     } },
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
