@@ -197,9 +197,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // Its files (paths in its worktree) are stored as blobs; the question links them.
           const { files = [], ...q } = e.question;
           const attachments = files.map(f => ({ hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
-          // An agent may omit the recommendation or the evidence; its question is still asked, never dropped.
-          if (!q.suggestion) q.suggestion = 'The agent gave no recommendation';
-          if (!(Array.isArray(q.evidence) ? q.evidence.length : q.evidence)) q.evidence = `step ${sid}: ${q.text}`;
+          // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
+          // one retry that says what is missing; a second bare question fails the step with that reason.
+          const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
+          if (lacks) {
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-lacks:${run}:${sid}`, body: { text: `Your question left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.` } })) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}`), { kind: 'fatal' }), rules.classes);
+          }
           const round = await raise(db, ticket.id, { ...q, attachments }, adapters, rules);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };
@@ -266,10 +270,13 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head 
 
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction, so no reader
 // sees the run ended with the ticket's stage from before. A run already cancelled keeps that state.
-function finishRun(db, id, state) {
+// Only a cancel ends as cancelled: the move to any other state applies to a running run, in the same statement, so a
+// cancel that lands after the last check is never turned back into waiting, done or failed.
+export function finishRun(db, id, state) {
   // A review that wrote more work or asked ends with the reason keep_open, written with the move to done.
   const keepOpen = state === 'done' && db.runSteps(id).some(s => s.output?.keepOpen === true);
-  return db.moveRun(id, ['running', 'cancelling'], state, keepOpen ? { reason: 'keep_open' } : {});
+  if (state === 'cancelled') return db.moveRun(id, ['running', 'cancelling'], state);
+  return db.moveRun(id, ['running'], state, keepOpen ? { reason: 'keep_open' } : {}) || db.moveRun(id, ['cancelling'], 'cancelled');
 }
 
 // Run one claimed run to its next stop and write the result: done, waiting, failed, cancelled, or interrupted.

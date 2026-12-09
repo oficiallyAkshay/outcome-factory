@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { runJob, cancelRun } from '../src/runner.mjs';
+import { runJob, cancelRun, finishRun } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 
@@ -522,18 +522,41 @@ test('an owner cancel on a run being withdrawn makes the stop stick', () => {
   assert.equal(db.ticket('wd').stage, 'stopped');
 });
 
-test('a blocked agent that gives no recommendation or evidence still asks its question', async () => {
+test('a cancel that lands after the last check ends the run as cancelled, never waiting, done or failed', () => {
   const db = open(':memory:');
-  try {
-    db.upsertTicket({ id: 'T-1', source: 'test', title: 'Logo', body: 'x', job: 'build' });
-    db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
-    const agent = { run: async () => { throw Object.assign(new Error('agent blocked: Which logo?'), { blocked: true, question: { text: 'Which logo?', choices: [], suggestion: null, evidence: null } }); } };
-    const runbook = { id: 'build', steps: [{ id: 'code', kind: 'agent', index: 'build.md' }] };
-    const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent } });
-    assert.equal(res.state, 'waiting');
-    const q = db.entries('T-1', 'question');
-    assert.equal(q.length, 1);
-    assert.equal(q[0].body.text, 'Which logo?');
-    assert.ok(q[0].body.suggestion && q[0].body.evidence);
-  } finally { db.close(); }
+  for (const state of ['waiting', 'done', 'failed']) {
+    db.upsertTicket({ id: `c-${state}`, source: 'test', title: 't', job: 'build', intent: 'open' });
+    db.startRun({ id: `c-${state}#1`, ticket: `c-${state}`, job: 'build', lane: 'm', ttl: 60_000, owner: 'x' });
+    assert.ok(db.moveRun(`c-${state}#1`, ['running'], 'cancelling')); // the cancel lands between the check and the end write
+    finishRun(db, `c-${state}#1`, state);
+    assert.equal(db.run(`c-${state}#1`).state, 'cancelled', state);
+  }
+});
+
+test('a blocked agent that gives no recommendation or evidence is told what is missing once, then its step fails', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'B-1', source: 'test', title: 't', job: 'build', intent: 'open' });
+  db.startRun({ id: 'B-1#1', ticket: 'B-1', job: 'build' });
+  const seen = [];
+  const bare = () => Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Which one?' } });
+  const agent = { run: async ({ instructions }) => { seen.push(instructions ?? []); throw bare(); } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  const res = await runJob(db, { run: 'B-1#1', runbook, ticket: db.ticket('B-1'), adapters: { agent } });
+  assert.equal(res.state, 'failed');
+  assert.match(res.error, /without a recommendation and its evidence/);
+  assert.equal(seen.length, 2, 'one retry');
+  assert.match(seen[1].join('\n'), /left out a recommendation and its evidence/);
+  assert.equal(db.entries('B-1', 'question').length, 0, 'nothing was asked on a default');
+});
+
+test('a blocked agent that answers the retry with its recommendation and evidence asks its question', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'B-2', source: 'test', title: 't', job: 'build', intent: 'open' });
+  db.startRun({ id: 'B-2#1', ticket: 'B-2', job: 'build' });
+  let n = 0;
+  const agent = { run: async () => { throw Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Which one?', ...(++n > 1 ? { suggestion: 'A', evidence: 'it is smaller' } : {}) } }); } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  const res = await runJob(db, { run: 'B-2#1', runbook, ticket: db.ticket('B-2'), adapters: { agent } });
+  assert.equal(res.state, 'waiting');
+  assert.equal(db.entries('B-2', 'question')[0].body.suggestion, 'A');
 });

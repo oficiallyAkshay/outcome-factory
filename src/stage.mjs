@@ -66,10 +66,10 @@ export function stageFacts(raw, ids = null) {
     // A working run counts before one that waits: the ticket shows what it does now.
     if (!f.open || f.open.state === 'waiting') f.open = r;
   }
-  // The latest run that ended; a paused run stops nothing (its ticket is ready again).
+  // The latest run that ended.
   for (const r of raw.prepare(`SELECT r.ticket, r.id, r.state, r.ended,
       r.end_reason='keep_open' keepOpen, r.end_reason='withdrawn' withdrawn
-    FROM runs r WHERE r.rowid IN (SELECT max(rowid) FROM runs WHERE state IN ('done','failed','cancelled','paused') ${only} GROUP BY ticket)`).all(...args))
+    FROM runs r WHERE r.rowid IN (SELECT max(rowid) FROM runs WHERE state IN ('done','failed','cancelled') ${only} GROUP BY ticket)`).all(...args))
     of(r.ticket).last = { ...r, keepOpen: !!r.keepOpen, withdrawn: !!r.withdrawn };
   for (const q of openQuestionRows(raw, ids)) of(q.ticket).asked = true;
   return facts;

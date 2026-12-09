@@ -48,7 +48,7 @@ test('an answered question is not posted again', async () => {
   const db = open();
   db.upsertTicket({ id: 'P-3', source: 't' });
   await raise(db, 'P-3', Q, { tracker: { comment: async () => { throw new Error('down'); } } });
-  answer(db, 'P-3', { round: 1, text: 'yes' });
+  answer(db, 'P-3', { round: 1, choice: 'Blue' });
   const posts = [];
   await repost(db, { tracker: { comment: async (t, x, key) => { posts.push(key); } } });
   assert.deepEqual(posts, []);

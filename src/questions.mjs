@@ -1,5 +1,6 @@
-// Questions over many rounds. A note is read for what it asks, never matched to the offered choices.
-// No timers: a question stays open until a note answers it. A ticket has at most one open question.
+// Questions over many rounds. A question with choices is answered only by one choice named exactly (its label); any
+// other note is kept as a note and the question stays open. A question with no choices takes any note as its answer.
+// No timers: a question stays open until it is answered. A ticket has at most one open question.
 import { openQuestion } from './router.mjs';
 import { approvalKey, refusal } from './screen.mjs';
 
@@ -74,34 +75,30 @@ function questionText(ticket, round, { text, choices = [], suggestion = null, ev
     'Reply in your own words.'].filter(Boolean).join('\n');
 }
 
-// A typed answer: the choice (a label the question offers) and free text, recorded with no agent in between.
-// Returns false when that round already has its answer.
-// The choice an answer made, read in one place. The API door records it; a typed note (tracker comment, chat
-// reply) has none, so its words are matched to the question's choices: the whole text equals a choice, or exactly
-// one choice starts a word in it. A negation ("not approved") or two matches decides nothing: null.
+// The choice an answer names: the offered choice its `choice` is, else the offered choice its whole text is (trimmed,
+// case ignored). Words that merely contain a choice name none. The one place this is read.
 export function choiceOf(question, a) {
-  if (a?.choice) return a.choice;
-  const text = String(a?.text ?? a?.note ?? '').toLowerCase().trim();
-  const choices = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean);
-  if (!text || !choices.length) return null;
-  const whole = choices.find(c => String(c).toLowerCase() === text);
-  if (whole) return whole;
-  if (/\b(not|no|never|don'?t|do not|isn'?t|cannot|can'?t)\b/.test(text)) return null;
-  const hit = choices.filter(c => new RegExp(`\\b${String(c).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(text));
-  return hit.length === 1 ? hit[0] : null;
+  const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean);
+  const find = v => labels.find(l => l.toLowerCase() === String(v ?? '').toLowerCase().trim());
+  return (a?.choice ? find(a.choice) : null) ?? find(a?.text ?? a?.note) ?? null;
 }
 
 export const answerInstruction = (question, choice, text) =>
   `You asked: ${question ?? ''}\nThe owner answered: ${[choice, text].filter(Boolean).join(': ')}`;
 
+// A typed answer, recorded with no agent in between. Only the open round takes one, and a question with choices takes
+// only an answer that names one of them exactly. Returns false when it took none (the round is not open, it already has
+// its answer, or no choice was named): the caller keeps the words as a note.
 export function answer(db, ticket, { round, choice = null, text = '', note }) {
   const added = db.tx(() => {
-    if (db.entries(ticket, 'answer').some(a => a.round === round)) return false;
-    db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice, text } : { choice, text, note }, key: `a:${ticket}:${round}` });
+    const q = openQuestion(db, ticket);
+    if (q?.round !== round) return false;
+    const named = choiceOf(q.body, { choice, text });
+    if (q.body.choices?.length && !named) return false;
+    db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice: named ?? choice, text } : { choice: named ?? choice, text, note }, key: `a:${ticket}:${round}` });
     // Every answer reaches an agent once, as an instruction (takeInstructions): the next agent step of any run sees it.
     // The runner writes the same key for a step that waited on this round, so the two never both deliver.
-    const q = db.entries(ticket, 'question').find(e => e.round === round);
-    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q?.body?.text, choice, text) } });
+    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.text, named ?? choice, text) } });
     db.refreshStage(ticket);
     return true;
   });

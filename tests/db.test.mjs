@@ -311,3 +311,17 @@ test('a deleted or empty work database is never replaced by a fresh one while sn
     assert.throws(() => open(path), /snapshots of it exist/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a transaction inside a transaction is a savepoint: a caught inner error undoes the inner writes only', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'N-1', source: 'test', title: 'outer', job: 'build', intent: 'open' });
+  db.tx(() => {
+    db.addEntry({ ticket: 'N-1', kind: 'note', body: { text: 'outer' }, key: 'n:outer' });
+    assert.throws(() => db.tx(() => {
+      db.addEntry({ ticket: 'N-1', kind: 'note', body: { text: 'inner' }, key: 'n:inner' });
+      throw new Error('inner failed');
+    }), /inner failed/);
+    db.addEntry({ ticket: 'N-1', kind: 'note', body: { text: 'after' }, key: 'n:after' });
+  });
+  assert.deepEqual(db.entries('N-1', 'note').map(e => e.key).sort(), ['n:after', 'n:outer']);
+});

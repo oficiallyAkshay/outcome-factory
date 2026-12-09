@@ -190,8 +190,8 @@ test('a running build whose ticket the tracker stops ends at once and stays stop
   assert.equal(db.ticket('w2').stage, 'stopped');
 });
 
-test('work that moves ahead takes the slot at once: the build behind it stops and is ready again; equal work never swaps', async () => {
-  // Owner, 2026-12-08: any ticket or ordering change at once leaves running only what should run.
+test('work that moves ahead never stops a build that has begun: it takes the slot when the build ends; equal work never swaps', async () => {
+  // Only the owner stops a ticket's work: the tracker, or a lane switched off. Other work ranking ahead waits for the slot.
   const db = open(':memory:', { now: clock() });
   // Ported to lanes as rows: work moves ahead when its outcome is placed ahead in the same lane (it was a higher-ranked lane).
   db.upsertTicket(T('low', 'x', { outcome: 'b' }));
@@ -205,17 +205,44 @@ test('work that moves ahead takes the slot at once: the build behind it stops an
   await ctl.tick();
   assert.equal(db.runs()[0].state, 'running', 'equal work arriving never stops a running build');
   db.upsertTicket(T('high', 'x', { outcome: 'a' }));
-  await ctl.tick();
-  assert.equal(db.runs()[0].state, 'running', 'new work behind the running build waits');
   db.placeOutcome('a', { order: 0 });
   await ctl.tick();
-  assert.equal(db.run(db.runs().find(r => r.ticket === 'low').id).state, 'cancelling', 'the build behind the new work stops on the same tick');
+  assert.equal(db.run(db.runs().find(r => r.ticket === 'low').id).state, 'running', 'work ranked ahead does not stop a build that has begun');
   for (const f of Object.values(rel)) f();
   await ctl.settle();
+  assert.equal(db.ticket('low').stage, 'done');
   for (let i = 0; i < 20 && db.ticket('high').stage !== 'done'; i++) { await ctl.tick(); await new Promise(r => setTimeout(r, 10)); for (const f of Object.values(rel)) f(); await ctl.settle(); }
   assert.equal(db.ticket('high').stage, 'done');
-  await ctl.tick(); // the next tick puts the stopped build back in line
-  assert.ok(['ready', 'running', 'done'].includes(db.ticket('low').stage), `the stopped build is not left stopped: ${db.ticket('low').stage}`);
+});
+
+test('a claim that has begun no step is released when other work ranks ahead of it', async () => {
+  const db = open(':memory:', { now: clock() });
+  db.upsertTicket(T('low', 'x', { outcome: 'b' }));
+  db.upsertTicket(T('high', 'x', { outcome: 'a' }));
+  db.placeOutcome('a', { order: 0 });
+  db.startRun({ id: 'low#1', ticket: 'low', job: 'build', lane: 'x', ttl: 60_000, owner: 'other' }); // claimed, no step written yet
+  const ctl = createController(db, { lanes: [lane('x', 'live', { slots: 1 })], slots: 1, runbooks, code });
+  await ctl.tick();
+  assert.equal(db.run('low#1').state, 'cancelling');
+});
+
+test('a waiting run does not resume while its lane is off or plan-only, or its ticket is held', async () => {
+  for (const [name, change] of [['lane off', c => c.configure({ lanes: [lane('x', 'off')] })], ['plan-only', c => c.configure({ lanes: [lane('x', 'plan-only')] })], ['held', (c, db) => db.setIntent('w', 'held')]]) {
+    const db = open(':memory:', { now: clock() });
+    db.upsertTicket(T('w', 'x'));
+    db.startRun({ id: 'w#1', ticket: 'w', job: 'build', lane: 'x', ttl: 60_000, owner: 'o' });
+    db.setStep('w#1', 's', 'waiting', { retryAt: db.now() - 1 }); // its wait is due
+    assert.ok(db.moveRun('w#1', ['running'], 'waiting'));
+    const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code });
+    change(ctl, db);
+    await ctl.tick(); await ctl.settle();
+    assert.equal(db.run('w#1').state, 'waiting', `${name}: it stays waiting`);
+    assert.equal(ctl.nextDue(), null, `${name}: no timer is armed for it`);
+    ctl.configure({ lanes: [lane('x', 'live')] });
+    db.setIntent('w', 'open');
+    await ctl.tick(); await ctl.settle();
+    assert.notEqual(db.run('w#1').state, 'waiting', `${name}: it resumes once the ticket may move`);
+  }
 });
 
 // The lanes block of a live install, written before lanes were rows: lanes by outcomes, all off, sharing 6 slots.

@@ -85,7 +85,7 @@ test('the reply job answers a note that is a question and posts where the note c
   assert.equal(db.entries('a', 'reply').length, 2);
   // The question stays open; the next answer closes it.
   assert.equal(db.ticket('a').stage, 'waiting');
-  const r3 = await takeNote(db, 'a', { id: 'n3', text: 'neither, use z' }, { interpret: f.agent.interpret, reply: f });
+  const r3 = await takeNote(db, 'a', { id: 'n3', text: 'x' }, { interpret: f.agent.interpret, reply: f });
   assert.equal(r3.round, 1);
   assert.equal(db.ticket('a').stage, 'ready');
 });
@@ -224,14 +224,39 @@ test('a blocked build agent asks its question, the run waits, and the answer rea
   assert.equal(db.ticket('L-1').stage, 'done');
 });
 
-test('an answer is never lost when the note reader fails: with a question open, the note is the answer', async () => {
+test('an answer drives a run only when it names one choice exactly; any other note is kept and the question stays open', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'X-1', source: 't', job: 'build' });
+  ask(db, 'X-1', { suggestion: 'Yes', evidence: 'a test', text: 'Ship it?', choices: ['Yes', 'Fix it'] });
+  for (const [id, text] of [['n1', 'yes, not the second one'], ['n2', 'B: Fix it'], ['n3', "don't fix it"]]) {
+    const r = await takeNote(db, 'X-1', { id, text });
+    assert.equal(r.kind, 'note', text);
+  }
+  assert.equal(db.entries('X-1', 'answer').length, 0);
+  assert.equal(db.entries('X-1', 'note').length, 3, 'the words are kept');
+  assert.equal(db.ticket('X-1').stage, 'waiting', 'the question is still open');
+  assert.equal((await takeNote(db, 'X-1', { id: 'n4', text: '  fix IT ' })).kind, 'answer');
+  assert.equal(db.entries('X-1', 'answer')[0].body.choice, 'Fix it');
+  // A round that is not the open one takes no answer, however it is sent.
+  ask(db, 'X-1', { suggestion: 'Yes', evidence: 'a test', text: 'And then?', choices: ['Go'] });
+  assert.equal(answer(db, 'X-1', { round: 1, choice: 'Yes' }), false, 'a late answer to an old round');
+  assert.equal(answer(db, 'X-1', { round: 2, text: 'go on' }), false, 'text that names no choice');
+  assert.equal(db.entries('X-1', 'answer').length, 1);
+  assert.equal(answer(db, 'X-1', { round: 2, choice: 'Go' }), true);
+});
+
+test('an answer is never lost when the note reader fails: with a question open, the note is kept', async () => {
   // Live 2026-12-08: a look review question carried 10 pictures; reading the owner's answer failed (spawn E2BIG) and it was kept as a plain note.
   const db = open();
   db.upsertTicket({ id: 'P-1', source: 't', job: 'build' });
   ask(db, 'P-1', { suggestion: 'yes', evidence: 'a test', text: 'Does it look right?', choices: ['Yes', 'Fix it'], images: ['data:image/jpeg;base64,' + 'A'.repeat(1000)] });
-  const r = await takeNote(db, 'P-1', { id: 'n1', text: 'B: Fix it' }, { interpret: async () => { throw new Error('spawn E2BIG'); } });
-  assert.equal(r.kind, 'answer');
-  assert.equal(db.entries('P-1', 'answer')[0].body.text, 'B: Fix it');
+  const reader = async () => { throw new Error('spawn E2BIG'); };
+  const r = await takeNote(db, 'P-1', { id: 'n1', text: 'B: Fix it' }, { interpret: reader });
+  assert.equal(r.kind, 'note');
+  assert.equal(db.entries('P-1', 'note')[0].body.text, 'B: Fix it', 'the words are kept');
+  const r2 = await takeNote(db, 'P-1', { id: 'n2', text: 'Fix it' }, { interpret: reader });
+  assert.equal(r2.kind, 'answer');
+  assert.equal(db.entries('P-1', 'answer')[0].body.choice, 'Fix it');
   assert.equal(db.ticket('P-1').stage, 'ready');
 });
 
@@ -419,4 +444,18 @@ test('an answer reaches the next agent step as an instruction, once', () => {
   assert.match(got[0], /B: go/);
   giveInstructions(db, 'ad', 'r1', 's', taken);
   assert.deepEqual(takeInstructions(db, 'ad', 'r2', 's', []), []);
+});
+
+test('an answer event that drives nothing is kept as a note, and a late answer to an old round never drives the new round', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'E-1', source: 't', job: 'build' });
+  ask(db, 'E-1', { suggestion: 'A', evidence: 'a test', text: 'First?', choices: ['A', 'B'] });
+  answer(db, 'E-1', { round: 1, choice: 'A' });
+  ask(db, 'E-1', { suggestion: 'C', evidence: 'a test', text: 'Second?', choices: ['C', 'D'] });
+  const c = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1 });
+  db.addEvent({ key: 'late', source: 'ui', type: 'answer', ticket: 'E-1', payload: { round: 1, choice: 'B', text: 'changed my mind' } });
+  await c.tick(); await c.settle();
+  assert.equal(db.entries('E-1', 'answer').length, 1, 'round 2 has no answer');
+  assert.equal(db.entries('E-1', 'note')[0].body.text, 'B: changed my mind');
+  assert.equal(db.ticket('E-1').stage, 'waiting');
 });

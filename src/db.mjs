@@ -223,6 +223,16 @@ const MIGRATIONS = [
   `DROP TRIGGER IF EXISTS entries_kind_known;`,
   // 33: the tracker's label names, stored with the ticket for the run package.
   `ALTER TABLE tickets ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';`,
+  // 34: no code writes the run state paused any more: an old paused run ends as superseded (it never resumed), and the kernel no longer knows the state.
+  `UPDATE runs SET state='superseded' WHERE state='paused';
+  DROP TRIGGER IF EXISTS runs_state_known;
+  DROP TRIGGER IF EXISTS runs_state_known_update;
+  CREATE TRIGGER runs_state_known BEFORE INSERT ON runs
+    WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded')
+    BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;
+  CREATE TRIGGER runs_state_known_update BEFORE UPDATE OF state ON runs
+    WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded')
+    BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -345,9 +355,16 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'), // wake the controller with no new event (work done beside the tick)
     now,
-    // One transaction; a tx inside a tx joins the outer one.
+    // One transaction; a tx inside a tx is a savepoint of the outer one: an inner error that the caller catches
+    // undoes the inner writes only.
     tx(fn) {
-      if (depth) return fn();
+      if (depth) {
+        const sp = `sp${depth}`, kept = held.length;
+        db.exec(`SAVEPOINT ${sp}`); depth++;
+        try { const out = fn(); db.exec(`RELEASE ${sp}`); return out; }
+        catch (e) { try { db.exec(`ROLLBACK TO ${sp}; RELEASE ${sp}`); } catch { /* the outer transaction is already gone */ } held.length = kept; throw e; }
+        finally { depth--; }
+      }
       db.exec('BEGIN IMMEDIATE'); depth++;
       let out;
       try { out = fn(); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back (full disk, IO error) */ } held = []; throw e; } finally { depth--; }
@@ -619,7 +636,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // A ticket's runs, oldest first; page ({ limit, offset }) is optional.
     runsOf: (ticket, page) => st(`SELECT * FROM runs WHERE ticket=? ORDER BY started, id${page ? ' LIMIT ? OFFSET ?' : ''}`).all(ticket, ...(page ? [page.limit, page.offset] : [])),
     // The runs that ended at or after a time in a state that is no longer live.
-    runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','paused','superseded') AND ended >= ?`).all(since),
+    runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
     // The newest `limit` runs that ended done.
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
     // Runs of a lane started at or after a time, oldest first.
