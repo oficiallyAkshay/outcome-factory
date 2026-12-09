@@ -2,6 +2,7 @@
 
 ## Next
 
+- The engine refuses a question that bundles its choices (owner, 2026-12-09, said twice: "Fix all 8 / Fix the numbers I name / Fix none"). A choice for all of them or for "the numbers I name", a question that asks about N findings with fewer than N choices or without `multi`, and a missing impact `description` are refused (`ask`, `PUT /api/questions/:ticket`, an agent's blocked `RESULT`, a review's `question` and `ask`); the agent is asked once more, then the step fails. A pair of plain words ("Yes", "No") needs no description. An agent's `multi` now reaches the question (it was dropped), and a choice may carry its `image`.
 - `filing.apart` (owner, 2026-12-09): `{ "<source ticket>": "<title>" }`. The picks of that source, or of any ticket under it, go to a fix outcome of their own with that title, never into `filing.compound`. Later picks extend it.
 - Every ticket says which new outcomes it filed (owner, 2026-12-09: the card says "Filed new outcome <id>"): `filed`, a list of `{ id, at }`, on `GET /api/tickets` and `GET /api/tickets/:id`.
 - Work for the owner's look merges only after his yes (owner, 2026-12-09): a ticket filed under one for his look is for his look too, and its merge waits for a "Merge it" answer.
