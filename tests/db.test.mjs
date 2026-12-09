@@ -133,7 +133,7 @@ test('plan() over 10,000 tickets with blockers does not read the database once p
   db.tx(() => {
     for (let i = 0; i < N; i++) {
       const blockers = i % 3 === 0 && i > 0 ? [`t${i - 1}`] : i % 7 === 0 && i > 10 ? [`t${i - 10}`, `t${i - 5}`] : [];
-      db.upsertTicket(T(`t${i}`, { outcome: i % 2 ? 'a' : 'b', rank: i % 13, blockers, stage: i % 5 === 0 ? 'done' : 'new' }));
+      db.upsertTicket(T(`t${i}`, { outcome: i % 2 ? 'a' : 'b', rank: i % 13, blockers, intent: i % 5 === 0 ? 'closed' : 'open' }));
     }
     for (let i = 0; i < 200; i++) db.addEntry({ ticket: `t${i * 17}`, kind: 'question', round: 1, body: { text: 'why' } });
   });
@@ -262,7 +262,7 @@ test('a snapshot is kept before a migration climb and the newest few are kept', 
     const path = join(dir, 'old.db');
     const first = open(path);
     first.upsertTicket({ id: 'kept', source: 'test' });
-    first.raw.exec(`DROP TRIGGER IF EXISTS runs_state_known; DROP TRIGGER IF EXISTS runs_state_known_update; DROP TRIGGER IF EXISTS steps_state_known; DROP TRIGGER IF EXISTS steps_state_known_update; DROP TRIGGER IF EXISTS tickets_intent_known; DROP TRIGGER IF EXISTS tickets_intent_known_update; DROP TRIGGER IF EXISTS entries_kind_known; DROP TRIGGER IF EXISTS entries_decision_kept; DROP TRIGGER IF EXISTS entries_decision_never_deleted; UPDATE meta SET value='30' WHERE key='version'`);
+    first.raw.exec(`DROP TRIGGER IF EXISTS runs_state_known; DROP TRIGGER IF EXISTS runs_state_known_update; DROP TRIGGER IF EXISTS steps_state_known; DROP TRIGGER IF EXISTS steps_state_known_update; DROP TRIGGER IF EXISTS tickets_intent_known; DROP TRIGGER IF EXISTS tickets_intent_known_update; DROP TRIGGER IF EXISTS entries_kind_known; DROP TRIGGER IF EXISTS entries_decision_kept; DROP TRIGGER IF EXISTS entries_decision_never_deleted; ALTER TABLE tickets DROP COLUMN labels; UPDATE meta SET value='30' WHERE key='version'`);
     first.close();
     assert.equal(snapshots(path).length, 0);
     const db = open(path);
@@ -282,7 +282,7 @@ test('a database from before the entry list moved to the schema loses the trigge
   try {
     const path = join(dir, 'old.db');
     const first = open(path);
-    first.raw.exec(`CREATE TRIGGER entries_kind_known BEFORE INSERT ON entries WHEN NEW.kind NOT IN ('note') BEGIN SELECT RAISE(ABORT, 'an entry kind is not known'); END; UPDATE meta SET value='31' WHERE key='version'`);
+    first.raw.exec(`CREATE TRIGGER entries_kind_known BEFORE INSERT ON entries WHEN NEW.kind NOT IN ('note') BEGIN SELECT RAISE(ABORT, 'an entry kind is not known'); END; ALTER TABLE tickets DROP COLUMN labels; UPDATE meta SET value='31' WHERE key='version'`);
     first.close();
     const db = open(path);
     assert.equal(db.raw.prepare(`SELECT count(*) n FROM sqlite_master WHERE name='entries_kind_known'`).get().n, 0);

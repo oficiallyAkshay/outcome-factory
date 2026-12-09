@@ -10,6 +10,8 @@ import { loadConfig } from '../src/config.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { GH } from './fixtures/gh-errors.mjs';
+const echo = ({ updated, change, ...row }) => row; // a tracker's echo of a ticket carries no derived field
+const asTicket = ({ stage, ...t }) => ({ ...t, source: 'linear' }); // the tracker's stage hint is the controller's, not a ticket field
 
 test('a ticket keeps its body through the database, also across a stage change', () => {
   const db = open(':memory:');
@@ -51,7 +53,7 @@ test('a rate-limited step waits for the reset, then resumes there; earlier steps
   const runbooks = { build: { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }, { id: 'pr', kind: 'code', run: 'pr' }] } };
   const code = { make: () => ++made, pr: () => { if (++opened === 1) throw new RateLimited(clock + 60_000); return 'pr'; } };
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, code });
-  db.upsertTicket({ id: 'X-1', source: 's', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'X-1', source: 's', job: 'build', intent: 'open' });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('X-1').stage, 'waiting');
   clock += 30_000; await c.tick(); await c.settle();
@@ -118,7 +120,7 @@ test('a canceled Linear issue becomes a ticket the database accepts', () => {
   const i = { identifier: 'T-9', title: 'Dropped', sortOrder: 1, state: { name: 'Canceled', type: 'canceled' },
     parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
   const db = open(':memory:');
-  db.upsertTicket({ ...t.toTicket(i), source: 'linear' });
+  db.upsertTicket(asTicket(t.toTicket(i)));
   assert.equal(db.ticket('T-9').stage, 'stopped');
 });
 
@@ -127,7 +129,7 @@ test('a description past the cap is cut, not refused', () => {
   const i = { identifier: 'T-8', title: 'Long', description: 'x'.repeat(150_000), sortOrder: 1, state: { name: 'Todo', type: 'unstarted' },
     parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } };
   const db = open(':memory:');
-  db.upsertTicket({ ...t.toTicket(i), source: 'linear' });
+  db.upsertTicket(asTicket(t.toTicket(i)));
   assert.equal(db.ticket('T-8').body.length, 100_000);
 });
 
@@ -149,7 +151,7 @@ test('a merge conflict sends the run back to its build step with a rebase instru
   const agent = { run: async ({ instructions }) => { made++; seen.push(...instructions); return { status: 'done', result: 'ok' }; } };
   const waits = { merged: () => { if (++checked === 1) throw Object.assign(new Error('merge conflict on pull request 7'), { conflict: true }); return true; } };
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits, adapters: { agent } });
-  db.upsertTicket({ id: 'C-1', source: 's', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'C-1', source: 's', job: 'build', intent: 'open' });
   for (let i = 0; i < 3 && db.ticket('C-1').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
   assert.equal(db.ticket('C-1').stage, 'done');
   assert.equal(made, 2);
@@ -167,7 +169,7 @@ test('failed checks send the run back to its build step with the failing checks 
   const agent = { run: async ({ instructions }) => { made++; seen.push(...instructions); return { status: 'done', result: 'ok' }; } };
   const waits = { merged: () => { if (++checked === 1) throw Object.assign(new Error('checks failed on pull request 7: gate'), { checksFailed: true }); return true; } };
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits, adapters: { agent } });
-  db.upsertTicket({ id: 'C-3', source: 's', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'C-3', source: 's', job: 'build', intent: 'open' });
   for (let i = 0; i < 3 && db.ticket('C-3').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
   assert.equal(db.ticket('C-3').stage, 'done');
   assert.equal(made, 2);
@@ -180,7 +182,7 @@ test('a conflict with no onConflict still stops the ticket', async () => {
   const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
   const waits = { merged: () => { throw Object.assign(new Error('merge conflict on pull request 7'), { conflict: true }); } };
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits });
-  db.upsertTicket({ id: 'C-2', source: 's', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'C-2', source: 's', job: 'build', intent: 'open' });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('C-2').stage, 'stopped');
 });
@@ -191,7 +193,7 @@ test('a repo: label routes the ticket, and steps reach that repository', async (
     parent: null, project: null, labels: { nodes: [{ name: 'repo:leakgate' }] }, inverseRelations: { nodes: [] } };
   assert.equal(t.toTicket(i).repo, 'leakgate');
   const db = open(':memory:');
-  db.upsertTicket({ ...t.toTicket(i), source: 'linear' });
+  db.upsertTicket(asTicket(t.toTicket(i)));
   assert.equal(db.ticket('T-5').repo, 'leakgate');
   const { buildEngine } = await import('../src/engine.mjs');
   const cfg = { db: ':memory:', adapters: { repos: { leakgate: { path: '/r/leakgate', github: 'o/leakgate' }, boomerang: { path: '/r/boomerang', github: 'o/boomerang' } } } };
@@ -258,7 +260,7 @@ test('a tracker pull does not overwrite the stage of a ticket the engine is work
   const { createController } = await import('../src/controller.mjs');
   const db = open(':memory:');
   const c = createController(db, { lanes: [], slots: 0 });
-  db.upsertTicket({ id: 'W-1', source: 'linear', job: 'build', stage: 'waiting' });
+  db.upsertTicket({ id: 'W-1', source: 'linear', job: 'build', intent: 'open' });
   db.startRun({ id: 'W-1#1', ticket: 'W-1', job: 'build' });
   db.moveRun('W-1#1', ['running','waiting'], 'waiting');
   db.setStep('W-1#1', 'build/merged', 'waiting', { retryAt: Date.now() + 3_600_000 }); // held, so the tick does not resume it
@@ -519,7 +521,7 @@ test('an agent result naming another pull request never sets the number the merg
   const { builtins } = await import('../src/steps.mjs');
   const { runJob } = await import('../src/runner.mjs');
   const db = open();
-  db.upsertTicket({ id: 'T-9', source: 'test', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'T-9', source: 'test', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-9#1', ticket: 'T-9', job: 'build' });
   const armed = [];
   const github = { openPr: async () => 'https://github.com/o/r/pull/1', armMerge: async n => { armed.push(n); return 'armed'; } };
@@ -536,7 +538,7 @@ test('a tracker reopen of a ticket the engine finished makes it ready for a new 
   const { createController } = await import('../src/controller.mjs');
   const db = open();
   const c = createController(db, { lanes: [], slots: 0 });
-  db.upsertTicket({ id: 'D-1', source: 'linear', job: 'build', stage: 'done' });
+  db.upsertTicket({ id: 'D-1', source: 'linear', job: 'build', intent: 'closed' });
   db.startRun({ id: 'D-1#1', ticket: 'D-1', job: 'build' });
   db.moveRun('D-1#1', ['running','waiting'], 'done');
   db.addEvent({ key: 'r1', source: 'linear', type: 'ticket.upsert', ticket: 'D-1', payload: { id: 'D-1', job: 'build', stage: 'ready' } });
@@ -549,7 +551,7 @@ test('a run waiting on a merge does not flip its ticket to running and back on e
   const db = open();
   const runbook = { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'never' }] };
   const c = createController(db, { lanes: [], slots: 1, runbooks: { build: runbook }, waits: { never: async () => false } });
-  db.upsertTicket({ id: 'W-2', source: 's', job: 'build', stage: 'waiting' });
+  db.upsertTicket({ id: 'W-2', source: 's', job: 'build', intent: 'open' });
   db.startRun({ id: 'W-2#1', ticket: 'W-2', job: 'build' });
   db.moveRun('W-2#1', ['running','waiting'], 'waiting'); db.refreshStage('W-2');
   const before = db.entries('W-2', 'stage').length;
@@ -567,12 +569,12 @@ test('a waiting run whose ticket the tracker closed on merge finishes done and r
     { id: 'report', kind: 'code', run: 'report' }] } };
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks,
     waits: { merged: Object.assign(() => merged, { wake: ['pr.merged'] }) }, code: { report: () => { reported++; return 'ok'; } } });
-  db.upsertTicket({ id: 'D-1', source: 's', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'D-1', source: 's', job: 'build', intent: 'open' });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('D-1').stage, 'waiting');
   // The pull request merges and its closing word moves the ticket to Done in the tracker.
   merged = true;
-  db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'D-1', payload: { ...db.ticket('D-1'), stage: 'done' } });
+  db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'D-1', payload: { ...echo(db.ticket('D-1')), stage: 'done' } });
   await c.tick(); await c.settle();
   assert.equal(db.runsOf('D-1')[0].state, 'waiting');
   db.addEvent({ key: 'e2', source: 'github', type: 'pr.merged', ticket: 'D-1', payload: {} });
@@ -588,7 +590,7 @@ test('a waiting run whose ticket the tracker stopped is cancelled', async () => 
   const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks,
     waits: { merged: () => false } });
-  db.upsertTicket({ id: 'D-2', source: 's', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'D-2', source: 's', job: 'build', intent: 'open' });
   await c.tick(); await c.settle();
   db.setIntent('D-2', 'cancelled');
   await c.tick(); await c.settle();
@@ -628,14 +630,14 @@ test('a ticket the engine stopped stays stopped when the tracker still says it i
   const { createController } = await import('../src/controller.mjs');
   const db = open(':memory:');
   const c = createController(db, { lanes: [], slots: 1, runbooks: {} });
-  db.upsertTicket({ id: 'S-1', source: 'linear', job: 'build', stage: 'running' });
+  db.upsertTicket({ id: 'S-1', source: 'linear', job: 'build', intent: 'open' });
   db.startRun({ id: 'S-1#1', ticket: 'S-1', job: 'build' });
   db.moveRun('S-1#1', ['running','waiting'], 'failed'); db.refreshStage('S-1');
-  db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'S-1', payload: { ...db.ticket('S-1'), stage: 'running' } });
+  db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'S-1', payload: { ...echo(db.ticket('S-1')), stage: 'running' } });
   await c.tick();
   assert.equal(db.ticket('S-1').stage, 'stopped');
   // Moving it to a ready state in the tracker restarts it.
-  db.addEvent({ key: 'e2', source: 'linear', type: 'ticket.upsert', ticket: 'S-1', payload: { ...db.ticket('S-1'), stage: 'ready' } });
+  db.addEvent({ key: 'e2', source: 'linear', type: 'ticket.upsert', ticket: 'S-1', payload: { ...echo(db.ticket('S-1')), stage: 'ready' } });
   await c.tick();
   assert.equal(db.ticket('S-1').stage, 'ready');
 });

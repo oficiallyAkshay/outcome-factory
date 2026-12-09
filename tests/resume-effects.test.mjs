@@ -9,7 +9,7 @@ import { builtins } from '../src/steps.mjs';
 
 test('tracker.comment and outcome.apply give the tracker the step key, the same on a resume', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G-1', source: 's', stage: 'running' });
+  db.upsertTicket({ id: 'G-1', source: 's', intent: 'open' });
   const seen = [];
   const tracker = { name: 'fake',
     comment: async (id, text, key) => { seen.push(['comment', key]); },

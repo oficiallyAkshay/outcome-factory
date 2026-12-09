@@ -246,11 +246,11 @@ test('a paused run ends as superseded when a new run starts for its ticket, and 
   const db = open(':memory:');
   const { gone, agent } = recorder();
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  db.upsertTicket({ id: 'T-11', source: 'test', job: 'build', outcome: 'a', stage: 'ready' });
+  db.upsertTicket({ id: 'T-11', source: 'test', job: 'build', outcome: 'a', intent: 'open' });
   db.startRun({ id: 'T-11#old', ticket: 'T-11', job: 'build' });
   db.moveRun('T-11#old', ['running'], 'paused');
   // A waiting run cancelled from the app ends with no job to remove its worktree.
-  db.upsertTicket({ id: 'T-12', source: 'test', job: 'build', outcome: 'a', stage: 'stopped' });
+  db.upsertTicket({ id: 'T-12', source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
   db.startRun({ id: 'T-12#1', ticket: 'T-12', job: 'build' });
   db.moveRun('T-12#1', ['running'], 'cancelled');
   const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
@@ -268,7 +268,7 @@ test('a worktree removal that failed is retried on a later sweep, and a done run
   const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { calls.push(run); if (fail && run === 'T-21#1') throw new Error('index.lock'); } };
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
   for (const [id, state] of [['T-21', 'failed'], ['T-22', 'done']]) {
-    db.upsertTicket({ id, source: 'test', job: 'build', outcome: 'a', stage: 'stopped' });
+    db.upsertTicket({ id, source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
     db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
     db.moveRun(`${id}#1`, ['running'], state);
   }
@@ -348,7 +348,7 @@ test('a billing refusal stops new claims for its repository and tells once, with
   const adapters = { tracker: { comment: async (id, text) => posted.push(id) }, agent: { run: async () => { throw new Error('no agent round for a billing refusal'); } } };
   const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'build' }] };
   const waits = { c: () => { throw Object.assign(new Error('checks refused: recent account payments have failed'), { kind: 'billing' }); } };
-  for (const id of ['T-1', 'T-2', 'T-3']) db.upsertTicket({ id, title: id, source: 'local', job: 'build', stage: 'ready', repo: id === 'T-3' ? 'other' : 'app' });
+  for (const id of ['T-1', 'T-2', 'T-3']) db.upsertTicket({ id, title: id, source: 'local', job: 'build', intent: 'open', repo: id === 'T-3' ? 'other' : 'app' });
   for (const [run, id] of [['r1', 'T-1'], ['r2', 'T-2']]) {
     db.setStep(run, 'b/build', 'done', 'built');
     const res = await runJob(db, { run, runbook, ticket: db.ticket(id), waits, adapters });
@@ -411,7 +411,7 @@ test('a failed worktree removal, and the sweep watermark, survive an engine rest
   let fail = true;
   const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { calls.push(run); if (fail) throw new Error('index.lock'); } };
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  db.upsertTicket({ id: 'T-31', source: 'test', job: 'build', outcome: 'a', stage: 'stopped' });
+  db.upsertTicket({ id: 'T-31', source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
   db.startRun({ id: 'T-31#1', ticket: 'T-31', job: 'build' });
   db.moveRun('T-31#1', ['running'], 'cancelled');
   const make = () => createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });

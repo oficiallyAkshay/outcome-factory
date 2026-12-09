@@ -30,7 +30,7 @@ function fakeTracker() {
   const made = [], released = [];
   return { made, released, name: 'fake',
     create: async ({ title, body, parent, blockers, kind }) => {
-      const t = { id: `N-${++n}`, title, body, parent, blockers, job: 'build', outcome: parent, stage: 'new', ...(kind ? { kind } : {}) };
+      const t = { id: `N-${++n}`, title, body, parent, blockers, job: 'build', outcome: parent, ...(kind ? { kind } : {}) };
       made.push(t);
       return t;
     },
@@ -53,19 +53,19 @@ const issue = (id, extra = {}) => ({ id: `uuid-${id}`, identifier: id, title: `I
 
 test('a gate child never holds its outcome review', () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
-  db.upsertTicket({ id: 'W', source: 's', parent: 'G', job: 'build', stage: 'done' });
-  db.upsertTicket({ id: 'X', source: 's', parent: 'G', job: null, kind: 'gate', stage: 'new' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'W', source: 's', parent: 'G', job: 'build', intent: 'closed' });
+  db.upsertTicket({ id: 'X', source: 's', parent: 'G', job: null, kind: 'gate', intent: 'open' });
   assert.equal(isReady(db, db.ticket('G')), true);
   assert.deepEqual(plan(db, LANES, 2).map(p => p.ticket.id), ['G']);
 });
 
 test('an outcome review waits while a work child is open, and starts when its work children are done or stopped', () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
-  db.upsertTicket({ id: 'W1', source: 's', parent: 'G', job: 'build', stage: 'running' });
-  db.upsertTicket({ id: 'W2', source: 's', parent: 'G', job: 'build', stage: 'done' });
-  db.upsertTicket({ id: 'X', source: 's', parent: 'G', kind: 'gate', stage: 'new' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'W1', source: 's', parent: 'G', job: 'build', intent: 'open' });
+  db.upsertTicket({ id: 'W2', source: 's', parent: 'G', job: 'build', intent: 'closed' });
+  db.upsertTicket({ id: 'X', source: 's', parent: 'G', kind: 'gate', intent: 'open' });
   assert.equal(isReady(db, db.ticket('G')), false);
   assert.equal(explain(db, 'G', LANES, 2), 'waits for 1 open child ticket');
   db.setStage('W1', 'stopped');
@@ -74,8 +74,8 @@ test('an outcome review waits while a work child is open, and starts when its wo
 
 test('a gate child never runs', () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'new' });
-  db.upsertTicket({ id: 'X', source: 's', parent: 'G', job: 'build', kind: 'gate', stage: 'ready' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'X', source: 's', parent: 'G', job: 'build', kind: 'gate', intent: 'open' });
   assert.equal(isReady(db, db.ticket('X')), false);
   assert.match(explain(db, 'X', LANES, 2), /gate/);
 });
@@ -94,7 +94,7 @@ test('a database from before ticket kinds migrates in place and keeps its rows a
   db.close();
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   const raw = new DatabaseSync(file);
-  raw.exec(`DROP TRIGGER tickets_intent_known; DROP TRIGGER tickets_intent_known_update; DROP TRIGGER IF EXISTS runs_state_known; DROP TRIGGER IF EXISTS runs_state_known_update; DROP TRIGGER IF EXISTS steps_state_known; DROP TRIGGER IF EXISTS steps_state_known_update; DROP TRIGGER IF EXISTS entries_kind_known; DROP TRIGGER IF EXISTS entries_decision_kept; DROP TRIGGER IF EXISTS entries_decision_never_deleted; ALTER TABLE runs DROP COLUMN job_pid; ALTER TABLE runs DROP COLUMN job_started; DROP TRIGGER lessons_change_insert; DROP TRIGGER lessons_change_update; DROP INDEX lessons_change; ALTER TABLE lessons DROP COLUMN change; ALTER TABLE runs DROP COLUMN end_reason; ALTER TABLE tickets DROP COLUMN kind; ALTER TABLE tickets DROP COLUMN intent; ALTER TABLE tickets DROP COLUMN opened; DROP TRIGGER tickets_change_insert; DROP TRIGGER tickets_change_update; DROP TRIGGER runs_change_insert; DROP TRIGGER runs_change_update; DROP INDEX tickets_change; DROP INDEX runs_change; ALTER TABLE tickets DROP COLUMN change; ALTER TABLE runs DROP COLUMN change; ALTER TABLE tickets DROP COLUMN seen; ALTER TABLE tickets DROP COLUMN priority; ALTER TABLE runs DROP COLUMN ci_minutes; ALTER TABLE runs DROP COLUMN ci_cost; DROP TABLE run_inputs; ALTER TABLE runs DROP COLUMN model; ALTER TABLE runs DROP COLUMN account; ALTER TABLE runs DROP COLUMN cost; ALTER TABLE runs DROP COLUMN tokens; ALTER TABLE runs DROP COLUMN repo_commit; ALTER TABLE outcomes ADD COLUMN wave INTEGER NOT NULL DEFAULT 1; DROP TRIGGER steps_run_open; DROP TRIGGER steps_done_final; DROP TRIGGER steps_run_open_update; DROP TRIGGER steps_change_insert; DROP TRIGGER steps_change_update; DROP INDEX steps_change; ALTER TABLE steps DROP COLUMN change; DROP TRIGGER entries_change_insert; DROP TRIGGER entries_change_update; DROP INDEX entries_change; ALTER TABLE entries DROP COLUMN change; DROP TRIGGER outcomes_change_insert; DROP TRIGGER outcomes_change_update; DROP INDEX outcomes_change; ALTER TABLE outcomes DROP COLUMN change; DROP TRIGGER lines_change_insert; DROP TRIGGER lines_change_update; DROP INDEX lines_change; ALTER TABLE lines DROP COLUMN change; DROP TRIGGER alarms_change_insert; DROP TRIGGER alarms_change_update; DROP INDEX alarms_change; ALTER TABLE alarms DROP COLUMN change; ALTER TABLE runs DROP COLUMN epoch; ALTER TABLE runs DROP COLUMN runbook_hash; ALTER TABLE events DROP COLUMN attempts; ALTER TABLE events DROP COLUMN retry_at; DROP TABLE account_usage; DROP TABLE account_state; UPDATE meta SET value='7' WHERE key='version';
+  raw.exec(`DROP TRIGGER tickets_intent_known; DROP TRIGGER tickets_intent_known_update; DROP TRIGGER IF EXISTS runs_state_known; DROP TRIGGER IF EXISTS runs_state_known_update; DROP TRIGGER IF EXISTS steps_state_known; DROP TRIGGER IF EXISTS steps_state_known_update; DROP TRIGGER IF EXISTS entries_kind_known; DROP TRIGGER IF EXISTS entries_decision_kept; DROP TRIGGER IF EXISTS entries_decision_never_deleted; ALTER TABLE runs DROP COLUMN job_pid; ALTER TABLE runs DROP COLUMN job_started; DROP TRIGGER lessons_change_insert; DROP TRIGGER lessons_change_update; DROP INDEX lessons_change; ALTER TABLE lessons DROP COLUMN change; ALTER TABLE runs DROP COLUMN end_reason; ALTER TABLE tickets DROP COLUMN labels; ALTER TABLE tickets DROP COLUMN kind; ALTER TABLE tickets DROP COLUMN intent; ALTER TABLE tickets DROP COLUMN opened; DROP TRIGGER tickets_change_insert; DROP TRIGGER tickets_change_update; DROP TRIGGER runs_change_insert; DROP TRIGGER runs_change_update; DROP INDEX tickets_change; DROP INDEX runs_change; ALTER TABLE tickets DROP COLUMN change; ALTER TABLE runs DROP COLUMN change; ALTER TABLE tickets DROP COLUMN seen; ALTER TABLE tickets DROP COLUMN priority; ALTER TABLE runs DROP COLUMN ci_minutes; ALTER TABLE runs DROP COLUMN ci_cost; DROP TABLE run_inputs; ALTER TABLE runs DROP COLUMN model; ALTER TABLE runs DROP COLUMN account; ALTER TABLE runs DROP COLUMN cost; ALTER TABLE runs DROP COLUMN tokens; ALTER TABLE runs DROP COLUMN repo_commit; ALTER TABLE outcomes ADD COLUMN wave INTEGER NOT NULL DEFAULT 1; DROP TRIGGER steps_run_open; DROP TRIGGER steps_done_final; DROP TRIGGER steps_run_open_update; DROP TRIGGER steps_change_insert; DROP TRIGGER steps_change_update; DROP INDEX steps_change; ALTER TABLE steps DROP COLUMN change; DROP TRIGGER entries_change_insert; DROP TRIGGER entries_change_update; DROP INDEX entries_change; ALTER TABLE entries DROP COLUMN change; DROP TRIGGER outcomes_change_insert; DROP TRIGGER outcomes_change_update; DROP INDEX outcomes_change; ALTER TABLE outcomes DROP COLUMN change; DROP TRIGGER lines_change_insert; DROP TRIGGER lines_change_update; DROP INDEX lines_change; ALTER TABLE lines DROP COLUMN change; DROP TRIGGER alarms_change_insert; DROP TRIGGER alarms_change_update; DROP INDEX alarms_change; ALTER TABLE alarms DROP COLUMN change; ALTER TABLE runs DROP COLUMN epoch; ALTER TABLE runs DROP COLUMN runbook_hash; ALTER TABLE events DROP COLUMN attempts; ALTER TABLE events DROP COLUMN retry_at; DROP TABLE account_usage; DROP TABLE account_state; UPDATE meta SET value='7' WHERE key='version';
     INSERT INTO tickets (id, source, title, parent, stage, job, updated) VALUES ('A', 's', 'kept', NULL, 'ready', 'build', 1);`);
   raw.close();
   const again = open(file);
@@ -127,8 +127,8 @@ test('Linear: a parent runs the review job by default', () => {
 
 test('a Linear webhook keeps a known parent on its review job', () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'review', stage: 'new' });
-  db.upsertTicket({ id: 'T-2', source: 'linear', parent: 'T-1', job: 'build', stage: 'new' });
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'T-2', source: 'linear', parent: 'T-1', job: 'build', intent: 'open' });
   const ev = linear({}).hook.event({ type: 'Issue', action: 'update', webhookTimestamp: Date.now(), data: { id: 'uuid-T-1', identifier: 'T-1', title: 'Outcome', updatedAt: '2026-12-02T00:00:00.000Z',
     state: { name: 'Todo', type: 'unstarted' }, team: { key: 'T' }, labels: [] } }, { db });
   assert.equal(ev.payload.job, REVIEW_JOB);
@@ -145,7 +145,7 @@ test('the local board files a gate child when asked or when its title matches a 
 
 test('one create verb makes every outcome reviewable', () => {
   const db = open(':memory:');
-  const o = createOutcome(db, { id: 'O-1', source: 'ui', title: 'An outcome', job: null, stage: 'new' });
+  const o = createOutcome(db, { id: 'O-1', source: 'ui', title: 'An outcome', job: null });
   assert.deepEqual([o.job, o.kind, o.parent, o.stage], [REVIEW_JOB, 'work', null, 'ready']);
   assert.equal(addGoal(db, { text: 'A typed goal' }).job, REVIEW_JOB);
 });
@@ -173,9 +173,9 @@ test('an outcome made in the app with no job, or a job with no runbook, runs the
 test('when the review says met, the outcome is done and its gate children are closed', async () => {
   const db = open(':memory:');
   const c = engine(db, { tracker: fakeTracker(), agent: { run: async () => ({ status: 'done', result: 'every line met', verdict: 'met' }) } });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
-  db.upsertTicket({ id: 'W', source: 's', parent: 'G', job: 'build', stage: 'done' });
-  db.upsertTicket({ id: 'X', source: 's', parent: 'G', kind: 'gate', stage: 'new' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'W', source: 's', parent: 'G', job: 'build', intent: 'closed' });
+  db.upsertTicket({ id: 'X', source: 's', parent: 'G', kind: 'gate', intent: 'open' });
   await drive(c, db, 'G', t => t.stage === 'done');
   assert.equal(db.ticket('G').stage, 'done');
   assert.equal(db.ticket('X').stage, 'done');
@@ -186,10 +186,10 @@ test('when the review says met, the blocks the outcome holds on other outcomes a
   const db = open(':memory:');
   const tracker = fakeTracker();
   const c = engine(db, { tracker, agent: { run: async () => ({ status: 'done', result: 'met', verdict: 'met' }) } });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
-  db.upsertTicket({ id: 'X', source: 's', parent: 'G', kind: 'gate', stage: 'new' });
-  db.upsertTicket({ id: 'H', source: 's', job: 'review', stage: 'new', blockers: ['G'] });
-  db.upsertTicket({ id: 'H-1', source: 's', parent: 'H', job: 'build', stage: 'new', blockers: ['X'] });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'X', source: 's', parent: 'G', kind: 'gate', intent: 'open' });
+  db.upsertTicket({ id: 'H', source: 's', job: 'review', intent: 'open', blockers: ['G'] });
+  db.upsertTicket({ id: 'H-1', source: 's', parent: 'H', job: 'build', intent: 'open', blockers: ['X'] });
   await drive(c, db, 'G', t => t.stage === 'done');
   assert.deepEqual(tracker.released.sort(), [['G', 'H'], ['X', 'H-1']]);
   await c.tick(); await c.settle();
@@ -226,7 +226,7 @@ test('at the review round cap the outcome asks its owner instead of writing more
     return { status: 'done', result: `round ${reviews}`, verdict: 'more', tickets: [{ title: `Try ${reviews}` }] };
   } };
   const c = engine(db, { agent, tracker }, { review: capped(2), build: BUILD });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   await drive(c, db, 'G', t => t.stage === 'waiting', 20);
   assert.equal(tracker.made.length, 2);
   assert.equal(reviews, 3);
@@ -240,7 +240,7 @@ test('the review round cap is 3 by default', async () => {
   const agent = { run: async ({ step }) => (step.id === 'make' ? { status: 'done', result: 'built' }
     : { status: 'done', result: 'more', verdict: 'more', tickets: [{ title: 'Again' }] }) };
   const c = engine(db, { agent, tracker });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   await drive(c, db, 'G', t => t.stage === 'waiting', 30);
   assert.equal(tracker.made.length, 3);
   assert.equal(db.ticket('G').stage, 'waiting');
@@ -252,7 +252,7 @@ test('an answer to the round cap question lets the review write the next rounds'
   const agent = { run: async ({ step }) => (step.id === 'make' ? { status: 'done', result: 'built' }
     : { status: 'done', result: 'more', verdict: 'more', tickets: [{ title: 'Again' }] }) };
   const c = engine(db, { agent, tracker }, { review: capped(1), build: BUILD });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   await drive(c, db, 'G', t => t.stage === 'waiting', 20);
   assert.equal(tracker.made.length, 1);
   await takeNote(db, 'G', { id: 'n1', text: 'Go on' });
@@ -267,7 +267,7 @@ test('a typed Stop at the round cap writes no more work', async () => {
   const agent = { run: async ({ step }) => (step.id === 'make' ? { status: 'done', result: 'built' }
     : { status: 'done', result: 'more', verdict: 'more', tickets: [{ title: 'Again' }] }) };
   const c = engine(db, { agent, tracker }, { review: capped(1), build: BUILD });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   await drive(c, db, 'G', t => t.stage === 'waiting', 20);
   assert.equal(tracker.made.length, 1);
   await takeNote(db, 'G', { id: 'n1', text: 'Stop, that is enough' });
@@ -282,7 +282,7 @@ test('a typed Stop at the round cap ends the review: no new review run starts on
   const agent = { run: async ({ step }) => (step.id === 'make' ? { status: 'done', result: 'built' }
     : { status: 'done', result: 'more', verdict: 'more', tickets: [{ title: 'Again' }] }) };
   const c = engine(db, { agent, tracker }, { review: capped(1), build: BUILD });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', stage: 'ready' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   await drive(c, db, 'G', t => t.stage === 'waiting', 20);
   await takeNote(db, 'G', { id: 'n1', text: 'Stop, that is enough' });
   for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
@@ -301,6 +301,6 @@ test('the configured parent job names the outcome job on every path: app head, t
   await c.tick(); await c.settle();
   assert.equal(db.ticket('O-9').job, 'verify');
   assert.equal(addGoal(db, { text: 'A typed goal' }, { job: 'verify' }).job, 'verify');
-  db.upsertTicket({ id: 'G-5', source: 'local', job: 'verify', stage: 'running' });
+  db.upsertTicket({ id: 'G-5', source: 'local', job: 'verify', intent: 'open' });
   assert.equal((await local({ db, defaultJob: 'make' }).create({ title: 'Work', parent: 'G-5' })).job, 'make');
 });

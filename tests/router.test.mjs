@@ -17,7 +17,7 @@ const BY_REPO = { lanes: [{ id: 'web', key: 'repo', values: ['web-app'], slots: 
 const L = (x = BY_REPO) => layoutOf(x.lanes, 0, x.pools);
 const ids = picks => picks.map(p => `${p.ticket.id}@${p.lane}`);
 // An outcome ABC-1 with tickets ABC-1-n; the goal ticket runs the review job.
-const goal = (db, id, o = {}) => db.upsertTicket({ id, source: 'test', job: 'review', stage: 'new', ...o });
+const goal = (db, id, o = {}) => db.upsertTicket({ id, source: 'test', job: 'review', intent: 'open', ...o });
 const kid = (db, id, parent, o = {}) => db.upsertTicket({ id, source: 'test', job: 'build', parent, outcome: parent, ...o });
 
 test('an outcome runs in the lane of its home repository', () => {
@@ -198,9 +198,9 @@ test('random boards keep the router invariants', () => {
     const pools = r() < 0.6 ? [{ id: 'P', jobs: ['review'], slots: Math.floor(r() * 2) }] : [];
     const lay = layoutOf(lanes, 0, pools);
     const goals = Array.from({ length: 1 + Math.floor(r() * 4) }, (_, i) => `G-${i}`);
-    for (const g of goals) { goal(db, g, { repo: pick(repos), stage: pick(['new', 'ready', 'done']) }); db.placeOutcome(g, { order: Math.floor(r() * 5) }); }
+    for (const g of goals) { goal(db, g, { repo: pick(repos), intent: pick(['open', 'open', 'closed']) }); db.placeOutcome(g, { order: Math.floor(r() * 5) }); }
     const kids = Array.from({ length: 2 + Math.floor(r() * 10) }, (_, i) => `K-${i}`);
-    for (const k of kids) kid(db, k, pick(goals), { rank: Math.floor(r() * 4), job: pick(['build', 'build', 'review', null]), stage: pick(['new', 'ready', 'ready', 'done', 'stopped', 'waiting']),
+    for (const k of kids) kid(db, k, pick(goals), { rank: Math.floor(r() * 4), job: pick(['build', 'build', 'review', null]), intent: pick(['open', 'open', 'open', 'closed', 'cancelled', 'open']),
       blockers: kids.filter(o => o !== k && r() < 0.1) });
     const B0 = board(db, lay);
     for (const k of kids) if (r() < 0.15 && !['done', 'stopped'].includes(db.ticket(k).stage) && B0.route(db.ticket(k))) {
@@ -237,7 +237,7 @@ test('random boards keep the router invariants', () => {
 
 test('a run that only re-checks its wait holds no slot, and a run that works does', () => {
   const db = fresh();
-  db.upsertTicket(T('w', { stage: 'waiting' })); db.upsertTicket(T('x')); db.upsertTicket(T('y'));
+  db.upsertTicket(T('w', { intent: 'open' })); db.upsertTicket(T('x')); db.upsertTicket(T('y'));
   // The controller marks a waiting run running while its job checks the wait; the wait step stays 'waiting'.
   db.startRun({ id: 'w#1', ticket: 'w', job: 'build', ttl: 1000 });
   db.setStep('w#1', 'build/make', 'done', 'ok');
@@ -251,7 +251,7 @@ test('a run that only re-checks its wait holds no slot, and a run that works doe
 test('a ticket with an open run is never started twice', () => {
   for (const state of ['running', 'waiting', 'interrupted', 'cancelling']) {
     const db = fresh();
-    db.upsertTicket(T('r', { stage: 'ready' })); db.upsertTicket(T('x'));
+    db.upsertTicket(T('r', { intent: 'open' })); db.upsertTicket(T('x'));
     db.startRun({ id: 'r#1', ticket: 'r', job: 'build', ttl: 1000 });
     db.moveRun('r#1', ['running'], state);
     if (state === 'running') db.setStep('r#1', 'build/merged', 'waiting'); // a wait re-check: no slot, and still not started again
@@ -280,7 +280,7 @@ test('explain names a held intent and an open billing question, never a queue po
   const db = fresh();
   db.upsertTicket(T('H-1', { repo: 'web-app', intent: 'held' }));
   db.upsertTicket(T('B-1', { repo: 'api-svc' }));
-  db.upsertTicket(T('A-1', { repo: 'api-svc', stage: 'stopped' }));
+  db.upsertTicket(T('A-1', { repo: 'api-svc', intent: 'cancelled' }));
   db.addEntry({ ticket: 'A-1', kind: 'finding', key: 'billing:api-svc:1', body: { repo: 'api-svc', round: 1, error: 'billing' } });
   const lx = L();
   assert.match(explain(db, 'H-1', lx.lanes, 1, lx.pools), /held/);
@@ -291,7 +291,7 @@ test('explain names a held intent and an open billing question, never a queue po
 test('a billing hold lifts once the owner answers, and planning writes nothing', async () => {
   const { runJob } = await import('../src/runner.mjs');
   const db = fresh();
-  db.upsertTicket(T('B-1', { repo: 'api-svc', stage: 'ready' }));
+  db.upsertTicket(T('B-1', { repo: 'api-svc', intent: 'open' }));
   const runbook = { id: 'b', steps: [{ id: 'checks', kind: 'wait', until: 'c' }] };
   const waits = { c: () => { throw Object.assign(new Error('checks refused: payments failed'), { kind: 'billing' }); } };
   await runJob(db, { run: 'r1', runbook, ticket: db.ticket('B-1'), waits, adapters: { tracker: { comment: async () => {} } } });

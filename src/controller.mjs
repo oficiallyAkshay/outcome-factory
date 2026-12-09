@@ -445,7 +445,7 @@ export function createController(db, cfg) {
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) })) return false;
         for (const p of db.runsOf(ticket.id).filter(p => p.state === 'paused')) db.moveRun(p.id, ['paused'], 'superseded');
-        db.upsertTicket({ ...db.ticket(ticket.id), lane });
+        db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
         return true;
       });
       if (!began) continue;

@@ -101,6 +101,40 @@ test('run-package-carries-recent-merges: the prompt names the merges on the name
   assert.equal(m.hash, sha('#11 Change the parser'));
 });
 
+test('run-package-carries-labels: the tracker labels of the ticket are stored with it, named in the prompt and recorded as an input', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', job: 'build', labels: ['bug', 'job:build'] });
+  db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it again' });
+  assert.deepEqual(db.ticket('T-1').labels, ['bug', 'job:build'], 'an update that names no labels keeps them');
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  let prompt;
+  const agent = cliAgent({ run: async (cmd, args, o) => { prompt = o.input; return sample; } });
+  await agent.run({ db, run: 'T-1#1', runbook, step: runbook.steps[0], ticket: db.ticket('T-1'), outputs: {} });
+  assert.match(prompt, /Labels on the ticket: bug, job:build/);
+  assert.equal(db.runInputs('T-1#1').find(i => i.role === 'labels').hash, sha('bug\njob:build'));
+});
+
+test('stale-input-refused: ticket text that changed under a run reaches its next agent step with a note, and nothing is cancelled', async () => {
+  const db = open();
+  const home = mkdtempSync(join(tmpdir(), 'of-stale-'));
+  writeFileSync(join(home, 'build.md'), 'Build the change.');
+  db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', body: 'The ask.', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const prompts = [];
+  const agent = cliAgent({ home, run: async (cmd, args, o) => {
+    prompts.push(o.input);
+    if (prompts.length === 1) db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', body: 'The new ask.' }); // the tracker changes the text mid-run
+    return sample;
+  } });
+  const rb = { id: 'build', steps: [{ id: 'one', kind: 'agent', index: 'build.md' }, { id: 'two', kind: 'agent', index: 'build.md' }, { id: 'three', kind: 'agent', index: 'build.md' }] };
+  const res = await runJob(db, { run: 'T-1#1', runbook: rb, ticket: db.ticket('T-1'), adapters: { agent } });
+  assert.equal(res.state, 'done');
+  assert.match(prompts[0], /The ask\./);
+  assert.match(prompts[1], /The new ask\./, 'the next step reads the new text');
+  assert.match(prompts[1], /ticket text changed/i, 'a note says so');
+  assert.doesNotMatch(prompts[2], /ticket text changed/i, 'the note is given once');
+});
+
 test('supplied-commands-fingerprinted: a code step records the hash of its command as an input', async () => {
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', job: 'build' });

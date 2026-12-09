@@ -7,6 +7,7 @@ import { layoutOf } from '../src/lanes.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { readFileSync } from 'node:fs';
+const asTicket = ({ stage, ...t }) => ({ ...t, source: 'linear' }); // the tracker's stage hint is the controller's, not a ticket field
 
 const issue = (id, over = {}) => ({ id: `uuid-${id}`, identifier: id, title: `Title ${id}`, sortOrder: -1, updatedAt: '2026-12-01T00:00:00.000Z',
   state: { name: 'Todo', type: 'unstarted' }, parent: null, project: null, labels: { nodes: [] },
@@ -30,7 +31,7 @@ test('the-priority-comes-from-the-tracker-and-is-stored-on-the-ticket', async ()
   const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl }).pull();
   assert.match(f.queries[0], /\bpriority\b/, 'the pull asks the tracker for the priority');
   const db = open();
-  for (const e of evs) db.upsertTicket({ ...e.payload, source: 'linear' });
+  for (const e of evs) db.upsertTicket(asTicket(e.payload));
   assert.equal(db.ticket('T-1').priority, 1, 'Linear priority 1 is Urgent');
   assert.equal(db.ticket('T-2').priority, 3);
   assert.equal(db.ticket('T-3').priority, 0, 'no priority is 0');
@@ -41,7 +42,7 @@ test('the-priority-comes-from-the-tracker-and-is-stored-on-the-ticket', async ()
 
 const clock = (start = 1000) => { let t = start; return () => ++t; };
 const ids = picks => picks.map(p => `${p.ticket.id}@${p.lane}`);
-const goal = (db, id, o = {}) => db.upsertTicket({ id, source: 'test', job: 'review', stage: 'new', ...o });
+const goal = (db, id, o = {}) => db.upsertTicket({ id, source: 'test', job: 'review', intent: 'open', ...o });
 const kid = (db, id, parent, o = {}) => db.upsertTicket({ id, source: 'test', job: 'build', parent, outcome: parent, ...o });
 
 test('an-urgent-ticket-is-picked-before-every-other-ready-ticket', () => {
@@ -73,7 +74,7 @@ test('an-urgent-ticket-lifts-the-hold-of-its-blockers', () => {
   goal(db, 'B-1'); kid(db, 'B-2', 'B-1', { priority: 1, blockers: ['A-3'] });
   // B-2 waits on A-3, which waits on A-4, which waits on A-5 (unknown here): nothing of that chain is ready yet.
   assert.deepEqual(ids(plan(db, lane)), ['C-2@all']);
-  kid(db, 'A-5', 'A-1', { stage: 'done' });
+  kid(db, 'A-5', 'A-1', { intent: 'closed' });
   // A-4 holds the Urgent ticket, so it goes before C-2 (the first outcome) and A-2 (its own outcome's first ticket).
   assert.deepEqual(ids(plan(db, lane)), ['A-4@all']);
 });
@@ -96,7 +97,7 @@ test('an-urgent-ticket-needs-no-outcome-to-be-picked', async () => {
   const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, outcomes: ['T-1'] }).pull();
   assert.deepEqual(evs.map(e => e.ticket), ['T-1', 'T-2', 'T-9']);
   const db = open(':memory:', { now: clock() });
-  for (const e of evs) db.upsertTicket({ ...e.payload, source: 'linear' });
+  for (const e of evs) db.upsertTicket(asTicket(e.payload));
   assert.deepEqual(ids(plan(db, layoutOf([{ id: 'all', catchAll: true, slots: 1 }], 0, []))), ['T-9@all']);
 });
 

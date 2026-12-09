@@ -1,4 +1,4 @@
-{ "id": "build", "description": "Build a ticket, push it, open or reuse a pull request, arm the merge, wait for it to merge.",
+{ "id": "build", "description": "Build a ticket, push it, open or reuse a pull request, arm the merge, wait for it to merge and, when the config names a deploy, for the deploy.",
   "steps": [
     { "id": "make", "kind": "agent", "index": "index/build.md", "retries": 1 },
     { "id": "check", "kind": "code", "run": "repo.check", "command": "true", "onFail": "make", "maxRedo": 2,
@@ -7,5 +7,6 @@
     { "id": "pr", "kind": "code", "run": "github.pr.open", "retries": 1 },
     { "id": "arm", "kind": "code", "run": "github.pr.arm", "retries": 1 },
     { "id": "merged", "kind": "wait", "until": "github.pr.merged", "onConflict": "make", "maxRedo": 2 },
+    { "id": "deployed", "kind": "wait", "until": "github.deploy.done", "description": "Held until the deploy of the merged commit is done; met at once when the repository config names no deploy." },
     { "id": "report", "kind": "code", "run": "tracker.comment" }
   ] }

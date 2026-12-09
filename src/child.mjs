@@ -17,7 +17,7 @@ export async function fileChild(db, adapters, parent, spec) {
   const made = await adapters.tracker.create({ ...t, parent, key });
   // The ticket row and the 'made' record go in together, so a retry finds the record or finds neither.
   db.tx(() => {
-    if (!db.ticket(made.id)) db.upsertTicket({ stage: 'new', title: t.title, body: t.body ?? null, parent, blockers: t.blockers ?? [], job: t.job ?? null, ...made, source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
+    if (!db.ticket(made.id)) db.upsertTicket({ title: t.title, body: t.body ?? null, parent, blockers: t.blockers ?? [], job: t.job ?? null, ...made, source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
     if (key && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
   });
   return made.id;

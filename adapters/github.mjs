@@ -71,7 +71,7 @@ export const MERGE_LATER = 'merge-when-green';
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
 // requiredCheck: the one check that decides a merge; empty = every check counts.
-export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {} } = {}) {
+export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy } = {}) {
   const { callMs = 120_000, pushMs = 300_000, grace } = limits; // the policy's call and push timeouts and kill grace (the engine passes them)
   // The repository's base branch and remote (adapters.agent.base and remote): the one value every push, diff and pull
   // request here uses, the same one the run's worktree started from. Not set: the remote's default branch, origin.
@@ -207,6 +207,17 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
         for (const [os, b] of Object.entries(t?.billable ?? {})) cost += (b.total_ms / 60_000) * (minuteCost[os] ?? 0);
       }
       return { head, minutes: ms / 60_000, cost: Math.round(cost * 1e6) / 1e6 };
+    },
+    // The deploy of a merged pull request's commit: null when the config names no deploy environment, else success,
+    // failure (any deployment failed or errored) or pending (none yet, or one still goes).
+    async deploy(number) {
+      if (!deploy) return null;
+      const sha = (await json('pr', 'view', String(number), '--json', 'mergeCommit'))?.mergeCommit?.oid;
+      const list = sha ? (await json('api', `${api}/deployments?sha=${sha}&environment=${deploy}`)) ?? [] : [];
+      const states = [];
+      for (const d of list) states.push((await json('api', `${api}/deployments/${d.id}/statuses?per_page=1`))?.[0]?.state);
+      if (states.some(x => x === 'failure' || x === 'error')) return 'failure';
+      return states.length && states.every(x => x === 'success') ? 'success' : 'pending';
     },
     // true: conflicts with the base; false: merges cleanly; null: GitHub has not worked it out yet.
     async conflicts(number) {

@@ -221,6 +221,8 @@ const MIGRATIONS = [
   // 32: the entry kinds have one list, the $defs of schemas/entry.json, checked with each body by the write verb; the
   // trigger that held a second copy of the list is gone.
   `DROP TRIGGER IF EXISTS entries_kind_known;`,
+  // 33: the tracker's label names, stored with the ticket for the run package.
+  `ALTER TABLE tickets ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -296,7 +298,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   };
   // Rows are fresh objects from SQLite, so they are filled in place; most tickets have no blockers.
   const row = r => {
-    if (r) r.blockers = r.blockers === '[]' ? [] : r.blockers ? JSON.parse(r.blockers) : undefined;
+    if (r) { r.blockers = r.blockers === '[]' ? [] : r.blockers ? JSON.parse(r.blockers) : undefined; if (r.labels) r.labels = JSON.parse(r.labels); }
     return r;
   };
 
@@ -365,17 +367,17 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (cur.source && own(t.source) && !own(cur.source)) throw new Error(`ticket ${t.id} is owned by ${cur.source}`);
       // An update the tracker made before the one stored is old news: the ticket keeps the newer data.
       if (t.seen && cur.seen && t.seen < cur.seen) return api.ticket(t.id);
-      const m = { rank: 0, priority: 0, blockers: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
-      const intent = t.intent ?? (t.stage !== undefined && t.stage !== cur.stage ? intentOfStage(t.stage) : cur.intent ?? 'open');
+      const m = { rank: 0, priority: 0, blockers: [], labels: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
+      const intent = t.intent ?? cur.intent ?? 'open';
       // A reopen (closed or cancelled, then open) is a restart: a run that stopped before it no longer stops the ticket.
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
       const first = cur.stage ?? stageOf({ ...m, intent, opened }, stageFacts(db, [m.id]).get(m.id));
-      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,updated)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
+      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,updated,labels)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
-        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, updated=excluded.updated`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, now());
+        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, updated=excluded.updated, labels=excluded.labels`)
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, now(), JSON.stringify(m.labels));
       if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
       api.refreshStage(t.id);
       // A new outcome takes the next order, so outcomes start in the order they were made.
@@ -443,7 +445,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // The tracker's intent for a ticket: open, held, closed or cancelled. The stage follows from it and the runs.
     setIntent(id, intent) {
       const t = api.ticket(id);
-      if (t) api.upsertTicket({ ...t, intent });
+      if (t) api.upsertTicket({ id, source: t.source, intent });
       return api.ticket(id)?.stage ?? null;
     },
     // Restart a stopped ticket: a ticket the tracker cancelled is open again, and a run that stopped before now no
@@ -458,7 +460,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // A ticket stated by a stage name (done, stopped, or open), then its stage refreshed. lane: the lane it runs in.
     setStage(id, stage, extra = {}) {
       const t = api.ticket(id);
-      if (t) api.upsertTicket({ ...t, ...extra, intent: intentOfStage(stage) });
+      if (t) api.upsertTicket({ id, source: t.source, ...extra, intent: intentOfStage(stage) });
     },
     // An outcome's Done-when lines in order: { line, text, state, value, evidence, run, at }. line counts from 1.
     lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),

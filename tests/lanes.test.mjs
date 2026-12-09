@@ -9,6 +9,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { loadConfig, setLaneMode, watchConfig } from '../src/config.mjs';
 import { layoutOf } from '../src/lanes.mjs';
+const echo = ({ updated, change, ...row }) => row; // a tracker's echo of a ticket carries no derived field
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const clock = () => { let t = 1000; return () => ++t; };
@@ -161,7 +162,7 @@ test('a withdrawn build stays ready when the tracker still says it is in progres
   await ctl.settle();
   await ctl.tick();
   assert.equal(db.ticket('w3').stage, 'ready');
-  db.addEvent({ key: 'e-echo', source: 'linear', type: 'ticket.upsert', ticket: 'w3', payload: { ...db.ticket('w3'), stage: 'running' } });
+  db.addEvent({ key: 'e-echo', source: 'linear', type: 'ticket.upsert', ticket: 'w3', payload: { ...echo(db.ticket('w3')), stage: 'running' } });
   await ctl.tick();
   assert.equal(db.ticket('w3').stage, 'ready', 'the tracker echo does not mark it running');
   ctl.configure({ lanes: [lane('x', 'live')] });

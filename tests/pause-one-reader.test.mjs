@@ -11,7 +11,7 @@ async function setup(opts = {}) {
   const file = join(mkdtempSync(join(tmpdir(), 'of-pause-')), 'outcome-factory.json');
   writeFileSync(file, JSON.stringify(cfg));
   const db = open();
-  db.upsertTicket({ id: 'P-1', source: 't', job: 'build', stage: 'ready' });
+  db.upsertTicket({ id: 'P-1', source: 't', job: 'build', intent: 'open' });
   const srv = createApi(db, { ...cfg, configFile: file, ...opts }).listen(0);
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;

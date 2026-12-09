@@ -15,11 +15,10 @@ export const REVIEW_JOB = 'review';
 // The review rounds an outcome may write before it asks its owner whether to go on.
 export const REVIEW_ROUNDS = DEFAULT_POLICY.reviewRounds; // the policy default, not a second literal
 
-// Make (or update) an outcome head: no parent, work, and the review job. A new one is ready unless a stage is given;
-// an update keeps the stage it has.
+// Make (or update) an outcome head: no parent, work, and the review job. A new one is open; an update keeps its intent.
 export function createOutcome(db, t, { job } = {}) {
   job ||= REVIEW_JOB;
-  return db.upsertTicket({ ...(db.ticket(t.id) ? {} : { stage: 'ready' }), ...t, parent: null, kind: 'work', job });
+  return db.upsertTicket({ ...t, parent: null, kind: 'work', job });
 }
 
 // What a typed goal states, checked: { id, title, body, repo }. Its first line is the title; the whole text is the body.
@@ -41,7 +40,7 @@ export function planGoal(db, { text, repo = null } = {}, { repos = null } = {}) 
 export function addGoal(db, input, { repos = null, job = undefined, id = undefined } = {}) {
   return db.tx(() => {
     const g = planGoal(db, input, { repos });
-    return createOutcome(db, { id: id ?? g.id, source: 'local', title: g.title, body: g.body, blockers: [], stage: 'ready', repo: g.repo }, { job });
+    return createOutcome(db, { id: id ?? g.id, source: 'local', title: g.title, body: g.body, blockers: [], repo: g.repo }, { job });
   });
 }
 

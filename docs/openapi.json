@@ -120,6 +120,13 @@
               "type": "string"
             }
           },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The tracker's label names on the ticket, given to the agent in the run package."
+          },
           "rank": {
             "type": "number"
           },
@@ -676,6 +683,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The tracker's label names on the ticket, given to the agent in the run package."
           },
           "rank": {
             "type": "number"

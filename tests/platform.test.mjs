@@ -117,7 +117,7 @@ test('sleep prevention holds one caffeinate while any job runs', () => {
 
 test('the controller starts no new slots while the guard says busy, and keeps the machine awake during jobs', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'T-1', source: 'test', job: 'j', outcome: 'a', rank: 1, stage: 'ready' });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'j', outcome: 'a', rank: 1, intent: 'open' });
   const seen = [];
   const awake = { acquire: () => seen.push('up'), release: () => seen.push('down') };
   let busy = true;
@@ -133,7 +133,7 @@ test('the controller starts no new slots while the guard says busy, and keeps th
 test('a load guard that hangs or throws does not stall the tick: it counts as not busy', async () => {
   for (const guard of [() => new Promise(() => {}), async () => { throw new Error('vm_stat wedged'); }]) {
     const db = open(':memory:');
-    db.upsertTicket({ id: 'T-1', source: 'test', job: 'j', outcome: 'a', rank: 1, stage: 'ready' });
+    db.upsertTicket({ id: 'T-1', source: 'test', job: 'j', outcome: 'a', rank: 1, intent: 'open' });
     const logs = [];
     const c = createController(db, { lanes: [{ id: 'any', catchAll: true, slots: 1 }], slots: 1, policy: { callTimeout: 50 }, log: m => logs.push(m),
       runbooks: { j: { id: 'j', steps: [{ id: 's', kind: 'code', run: 'ok' }] } }, code: { ok: () => 'ok' }, guard });

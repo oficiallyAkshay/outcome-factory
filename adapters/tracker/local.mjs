@@ -20,7 +20,7 @@ export function nextId(db, prefix, taken = () => false) {
 export function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work' }) {
   const p = parent ? db.ticket(parent) : null;
   return { id: nextId(db, parent ?? 'T'), source: 'local', title, body: body ?? null, parent: parent ?? null, blockers,
-    job: kind === 'gate' ? null : job, kind, outcome: p?.outcome ?? parent ?? null, repo: p?.repo ?? null, stage: 'new' };
+    job: kind === 'gate' ? null : job, kind, outcome: p?.outcome ?? parent ?? null, repo: p?.repo ?? null };
 }
 
 export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 'build' }) {
@@ -39,12 +39,12 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
     },
     async unblock(blocker, id) {
       const t = db.ticket(id);
-      if (t?.blockers.includes(blocker)) db.upsertTicket({ ...t, blockers: t.blockers.filter(b => b !== blocker) });
+      if (t?.blockers.includes(blocker)) db.upsertTicket({ id, source: t.source, blockers: t.blockers.filter(b => b !== blocker) });
     },
     async tick(id, line, text) {
       const t = db.ticket(id);
       const body = tickLine(t?.body, line, text);
-      if (body !== null) db.upsertTicket({ ...t, body });
+      if (body !== null) db.upsertTicket({ id, source: t.source, body });
     },
   };
 }
