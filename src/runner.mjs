@@ -4,7 +4,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
-import { findingsOf, pickQuestion, filePicks, picksOf, pickGated } from './picks.mjs';
+import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
@@ -226,10 +226,19 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         noteProof(db, ticket, `${run}:${step.id}`, out?.proof);
         // The findings are read before the output is cut to its cap: the question holds their full text.
-        const found = step.kind === 'agent' && out?.status === 'done' ? findingsOf(out) : [];
+        let found = step.kind === 'agent' && out?.status === 'done' ? findingsOf(out) : [];
+        // The last agent step of a job whose ticket must ask the owner never ends with nothing to ask (src/picks.mjs, pickRequired): a numbered
+        // list in the result is read as the findings; a result with no readable findings and no plain "no findings" fails the step. It never goes to done.
+        let required = false;
+        if (step.kind === 'agent' && out?.status === 'done' && !found.length && !(runbook.steps ?? []).slice(runbook.steps.indexOf(step) + 1).some(x => x.kind === 'agent')) {
+          required = await pickRequired(adapters, ticket, runbook);
+          if (required) found = findingsOf(out, { loose: true });
+          if (required && !found.length && !declaresNoFindings(out))
+            return failStep(db, run, sid, Object.assign(new Error(`the audit ended with no question for the owner: its result holds no findings list the engine can read and does not say there are no findings. Start of the result: ${String(out?.result ?? '').slice(0, 300)}`), { kind: 'fatal' }), rules.classes);
+        }
         const gatedBy = found.length ? { result: out?.result } : null; // the text the gate reads, before the cap cuts it
         out = capOutput(out, cap);
-        if (found.length && await pickGated(adapters, ticket, runbook, gatedBy)) {
+        if (found.length && (required || await pickGated(adapters, ticket, runbook, gatedBy))) {
           const round = await raise(db, ticket.id, pickQuestion(found, { repo: ticket.repo }), adapters, rules);
           db.setStep(run, sid, 'waiting', { picks: { round, out } });
           return { state: 'waiting', step: sid, asked: round };

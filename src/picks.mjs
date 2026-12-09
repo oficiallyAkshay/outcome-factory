@@ -70,7 +70,9 @@ export function findingsOf(out, { loose = false } = {}) {
     const key = slug(c ? c[1] : t) || `finding-${found.length + 1}`;
     found.push({ key, title: key, text: (c ? c[2] : t).trim() });
   }
-  return found.filter(f => f.text);
+  const listed = found.filter(f => f.text);
+  // The phrase is there but its items are not "(n) name: text" (the lost audits wrote "1. Title. Current: ..." after it): the loose reader takes them.
+  return !listed.length && loose ? looseFindings(out?.result) : listed;
 }
 
 // What the owner reads as a choice: the finding's short title in sentence case, never its slug. Its own title when it has one that is
@@ -179,6 +181,24 @@ export async function pickGated(adapters, ticket, runbook, out = null) {
   if (runbook?.id === 'audit') return true;
   if (/for the owner to pick:/i.test(typeof out?.result === 'string' ? out.result : '')) return true;
   try { return isPickGated(await adapters?.tracker?.roles?.(ticket.id)); } catch { return true; }
+}
+
+// A step whose ticket must put its result to the owner as a pick (the ticket's role record says audit-pick or owner-review, or the
+// runbook is the audit) may not end with nothing to ask. This is the check of that rule: true when the role record says so. A role
+// read that fails is not a pick need (the ticket may be any build); a result that carries findings is still asked (pickGated).
+export async function pickRequired(adapters, ticket, runbook) {
+  if (runbook?.id === 'audit') return true;
+  try { return isPickGated(await adapters?.tracker?.roles?.(ticket.id)); } catch { return false; }
+}
+
+// Does the result say, in so many words, that there is nothing to pick? An empty `findings` list, or text that says "no finding(s)" /
+// "nothing to fix" and holds no numbered list and no "for the owner's pick" phrase. Anything else with no readable list is a fault.
+export function declaresNoFindings(out) {
+  if (Array.isArray(out?.findings)) return out.findings.length === 0;
+  if (out?.findings === 0) return true;
+  const t = typeof out?.result === 'string' ? out.result : '';
+  if (/for (?:the owner|your|his) (?:to )?pick|\(?\b1[.)]\s+\**[A-Za-z]/i.test(t)) return false;
+  return /\bno findings?\b|\bnothing to (?:fix|pick)\b|\bfound nothing\b|\bno issues? found\b/i.test(t);
 }
 
 // Where the picks go: the audit's conductor (its parent; the audit itself when it has none). line: the Done-when line of that
