@@ -19,9 +19,10 @@ export async function fileChild(db, adapters, parent, spec) {
   if (had) return had.body.id;
   // A ticket filed under an outcome carries its repository: its own, else its parent's (a filed ticket with no repo label gets no job and never runs;
   // OSS-1987, 1995, 1996, 1997). A gate, and a head over several repositories (noRepo), have none. A ticket meant for the owner's look
-  // ("Owner review: yes" in its text) carries the owner-review role.
+  // ("Owner review: yes" in its text, or a parent for his look) carries the owner-review role.
   const repo = t.kind === 'gate' || t.noRepo ? null : t.repo ?? db.ticket(place)?.repo ?? db.ticket(parent)?.repo ?? null;
-  const roles = t.roles?.length ? t.roles : /^\s*Owner review:\s*yes\b/im.test(t.body ?? '') ? ['owner-review'] : [];
+  const reviewed = /^\s*Owner review:\s*yes\b/im.test(t.body ?? '') || db.ticket(parent)?.roles?.includes('owner-review');
+  const roles = t.roles?.length ? t.roles : reviewed && t.kind !== 'gate' ? ['owner-review'] : [];
   const made = await adapters.tracker.create({ ...t, ...(repo ? { repo } : {}), ...(roles.length ? { roles } : {}), parent: place, ...(under === undefined ? {} : { teamFrom: parent }), key });
   // line: the parent's Done-when line the child serves. The tracker does not keep it, so it is stored here, also on a
   // ticket the tracker's create (or a pull that came first) already wrote.

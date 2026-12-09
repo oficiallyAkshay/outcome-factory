@@ -4,6 +4,7 @@
  "branch":{"type":"string"},
  "choices":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","required":["label"],"properties":{"label":{"type":"string"},"description":{"type":"string"}}}]}},
  "class":{"type":"string"},
+ "multi":{"type":"boolean"},
  "suggestion":{"type":["string","null"]},
  "command":{"type":"string","maxLength":8000},
  "commands":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":8000}},
