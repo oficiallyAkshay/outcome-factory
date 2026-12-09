@@ -11,7 +11,86 @@ import { stageOf, stageFacts, openQuestionRows, doneWhen, OPEN_RUN } from './sta
 import { DEFAULT_POLICY } from './policy.mjs';
 
 
-// Append only: never edit a shipped migration; add the next number.
+// Never edit a shipped migration; add the next number. Step 7 takes a v0.3.0 database (the last release) to the current shape.
+const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
+const COUNTED = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
+const OPEN = `'running','waiting','interrupted','cancelling'`, ENDED = `'done','failed','cancelled','superseded'`;
+const ADDED = {
+  tickets: ['team TEXT', `kind TEXT NOT NULL DEFAULT 'work'`, `intent TEXT NOT NULL DEFAULT 'open'`, 'opened INTEGER', 'seen TEXT', COUNT,
+    'priority INTEGER NOT NULL DEFAULT 0', `labels TEXT NOT NULL DEFAULT '[]'`],
+  runs: [COUNT, 'model TEXT', 'account TEXT', 'cost REAL', 'tokens INTEGER', 'repo_commit TEXT', 'ci_minutes REAL', 'ci_cost REAL', 'end_reason TEXT',
+    'epoch INTEGER NOT NULL DEFAULT 0', 'runbook_hash TEXT', 'job_pid INTEGER', 'job_started TEXT'],
+  events: ['attempts INTEGER NOT NULL DEFAULT 0', 'retry_at INTEGER'],
+  steps: [COUNT], entries: [COUNT],
+};
+// The kernel refuses a value it does not know in these columns.
+const KNOWN = [['runs', 'state', 'run state', `${OPEN},${ENDED}`], ['steps', 'state', 'step state', `'running','waiting','done','failed','redo','interrupted'`],
+  ['tickets', 'intent', 'ticket intent', `'open','held','closed','cancelled'`]];
+// A write the kernel aborts, by trigger name, table, event and the condition that aborts it.
+const ABORT = (name, on, table, when, text) => `CREATE TRIGGER ${name} BEFORE ${on} ON ${table} ${when ? `WHEN ${when} ` : ''}BEGIN SELECT RAISE(ABORT, '${text}'); END;`;
+// The backfills run before the triggers exist, so rows from the release keep change 0. Of two triggers that abort a write, the one
+// created later fires first: the state triggers come last, so a value the kernel does not know is refused by that name.
+const FROM_V030 = `${Object.entries(ADDED).flatMap(([t, cols]) => cols.map(c => `ALTER TABLE ${t} ADD COLUMN ${c};`)).join('\n  ')}
+  CREATE TABLE outcomes (id TEXT PRIMARY KEY, ord INTEGER NOT NULL, created INTEGER NOT NULL, ${COUNT});
+  CREATE TABLE lines (outcome TEXT NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','met','not met')), value TEXT, evidence TEXT, run TEXT, at INTEGER, ${COUNT},
+    PRIMARY KEY (outcome, line));
+  CREATE TABLE lessons (id TEXT PRIMARY KEY, text TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'all',
+    status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','kept','retired')), runs TEXT NOT NULL DEFAULT '[]', at INTEGER NOT NULL, ${COUNT});
+  CREATE TABLE lesson_status (lesson TEXT NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE alarms (key TEXT PRIMARY KEY, ticket TEXT, text TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1,
+    first INTEGER NOT NULL, last INTEGER NOT NULL, ${COUNT});
+  CREATE TABLE blobs (hash TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE run_inputs (run TEXT NOT NULL, step TEXT NOT NULL, role TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE account_usage (key TEXT PRIMARY KEY, account TEXT NOT NULL, amount REAL NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE account_state (account TEXT PRIMARY KEY, exhausted_until INTEGER);
+  INSERT INTO outcomes (id, ord, created) SELECT k, row_number() OVER (ORDER BY first), at FROM
+    (SELECT coalesce(outcome, parent, id) k, min(rowid) first, min(updated) at FROM tickets GROUP BY k);
+  UPDATE tickets SET intent='closed' WHERE stage='done';
+  UPDATE tickets SET intent='cancelled' WHERE stage='stopped'
+    AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.ticket=tickets.id AND runs.state IN ('failed','cancelled'));
+  UPDATE runs SET state='cancelled', claim_until=NULL, ended=coalesce(ended, CAST(strftime('%s','now') AS INTEGER)*1000)
+    WHERE state IN (${OPEN}) AND EXISTS (SELECT 1 FROM runs r2 WHERE r2.ticket=runs.ticket AND r2.state IN (${OPEN})
+      AND (r2.started > runs.started OR (r2.started = runs.started AND r2.rowid > runs.rowid)));
+  UPDATE runs SET end_reason='keep_open' WHERE EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND json_valid(s.output) AND json_extract(s.output,'$.keepOpen')=1);
+  UPDATE runs SET end_reason='withdrawn' WHERE EXISTS (SELECT 1 FROM entries e WHERE e.ticket=runs.ticket AND e.key='withdrawn:' || runs.id);
+  UPDATE runs SET state='superseded' WHERE state='paused';
+  INSERT OR IGNORE INTO meta (key,value) SELECT 'pr:'||run, CAST(substr(u, instr(u,'/pull/')+6) AS INTEGER)
+    FROM (SELECT run, json_extract(output, CASE json_type(output) WHEN 'text' THEN '$' ELSE '$.url' END) u FROM steps WHERE run IN (SELECT id FROM runs WHERE ended IS NULL))
+    WHERE u LIKE 'http%/pull/%' GROUP BY run;
+  INSERT OR IGNORE INTO meta (key,value) VALUES ('change','0');
+  ${COUNTED.map(t => `CREATE INDEX ${t}_change ON ${t}(change);`).join('\n  ')}
+  CREATE INDEX steps_state ON steps(state);
+  CREATE INDEX steps_at ON steps(at);
+  CREATE INDEX entries_kind ON entries(kind, ticket);
+  CREATE INDEX tickets_parent ON tickets(parent);
+  CREATE INDEX tickets_updated ON tickets(updated);
+  CREATE INDEX events_ticket_at ON events(ticket, at, type);
+  CREATE INDEX run_inputs_run ON run_inputs(run);
+  CREATE INDEX alarms_ticket ON alarms(ticket);
+  CREATE INDEX lesson_status_lesson ON lesson_status(lesson);
+  CREATE UNIQUE INDEX runs_one_open ON runs(ticket) WHERE state IN (${OPEN});
+  ${COUNTED.flatMap(t => [['INSERT', ''], ['UPDATE', `WHEN NEW.change IS OLD.change${t !== 'runs' ? '' : ` AND NOT (NEW.claim_until IS NOT OLD.claim_until
+      AND NEW.state IS OLD.state AND NEW.owner IS OLD.owner AND NEW.epoch IS OLD.epoch AND NEW.ended IS OLD.ended)`}`]].map(([on, when]) =>
+    `CREATE TRIGGER ${t}_change_${on.toLowerCase()} AFTER ${on} ON ${t} ${when} BEGIN
+      UPDATE meta SET value=value+1 WHERE key='change';
+      UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`)).join('\n  ')}
+  ${ABORT('runs_end_once', 'UPDATE OF state', 'runs', `OLD.state IN (${ENDED}) AND NEW.state IS NOT OLD.state`, 'a run ends once')}
+  ${ABORT('events_append_only', 'UPDATE', 'events', `NEW.key IS NOT OLD.key OR NEW.source IS NOT OLD.source OR NEW.type IS NOT OLD.type
+    OR NEW.ticket IS NOT OLD.ticket OR NEW.payload IS NOT OLD.payload OR NEW.at IS NOT OLD.at`, 'events are append only')}
+  ${ABORT('events_never_deleted', 'DELETE', 'events', '', 'events are append only')}
+  ${ABORT('entries_decision_kept', 'UPDATE', 'entries', `OLD.kind IN ('question','answer') AND (NEW.key IS NOT OLD.key OR NEW.ticket IS NOT OLD.ticket
+    OR NEW.kind IS NOT OLD.kind OR NEW.round IS NOT OLD.round OR NEW.body IS NOT OLD.body OR NEW.at IS NOT OLD.at)`, 'a question and an answer are never changed')}
+  ${ABORT('entries_decision_never_deleted', 'DELETE', 'entries', `OLD.kind IN ('question','answer')`, 'a question and an answer are never deleted')}
+  ${ABORT('steps_run_open', 'INSERT', 'steps', `EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN (${ENDED}))`, 'a step is written only while its run is open')}
+  ${ABORT('steps_done_final', 'UPDATE OF state', 'steps', `OLD.state='done' AND NEW.state NOT IN ('done','redo')`, 'a done step is final')}
+  ${ABORT('steps_run_open_update', 'UPDATE', 'steps', `EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN (${ENDED}))`, 'a step is written only while its run is open')}
+  ${KNOWN.flatMap(([t, c, what, vals]) => [['INSERT', ''], ['UPDATE OF ' + c, '_update']].map(([on, n]) =>
+    ABORT(`${t}_${c}_known${n}`, on, t, `NEW.${c} NOT IN (${vals})`, `a ${what} is not known`)).join('\n  ')).join('\n  ')}
+  CREATE TRIGGER lesson_status_new AFTER INSERT ON lessons BEGIN
+    INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, NEW.at); END;
+  CREATE TRIGGER lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
+    INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`;
 const MIGRATIONS = [
   // 1: the v0.1 tables.
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
@@ -39,212 +118,13 @@ const MIGRATIONS = [
   `ALTER TABLE tickets ADD COLUMN repo TEXT;`,
   // 6: the small key-value table for intake cursors and the Linear push cursor.
   `CREATE TABLE IF NOT EXISTS intake (name TEXT PRIMARY KEY, value TEXT NOT NULL);`,
-  // 7: the tracker team of a ticket, and each outcome's place in its lane: its wave and its order inside the wave.
-  // An outcome's key is its outcome, else its parent, else the ticket itself. Order starts in creation order.
-  `ALTER TABLE tickets ADD COLUMN team TEXT;
-  CREATE TABLE IF NOT EXISTS outcomes (id TEXT PRIMARY KEY, wave INTEGER NOT NULL DEFAULT 1, ord INTEGER NOT NULL, created INTEGER NOT NULL);
-  INSERT OR IGNORE INTO outcomes (id, wave, ord, created)
-    SELECT k, 1, row_number() OVER (ORDER BY first), at FROM
-    (SELECT coalesce(outcome, parent, id) k, min(rowid) first, min(updated) at FROM tickets GROUP BY k);`,
-  // 8: a ticket's kind under its outcome: work, or gate (a closing ticket, a round review). A gate never holds the
-  // outcome's review and closes with it. Every ticket from before is work.
-  `ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'work';`,
-  // 9: waves are gone. An outcome has only its lane and its order there; it waits on another only through blockers.
-  `ALTER TABLE outcomes DROP COLUMN wave;`,
-  // 10: the tracker's intent for a ticket (open, held, closed, cancelled) and when it was last reopened; the stage
-  // becomes a cache derived from intent and runs. A done ticket was closed; a stopped ticket with no failed or
-  // cancelled run was cancelled by the tracker; every other ticket is open, so its runs decide its stage.
-  `ALTER TABLE tickets ADD COLUMN intent TEXT NOT NULL DEFAULT 'open';
-  ALTER TABLE tickets ADD COLUMN opened INTEGER;
-  UPDATE tickets SET intent='closed' WHERE stage='done';
-  UPDATE tickets SET intent='cancelled' WHERE stage='stopped'
-    AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.ticket=tickets.id AND runs.state IN ('failed','cancelled'));`,
-  // 11: the kernel refuses bad writes. One open run per ticket (older duplicate open runs end as cancelled first);
-  // a run that ended (done, failed, cancelled, superseded) never moves again; events are append only (only the
-  // handled flag changes).
-  `UPDATE runs SET state='cancelled', claim_until=NULL, ended=coalesce(ended, CAST(strftime('%s','now') AS INTEGER)*1000)
-    WHERE state IN ('running','waiting','interrupted','cancelling') AND EXISTS (SELECT 1 FROM runs r2 WHERE r2.ticket=runs.ticket AND r2.state IN ('running','waiting','interrupted','cancelling')
-      AND (r2.started > runs.started OR (r2.started = runs.started AND r2.rowid > runs.rowid)));
-  CREATE UNIQUE INDEX IF NOT EXISTS runs_one_open ON runs(ticket) WHERE state IN ('running','waiting','interrupted','cancelling');
-  CREATE TRIGGER IF NOT EXISTS runs_end_once BEFORE UPDATE OF state ON runs
-    WHEN OLD.state IN ('done','failed','cancelled','superseded') AND NEW.state IS NOT OLD.state
-    BEGIN SELECT RAISE(ABORT, 'a run ends once'); END;
-  CREATE TRIGGER IF NOT EXISTS events_append_only BEFORE UPDATE ON events
-    WHEN NEW.key IS NOT OLD.key OR NEW.source IS NOT OLD.source OR NEW.type IS NOT OLD.type OR NEW.ticket IS NOT OLD.ticket
-      OR NEW.payload IS NOT OLD.payload OR NEW.at IS NOT OLD.at
-    BEGIN SELECT RAISE(ABORT, 'events are append only'); END;
-  CREATE TRIGGER IF NOT EXISTS events_never_deleted BEFORE DELETE ON events
-    BEGIN SELECT RAISE(ABORT, 'events are append only'); END;`,
-  // 12: the tracker's own update time of a ticket (seen), so an older update never overwrites a newer one; indexes for
-  // the queries each tick and the live stream run (waiting steps, entries by kind, children, recent changes).
-  `ALTER TABLE tickets ADD COLUMN seen TEXT;
-  CREATE INDEX IF NOT EXISTS steps_state ON steps(state);
-  CREATE INDEX IF NOT EXISTS steps_at ON steps(at);
-  CREATE INDEX IF NOT EXISTS entries_kind ON entries(kind, ticket);
-  CREATE INDEX IF NOT EXISTS tickets_parent ON tickets(parent);
-  CREATE INDEX IF NOT EXISTS tickets_updated ON tickets(updated);`,
-  // 13: an outcome's Done-when lines. The text comes from the tracker; state, value, evidence and the judging run
-  // come from the review. A state outside open, met and not met is refused.
-  `CREATE TABLE IF NOT EXISTS lines (outcome TEXT NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL,
-    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','met','not met')), value TEXT, evidence TEXT, run TEXT, at INTEGER,
-    PRIMARY KEY (outcome, line));`,
-  // 14: a change counter on tickets and runs, so a list returns only the rows changed after a counter (?since=).
-  // Each insert or update of a row takes the next number of one counter in meta. Rows from before keep 0.
-  `ALTER TABLE tickets ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
-  ALTER TABLE runs ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
-  CREATE INDEX IF NOT EXISTS tickets_change ON tickets(change);
-  CREATE INDEX IF NOT EXISTS runs_change ON runs(change);
-  INSERT OR IGNORE INTO meta (key,value) VALUES ('change','0');
-  ${['tickets', 'runs'].flatMap(t => [['insert', 'INSERT', ''], ['update', 'UPDATE', 'WHEN NEW.change IS OLD.change']].map(([n, on, when]) =>
-    `CREATE TRIGGER IF NOT EXISTS ${t}_change_${n} AFTER ${on} ON ${t} ${when} BEGIN
-      UPDATE meta SET value=value+1 WHERE key='change';
-      UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`)).join('\n  ')}`,
-  // 15: the run record. Each run's model, account, cost, tokens and the repository commit it started from; each input
-  // (runbook, rules, brief) by the hash of its content, a new row only when the content changed; blobs hold each
-  // content once (the same table as a question's attachments). Existing runs keep their rows, with the new facts empty.
-  `CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL, at INTEGER NOT NULL);
-  ALTER TABLE runs ADD COLUMN model TEXT;
-  ALTER TABLE runs ADD COLUMN account TEXT;
-  ALTER TABLE runs ADD COLUMN cost REAL;
-  ALTER TABLE runs ADD COLUMN tokens INTEGER;
-  ALTER TABLE runs ADD COLUMN repo_commit TEXT;
-  CREATE TABLE IF NOT EXISTS run_inputs (run TEXT NOT NULL, step TEXT NOT NULL, role TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL);
-  CREATE INDEX IF NOT EXISTS run_inputs_run ON run_inputs(run);`,
-  // 16: lessons. One row per lesson text (its id is a hash of the text); scope is all, repo:<name> or board:<name>;
-  // the kernel refuses any status but proposed, kept and retired. runs: the runs (or files) it came from.
-  `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, text TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'all',
-    status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','kept','retired')), runs TEXT NOT NULL DEFAULT '[]', at INTEGER NOT NULL);`,
-  // 17: a ticket's priority from the tracker: 0 none, 1 urgent, 2 high, 3 normal, 4 low. Every ticket from before has none.
-  `ALTER TABLE tickets ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;`,
-  // 18: each lesson's status changes, written by the kernel on every insert and status change. A lesson stored
-  // before this keeps its current status as its one change.
-  `CREATE TABLE IF NOT EXISTS lesson_status (lesson TEXT NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL);
-  CREATE INDEX IF NOT EXISTS lesson_status_lesson ON lesson_status(lesson);
-  INSERT INTO lesson_status (lesson, status, at) SELECT id, status, at FROM lessons;
-  CREATE TRIGGER IF NOT EXISTS lesson_status_new AFTER INSERT ON lessons BEGIN
-    INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, NEW.at); END;
-  CREATE TRIGGER IF NOT EXISTS lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
-    INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`,
-  // 19: the CI a run's pull requests used: minutes of their finished workflow runs, and the spend. Old runs keep none.
-  `ALTER TABLE runs ADD COLUMN ci_minutes REAL;
-  ALTER TABLE runs ADD COLUMN ci_cost REAL;`,
-  // 20: alarms. Each engine fault is one row by its key: the ticket it is about (or none), its latest text, how many
-  // times it came, and when it came first and last. A repeat counts up and writes no new row.
-  `CREATE TABLE IF NOT EXISTS alarms (key TEXT PRIMARY KEY, ticket TEXT, text TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1,
-    first INTEGER NOT NULL, last INTEGER NOT NULL);
-  CREATE INDEX IF NOT EXISTS alarms_ticket ON alarms(ticket);`,
-  // 21: why a run ended, as a field of the run: 'withdrawn' (cancelled because other work ranks ahead, not stopped) or
-  // 'keep_open' (a review that wrote more work or asked). It is written in the same statement as the move to the
-  // state. Runs from before get it from the step outputs and entries that held it.
-  `ALTER TABLE runs ADD COLUMN end_reason TEXT;
-  UPDATE runs SET end_reason='keep_open' WHERE EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND json_valid(s.output) AND json_extract(s.output,'$.keepOpen')=1);
-  UPDATE runs SET end_reason='withdrawn' WHERE EXISTS (SELECT 1 FROM entries e WHERE e.ticket=runs.ticket AND e.key='withdrawn:' || runs.id);`,
-  // 22: the one change counter (14) also numbers steps, entries, outcomes and Done-when lines, so the live stream
-  // can name every event by its change number and replay from one. Rows from before keep 0.
-  `${['steps', 'entries', 'outcomes', 'lines'].map(t => `ALTER TABLE ${t} ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
-  CREATE INDEX IF NOT EXISTS ${t}_change ON ${t}(change);`).join('\n  ')}
-  ${['steps', 'entries', 'outcomes', 'lines'].flatMap(t => [['insert', 'INSERT', ''], ['update', 'UPDATE', 'WHEN NEW.change IS OLD.change']].map(([n, on, when]) =>
-    `CREATE TRIGGER IF NOT EXISTS ${t}_change_${n} AFTER ${on} ON ${t} ${when} BEGIN
-      UPDATE meta SET value=value+1 WHERE key='change';
-      UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`)).join('\n  ')}`,
-  // 23: a run's claim epoch. Each takeover (a claim, or a move to running from another state) adds one; a job renews its
-  // claim only at the epoch it started under, so a job that lost its run finds out and stops.
-  `ALTER TABLE runs ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0;`,
-  // 24: an event that fails is tried again later, not dropped: how many tries it has had, and when the next is due.
-  `ALTER TABLE events ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
-  ALTER TABLE events ADD COLUMN retry_at INTEGER;`,
-  // 25: a step is written only while its run is open, and a done step is final (it may only be written done again,
-  // or sent back to redo by a redo). A stale writer cannot run a finished step again or write into an ended run.
-  `CREATE TRIGGER IF NOT EXISTS steps_run_open BEFORE INSERT ON steps
-    WHEN EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN ('done','failed','cancelled','superseded'))
-    BEGIN SELECT RAISE(ABORT, 'a step is written only while its run is open'); END;
-  CREATE TRIGGER IF NOT EXISTS steps_done_final BEFORE UPDATE OF state ON steps
-    WHEN OLD.state='done' AND NEW.state NOT IN ('done','redo')
-    BEGIN SELECT RAISE(ABORT, 'a done step is final'); END;
-  CREATE TRIGGER IF NOT EXISTS steps_run_open_update BEFORE UPDATE ON steps
-    WHEN EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN ('done','failed','cancelled','superseded'))
-    BEGIN SELECT RAISE(ABORT, 'a step is written only while its run is open'); END;`,
-  // 26: the account pool's two tables, which the accounts adapter used to create itself.
-  `CREATE TABLE IF NOT EXISTS account_usage (key TEXT PRIMARY KEY, account TEXT NOT NULL, amount REAL NOT NULL, at INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS account_state (account TEXT PRIMARY KEY, exhausted_until INTEGER);`,
-  // 27: a run owns the runbook it started with: the hash of its JSON (the text is a blob), so a resume after a runbook
-  // edit runs the same steps. A run from before this has none and reads the live runbook.
-  `ALTER TABLE runs ADD COLUMN runbook_hash TEXT;`,
-  // 28: alarms carry the change counter too, so the stream can name an alarm by its change number.
-  `ALTER TABLE alarms ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
-  CREATE INDEX IF NOT EXISTS alarms_change ON alarms(change);
-  CREATE TRIGGER IF NOT EXISTS alarms_change_insert AFTER INSERT ON alarms BEGIN
-    UPDATE meta SET value=value+1 WHERE key='change';
-    UPDATE alarms SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;
-  CREATE TRIGGER IF NOT EXISTS alarms_change_update AFTER UPDATE ON alarms WHEN NEW.change IS OLD.change BEGIN
-    UPDATE meta SET value=value+1 WHERE key='change';
-    UPDATE alarms SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`,
-  // 29: lessons carry the change counter too, so the stream can send a proposed or changed lesson.
-  `ALTER TABLE lessons ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
-  CREATE INDEX IF NOT EXISTS lessons_change ON lessons(change);
-  CREATE TRIGGER IF NOT EXISTS lessons_change_insert AFTER INSERT ON lessons BEGIN
-    UPDATE meta SET value=value+1 WHERE key='change';
-    UPDATE lessons SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;
-  CREATE TRIGGER IF NOT EXISTS lessons_change_update AFTER UPDATE ON lessons WHEN NEW.change IS OLD.change BEGIN
-    UPDATE meta SET value=value+1 WHERE key='change';
-    UPDATE lessons SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`,
-  // 30: the job process that holds a run: its pid and its start time, so a takeover can stop the old job's group.
-  `ALTER TABLE runs ADD COLUMN job_pid INTEGER;
-  ALTER TABLE runs ADD COLUMN job_started TEXT;`,
-  // 31: the kernel refuses a state, an intent or an entry kind it does not know (a typo no longer escapes every list; entry kinds are checked by the write verb, see 32),
-  // and a question or an answer, the typed decision record, is never changed or deleted once written.
-  `CREATE TRIGGER IF NOT EXISTS runs_state_known BEFORE INSERT ON runs
-    WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded','paused')
-    BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;
-  CREATE TRIGGER IF NOT EXISTS runs_state_known_update BEFORE UPDATE OF state ON runs
-    WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded','paused')
-    BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;
-  CREATE TRIGGER IF NOT EXISTS steps_state_known BEFORE INSERT ON steps
-    WHEN NEW.state NOT IN ('running','waiting','done','failed','redo','interrupted')
-    BEGIN SELECT RAISE(ABORT, 'a step state is not known'); END;
-  CREATE TRIGGER IF NOT EXISTS steps_state_known_update BEFORE UPDATE OF state ON steps
-    WHEN NEW.state NOT IN ('running','waiting','done','failed','redo','interrupted')
-    BEGIN SELECT RAISE(ABORT, 'a step state is not known'); END;
-  CREATE TRIGGER IF NOT EXISTS tickets_intent_known BEFORE INSERT ON tickets
-    WHEN NEW.intent NOT IN ('open','held','closed','cancelled')
-    BEGIN SELECT RAISE(ABORT, 'a ticket intent is not known'); END;
-  CREATE TRIGGER IF NOT EXISTS tickets_intent_known_update BEFORE UPDATE OF intent ON tickets
-    WHEN NEW.intent NOT IN ('open','held','closed','cancelled')
-    BEGIN SELECT RAISE(ABORT, 'a ticket intent is not known'); END;
-  CREATE TRIGGER IF NOT EXISTS entries_decision_kept BEFORE UPDATE ON entries
-    WHEN OLD.kind IN ('question','answer') AND (NEW.key IS NOT OLD.key OR NEW.ticket IS NOT OLD.ticket OR NEW.kind IS NOT OLD.kind
-      OR NEW.round IS NOT OLD.round OR NEW.body IS NOT OLD.body OR NEW.at IS NOT OLD.at)
-    BEGIN SELECT RAISE(ABORT, 'a question and an answer are never changed'); END;
-  CREATE TRIGGER IF NOT EXISTS entries_decision_never_deleted BEFORE DELETE ON entries
-    WHEN OLD.kind IN ('question','answer')
-    BEGIN SELECT RAISE(ABORT, 'a question and an answer are never deleted'); END;`,
-  // 32: the entry kinds have one list, the $defs of schemas/entry.json, checked with each body by the write verb; the
-  // trigger that held a second copy of the list is gone.
-  `DROP TRIGGER IF EXISTS entries_kind_known;`,
-  // 33: the tracker's label names, stored with the ticket for the run package.
-  `ALTER TABLE tickets ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';`,
-  // 34: no code writes the run state paused any more: an old paused run ends as superseded (it never resumed), and the kernel no longer knows the state.
-  `UPDATE runs SET state='superseded' WHERE state='paused';
-  DROP TRIGGER IF EXISTS runs_state_known;
-  DROP TRIGGER IF EXISTS runs_state_known_update;
-  CREATE TRIGGER runs_state_known BEFORE INSERT ON runs
-    WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded')
-    BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;
-  CREATE TRIGGER runs_state_known_update BEFORE UPDATE OF state ON runs
-    WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded')
-    BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;`,
-  // 35: the wake question of a waiting run (an event of its ticket since a time) reads this index, not the whole events table.
-  `CREATE INDEX IF NOT EXISTS events_ticket_at ON events(ticket, at, type);`,
-  // 36: the run's pull request is one recorded fact (meta pr:<run>); a run that has not ended gets it from the step output that held the URL.
-  `INSERT OR IGNORE INTO meta (key,value) SELECT 'pr:'||run, CAST(substr(u, instr(u,'/pull/')+6) AS INTEGER)
-    FROM (SELECT run, json_extract(output, CASE json_type(output) WHEN 'text' THEN '$' ELSE '$.url' END) u FROM steps WHERE run IN (SELECT id FROM runs WHERE ended IS NULL))
-    WHERE u LIKE 'http%/pull/%' GROUP BY run;`,
-  // 37: a heartbeat only moves claim_until, which nothing shows: it is no change for the stream (a claim, a takeover or any other run update still is).
-  `DROP TRIGGER IF EXISTS runs_change_update;
-  CREATE TRIGGER runs_change_update AFTER UPDATE ON runs
-    WHEN NEW.change IS OLD.change AND NOT (NEW.claim_until IS NOT OLD.claim_until AND NEW.state IS OLD.state AND NEW.owner IS OLD.owner AND NEW.epoch IS OLD.epoch AND NEW.ended IS OLD.ended) BEGIN
-      UPDATE meta SET value=value+1 WHERE key='change';
-      UPDATE runs SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`,
+  // 7: from a v0.3.0 database to now.
+  db => {
+    db.exec(FROM_V030);
+    // The Done-when lines of the tickets the database holds, read once; a later write of a ticket's text keeps them.
+    for (const t of db.prepare('SELECT id, body FROM tickets').all())
+      doneWhen(t.body).forEach((text, i) => db.prepare('INSERT INTO lines (outcome,line,text) VALUES (?,?,?)').run(t.id, i + 1, text));
+  },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -298,7 +178,11 @@ function checkWhole(db, path, existed) {
 function migrate(db, path) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const at = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0);
-  if (at() > SCHEMA_VERSION) throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION})`);
+  if (at() > SCHEMA_VERSION) {
+    // A board database made before the single step (version 37) already has its shape: only the number differs.
+    const hand = at() === 37 ? `; this one has the shape already: stop every process that uses it, then run once: UPDATE meta SET value='7' WHERE key='version'` : '';
+    throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION})${hand}`);
+  }
   if (at() === SCHEMA_VERSION) return;
   // A copy before the climb, so a bad step can be undone by a restore. A climb that fails drops its copy and prunes nothing,
   // so a boot that fails again and again never rotates the good copies away.
@@ -306,7 +190,7 @@ function migrate(db, path) {
   // One write lock for the whole climb, so two processes opening at once never apply a step twice.
   db.exec('BEGIN IMMEDIATE');
   try {
-    for (let v = at(); v < SCHEMA_VERSION; v++) db.exec(MIGRATIONS[v]);
+    for (let v = at(); v < SCHEMA_VERSION; v++) typeof MIGRATIONS[v] === 'string' ? db.exec(MIGRATIONS[v]) : MIGRATIONS[v](db);
     db.prepare(`INSERT INTO meta (key,value) VALUES ('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
       .run(String(SCHEMA_VERSION));
     db.exec('COMMIT');
@@ -849,8 +733,5 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
   };
   // The handle is for tests that forge a state no verb can reach; no file in src/ reads it, and a job's fenced handle does not copy it.
   Object.defineProperty(api, 'raw', { value: db });
-  // A ticket stored before the line records (or whose text no write has read since) gets its lines read now.
-  for (const t of st(`SELECT id, body FROM tickets t WHERE (body LIKE '%done when%' OR body LIKE '%kept true when%')
-    AND NOT EXISTS (SELECT 1 FROM lines WHERE outcome=t.id)`).all()) api.readLines(t.id, doneWhen(t.body));
   return api;
 }

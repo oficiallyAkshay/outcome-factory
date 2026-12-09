@@ -121,11 +121,11 @@ test('reading the engine faults never migrates or snapshots the database', () =>
     const path = join(dir, 'work.db');
     const db = open(path);
     fault(db, 'tick', new Error('late'));
-    db.raw.exec(`UPDATE meta SET value='34' WHERE key='version'`);
+    db.raw.exec(`UPDATE meta SET value='6' WHERE key='version'`);
     db.close();
     assert.match(engineFaults(path)[0], /tick: late/);
     const raw = new DatabaseSync(path, { readOnly: true });
-    assert.equal(raw.prepare(`SELECT value FROM meta WHERE key='version'`).get().value, '34');
+    assert.equal(raw.prepare(`SELECT value FROM meta WHERE key='version'`).get().value, '6');
     raw.close();
     assert.equal(existsSync(`${path}.snapshots`), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }

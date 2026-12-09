@@ -5,6 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
+import { v030 } from './fixtures/v030-db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { createApi } from '../src/api.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -108,13 +109,10 @@ test('the ticket routes return the line records', async () => {
   } finally { srv.close(); }
 });
 
-test('a database from before the line records reads the lines of the tickets it holds', () => {
+test('a database from before the line records reads the lines of the tickets it holds, once, at the climb', () => {
   const path = join(mkdtempSync(join(tmpdir(), 'of-lines-')), 'work.db');
+  v030(path, `INSERT INTO tickets (id, source, job, updated, body) VALUES ('G', 's', 'review', 1, '${BODY.replaceAll("'", "''")}');`);
   const db = open(path);
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
-  db.raw.exec('DELETE FROM lines'); // as a live database stands right after the migration
+  assert.deepEqual(db.lines('G').map(l => l.text), ['The page loads', 'Ten people sign up (now 3)', 'The log is clean']);
   db.close();
-  const again = open(path);
-  assert.deepEqual(again.lines('G').map(l => l.text), ['The page loads', 'Ten people sign up (now 3)', 'The log is clean']);
-  again.close();
 });
