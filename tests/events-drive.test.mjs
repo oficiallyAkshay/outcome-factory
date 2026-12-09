@@ -29,7 +29,7 @@ test('a waiting run wakes only on the event its wait names', async () => {
   const { db, c, checks, merge } = waitingBoard();
   await turn(c);
   assert.equal(checks(), 2, 'each run checks its wait once');
-  assert.deepEqual(db.runs(`state='waiting'`).map(r => r.ticket).sort(), ['A-1', 'B-1']);
+  assert.deepEqual(db.runsIn('waiting').map(r => r.ticket).sort(), ['A-1', 'B-1']);
   await turn(c); await turn(c);
   assert.equal(checks(), 2, 'a tick with no event relaunches no waiting run');
   db.addEvent({ key: 'c1', source: 'github', type: 'check.finished', ticket: 'A-1', payload: {} });
@@ -39,8 +39,8 @@ test('a waiting run wakes only on the event its wait names', async () => {
   db.addEvent({ key: 'm1', source: 'github', type: 'pr.merged', ticket: 'A-1', payload: {} });
   await turn(c);
   assert.equal(checks(), 3, 'only the run whose event arrived is checked');
-  assert.equal(db.runs(`ticket='A-1'`)[0].state, 'done');
-  assert.equal(db.runs(`ticket='B-1'`)[0].state, 'waiting');
+  assert.equal(db.runsOf('A-1')[0].state, 'done');
+  assert.equal(db.runsOf('B-1')[0].state, 'waiting');
 });
 
 test('a wait no event woke is checked again after the slow fallback', async () => {

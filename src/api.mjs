@@ -46,13 +46,13 @@ function page(url, max) {
 
 // ?since=<change> (or ?after=, the same): only the rows changed after that change number (each row carries its own as
 // change), oldest first. With a limit this is a stable cursor: a client keeps the last change it read and never skips a row.
-// Returns [where, order, args]; with no cursor, the list's own order.
-function since(url, order) {
+// Returns the change number, or null with no cursor (the list's own order).
+function since(url) {
   const key = ['after', 'since'].find(k => url.searchParams.has(k));
-  if (!key) return ['1=1', order, []];
+  if (!key) return null;
   const n = Number(url.searchParams.get(key));
   if (!Number.isInteger(n) || n < 0) throw httpError(400, `${key} must be a change number, 0 or more`);
-  return ['change > ?', 'change', [n]];
+  return n;
 }
 
 // The stream: each committed change the bus publishes (a ticket, run, step, entry, outcome or Done-when line; from this
@@ -65,10 +65,8 @@ function since(url, order) {
 // maxReplay: a reconnect more than that many changed rows behind gets a `reset` instead of a replay, so one client can
 // never make the engine read and shape the whole database; maxClients: a new stream past it is refused with a 503.
 function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClients = 100, maxReplay = 5000, log = () => {} } = {}) {
-  const q = sql => db.raw.prepare(sql);
   // batch (optional) maps all the shaped rows of one read at once, so a view that builds shared state builds it once per batch.
-  const src = (table, shape, batch = null) => ({ shape, batch, sql: q(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`),
-    top: q(`SELECT max(change) m FROM ${table}`), count: q(`SELECT count(*) n FROM ${table} WHERE change > ?`) });
+  const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
     run: src('runs', r => r),
@@ -91,7 +89,7 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
   function replay(kinds, from, to = {}) {
     const out = [];
     for (const k of kinds) {
-      const rows = sources[k].sql.all(from[k] ?? 0).filter(r => r.change <= (to[k] ?? Infinity));
+      const rows = db.changesAfter(sources[k].table, from[k] ?? 0).filter(r => r.change <= (to[k] ?? Infinity));
       const shaped = sources[k].shape ? rows.map(sources[k].shape) : rows;
       const views = sources[k].batch ? sources[k].batch(shaped) : shaped;
       rows.forEach((r, i) => out.push([r.change, k, views[i]]));
@@ -102,7 +100,7 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
     return text;
   }
   let mark = {};
-  const top = () => Object.fromEntries(Object.entries(sources).map(([k, s]) => [k, s.top.get().m ?? 0]));
+  const top = () => Object.fromEntries(Object.entries(sources).map(([k, s]) => [k, db.topChange(s.table)]));
   const dirty = new Set();
   // A client whose buffer passes the bound is too slow: close it; it reconnects with its last change number and gets what it missed.
   // Every write to a client (live frame, reconnect replay, heartbeat) goes through here. It returns false once the client is closed.
@@ -154,7 +152,7 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
       }
       const latest = Math.max(...Object.values(mark), Number(db.meta('change') ?? 0)); // a config frame's number is no row mark, but a client may hold it
       if (from !== null && from > latest) send(res, frame(latest, 'reset', { change: latest })); // a counter from another database: reload everything
-      else if (from !== null && Object.values(sources).reduce((n, s) => n + s.count.get(from).n, 0) > maxReplay) send(res, frame(latest, 'reset', { change: latest })); // too far behind to replay: reload everything
+      else if (from !== null && Object.values(sources).reduce((n, s) => n + db.countAfter(s.table, from), 0) > maxReplay) send(res, frame(latest, 'reset', { change: latest })); // too far behind to replay: reload everything
       else if (from !== null) for (const text of replay(Object.keys(sources), Object.fromEntries(Object.keys(sources).map(k => [k, from])), mark)) if (!send(res, text)) break; // a client past the bound is closed and gets no more of the replay
       clients.add(res);
       const beat = setInterval(() => send(res, ': beat\n\n'), 15_000);
@@ -206,7 +204,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   };
   // Whether a ticket is an outcome's head: its own outcome, or a parent with no parent.
   const headTest = () => {
-    const parents = new Set(db.raw.prepare('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent));
+    const parents = db.parentIds();
     return t => outcomeKey(t) === t.id || (parents.has(t.id) && !t.parent);
   };
   // The one ticket read shape (list, detail, place reply, stream). lane is always the computed lane (null when none
@@ -217,8 +215,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // A repeated client key replays only the same request: the stored event must hold the same type, ticket and payload, else 409.
   const canon = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : 1)) : x);
   const sameEvent = (key, ev) => {
-    const r = db.raw.prepare('SELECT type, ticket, payload FROM events WHERE key=?').get(key);
-    if (r && (r.type !== ev.type || (r.ticket ?? null) !== (ev.ticket ?? null) || canon(JSON.parse(r.payload)) !== canon(ev.payload ?? {})))
+    const r = db.event(key);
+    if (r && (r.type !== ev.type || (r.ticket ?? null) !== (ev.ticket ?? null) || canon(r.payload) !== canon(ev.payload ?? {})))
       throw httpError(409, 'that key was used for another request', { code: 'idempotency_conflict' });
   };
   const placed = (tickets, { B, isHead, why } = placeCtx()) => {
@@ -236,7 +234,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const p = ctx.B.place.get(key);
     if (!p) return null;
     const head = p.tickets.find(t => ctx.isHead(t) && outcomeKey(t) === key) ?? null;
-    const kids = head ? db.raw.prepare('SELECT id, stage, kind FROM tickets WHERE parent=?').all(head.id) : p.tickets.filter(t => t.id !== key).map(t => ({ id: t.id, stage: t.stage }));
+    const kids = head ? db.children(head.id) : p.tickets.filter(t => t.id !== key).map(t => ({ id: t.id, stage: t.stage }));
     return { ...(head ? placed([head], ctx)[0] : {}), id: key, head: head?.id ?? null, lane: p.lane ?? null, order: p.pos ?? 0, members: p.tickets.length, done: p.done,
       lines: head ? db.lines(head.id) : [], rounds: head ? reviewRounds(db, head.id, null) : 0, released: head ? db.entries(head.id, 'released').map(e => e.body) : [],
       children: { total: kids.length, done: kids.filter(k => k.stage === 'done').length, ids: kids.map(k => k.id) } };
@@ -247,16 +245,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const t = db.ticket(id);
     return t && ctx.isHead(t) ? outcomeKey(t) : null;
   };
-  const count = (table, where = '1=1', ...a) => db.raw.prepare(`SELECT count(*) n FROM ${table} WHERE ${where}`).get(...a).n;
 
   // The route table. Add a route here and in docs/openapi.json.
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100);
-      const [where, order, args] = since(url, 'rank DESC, id');
-      const ids = db.raw.prepare(`SELECT id FROM tickets WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset).map(r => r.id);
-      json(res, 200, placed(ids.map(db.ticket)), { 'x-total-count': count('tickets', where, ...args) });
+      const { rows, total } = db.page('tickets', { after: since(url), limit, offset });
+      json(res, 200, placed(rows), { 'x-total-count': total });
     } },
     // The entries and runs are paged like every list (?limit=&offset= apply to both; default 1000 each); their totals are in
     // x-entries-count and x-runs-count.
@@ -264,8 +260,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
       const pg = page(url, 1000);
-      json(res, 200, { ...placed([t])[0], entries: db.entries(params.id, undefined, pg), runs: db.runs('ticket=? ORDER BY started, id LIMIT ? OFFSET ?', params.id, pg.limit, pg.offset) },
-        { 'x-entries-count': count('entries', 'ticket=?', params.id), 'x-runs-count': count('runs', 'ticket=?', params.id) });
+      json(res, 200, { ...placed([t])[0], entries: db.entries(params.id, undefined, pg), runs: db.runsOf(params.id, pg) },
+        { 'x-entries-count': db.entryCount(params.id), 'x-runs-count': db.runsOf(params.id).length });
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -313,8 +309,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
-      const [where, order, args] = since(url, 'started DESC, id');
-      json(res, 200, db.runs(`${where} ORDER BY ${order} LIMIT ? OFFSET ?`, ...args, limit, offset), { 'x-total-count': count('runs', where, ...args) });
+      const { rows, total } = db.page('runs', { after: since(url), limit, offset });
+      json(res, 200, rows, { 'x-total-count': total });
     } },
     { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
       cancelRun(db, params.id);
@@ -397,10 +393,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const hk = req.headers['idempotency-key'];
       const ck = typeof b.key === 'string' && b.key ? b.key : typeof hk === 'string' && hk ? hk : null;
       const evKey = ck ? `goal:key:${ck}` : null;
-      const seen = evKey ? db.raw.prepare('SELECT ticket FROM events WHERE key=?').get(evKey) : null;
+      const seen = evKey ? db.event(evKey) : null;
       if (seen?.ticket && db.ticket(seen.ticket)) {
-        const then = db.raw.prepare('SELECT payload FROM events WHERE key=?').get(evKey);
-        const was = JSON.parse(then.payload);
+        const was = seen.payload;
         // A goal made before the payload held its request has none to compare: that key replays as it did.
         if (typeof was.text === 'string' && (was.text !== (typeof b.text === 'string' ? b.text.trim() : b.text) || (was.repo ?? null) !== (typeof b.repo === 'string' && b.repo ? b.repo : null))) throw httpError(409, 'that key was used for another goal', { code: 'idempotency_conflict' });
         return json(res, 200, placed([db.ticket(seen.ticket)])[0]);
@@ -542,10 +537,10 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const compiled = routes.map(r => ({ ...r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) }));
 
   function stats() {
-    const stages = Object.fromEntries(db.raw.prepare('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n]));
+    const stages = db.stageCounts();
     const running = workingRuns(db);
     const used = usage(db, L, undefined, running);
-    const done = db.raw.prepare(`SELECT ended - started ms FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT 10`).all().map(r => r.ms);
+    const done = db.doneRuns(10).map(r => r.ended - r.started);
     const group = ms => ({ ms, avg_ms: ms.length ? Math.round(ms.reduce((a, b) => a + b, 0) / ms.length) : null });
     return {
       stages,
@@ -555,7 +550,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       guard: db.guardReason(), // why new runs wait: busy (CPU or memory) or low disk, or null
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       // Each stopped ticket with its stop: the kind, the owner's class and the error of its last finding.
-      stopped: db.raw.prepare(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(({ id }) => {
+      stopped: db.stoppedIds().map(id => {
         const { kind = null, class: cls = null, error = null } = db.entries(id, 'finding').at(-1)?.body ?? {};
         return { id, kind, class: cls, error };
       }),

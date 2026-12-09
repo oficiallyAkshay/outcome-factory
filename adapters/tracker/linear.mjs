@@ -247,10 +247,9 @@ export function linear({
     // written here: raising it posts it once, as a comment.
     // Returns how many entries it sent. The first push starts at "now" unless pushFrom is 'start'.
     async push(db) {
-      const rows = q => db.raw.prepare(q);
       // The push cursor lives in the work database, beside the entries it indexes.
       const stored = db.kv('linear:pushed') ?? undefined;
-      const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m);
+      const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : db.entrySeq());
       const keep = n => db.kv('linear:pushed', n);
       if (stored === undefined) keep(pushed);
       // A team with no such state (and none of its type) is recorded once per team and state, not retried on every push.
@@ -258,10 +257,9 @@ export function linear({
         if (!await api.moveTo(id, name)) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${teamOfId(id)}:${name}`, body: { error: `linear: team ${teamOfId(id)} has no workflow state "${name}": map it in states.out` } });
       };
       const owe = id => { if (db.kv(`linear:owed:${id}`) === null) db.kv(`linear:owed:${id}`, 1); };
-      const list = rows(`SELECT e.rowid AS seq, e.key, e.ticket, e.kind, e.body FROM entries e JOIN tickets t ON t.id=e.ticket
-        WHERE t.source='linear' AND e.kind='stage' AND e.rowid > ? ORDER BY e.rowid`).all(pushed);
+      const list = db.entriesAfter(pushed, { kind: 'stage', source: 'linear' });
       for (const e of list) {
-        const body = JSON.parse(e.body);
+        const body = e.body;
         try {
         // The state move says it; only a stop, which no state shows, gets a comment with its reason: one alert per
         // ticket and stop kind, so a repeat stop of the same kind updates it.
@@ -273,7 +271,7 @@ export function linear({
         } catch (err) {
           // An entry that keeps failing (a state the team lacks, a deleted issue) must not block every later one:
           // each try is counted in entries, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
-          const tries = rows(`SELECT count(*) n FROM entries WHERE key LIKE ?`).get(`pf:${e.seq}:%`).n + 1;
+          const tries = db.keyed(`pf:${e.seq}:`).length + 1;
           if (tries < PUSH_TRIES) {
             db.addEntry({ ticket: e.ticket, kind: 'note', body: { unpushed: e.kind, error: String(err.message ?? err) }, key: `pf:${e.seq}:${tries}` });
             throw err;

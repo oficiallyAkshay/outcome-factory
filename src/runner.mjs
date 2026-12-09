@@ -262,7 +262,7 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head 
 // sees the run ended with the ticket's stage from before. A run already cancelled keeps that state.
 function finishRun(db, id, state) {
   // A review that wrote more work or asked ends with the reason keep_open, written with the move to done.
-  const keepOpen = state === 'done' && db.raw.prepare(`SELECT 1 FROM steps WHERE run=? AND json_valid(output) AND json_extract(output,'$.keepOpen')=1`).get(id);
+  const keepOpen = state === 'done' && db.runSteps(id).some(s => s.output?.keepOpen === true);
   return db.moveRun(id, ['running', 'cancelling'], state, keepOpen ? { reason: 'keep_open' } : {});
 }
 

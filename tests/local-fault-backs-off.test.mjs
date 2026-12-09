@@ -18,7 +18,7 @@ const setup = (disk, extra = {}) => {
 test('a local fault after a written step backs off and counts, and the step is not cut off', async () => {
   const { db, ctl, calls } = setup(() => 50 * 2 ** 30);
   await ctl.tick(); await ctl.settle();
-  const run = db.runs(`state='running'`)[0];
+  const run = db.runsIn('running')[0];
   assert.ok(run, 'the run stays running');
   assert.equal(db.meta(`startfails:${run.id}`), '1', 'the fault is counted though step a wrote');
   assert.ok(run.claim_until > db.now() + 5000, 'the claim holds a back-off wait');

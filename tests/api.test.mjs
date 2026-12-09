@@ -1064,13 +1064,9 @@ test('the events door answers 404 for a note on a ticket that does not exist, li
 
 test('a stream read that fails keeps its marks: the rows it missed go out with the next change', async () => {
   const db = open();
-  const real = db.raw;
+  const real = db.changesAfter;
   let fail = false;
-  db.raw = new Proxy(real, { get: (t, p) => p !== 'prepare' ? (typeof t[p] === 'function' ? t[p].bind(t) : t[p]) : sql => {
-    const st = t.prepare(sql);
-    if (/FROM tickets WHERE change/.test(sql)) { const all = st.all.bind(st); st.all = (...a) => { if (fail) { fail = false; throw new Error('SQLITE_BUSY'); } return all(...a); }; }
-    return st;
-  } });
+  db.changesAfter = (table, after) => { if (fail && table === 'tickets') { fail = false; throw new Error('SQLITE_BUSY'); } return real(table, after); };
   const logged = [];
   const { srv, base } = await serve(db, { log: m => logged.push(m) });
   const text = await readStream(base, {}, t => t.includes('"id":"B"'), { act: () => {

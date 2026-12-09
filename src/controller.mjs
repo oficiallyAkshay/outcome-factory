@@ -84,7 +84,7 @@ export function createController(db, cfg) {
     if (ev.type === 'ticket.done' && ev.ticket) db.setIntent(ev.ticket, 'closed');
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own);
     // any other note is kept as it is. Reading every comment on a busy board costs one agent call each.
-    const worked = t => openQuestion(db, t) || db.runs('ticket=?', t).length > 0;
+    const worked = t => openQuestion(db, t) || db.runsOf(t).length > 0;
     if (ev.type === 'note' && ev.ticket && ev.source !== 'chat' && !worked(ev.ticket)) {
       db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` });
       return null;
@@ -158,7 +158,7 @@ export function createController(db, cfg) {
         log(`${runId} job could not load (fault ${g}); ${g === 1 ? 'ALARM: ' : ''}resumes in ${Math.round(wait / 1000)} s, not charged to the run`);
         return;
       }
-      const wrote = db.raw.prepare('SELECT 1 FROM steps WHERE run=? AND at>=?').get(runId, launched);
+      const wrote = db.runSteps(runId).some(s => s.at >= launched);
       const progressed = wrote && !localFault;
       const n = progressed ? 0 : db.startFails(runId) + 1;
       db.setStartFails(runId, n);
@@ -192,7 +192,7 @@ export function createController(db, cfg) {
     const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback'));
     db.meta('swept_at', db.now());
     // A done run is here too: its job may have died between the end of the run and the removal.
-    const runs = new Map(db.runs(`state IN ('done','failed','cancelled','paused','superseded') AND ended >= ?`, since).map(r => [r.id, r]));
+    const runs = new Map(db.runsEndedSince(since).map(r => [r.id, r]));
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
     for (const r of runs.values()) {
       if (live.has(r.id)) continue;
@@ -206,7 +206,7 @@ export function createController(db, cfg) {
   // awake for them too, and they are left alone while their claim holds.
   let adoptedAwake = false;
   function holdAdopted() {
-    const held = db.runs(`state='running' AND claim_until >= ?`, db.now()).some(r => !live.has(r.id));
+    const held = db.runsIn('running').some(r => r.claim_until >= db.now() && !live.has(r.id));
     if (held !== adoptedAwake) { adoptedAwake = held; held ? awake?.acquire() : awake?.release(); }
   }
 
@@ -227,7 +227,7 @@ export function createController(db, cfg) {
   function withdraw() {
     const keep = new Set(ideal(db, inMode('live')).map(p => p.ticket.id));
     const checking = db.checkingRuns();
-    for (const r of db.runs(`state IN ('running','interrupted')`)) {
+    for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || (t.stage === 'done' && hasPr(db, r.id)) || keep.has(t.id)) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
@@ -244,7 +244,7 @@ export function createController(db, cfg) {
   // re-checking its merge wait is withdrawn above, and its pull request is still disarmed). The arm step then reads MERGE_LATER, so the
   // merged wait arms it again when the run resumes.
   async function hold() {
-    for (const r of db.runs(`state IN ('running','interrupted')`)) {
+    for (const r of db.runsIn('running', 'interrupted')) {
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', { reason: 'withdrawn' })) continue;
       db.addEntry({ ticket: r.ticket, kind: 'withdrawn', body: { run: r.id, paused: true }, key: `withdrawn:${r.id}` });
       log(`${r.ticket} withdrawn: paused`);
@@ -259,8 +259,7 @@ export function createController(db, cfg) {
   // A live run's arm step then reads MERGE_LATER.
   const disarmedHold = new Set();
   async function disarmArmed(states, why) {
-    const runs = db.raw.prepare(`SELECT r.id, r.state FROM runs r WHERE r.state IN (${states.map(() => '?').join(',')}) AND EXISTS (SELECT 1 FROM meta WHERE key='pr:'||r.id)`).all(...states);
-    for (const { id: run, state } of runs) {
+    for (const { id: run, state } of db.runsIn(...states).filter(r => db.pr(r.id) !== null)) {
       const live = OPEN_RUN.includes(state);
       // The once-per-pause memory is keyed by run and state: a run that moves to 'cancelled' in the pause (its in-flight
       // arm landed after the first disarm) is disarmed again, under the ended-run record.
@@ -306,7 +305,7 @@ export function createController(db, cfg) {
 
   // Cancels: stop the job if it runs here; end the run if no job holds it any more.
   function endCancels() {
-    for (const r of db.runs(`state='cancelling'`)) {
+    for (const r of db.runsIn('cancelling')) {
       const h = live.get(r.id);
       // The job gets SIGTERM at the first sight of the cancel and stops its step records cleanly (its own poll
       // also kills its agents); one that has not stopped after the cancel-kill wait is killed.
@@ -352,7 +351,7 @@ export function createController(db, cfg) {
     // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now, and a later
     // reopen finds no waiting run in its way. A closed ticket is not: the engine's own pull request says 'Closes <id>',
     // so the tracker closes the ticket on merge, and the run must still read the merge and finish its last steps.
-    for (const r of db.runs(`state='waiting'`)) {
+    for (const r of db.runsIn('waiting')) {
       const t = db.ticket(r.ticket);
       if (t?.intent !== 'cancelled' || !db.moveRun(r.id, ['waiting'], 'cancelled')) continue;
       log(`${r.ticket} waiting run ${r.id} cancelled: the tracker stopped the ticket`);
@@ -378,7 +377,7 @@ export function createController(db, cfg) {
     // No resume while the disk is short: a job that died on a full disk would only die again.
     const resumeRoom = roomOnDisk();
     if (resumeRoom) log(`${resumeRoom}, no resumes`);
-    for (const r of db.runs(`state='interrupted' OR (state='running' AND claim_until < ?)`, db.now())) {
+    for (const r of db.runsIn('interrupted', 'running').filter(r => r.state === 'interrupted' || r.claim_until < db.now())) {
       if (resumeRoom) break;
       if (grace && r.state === 'running') continue;
       if (live.has(r.id)) {
@@ -403,16 +402,15 @@ export function createController(db, cfg) {
     // event its wait names (a merged pull request, a finished check) on its ticket since it last checked. A wait no
     // event woke is checked again after `recheck`. Its finished steps are skipped.
     let wanted; // the tickets a fresh plan picks, read once and only when a run with no wait left needs it
-    for (const r of db.runs(`state='waiting'`)) {
+    for (const r of db.runsIn('waiting')) {
       if (openQuestion(db, r.ticket) || live.has(r.id)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       // No step left to wait on (a redo after failed checks): the run goes back to agent work, which needs a slot.
       // It resumes only when the planner would pick its ticket, so withdraw() never cancels it on the next tick.
       if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) continue;
       const out = held?.output ?? {};
-      const since = (sql, ...a) => !!db.raw.prepare(sql).get(r.ticket, held.at, ...a);
-      const due = !held || db.now() >= waitAt(held) || (!out.retryAt && (since(`SELECT 1 FROM entries WHERE ticket=? AND at>=? AND kind='answer'`)
-        || (out.wake && since(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`, JSON.stringify(out.wake)))));
+      const due = !held || db.now() >= waitAt(held) || (!out.retryAt && (db.entries(r.ticket, 'answer').some(a => a.at >= held.at)
+        || (out.wake && db.eventSeen(r.ticket, held.at, out.wake))));
       if (!due) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
       // The ticket keeps its stage while a wait is checked; the runner marks it running when real work starts again.
@@ -436,7 +434,7 @@ export function createController(db, cfg) {
       // and the ticket takes its lane.
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job) })) return false;
-        for (const p of db.runs(`ticket=? AND state='paused'`, ticket.id)) db.moveRun(p.id, ['paused'], 'superseded');
+        for (const p of db.runsOf(ticket.id).filter(p => p.state === 'paused')) db.moveRun(p.id, ['paused'], 'superseded');
         db.upsertTicket({ ...db.ticket(ticket.id), lane });
         return true;
       });
@@ -472,14 +470,14 @@ export function createController(db, cfg) {
     const graced = t => (now < graceUntil ? Math.max(t, graceUntil + 1) : t);
     // tick resumes nothing while the disk is short, so a lapsed claim is not due then (it would arm a 0 ms timer).
     const noRoom = !idle && roomOnDisk();
-    for (const r of idle || noRoom ? [] : db.runs(`state='running'`)) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(graced(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until));
-    for (const r of db.runs(`state='cancelling'`)) {
+    for (const r of idle || noRoom ? [] : db.runsIn('running')) if (r.claim_until != null && (!live.has(r.id) || live.get(r.id).child)) at.push(graced(live.has(r.id) ? r.claim_until + ttl + 1 : r.claim_until));
+    for (const r of db.runsIn('cancelling')) {
       const h = live.get(r.id);
       if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + pol('cancelKill') + 1 - Date.now()) : 0));
       else if (!h) at.push(r.claim_until ?? 0);
     }
     let wanted;
-    for (const r of paused || idle ? [] : db.runs(`state='waiting'`)) {
+    for (const r of paused || idle ? [] : db.runsIn('waiting')) {
       if (openQuestion(db, r.ticket)) continue;
       const held = db.waitingStep(r.id);
       // A run with no step left to wait on resumes only when the planner picks its ticket (as tick does).

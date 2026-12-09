@@ -44,7 +44,7 @@ test('a cancel settled by the controller wakes the tick', async () => {
   const c = createController(db, { lanes: LANES, slots: 1, runbooks, waits: { never: () => false } });
   db.upsertTicket(T('x', 'build'));
   await c.tick(); await c.settle();
-  const run = db.runs(`ticket='x'`)[0];
+  const run = db.runsOf('x')[0];
   db.moveRun(run.id, [run.state], 'cancelling', { claimUntil: 0 });
   const woke = [];
   db.on('event', () => woke.push(1));

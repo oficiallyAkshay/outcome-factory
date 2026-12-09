@@ -10,7 +10,8 @@ import { tickLine } from '../../src/stage.mjs';
 
 // The next free id of the form <prefix>-<n>, counting the tickets already under that prefix.
 export function nextId(db, prefix, taken = () => false) {
-  let n = db.raw.prepare(`SELECT count(*) n FROM tickets WHERE id GLOB ? AND id NOT GLOB ?`).get(`${prefix}-[0-9]*`, `${prefix}-[0-9]*-*`).n + 1;
+  const mine = t => t.id.startsWith(`${prefix}-`) && /^\d[^-]*$/.test(t.id.slice(prefix.length + 1));
+  let n = db.tickets().filter(mine).length + 1;
   while (db.ticket(`${prefix}-${n}`) || taken(`${prefix}-${n}`)) n++;
   return `${prefix}-${n}`;
 }

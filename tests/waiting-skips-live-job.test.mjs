@@ -16,7 +16,7 @@ test('the waiting loop starts no second job while the first job of the run is st
     await ctl.tick();
     for (let i = 0; i < 50 && !calls; i++) await new Promise(r => setTimeout(r, 10));
     assert.equal(calls, 1);
-    const run = db.runs(`state='running'`)[0];
+    const run = db.runsIn('running')[0];
     // the job wrote 'waiting' with no step left to wait on; its exit event has not arrived yet
     db.raw.prepare(`UPDATE runs SET state='waiting' WHERE id=?`).run(run.id);
     await ctl.tick();

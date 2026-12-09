@@ -29,7 +29,7 @@ export function fromLinear(body, { db, tracker = linear({}) } = {}) {
     if (db && d.id && d.identifier) cursor(db, `linear-id:${d.id}`, d.identifier);
     const parent = d.parent?.identifier ?? (db && d.parentId ? cursor(db, `linear-id:${d.parentId}`) : null);
     // A webhook carries no children: a parent the engine knows (it has a child) stays a parent, so it keeps its review job.
-    const kids = db && d.identifier ? db.tickets('parent=?', d.identifier).length : 0;
+    const kids = db && d.identifier ? db.children(d.identifier).length : 0;
     const issue = { ...d, ...(removed ? { removed } : {}), project: d.project ?? null, parent: parent ? { identifier: parent } : null,
       inverseRelations: { nodes: [] }, labels: { nodes: d.labels ?? [] }, children: { nodes: kids ? [{ id: 'known' }] : [] } };
     const { blockers, parent: _, ...t } = tracker.toTicket(issue);

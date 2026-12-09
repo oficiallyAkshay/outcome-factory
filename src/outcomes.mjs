@@ -67,11 +67,11 @@ export async function tickMet(db, outcome, { tracker } = {}) {
 // Each release is recorded on the outcome, so a retry sends it once. The tracker's release is a projection:
 // one that fails is an alarm and is tried again on the next close, never fails the review.
 export async function closeOutcome(db, outcome, { tracker } = {}) {
-  const gates = db.tickets('parent=?', outcome.id).filter(isGate);
+  const gates = db.children(outcome.id).filter(isGate);
   for (const g of gates) if (!settled(g)) db.setIntent(g.id, 'closed');
   const held = new Set([outcome.id, ...gates.map(g => g.id)]);
   const released = [];
-  for (const t of db.tickets(`blockers != '[]'`)) {
+  for (const t of db.tickets().filter(t => t.blockers?.length)) {
     if (t.parent === outcome.id || settled(t)) continue;
     for (const b of t.blockers.filter(x => held.has(x))) {
       const key = `released:${b}:${t.id}`;
@@ -97,9 +97,8 @@ export function capDecision(db, outcomeId) {
 export function reviewRounds(db, outcomeId, run) {
   const cap = db.entries(outcomeId, 'question').filter(q => q.body?.cap).at(-1);
   const answered = cap && capDecision(db, outcomeId) === 'Go on';
-  const from = answered ? db.raw.prepare('SELECT rowid FROM entries WHERE key=?').get(cap.key)?.rowid ?? 0 : 0;
   const runs = new Set();
-  for (const { key } of db.raw.prepare(`SELECT key FROM entries WHERE ticket=? AND kind='made' AND rowid > ?`).all(outcomeId, from)) {
+  for (const { key } of db.entriesAfter(answered ? db.entrySeq(cap.key) : 0, { ticket: outcomeId, kind: 'made' })) {
     const r = key.match(/^made:(.*):\d+$/)?.[1];
     if (r && r !== run) runs.add(r);
   }

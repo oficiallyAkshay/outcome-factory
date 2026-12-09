@@ -15,7 +15,7 @@ test('one open run per ticket: a second process cannot start a second run of the
     a.upsertTicket(T('K-1'));
     assert.equal(a.startRun({ id: 'K-1#a', ticket: 'K-1', job: 'build' }), true);
     assert.equal(b.startRun({ id: 'K-1#b', ticket: 'K-1', job: 'build' }), false, 'the database refuses the second open run');
-    assert.equal(a.runs(`ticket='K-1'`).length, 1);
+    assert.equal(a.runsOf('K-1').length, 1);
     a.moveRun('K-1#a', ['running'], 'waiting');
     assert.equal(b.startRun({ id: 'K-1#c', ticket: 'K-1', job: 'build' }), false, 'a waiting run is still open');
     a.moveRun('K-1#a', ['waiting'], 'failed');

@@ -273,6 +273,9 @@ function migrate(db, path) {
 
 const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the controller across processes
 
+const CHANGE_TABLES = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
+const rowTable = t => { if (!CHANGE_TABLES.includes(t)) throw new Error(`no change-numbered table ${t}`); return t; };
+
 export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
@@ -335,7 +338,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   let held = [];
   const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch(kind)));
   const api = {
-    raw: db,
     snapshot: () => (path === ':memory:' ? null : snapshot(db, path, SCHEMA_VERSION)),
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
@@ -407,7 +409,24 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         return true;
       });
     },
-    tickets: (where = '1=1', ...a) => st(`SELECT * FROM tickets WHERE ${where} ORDER BY rank DESC, id`).all(...a).map(row),
+    tickets: () => st('SELECT * FROM tickets ORDER BY rank DESC, id').all().map(row),
+    children: id => st('SELECT * FROM tickets WHERE parent=? ORDER BY rank DESC, id').all(id).map(row),
+    // The ids that are some ticket's parent.
+    parentIds: () => new Set(st('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent)),
+    // One page of the tickets or the runs and the total. With after (a change number): the rows changed since, oldest change first;
+    // without it, tickets by rank and runs newest first.
+    page(table, { after = null, limit, offset }) {
+      const order = after !== null ? 'change' : table === 'runs' ? 'started DESC, id' : 'rank DESC, id';
+      const where = after !== null ? 'WHERE change > ?' : '', args = after !== null ? [after] : [];
+      const rows = st(`SELECT * FROM ${rowTable(table)} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset);
+      return { rows: table === 'tickets' ? rows.map(row) : rows, total: st(`SELECT count(*) n FROM ${table} ${where}`).get(...args).n };
+    },
+    // For the change stream: the rows of a change-numbered table changed after a change number, the newest change number, and how many changed after one.
+    changesAfter: (table, after) => st(`SELECT * FROM ${rowTable(table)} WHERE change > ? ORDER BY change`).all(after),
+    topChange: table => st(`SELECT max(change) m FROM ${rowTable(table)}`).get().m ?? 0,
+    countAfter: (table, after) => st(`SELECT count(*) n FROM ${rowTable(table)} WHERE change > ?`).get(after).n,
+    stageCounts: () => Object.fromEntries(st('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n])),
+    stoppedIds: () => st(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(r => r.id),
     // The one writer of the stage cache: derive the ticket's stage (stage.mjs) and store it when it differs, with a
     // stage entry that the tracker push reads. Returns the stage.
     refreshStage(id, facts = stageFacts(db, [id]).get(id)) {
@@ -493,6 +512,12 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     // page ({ limit, offset }) is optional: with it, one page of the entries, still oldest first.
     entries: (ticket, kind, page) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid${page ? ' LIMIT ? OFFSET ?' : ''}`)
       .all(...(kind ? [ticket, kind] : [ticket]), ...(page ? [page.limit, page.offset] : [])).map(r => ({ ...r, body: JSON.parse(r.body) })),
+    entryCount: ticket => st('SELECT count(*) n FROM entries WHERE ticket=?').get(ticket).n,
+    // The row number of the entry with this key, or of the newest entry when no key is given (0 when none).
+    entrySeq: key => (key === undefined ? st('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m : st('SELECT rowid FROM entries WHERE key=?').get(key)?.rowid ?? 0),
+    // The entries written after a row number, oldest first, as { seq, key, ticket, kind, body }: of one ticket, of one kind, or of tickets from one source.
+    entriesAfter: (seq, { ticket = null, kind = null, source = null } = {}) => st(`SELECT e.rowid seq, e.key, e.ticket, e.kind, e.body FROM entries e WHERE e.rowid > ?1 AND (?2 IS NULL OR e.ticket=?2) AND (?3 IS NULL OR e.kind=?3)
+      AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t WHERE t.id=e.ticket AND t.source=?4)) ORDER BY e.rowid`).all(seq, ticket, kind, source).map(r => ({ ...r, body: JSON.parse(r.body) })),
     // The open question of a ticket (its entry, body parsed) or null; the ids of every ticket that has one. One definition: stage.mjs.
     openQuestion: ticket => openQuestionRows(db, [ticket]).map(r => ({ ...r, body: JSON.parse(r.body) }))[0] ?? null,
     openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
@@ -535,6 +560,9 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (r.changes === 1) { bus.emit('event', ev); touch('event'); }
       return r.changes === 1;
     },
+    event: key => { const r = st('SELECT * FROM events WHERE key=?').get(key); return r && { ...r, payload: JSON.parse(r.payload) }; },
+    // Whether an event of one of these types came for the ticket at or after a time.
+    eventSeen: (ticket, since, types) => !!st(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).get(ticket, since, JSON.stringify(types)),
     pendingEvents: () => st('SELECT * FROM events WHERE handled=0 AND (retry_at IS NULL OR retry_at<=?) ORDER BY at, rowid').all(now())
       .map(r => ({ ...r, payload: JSON.parse(r.payload) })),
     // When the earliest failed, unhandled event is due again (ms epoch), or null when none waits on a retry.
@@ -580,7 +608,22 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       const b = h && api.blob(h);
       return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
     },
-    runs: (where = '1=1', ...a) => st(`SELECT * FROM runs WHERE ${where}`).all(...a),
+    runs: () => st('SELECT * FROM runs').all(),
+    // The runs in any of these states.
+    runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),
+    // A ticket's runs, oldest first; page ({ limit, offset }) is optional.
+    runsOf: (ticket, page) => st(`SELECT * FROM runs WHERE ticket=? ORDER BY started, id${page ? ' LIMIT ? OFFSET ?' : ''}`).all(ticket, ...(page ? [page.limit, page.offset] : [])),
+    // The runs that ended at or after a time in a state that is no longer live.
+    runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','paused','superseded') AND ended >= ?`).all(since),
+    // The newest `limit` runs that ended done.
+    doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
+    // Runs of a lane started at or after a time, oldest first.
+    laneRuns: (lane, since) => st('SELECT id, ticket, state, started, ended FROM runs WHERE lane=? AND started >= ? ORDER BY started, rowid').all(lane, since),
+    // Done, failed or cancelled runs that ended after the cursor (an end time and the row number of the last run read), with the ticket's title.
+    runsEndedAfter: (since, seen, max) => st(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
+      WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen, max),
+    // The tickets a lane placed: a plan entry that names the lane, or a run in it.
+    placedIn: lane => st(`SELECT ticket FROM entries WHERE kind='plan' AND json_extract(body,'$.lane')=? UNION SELECT ticket FROM runs WHERE lane=?`).all(lane, lane).map(r => r.ticket),
     // The runs that are still open (OPEN_RUN), one place for the list.
     openRuns: () => st(`SELECT * FROM runs WHERE state IN (${OPEN_RUN.map(() => '?').join(',')})`).all(...OPEN_RUN),
     // The ids of runs whose job only re-checks a wait: a waiting step. Such a run does no work and holds no slot.
@@ -635,7 +678,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'startFails', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'kvKeys', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
+        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'doneRuns', 'laneRuns', 'runsEndedAfter', 'placedIn', 'entryCount', 'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {
@@ -757,6 +800,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     setAccountUntil: (account, t) => st('INSERT INTO account_state (account,exhausted_until) VALUES (?,?) ON CONFLICT(account) DO UPDATE SET exhausted_until=excluded.exhausted_until').run(account, t),
     close: () => { watcher?.close(); cache.clear(); db.close(); },
   };
+  // The handle is for tests that forge a state no verb can reach; no file in src/ reads it, and a job's fenced handle does not copy it.
+  Object.defineProperty(api, 'raw', { value: db });
   // A ticket stored before the line records (or whose text no write has read since) gets its lines read now.
   for (const t of st(`SELECT id, body FROM tickets t WHERE (body LIKE '%done when%' OR body LIKE '%kept true when%')
     AND NOT EXISTS (SELECT 1 FROM lines WHERE outcome=t.id)`).all()) api.readLines(t.id, doneWhen(t.body));

@@ -70,7 +70,7 @@ export function builtins(adapters, rules = {}) {
     'outcome.children': ({ db, ticket }) => {
       const alarmed = t => { const a = db.alarms(t.id); return a.length ? { ...t, alarms: a } : t; };
       const own = db.alarms(ticket.id);
-      return [...db.tickets('parent=?', ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, blockers: t.blockers })),
+      return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, blockers: t.blockers })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : [])];
     },
     // with.rounds: the review rounds that may write work before the outcome asks its owner (default 3).

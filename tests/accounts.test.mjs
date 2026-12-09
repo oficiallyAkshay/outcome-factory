@@ -115,8 +115,8 @@ test('a step that finds no account left waits for the reset, and is not failed',
   const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   db.addEvent({ key: 't1', source: 't', type: 'ticket.upsert', payload: { id: 'A', job: 'build' } });
   await ctl.tick(); await ctl.settle();
-  assert.equal(db.runs(`ticket='A'`)[0].state, 'waiting');
-  assert.equal(db.runs(`ticket='A' AND state='failed'`).length, 0);
+  assert.equal(db.runsOf('A')[0].state, 'waiting');
+  assert.equal(db.runsOf('A').filter(r => r.state === 'failed').length, 0);
 });
 
 test('a capacity pause survives an engine restart', async () => {

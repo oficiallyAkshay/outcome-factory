@@ -14,24 +14,20 @@ const time = v => (typeof v === 'number' ? v : v ? Date.parse(v) : null);
 
 // One row per ticket with a run in the lane started at or after since. A ticket still running is not counted yet.
 function engineResults(db, lane, since = 0) {
-  const runs = db.raw.prepare(`SELECT id, ticket, state, started, ended FROM runs WHERE lane=? AND started >= ? ORDER BY started, rowid`).all(lane, since);
-  const by = Map.groupBy(runs, r => r.ticket);
-  const stops = db.raw.prepare(`SELECT count(*) n FROM entries WHERE ticket=? AND kind='question' AND at >= ?`);
-  const failedKind = db.raw.prepare(`SELECT json_extract(output,'$.kind') kind FROM steps WHERE run=? AND state='failed'`);
+  const by = Map.groupBy(db.laneRuns(lane, since), r => r.ticket);
   return [...by].flatMap(([ticket, rs]) => {
     const done = rs.find(r => r.state === 'done'), last = rs.at(-1);
     const outcome = done ? 'done' : last.state === 'failed' ? 'failed' : ['cancelled', 'superseded'].includes(last.state) ? 'stopped' : null;
     if (!outcome) return [];
-    return [{ ticket, outcome, kind: outcome === 'failed' ? failedKind.get(last.id)?.kind ?? 'fatal' : null,
-      stops: stops.get(ticket, since).n, opened: rs[0].started, merged: done?.ended ?? null }];
+    return [{ ticket, outcome, kind: outcome === 'failed' ? db.runSteps(last.id).find(s => s.state === 'failed')?.output?.kind ?? 'fatal' : null,
+      stops: db.entries(ticket, 'question').filter(q => q.at >= since).length, opened: rs[0].started, merged: done?.ended ?? null }];
   });
 }
 
 // The incumbent's rows for the tickets the engine placed in the lane, opened at or after since.
 function incumbentResults(db, lane, file, since = 0) {
   if (!file || !existsSync(file)) return [];
-  const placed = new Set(db.raw.prepare(`SELECT ticket FROM entries WHERE kind='plan' AND json_extract(body,'$.lane')=?
-    UNION SELECT ticket FROM runs WHERE lane=?`).all(lane, lane).map(r => r.ticket));
+  const placed = new Set(db.placedIn(lane));
   return readFileSync(file, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l))
     .filter(r => placed.has(r.ticket) && (time(r.opened) ?? 0) >= since);
 }

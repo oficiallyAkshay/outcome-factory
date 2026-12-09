@@ -5,7 +5,6 @@
 // outcome waits on another only through a blocker between their tickets.
 // A ticket waiting on a blocker or an answer is not ready, so it holds no slot.
 import { layoutOf, modeOf } from './lanes.mjs';
-import { stageFacts } from './stage.mjs';
 
 // A ticket is ready when the tracker holds it open (not in a state the config leaves unmapped), its stage allows
 // work, every blocker is done, and no question waits for an answer.
@@ -24,7 +23,7 @@ function holdReason(db, t, ctx) {
   if (open.length) return { code: 'blocked', text: `Blocked by ${open.join(', ')}`, open };
   // An outcome waits for its open work children: its review runs once they have all settled (done or stopped).
   // A gate child (a closing ticket, a round review) never holds it.
-  const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.tickets('parent=?', t.id);
+  const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
   const n = kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).length;
   if (n) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
@@ -165,7 +164,7 @@ export function hasPr(db, runId) {
 
 export function workingRuns(db) {
   const checking = db.checkingRuns();
-  return db.runs(`state='running'`).filter(r => !checking.has(r.id));
+  return db.runsIn('running').filter(r => !checking.has(r.id));
 }
 
 // Runs now in each lane and pool, counted by where each running ticket routes today.
@@ -210,11 +209,11 @@ function planState(db, L, { fresh = false } = {}) {
   const working = workingRuns(db);
   const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && hasPr(db, r.id)) : working;
   // A waiting run with no step left to wait on (a redo) is about to resume into agent work: it competes like a running build.
-  const inc = new Set(fresh ? [...working, ...db.runs(`state='interrupted'`), ...db.runs(`state='waiting'`).filter(r => !db.waitingStep(r.id))].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
+  const inc = new Set(fresh ? [...working, ...db.runsIn('interrupted', 'waiting').filter(r => r.state === 'interrupted' || !db.waitingStep(r.id))].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
   // A ticket whose run is still open (a wait re-check, a resume) is never started twice.
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
-  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set([...stageFacts(db.raw)].filter(([, f]) => f.asked).map(([id]) => id)) };
+  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.openQuestionIds()) };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.kids = new Map();
