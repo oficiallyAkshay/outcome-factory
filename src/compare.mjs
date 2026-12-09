@@ -66,12 +66,16 @@ export function compareLane(db, lane, { incumbent, minDone = MIN_DONE, since = 0
 // mode needs the gate met; force: true is an explicit override. Every decision is recorded, with the measured numbers,
 // as a 'cutover' entry under the ticket id lane:<id>. Returns { ok, forced, gate }.
 export function decideLaneMode(db, lane, mode, { cutover = {}, force = false, by = 'api' } = {}) {
-  if (mode !== 'live' || (lane.mode ?? 'live') === 'live') return { ok: true, forced: false, gate: null };
+  const from = lane.mode ?? 'live';
+  // The mode a lane is left in is recorded too (decision 'seen'): a boot reads it, so a file edited while the engine was
+  // stopped is judged against the last mode the engine knew.
+  if (mode !== 'live') { if (mode !== from) db.addEntry({ ticket: `lane:${lane.id}`, kind: 'cutover', key: `cutover:${lane.id}:${db.now()}:${by}:seen`, body: { lane: lane.id, from, to: mode, by, decision: 'seen' } }); return { ok: true, forced: false, gate: null }; }
+  if (from === 'live') return { ok: true, forced: false, gate: null };
   const gate = compareLane(db, lane.id, cutover);
   const forced = !gate.ok && force === true;
   const ok = gate.ok || forced;
   db.addEntry({ ticket: `lane:${lane.id}`, kind: 'cutover', key: `cutover:${lane.id}:${db.now()}:${by}:${ok ? 'live' : 'held'}`,
-    body: { lane: lane.id, from: lane.mode ?? 'live', to: 'live', by, decision: forced ? 'forced' : ok ? 'live' : 'held', ok: gate.ok, why: gate.why, engine: gate.engine, incumbent: gate.incumbent, minDone: gate.minDone } });
+    body: { lane: lane.id, from, to: 'live', by, decision: forced ? 'forced' : ok ? 'live' : 'held', ok: gate.ok, why: gate.why, engine: gate.engine, incumbent: gate.incumbent, minDone: gate.minDone } });
   return { ok, forced, gate };
 }
 
@@ -83,20 +87,29 @@ export function guardReload(db, prev, next, cutover = next.cutover ?? {}) {
     if (!was.has(l.id) || was.get(l.id) === 'live' || (l.mode ?? 'live') !== 'live') return l;
     // The API wrote this change a moment ago and has decided it (met or forced): the reload brings the same.
     const last = db.entries(`lane:${l.id}`, 'cutover').at(-1), b = last?.body;
-    if ((b?.by === 'api' || b?.by === 'cli') && b.decision !== 'held' && db.now() - last.at < 30_000) return l;
+    if ((b?.by === 'api' || b?.by === 'cli') && ['live', 'forced'].includes(b.decision) && db.now() - last.at < 30_000) return l;
     return decideLaneMode(db, { id: l.id, mode: was.get(l.id) }, 'live', { cutover, by: 'config' }).ok ? l : { ...l, mode: was.get(l.id) };
   };
   return { ...next, lanes: (next.lanes ?? []).map(hold), pools: (next.pools ?? []).map(hold) };
 }
 
-// At boot there is no previous in-memory config, so the record stands in for it: a lane or pool that is live in the file
-// but whose last cutover entry is a 'held' decision was never let through (the file was edited, or the lane command ran
-// before the gate existed). The gate is run again; unless it is met, the lane boots in the mode the held entry came from.
+// At boot there is no previous in-memory config, so the record stands in for it: the last cutover entry of a lane says the
+// mode the engine last knew (a held decision stands for the mode it came from; a lane that has run work was live). A lane
+// that the file turns live from any other known mode, or a lane the engine has never known beside lanes it has (a new id,
+// or a file edited while the engine was stopped), meets the gate again; unless it is met, it boots in the mode it came
+// from (plan-only for a new lane). A first boot, where no lane is known yet, takes the file as the baseline.
 export function guardBoot(db, cfg, cutover = cfg.cutover ?? {}) {
+  const all = [...(cfg.lanes ?? []), ...(cfg.pools ?? [])];
+  const last = l => db.entries(`lane:${l.id}`, 'cutover').at(-1)?.body;
+  const known = l => { const b = last(l); return b ? (b.decision === 'held' ? b.from ?? 'plan-only' : b.to) : db.laneRuns(l.id, 0).length ? 'live' : null; };
+  const fresh = all.every(l => known(l) === null);
   const hold = l => {
-    const b = db.entries(`lane:${l.id}`, 'cutover').at(-1)?.body;
-    if ((l.mode ?? 'live') !== 'live' || b?.decision !== 'held') return l;
-    const from = b.from ?? 'plan-only';
+    const now = l.mode ?? 'live', was = known(l);
+    if (now !== 'live' || was === 'live' || (was === null && fresh)) {
+      if (was !== now) db.addEntry({ ticket: `lane:${l.id}`, kind: 'cutover', key: `cutover:${l.id}:${db.now()}:boot:seen`, body: { lane: l.id, from: was ?? now, to: now, by: 'boot', decision: 'seen' } });
+      return l;
+    }
+    const from = was ?? 'plan-only';
     return decideLaneMode(db, { id: l.id, mode: from }, 'live', { cutover, by: 'boot' }).ok ? l : { ...l, mode: from };
   };
   return { ...cfg, lanes: (cfg.lanes ?? []).map(hold), pools: (cfg.pools ?? []).map(hold) };

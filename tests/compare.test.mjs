@@ -149,3 +149,25 @@ test('the lane command goes through the cutover gate, and a boot keeps a held la
   assert.match(f.out, /forced/);
   assert.equal(mode(), 'live');
 });
+
+test('the boot gate: a first boot takes the file as it is; a lane edited live while the engine was stopped, and a new lane id, meet the gate', async () => {
+  const { guardBoot, decideLaneMode } = await import('../src/compare.mjs');
+  const db = open(':memory:');
+  const cutover = { incumbent: null, minDone: 2 };
+  const lane = (id, mode) => ({ id, catchAll: id === 'rest', slots: 1, ...(mode ? { mode } : {}) });
+  const modes = cfg => Object.fromEntries(guardBoot(db, { ...cfg, cutover }).lanes.map(l => [l.id, l.mode ?? 'live']));
+  // First boot: nothing is known yet, so the file is the baseline (a live lane stays live, a plan-only lane is recorded).
+  assert.deepEqual(modes({ lanes: [lane('rest'), lane('web', 'plan-only')] }), { rest: 'live', web: 'plan-only' });
+  assert.equal(db.entries('lane:web', 'cutover').at(-1).body.to, 'plan-only');
+  // The owner sets a lane off through the gate's door; the engine stops; the file is edited to live: the gate runs.
+  decideLaneMode(db, { id: 'rest', mode: 'live' }, 'off', { cutover, by: 'api' });
+  assert.deepEqual(modes({ lanes: [lane('rest', 'live'), lane('web', 'plan-only')] }), { rest: 'off', web: 'plan-only' }, 'edited while stopped');
+  assert.equal(db.entries('lane:rest', 'cutover').at(-1).body.decision, 'held');
+  // A lane id the engine never knew, beside lanes it knows, starts plan-only.
+  assert.deepEqual(modes({ lanes: [lane('rest', 'off'), lane('web', 'plan-only'), lane('mobile', 'live')] }).mobile, 'plan-only');
+  // A mode change made through the API moments ago is no pass for a reload: only a decision to go live is.
+  const prev = { lanes: [lane('web', 'live')] };
+  decideLaneMode(db, { id: 'web', mode: 'live' }, 'plan-only', { cutover, by: 'api' });
+  const { guardReload } = await import('../src/compare.mjs');
+  assert.equal(guardReload(db, { lanes: [lane('web', 'plan-only')] }, { lanes: [lane('web', 'live')], cutover }).lanes[0].mode, 'plan-only');
+});
