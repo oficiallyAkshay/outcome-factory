@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 7551,
+ "lines": 7560,
  "files": 51,
  "dependencies": 0,
  "node": "22.13",
@@ -16,7 +16,7 @@
   },
   {
    "file": "src/controller.mjs",
-   "lines": 550
+   "lines": 559
   },
   {
    "file": "bin/of.mjs",
@@ -24,11 +24,11 @@
   },
   {
    "file": "src/runner.mjs",
-   "lines": 374
+   "lines": 371
   },
   {
    "file": "adapters/github.mjs",
-   "lines": 361
+   "lines": 363
   },
   {
    "file": "adapters/tracker/linear.mjs",
@@ -47,16 +47,16 @@
    "lines": 226
   },
   {
-   "file": "src/steps.mjs",
-   "lines": 201
-  },
-  {
    "file": "src/workflows.mjs",
    "lines": 199
   },
   {
    "file": "src/questions.mjs",
    "lines": 196
+  },
+  {
+   "file": "src/steps.mjs",
+   "lines": 190
   },
   {
    "file": "adapters/platform/index.mjs",
@@ -80,7 +80,7 @@
   },
   {
    "file": "src/setup.mjs",
-   "lines": 132
+   "lines": 139
   },
   {
    "file": "src/schema.mjs",
@@ -95,12 +95,12 @@
    "lines": 124
   },
   {
-   "file": "src/outcomes.mjs",
-   "lines": 111
+   "file": "src/screen.mjs",
+   "lines": 114
   },
   {
-   "file": "src/screen.mjs",
-   "lines": 109
+   "file": "src/outcomes.mjs",
+   "lines": 111
   },
   {
    "file": "src/stage.mjs",
