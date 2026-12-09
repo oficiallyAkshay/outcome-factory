@@ -163,17 +163,17 @@ test('a resumed run starts with no index.lock left by the killed job, so its fir
   g('-C', p, 'add', '-A');
 });
 
-test('a read of the remote ends after the call time and every other git call after the push time, never the exec default', async () => {
+test('a fetch from the remote ends after the call time and every other git call after the push time, never the exec default', async () => {
   const { repo, g } = gitRepo();
-  g('remote', 'add', 'origin', repo); // the repository is its own remote: the fetch and the read of its default branch work
+  g('remote', 'add', 'origin', repo); // the repository is its own remote: the fetch works
   const seen = [];
-  const run = async (cmd, args, o) => { seen.push([args.find(a => ['fetch', 'ls-remote', 'worktree', 'config'].includes(a)), o?.timeout]); return realExec(cmd, args, o); };
+  const run = async (cmd, args, o) => { seen.push([args.find(a => ['fetch', 'worktree'].includes(a)), o?.timeout]); return realExec(cmd, args, o); };
   const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')), run, policy: { callTimeout: 111_000, pushTimeout: 222_000 } });
   await wt.open('run/t');
   const by = k => seen.filter(([a]) => a === k).map(([, t]) => t);
-  assert.ok(by('fetch').length && by('ls-remote').length);
-  for (const t of [...by('fetch'), ...by('ls-remote')]) assert.equal(t, 111_000);
-  for (const t of [...by('worktree'), ...by('config')]) assert.equal(t, 222_000);
+  assert.ok(by('fetch').length);
+  for (const t of by('fetch')) assert.equal(t, 111_000);
+  for (const t of by('worktree')) assert.equal(t, 222_000);
 });
 
 test('one git worktree per run: created, reused on resume, removed when done', async () => {
@@ -392,17 +392,15 @@ test('open commits the dirty edits of a kept worktree as WIP before it removes i
   await wt.close('T-7#2-1');
 });
 
-test('a worktree whose add was cut short (no ready marker) is removed and made again on resume, not reused', async () => {
+test('a worktree whose add was cut short (git still locks it as initializing) is removed and made again on resume, not reused', async () => {
   const { repo } = gitRepo();
   const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
   const p = await wt.open('run/half');
   writeFileSync(join(p, 'stale'), 'x');
-  const b = wt.branch('run/half');
-  execFileSync('git', ['-C', repo, 'config', '--unset-all', `branch.${b}.of-ready`]); // as if the kill came before the marker
+  execFileSync('git', ['-C', repo, 'worktree', 'lock', '--reason', 'initializing', p]);
   const again = await wt.open('run/half');
   assert.equal(again, p);
   assert.ok(!existsSync(join(p, 'stale')));
-  assert.equal(execFileSync('git', ['-C', repo, 'config', '--get', `branch.${b}.of-ready`]).toString().trim(), 'run/half');
   await wt.close('run/half');
 });
 
@@ -420,19 +418,21 @@ test('a stale index.lock left by a killed git is removed, so close commits the W
   assert.equal(execFileSync('git', ['-C', repo, 'show', `${wt.branch('T-L1#1-1')}:work.txt`]).toString(), 'only copy\n');
 });
 
-test('a git lock that another process holds for a moment is retried, not failed', async () => {
+test('a git lock error from open reaches the runner as a held fault: the step waits and the run does not fail', async () => {
+  const { runJob } = await import('../src/runner.mjs');
   const { repo } = gitRepo();
-  let fails = 2;
-  const run = (cmd, args, o) => {
-    if (cmd === 'git' && args.includes('--unset-all') && fails-- > 0)
-      return Promise.reject(new Error('error: could not lock config file /x/.git/config: File exists'));
-    return realExec(cmd, args, o);
-  };
-  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')), run });
-  const p = await wt.open('T-L2#1-1');
-  assert.ok(existsSync(p));
-  assert.equal(fails, -1, 'the call failed twice and then went through');
-  await wt.close('T-L2#1-1');
+  let fails = 1;
+  const git = (cmd, args, o) => (args.includes('worktree') && args.includes('add') && fails-- > 0
+    ? Promise.reject(new Error('fatal: Unable to create \'/x/.git/refs/heads/of/T-L2.lock\': File exists.'))
+    : realExec(cmd, args, o));
+  const agent = cliAgent({ preset: 'codex', repo, worktrees: mkdtempSync(join(tmpdir(), 'of-agent-wt-')), git, run: async () => 'RESULT: {"status":"done","result":"ok"}' });
+  const db = open();
+  const runbook = { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] };
+  const first = await runJob(db, { run: 'T-L2#1-1', runbook, ticket: { id: 'T-L2' }, adapters: { agent } });
+  assert.equal(first.state, 'waiting');
+  assert.equal(first.kind, 'transient');
+  const again = await runJob(db, { run: 'T-L2#1-1', runbook, ticket: { id: 'T-L2' }, adapters: { agent } });
+  assert.equal(again.state, 'done', 'the next try finds the lock gone');
 });
 
 test('open makes the worktree again when a killed git worktree add left its admin directory locked as initializing', async () => {
@@ -440,7 +440,6 @@ test('open makes the worktree again when a killed git worktree add left its admi
   const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
   const p = await wt.open('T-L3#1-1');
   execFileSync('git', ['-C', repo, 'worktree', 'lock', '--reason', 'initializing', p]);
-  execFileSync('git', ['-C', repo, 'config', '--unset-all', `branch.${wt.branch('T-L3#1-1')}.of-ready`]);
   rmSync(p, { recursive: true, force: true });
   const p2 = await wt.open('T-L3#1-1');
   assert.ok(existsSync(join(p2, '.git')));

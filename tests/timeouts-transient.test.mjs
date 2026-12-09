@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { github, errorKind } from '../adapters/github.mjs';
+import { github } from '../adapters/github.mjs';
+import { classify as errorKind } from '../src/error-kind.mjs';
 import { kindOf } from '../src/runner.mjs';
 
 const timedOut = () => Object.assign(new Error('gh timed out after 120000 ms'), { timedOut: true });

@@ -1,14 +1,9 @@
-// The local board: tickets live in the engine's own database, so no outside tracker is needed.
-// It is the tracker when a config names none (or names kind "local").
-//   create  files a child ticket under its parent as <parent>-<n>, with the parent's repo. A child is a gate when
-//           it says so (kind 'gate') or its title matches one of gateTitles (regular expressions, none by default).
-//   comment keeps the engine's report on the ticket as a finding entry.
-//   unblock takes a blocker off a ticket (a closed outcome releases the tickets it held).
-//   tick    ticks a met Done-when line in the ticket's text.
-//   pull    has nothing to bring in: a person adds work with addGoal (src/outcomes.mjs: the goal command or POST /api/goals).
+// The local board: tickets live in the engine's own database, so no outside tracker is needed. It is the tracker when a
+// config names none (or names kind "local"). A child is filed as <parent>-<n> with the parent's repo, and is a gate when it
+// says so (kind 'gate') or its title matches one of gateTitles. pull brings nothing in: a person adds work with addGoal
+// (src/outcomes.mjs: the goal command or POST /api/goals).
 import { tickLine } from '../../src/stage.mjs';
 
-// The next free id of the form <prefix>-<n>, counting the tickets already under that prefix.
 export function nextId(db, prefix, taken = () => false) {
   const mine = t => t.id.startsWith(`${prefix}-`) && /^\d[^-]*$/.test(t.id.slice(prefix.length + 1));
   let n = db.tickets().filter(mine).length + 1;
@@ -16,7 +11,6 @@ export function nextId(db, prefix, taken = () => false) {
   return `${prefix}-${n}`;
 }
 
-// A child ticket of `parent`, shaped for db.upsertTicket.
 function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work' }) {
   const p = parent ? db.ticket(parent) : null;
   return { id: nextId(db, parent ?? 'T'), source: 'local', title, body: body ?? null, parent: parent ?? null, blockers,

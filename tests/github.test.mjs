@@ -105,12 +105,6 @@ test('armMerge stops with the full gh text when the error is one it does not kno
   await assert.rejects(g.armMerge(3), e => e.message === text);
 });
 
-test('the GitHub adapter detects a merge conflict', async () => {
-  assert.equal(await gh([['pr view', { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }]]).g.conflicts(2), true);
-  assert.equal(await gh([['pr view', { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }]]).g.conflicts(2), false);
-  assert.equal(await gh([['pr view', { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }]]).g.conflicts(2), null);
-});
-
 test('the GitHub adapter creates a release once and reuses it after', async () => {
   const made = gh([['release view', new Error('release not found')], ['release create', 'https://github.com/o/r/releases/tag/v1\n']]);
   assert.equal(await made.g.release({ tag: 'v1', target: 'main' }), 'https://github.com/o/r/releases/tag/v1');

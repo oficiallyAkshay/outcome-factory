@@ -12,7 +12,6 @@ import { DEFAULT_POLICY } from '../src/policy.mjs';
 const MAX_TIMER = 2 ** 31 - 1; // a larger setTimeout delay fires after 1 ms
 const KEEP = DEFAULT_POLICY.outputCap * 256; // 16 MiB of text: far above any real command output, far below the string limit
 
-// The default text of an exit error: the tail of stderr.
 const stderrTail = (cmd, code, out, err) => `${cmd} exited ${code}: ${err.trim().slice(-500)}`;
 
 // An error keeps the tail of both streams: a hook often prints its reason to stdout and only "failed" to stderr.
@@ -42,7 +41,6 @@ export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30
     };
     const timer = setTimeout(() => stop(Object.assign(new Error(`${cmd} timed out after ${timeout} ms`), { timedOut: true })), timeout);
     const heard = () => { if (!silent || fault) return; clearTimeout(quiet); quiet = setTimeout(() => stop(Object.assign(new Error(`${cmd} silent for ${silent} ms`), { silent: true, kind: 'silent' })), silent); };
-    // An abort (the caller left: a deadline, a closed tab) kills the whole group at once and settles the call.
     const onAbort = () => { group('SIGKILL'); p.stdout.destroy(); p.stderr.destroy(); fail(Object.assign(new Error(`${cmd} aborted`), { aborted: true })); };
     signal?.addEventListener('abort', onAbort, { once: true });
     heard();
