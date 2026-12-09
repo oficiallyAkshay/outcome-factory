@@ -12,7 +12,8 @@ import { DEFAULT_POLICY } from '../src/policy.mjs';
 import { createController } from '../src/controller.mjs';
 import { isReady } from '../src/router.mjs';
 import { worktrees, branchFor } from '../adapters/agent/worktree.mjs';
-import { github, errorKind, rateGuard } from '../adapters/github.mjs';
+import { github, rateGuard } from '../adapters/github.mjs';
+import { classify as errorKind } from '../src/error-kind.mjs';
 import { builtins } from '../src/steps.mjs';
 
 const mail = ['t', 'example.invalid'].join('@'); // a test author, split so the leak scan sees no address
