@@ -32,7 +32,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
-export const API_VERSION = '0.6.2';
+export const API_VERSION = '0.6.3';
 
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
@@ -313,6 +313,23 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
       if (!added) sameEvent(key, { type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
+    } },
+    // The Done-when line (from 1) of its outcome a ticket serves, or null for none. Any source's ticket: the field is the engine's.
+    { method: 'PUT', path: '/api/tickets/:id/line', handler: async ({ params, req, res }) => {
+      const b = await body(req);
+      const line = b.line;
+      if (line !== null && !(Number.isInteger(line) && line >= 1)) throw httpError(400, 'line must be a whole number from 1, or null');
+      const t = db.ticket(params.id);
+      // A ticket the engine has not pulled yet: keep the line and apply it when the ticket arrives.
+      if (!t) { db.setPendingLine(params.id, line); return json(res, 202, { pending: true }); }
+      if (line !== null) {
+        const outcome = t.outcome ?? t.parent;
+        if (!outcome) throw httpError(400, `${t.id} has no outcome to serve`, { code: 'no_outcome' });
+        if (!db.lines(outcome).some(l => l.line === line)) throw httpError(400, `${outcome} has no Done-when line ${line}`, { code: 'no_line' });
+      }
+      db.setLine(t.id, line);
+      db.wake();
+      json(res, 200, placed([db.ticket(t.id)])[0]);
     } },
     // Restart a stopped ticket: it becomes ready, so a new run can start. A repeat answers 200 again; 409 when it is done.
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
