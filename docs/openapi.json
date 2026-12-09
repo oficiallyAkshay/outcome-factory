@@ -53,7 +53,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, idempotency_conflict, answer_conflict, ticket_owned, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, cutover_gate, answer_conflict, ticket_owned, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them (the cutover gate is a Gate)."
@@ -1641,7 +1641,7 @@
     "/api/stream": {
       "get": {
         "summary": "Server-Sent Events: ticket, run, step, entry, outcome and line changes.",
-        "description": "Each message has `event:` ticket, run, step, entry, outcome, line, alarm or lesson, `id:` the row's change number and `data:` the changed row as JSON (an `outcome` row sends its stored sort key as `sort_key`, never `order`, which is the lane position); a `board` signal follows a ticket, run, outcome, line or alarm change, or an entry of kind question or answer or keyed alarm:billing: (reload the ticket list); an `alarm` message carries an alarm row (`count` 0: cleared). A `lesson` message carries a lesson row (no `board` signal; reload the lessons list). A `config` event (`{ change }`, then `board`) follows a settings or lane write or a config reload (pause, lane layout or mode): reload config, lanes and stats; it is not replayed. Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database, or one more than 5000 changed rows behind, sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds. A client with more than 1 MiB buffered is closed (it reconnects with `Last-Event-ID`); more than 100 stream clients at once get a 503.",
+        "description": "Each message has `event:` ticket, run, step, entry, outcome or line, `id:` the row's change number and `data:` the changed row as JSON (an `outcome` row sends its stored sort key as `sort_key`, never `order`, which is the lane position); a `board` signal follows a ticket, run, outcome or line change, or an entry of kind question, answer or finding (reload the ticket list). A `config` event (`{ change }`, then `board`) follows a settings or lane write or a config reload (pause, lane layout or mode): reload config, lanes and stats; it is not replayed. Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database, or one more than 5000 changed rows behind, sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds.",
         "parameters": [{ "name": "since", "in": "query", "required": false, "description": "A change number: replay the changes after it, then go live.", "schema": { "type": "integer", "minimum": 0 } }],
         "responses": {
           "200": {
@@ -1653,9 +1653,6 @@
                 }
               }
             }
-          }
-          ,"503": {
-            "description": "Too many stream clients."
           }
         }
       }

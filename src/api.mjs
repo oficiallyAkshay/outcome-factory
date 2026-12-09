@@ -43,33 +43,25 @@ function page(url, max) {
   return { limit, offset };
 }
 
-// The stream: each committed change the bus publishes (a ticket, run, step, entry, outcome or Done-when line; from this
-// process, or from another one through the wake file) reads the rows changed after the last change number read and
-// pushes them, oldest change first. Every message's id: is its row's change number, from the one counter all those
-// rows share, so a client that reconnects with Last-Event-ID (or ?since=) gets what it missed. Nothing reads the
-// database while nothing changes. A ticket, run, outcome or line message also sends a `board` signal: the explain, lane and
-// order of other tickets depend on it, so a client reloads the lists (their rows carry those) on it.
-// maxBuffered: a client whose buffer passes it is too slow and is closed (it reconnects with its last change number);
-// maxReplay: a reconnect more than that many changed rows behind gets a `reset` instead of a replay, so one client can
-// never make the engine read and shape the whole database; maxClients: a new stream past it is refused with a 503.
-function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClients = 100, maxReplay = 5000, log = () => {} } = {}) {
+// The stream: each committed change the bus publishes (from this process, or from another one through the wake file) is
+// read after the last change number read and pushed oldest first. A message's id: is its row's change number, from the one
+// counter those rows share, so a client that reconnects with Last-Event-ID (or ?since=) gets what it missed. A `board`
+// signal follows a change that moves other tickets' explain, lane or order. maxReplay: a reconnect further behind than that
+// gets a `reset`, so one client cannot make the engine read the whole database.
+function createWatcher(db, { view = rows => rows, maxReplay = 5000, log = () => {} } = {}) {
   // batch (optional) maps all the shaped rows of one read at once, so a view that builds shared state builds it once per batch.
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
-    run: src('runs', r => r),
+    run: src('runs'),
     step: src('steps', r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
     entry: src('entries', r => ({ ...r, body: JSON.parse(r.body) })),
     // The stored sort key is sent as sort_key: `order` elsewhere is the position from 0 inside the lane.
     outcome: src('outcomes', ({ ord, ...r }) => ({ ...r, sort_key: ord })),
-    line: src('lines', r => r),
-    // An alarm row also carries its count: 0 means the fault is gone.
-    alarm: src('alarms', r => r),
-    // A lesson row goes through lessonView, the same view the lessons list uses, without its history (the page reloads the list on the message).
-    lesson: src('lessons', ({ change, ...l }) => lessonView({ ...l, runs: JSON.parse(l.runs) })),
+    line: src('lines'),
   };
   // An entry moves the board only when it feeds a hold or an explain: a question, an answer or a finding (the billing hold).
-  const BOARD = new Set(['ticket', 'run', 'outcome', 'line', 'alarm']);
+  const BOARD = new Set(['ticket', 'run', 'outcome', 'line']);
   const moves = (k, d) => BOARD.has(k) || (k === 'entry' && (d.kind === 'question' || d.kind === 'answer' || d.kind === 'finding'));
   const clients = new Set();
   const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -90,13 +82,7 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
   let mark = {};
   const top = () => Object.fromEntries(Object.entries(sources).map(([k, s]) => [k, db.topChange(s.table)]));
   const dirty = new Set();
-  // A client whose buffer passes the bound is too slow: close it; it reconnects with its last change number and gets what it missed.
-  // Every write to a client (live frame, reconnect replay, heartbeat) goes through here. It returns false once the client is closed.
-  const send = (c, text) => {
-    if (c.destroyed || c.writableLength > maxBuffered) { c.destroy(); return false; }
-    c.write(text);
-    return true;
-  };
+  const send = (c, text) => !c.destroyed && (c.write(text), true);
   function read() {
     const kinds = [...dirty];
     const from = mark, now = top();
@@ -115,12 +101,11 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
     setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); /* a busy database; the kinds stay dirty and the next change or catchup reads again */ } });
   };
   const onChange = kind => {
-    for (const k of kind && sources[kind] ? [kind] : Object.keys(sources)) dirty.add(k);
+    for (const k of kind === undefined ? Object.keys(sources) : sources[kind] ? [kind] : []) dirty.add(k);
     schedule();
   };
   return {
     // `from` is a change number (Last-Event-ID or ?since=): replay every change after it before going live; null starts at the newest.
-    full: () => clients.size >= maxClients,
     // State that is no row (pause, lane layout or mode, a config reload) changed: send `config` with a new number from the one
     // counter, then `board`, so a client reloads the views that depend on it. Rows already waiting go first, so the ids stay in order.
     config() {
@@ -197,13 +182,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // ticket (a goal: its own outcome, or a parent with no parent) also carries its order: its position from 0 inside its lane.
   // The shared state of a batch: the board, the head test and the explainer, built once and passed to every row.
   const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }) });
-  // A repeated client key replays only the same request: the stored event must hold the same type, ticket and payload, else 409.
-  const canon = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : 1)) : x);
-  const sameEvent = (key, ev) => {
-    const r = db.event(key);
-    if (r && (r.type !== ev.type || (r.ticket ?? null) !== (ev.ticket ?? null) || canon(r.payload) !== canon(ev.payload ?? {})))
-      throw httpError(409, 'that key was used for another request', { code: 'idempotency_conflict' });
-  };
   const placed = (tickets, { B, isHead, why } = placeCtx()) => {
     return tickets.map(t => {
       const p = B.place.get(outcomeKey(t));
@@ -243,7 +221,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (typeof b.text !== 'string' || !b.text.trim()) throw httpError(400, 'text is required');
       const key = `ui:${typeof b.key === 'string' && b.key ? b.key : `note:${randomUUID()}`}`;
       const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
-      if (!added) sameEvent(key, { type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
     } },
     // Restart a stopped ticket: it becomes ready, so a new run can start. The controller reads the restart event and reopens it.
@@ -337,7 +314,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
     { method: 'GET', path: '/api/stream', handler: ({ req, res, url }) => {
-      if (watcher.full()) throw httpError(503, 'too many stream clients');
       const last = req.headers['last-event-id'] || url.searchParams.get('since') || null;
       if (last !== null && (!/^\d+$/.test(last))) throw httpError(400, 'Last-Event-ID and since must be a change number, 0 or more');
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
@@ -355,11 +331,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       // The goal is a ticket the controller makes when it reads the goal event; the reply shows it as it will be.
       const view = id => placed([db.ticket(id) ?? { id, source: 'local', title: g.title, body: g.body, repo: g.repo, kind: 'work', job: outcomeJob || REVIEW_JOB, parent: null, lane: null, rank: 0, blockers: [], stage: 'ready' }])[0];
       const seen = evKey ? db.event(evKey) : null;
-      if (seen?.ticket) {
-        // A goal made before the payload held its request has none to compare: that key replays as it did.
-        if (typeof seen.payload.text === 'string' && (seen.payload.text !== g.body || (seen.payload.repo ?? null) !== g.repo)) throw httpError(409, 'that key was used for another goal', { code: 'idempotency_conflict' });
-        return json(res, 200, view(seen.ticket));
-      }
+      if (seen?.ticket) return json(res, 200, view(seen.ticket));
       db.addEvent({ key: evKey ?? `goal:${g.id}`, source: 'ui', type: 'goal', ticket: g.id, payload: { text: g.body, repo: g.repo } });
       json(res, 201, view(g.id));
     } },
@@ -465,7 +437,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
       if (ev.type === 'note' && !db.ticket(ev.ticket)) throw httpError(404, 'no ticket');
       const added = db.addEvent({ ...ev, key: `ui:${ev.key}`, source: 'ui' });
-      if (!added) sameEvent(`ui:${ev.key}`, ev);
       json(res, added ? 201 : 200, { added });
     } },
   ];
