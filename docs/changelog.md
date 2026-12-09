@@ -3,6 +3,7 @@
 ## Next
 
 - The config accepts `filing.apart` (0.3.23 refused it as an unknown field, so an engine with the key did not start).
+- A question with a picture on a choice, and the merge guard's "Merge it" question, are stored: 0.3.21 to 0.3.23 refused both fields, so the run failed and the owner was never asked.
 - `filing.apart` (owner, 2026-12-09): `{ "<source ticket>": "<title>" }`. The picks of that source, or of any ticket under it, go to a fix outcome of their own with that title, never into `filing.compound`. Later picks extend it.
 - Every ticket says which new outcomes it filed (owner, 2026-12-09: the card says "Filed new outcome <id>"): `filed`, a list of `{ id, at }`, on `GET /api/tickets` and `GET /api/tickets/:id`.
 - Work for the owner's look merges only after his yes (owner, 2026-12-09): a ticket filed under one for his look is for his look too, and its merge waits for a "Merge it" answer.
