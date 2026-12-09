@@ -100,8 +100,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
         if (e?.checksFailed && e.head) {
           const before = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).at(-1)?.body.head;
-          if (before === e.head && db.addEntry({ ticket: ticket.id, kind: 'finding', key: `rerun:${run}:${sid}:${e.head}`, body: { rerun: e.pr, before, after: e.head } })) {
+          const key = `rerun:${run}:${sid}:${e.head}`; // recorded after the call succeeds, so a failed call leaves the one rerun unspent
+          if (before === e.head && !db.entrySeq(key)) {
             await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
+            db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
             db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null);
             return { state: 'waiting', step: sid };
           }
