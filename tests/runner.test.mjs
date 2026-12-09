@@ -560,3 +560,33 @@ test('a blocked agent that answers the retry with its recommendation and evidenc
   assert.equal(res.state, 'waiting');
   assert.equal(db.entries('B-2', 'question')[0].body.suggestion, 'A');
 });
+
+test('a fault of the whole machine (a credential refused) holds the step with no try charged, never goes back to the agent, and one engine alarm says why after twelve holds', async () => {
+  const faults = [
+    Object.assign(new Error('agent stopped: success: Invalid API key · Please run /login'), { status: 401 }),
+    new Error("git push exited 128: fatal: Authentication failed for 'https://github.com/o/r.git/'"),
+    new Error("git push exited 128: fatal: could not read Username for 'https://github.com': terminal prompts disabled"),
+    new Error("remote: Permission to o/r.git denied to bot.\nfatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403"),
+  ];
+  for (const fault of faults) {
+    const db = open(':memory:');
+    db.upsertTicket(T('N-1', 'x')); db.startRun({ id: 'r', ticket: 'N-1', job: 'x' });
+    let agent = 0, passing = false;
+    const runbook = { id: 'x', steps: [{ id: 'make', kind: 'code', run: 'make' }, { id: 'push', kind: 'code', run: 'push', retries: 1, onFail: 'make', maxRedo: 2 }] };
+    const code = { make: () => { agent++; return 'ok'; }, push: () => { if (!passing) throw fault; return 'pushed'; } };
+    let res;
+    for (let i = 0; i < 14; i++) {
+      res = await runJob(db, { run: 'r', runbook, ticket: db.ticket('N-1'), code });
+      assert.equal(res.state, 'waiting', String(fault.message));
+      assert.equal(res.kind, 'transient');
+      assert.equal(db.alarms().filter(a => a.count > 0).length, i < 11 ? 0 : 1, `hold ${i + 1}`);
+    }
+    assert.equal(agent, 1, 'the agent is never sent back for a fault of the machine');
+    assert.equal(db.step('r', 'x/push').output.tries, 0);
+    assert.equal(db.alarms().filter(a => a.count > 0).length, 1);
+    assert.equal(db.alarms()[0].key, 'engine:outage');
+    passing = true;
+    assert.equal((await runJob(db, { run: 'r', runbook, ticket: db.ticket('N-1'), code })).state, 'done');
+    assert.equal(db.alarms().filter(a => a.count > 0).length, 0, 'the next passing step clears it');
+  }
+});
