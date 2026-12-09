@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 7592,
+ "lines": 7406,
  "files": 50,
  "dependencies": 0,
  "node": "22.13",
@@ -8,7 +8,7 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 856
+   "lines": 684
   },
   {
    "file": "src/api.mjs",
@@ -83,10 +83,6 @@
    "lines": 138
   },
   {
-   "file": "src/schema.mjs",
-   "lines": 130
-  },
-  {
    "file": "src/compare.mjs",
    "lines": 128
   },
@@ -99,12 +95,16 @@
    "lines": 124
   },
   {
+   "file": "src/schema.mjs",
+   "lines": 121
+  },
+  {
    "file": "src/outcomes.mjs",
    "lines": 111
   },
   {
    "file": "src/stage.mjs",
-   "lines": 103
+   "lines": 96
   },
   {
    "file": "src/claim.mjs",
@@ -148,7 +148,7 @@
   },
   {
    "file": "src/policy.mjs",
-   "lines": 47
+   "lines": 49
   },
   {
    "file": "adapters/group-track.mjs",
