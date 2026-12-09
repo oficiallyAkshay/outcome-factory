@@ -106,12 +106,12 @@ test('a compound per-repository audit tree: the review agent\'s plan is filed as
   assert.equal((await r.go()).state, 'done');
   const t = tree(w.db, 'C-1').filter(x => x.id !== 'C-2');
   assert.deepEqual(t.map(x => [x.depth, x.title, x.state, x.repo, x.line, x.job]), [
-    [0, 'Fix what the audit found: Full audit', 'held', null, 1, 'review'],
-    [1, 'Fix what the audit found in ensemble', 'held', 'ensemble', 1, 'review'],
-    [2, 'A key leaked into the history', 'held', 'ensemble', 1, 'build'],
-    [1, 'Fix what the audit found in astra', 'held', 'astra', 2, 'review'],
-    [2, 'CI runs no leak scan', 'held', 'astra', 1, 'build'],
-    [2, 'The repository has no SECURITY.md', 'held', 'astra', 2, 'build']]);
+    [0, 'Fix what the audit found: Full audit', 'open', null, 1, 'review'],
+    [1, 'Fix what the audit found in ensemble', 'open', 'ensemble', 1, 'review'],
+    [2, 'A key leaked into the history', 'open', 'ensemble', 1, 'build'],
+    [1, 'Fix what the audit found in astra', 'open', 'astra', 2, 'review'],
+    [2, 'CI runs no leak scan', 'open', 'astra', 1, 'build'],
+    [2, 'The repository has no SECURITY.md', 'open', 'astra', 2, 'build']]);
   const head = w.db.children('C-1').find(x => x.id !== 'C-2');
   assert.deepEqual(doneWhenDetail(head.body).map(l => l.text), perRepo.files[0].lines);
   assert.deepEqual(doneWhenDetail(w.db.children(head.id)[1] ? w.db.ticket(w.db.children(head.id)[0].id).body : '').map(l => l.text), ['Fixed: A key leaked into the history']);
