@@ -31,17 +31,17 @@ test('fileOutcome files a head under the parent that holds the goal and one Done
   assert.equal(h.parent, 'C-1');
   assert.equal(h.title, 'Fix the leaks');
   assert.equal(h.job, 'review');
-  assert.equal(h.intent, 'held');
+  assert.equal(h.intent, 'open');
   assert.equal(h.line, 1, 'the head serves the parent line it names');
   assert.deepEqual(doneWhenDetail(h.body).map(l => l.text), ['Fixed: Rotate the leaked key', 'Fixed: Add a leak scan to CI']);
   assert.doesNotMatch(h.body, /sits in the history/, 'the work is in the children');
 });
 
-test('each child of a filed outcome serves a line, has its own Done-when, its repo, Backlog and no blocker', async () => {
+test('each child of a filed outcome serves a line, has its own Done-when, its repo, To Do and no blocker', async () => {
   const { db, adapters, rules } = world();
   const r = await fileOutcome(db, adapters, rules, SPEC);
   const kids = r.children.map(id => db.ticket(id));
-  assert.deepEqual(kids.map(k => [k.parent, k.line, k.repo, k.intent, k.job, k.blockers]), [[r.head, 1, 'ensemble', 'held', 'build', []], [r.head, 2, 'astra', 'held', 'build', []]]);
+  assert.deepEqual(kids.map(k => [k.parent, k.line, k.repo, k.intent, k.job, k.blockers]), [[r.head, 1, 'ensemble', 'open', 'build', []], [r.head, 2, 'astra', 'open', 'build', []]]);
   assert.deepEqual(doneWhenDetail(kids[0].body).map(l => l.text), ['The key is rotated', 'The old key is refused']);
   assert.match(doneWhenDetail(kids[1].body)[0].text, /a check proves it/, 'the fallback line when the child names none');
 });
@@ -116,7 +116,7 @@ test('an outcome review that gives verdict "files" files a new outcome under the
   assert.equal(r.verdict, 'files');
   assert.equal(r.keepOpen, true);
   const head = db.ticket(r.filed[0]);
-  assert.deepEqual([head.parent, head.title, head.line, head.intent], ['C-1', 'Ship the leak scan', 2, 'held']);
+  assert.deepEqual([head.parent, head.title, head.line, head.intent], ['C-1', 'Ship the leak scan', 2, 'open']);
   assert.deepEqual(db.children(head.id).map(k => [k.line, k.repo]), [[1, 'ensemble']]);
   assert.equal(db.entries('C-1', 'need')[0].body.answer, 'Yes, make it its own outcome.');
   const again = await code['outcome.apply']({ db, run: 'C-1#1', ticket: db.ticket('C-1'), outputs: { review: out }, step: {} });

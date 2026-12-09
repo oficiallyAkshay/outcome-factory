@@ -218,3 +218,12 @@ test('a build job with no pick role and an unreadable numbered result still fini
   assert.equal(res.state, 'done');
   assert.equal(reported.length, 1);
 });
+
+test('an audit-pick job that finds nothing records a plain "No findings" note and finishes', async () => {
+  const { db, go } = setup({ status: 'done', result: 'Full audit, no finding. CI median 20 s.' });
+  const res = await go();
+  assert.equal(res.state, 'done');
+  const n = db.entries('OSS-2', 'note').find(e => /^No findings\./.test(e.body.text ?? ''));
+  assert.ok(n, 'the card can show why there was no question');
+  assert.match(n.body.text, /CI median 20 s/);
+});

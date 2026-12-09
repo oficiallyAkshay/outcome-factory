@@ -5,7 +5,7 @@
 //  - a head the plan says to reuse (`reuse`: an open outcome id the agent was shown) is extended, never twinned: its new Done-when
 //    lines are appended through the tracker's updateBody; a reuse that is closed, unknown, not a candidate or an ancestor is refused
 //    and the node is filed new;
-//  - the head and every child are filed in Backlog (a head or child of the owner's approved pick is To Do: his pick is his approval); the head runs the outcome review, the children run the default job;
+//  - the head and every child are filed in To Do, so they start (owner, 2026-12-09: a review's filed tickets sat in Backlog and never ran; a ticket that waits on a pick is never filed, and one that needs another is blocked, not parked); the head runs the outcome review, the children run the default job;
 //  - a child names the line it serves (1 is the first line of the head) and carries its own checkable "## Done when";
 //  - a child has no blocker unless its spec lists `needs` (keys of earlier children): an unordered child is not held;
 //  - the owner's answer that asked for it is kept as a 'need' entry on the source ticket: { kind, title, why, source, answer, outcome }.
@@ -94,7 +94,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     if (!head) {
       const repos = [...new Set(planLeaves(n).map(c => c.repo).filter(Boolean))];
       head = await fileChild(db, adapters, parentId, { key: headKey, title: text(n.title), body: headBody(n.goal ?? n.why, lines), job: adapters.tracker?.parentJob ?? 'review',
-        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, ...(approved ? { start: true } : { backlog: true }), ...(top && beside ? { under } : {}) });
+        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, start: true, ...(top && beside ? { under } : {}) });
     }
     all.push(head);
     // The head's own Done-when lines are the ones a child can serve; a reused head may hold the same line at another number.
@@ -112,7 +112,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
       if (isHeadNode(c)) ids[ck] = (await fileHead(c, head, line, false, reusedHeads.has(head))).head;
       else {
         ids[ck] = await fileChild(db, adapters, head, { key: c.K, title: text(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}`, repo: c.repo ?? null, line,
-          blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(approved ? { start: true } : { backlog: true }) });
+          blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', start: true });
         all.push(ids[ck]);
         if (c.covers?.length) db.addEntry({ ticket: ids[ck], kind: 'covers', key: `covers:${ids[ck]}`, body: { keys: c.covers, source } }); // "these 3 picks became 1 ticket"
       }

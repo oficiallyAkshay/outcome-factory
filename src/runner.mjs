@@ -236,6 +236,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (required && !found.length && !declaresNoFindings(out))
             return failStep(db, run, sid, Object.assign(new Error(`the audit ended with no question for the owner: its result holds no findings list the engine can read and does not say there are no findings. Start of the result: ${String(out?.result ?? '').slice(0, 300)}`), { kind: 'fatal' }), rules.classes);
         }
+        // A plain "no findings" is recorded, so the card shows why the audit ended with no question (never a silent done).
+        if (required && !found.length) db.addEntry({ ticket: ticket.id, kind: 'note', key: `no-findings:${run}`, body: { text: `No findings. ${String(out?.result ?? '').replace(/\s+/g, ' ').slice(0, 400)}`.trim() } });
         const gatedBy = found.length ? { result: out?.result } : null; // the text the gate reads, before the cap cuts it
         out = capOutput(out, cap);
         if (found.length && (required || await pickGated(adapters, ticket, runbook, gatedBy))) {
