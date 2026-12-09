@@ -31,17 +31,19 @@ const hostsOf = text => [...text.matchAll(HOST)].map(m => m[1].toLowerCase());
 const unquote = p => (p.startsWith('"') ? p.replace(/^"|"$/g, '').replace(/\\(["\\])/g, '$1') : p);
 export function changes(diff) {
   const lines = [], paths = new Set();
-  let from = null, path = null;
-  for (const line of String(diff).split('\n')) {
+  let from = null, path = null, msg = false;
+  for (let line of String(diff).split('\n')) {
+    if (line.startsWith('\0')) { path = null; msg = true; line = line.slice(1); } // a commit of a log: its message comes first
     const head = /^diff --git (.+)$/.exec(line);
     if (head) {
-      path = null;
+      path = null; msg = false;
       // "a/P b/P": the two halves are the same path; a renamed file also has its rename lines.
       const h = head[1], n = (h.length - 5) / 2;
       if (h.startsWith('a/') && Number.isInteger(n) && h.slice(2, 2 + n) === h.slice(h.length - n)) paths.add(unquote(h.slice(2, 2 + n)));
       else for (const m of /^"?a\/(.*?)"? "?b\/(.*?)"?$/.exec(h)?.slice(1) ?? [h]) paths.add(m);
       continue;
     }
+    if (msg) { lines.push({ path: '(commit message)', sign: 'm', text: line }); continue; }
     const move = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
     if (move) { paths.add(unquote(move[1])); continue; }
     if (line.startsWith('--- ')) { from = unquote(line.slice(4)).replace(/^a\//, ''); continue; }
@@ -65,7 +67,7 @@ export async function screenDiff(diff, { protected: protect = [], maxDeletions =
   for (const h of new Set(lines.filter(l => l.sign === '+').flatMap(l => hostsOf(l.text)))) if (!old.has(h) && !(await known(h))) fresh.push(h);
   add('new-host', lines.filter(l => l.sign === '+' && hostsOf(l.text).some(h => fresh.includes(h))));
   const hit = s => words.some(w => w.test(s));
-  add('private-words', [...lines.filter(l => l.sign === '+' && hit(l.text)), ...paths.filter(hit).map(p => ({ path: p, sign: 'path', text: p }))]);
+  add('private-words', [...lines.filter(l => l.sign !== '-' && hit(l.text)), ...paths.filter(hit).map(p => ({ path: p, sign: 'path', text: p }))]);
   return stops;
 }
 

@@ -305,3 +305,29 @@ test('outbound-screen-the-stop-comment-of-the-tracker-push-is-screened', async (
   await assert.rejects(out.tracker.push(db), /outbound screen stopped/);
   assert.deepEqual(sent, []);
 });
+
+test('outbound-screen-reads-every-commit-that-leaves-not-only-the-net-diff', async () => {
+  const root = dir(), remote = join(root, 'remote.git'), repo = join(root, 'repo');
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'init.defaultBranch=main', ...a], { stdio: 'pipe' });
+  g('init', '-q', '--bare', remote);
+  g('clone', '-q', remote, repo);
+  writeFileSync(join(repo, 'a.js'), 'x\n');
+  g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'base'); g('-C', repo, 'push', '-q', 'origin', 'HEAD:main');
+  g('-C', repo, 'remote', 'set-head', 'origin', 'main');
+  g('-C', repo, 'checkout', '-qb', 'of/T-1');
+  const hub = github({ cwd: repo, run: exec, guard: { before: async () => {}, exhausted() {} } });
+  const pushed = [];
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
+  const adapters = screened({ github: { ...hub, push: async a => pushed.push(a.branch) } }, { screen: { wordsFile: wordsFile('secret project') }, db });
+  // A line added and removed again: the net diff is empty, but the first commit leaves with the branch.
+  writeFileSync(join(repo, 'n.txt'), 'the secret project\n'); g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'add');
+  g('-C', repo, 'rm', '-q', 'n.txt'); g('-C', repo, 'commit', '-qm', 'tidy');
+  assert.equal((await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }))).blocked, true);
+  // A commit message leaves too.
+  g('-C', repo, 'reset', '-q', '--hard', 'origin/main');
+  writeFileSync(join(repo, 'm.txt'), 'ok\n'); g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'for the Secret Project');
+  assert.equal((await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }))).blocked, true);
+  assert.deepEqual(pushed, []);
+  rmSync(root, { recursive: true, force: true });
+});
