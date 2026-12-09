@@ -525,6 +525,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     entrySeq: key => (key === undefined ? st('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m : st('SELECT rowid FROM entries WHERE key=?').get(key)?.rowid ?? 0),
     entriesAfter: (seq, { ticket = null, kind = null, source = null } = {}) => st(`SELECT e.rowid seq, e.key, e.ticket, e.kind, e.body FROM entries e WHERE e.rowid > ?1 AND (?2 IS NULL OR e.ticket=?2) AND (?3 IS NULL OR e.kind=?3)
       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t WHERE t.id=e.ticket AND t.source=?4)) ORDER BY e.rowid`).all(seq, ticket, kind, source).map(r => ({ ...r, body: JSON.parse(r.body) })),
+    // The outcomes a ticket's own filings made: the head of each, when it was new at that time (a reused one is not counted).
+    filedOutcomes() {
+      const out = new Map();
+      for (const r of st(`SELECT e.key, t.id, e.at FROM entries e JOIN tickets t ON t.id=json_extract(e.body,'$.id')
+        WHERE e.kind='made' AND e.key LIKE 'outcome:%:outcome' AND COALESCE((SELECT MIN(f.at) FROM entries f WHERE f.ticket=t.id), e.at) >= e.at - 60000 ORDER BY e.rowid`).all()) {
+        const by = /^outcome:(?:pick:|fix:)?([^#:]+)/.exec(r.key)?.[1];
+        if (by && by !== r.id) (out.get(by) ?? out.set(by, []).get(by)).push({ id: r.id, at: r.at });
+      }
+      return out;
+    },
     openQuestion: ticket => openQuestionRows(db, [ticket]).map(r => ({ ...r, body: viewed(r) }))[0] ?? null,
     openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
     putBlob(data, type = 'application/octet-stream') {
@@ -663,7 +673,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'questionsWithoutView', 'capacityUntil', 'guardReason', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
+        'entrySeq', 'entriesAfter', 'filedOutcomes', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {
