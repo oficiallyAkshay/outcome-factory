@@ -84,6 +84,17 @@ test('an error result still records proof, then fails', async () => {
   await assert.rejects(cliAgent({ run: async () => err }).run({ db, run: 'r', step: { id: 's1' }, index: 'i.md', ticket, outputs: {} }), e => /error_max_turns/.test(e.message) && e.proof.costUsd === 0.5);
 });
 
+test('a stopped session is classified from what the CLI reports, never from the agent\'s own words', async () => {
+  const { classify } = await import('../src/error-kind.mjs');
+  const ask = line => cliAgent({ run: async () => line }).run({ index: 'i.md', ticket, outputs: {} }).catch(e => e);
+  const line = (subtype, extra, result) => JSON.stringify({ type: 'result', subtype, is_error: true, result, session_id: 's', usage: { input_tokens: 1, output_tokens: 2 }, ...extra });
+  assert.equal(classify(await ask(line('error_max_turns', {}, 'I fixed the retry of HTTP 503 and the rate limit, then ran out of turns'))), 'fatal');
+  assert.equal(classify(await ask(line('success', { api_error_status: 503 }, 'API Error'))), 'transient');
+  const limited = await ask(line('success', { api_error_status: 429 }, 'API Error'));
+  assert.equal(classify(limited), 'transient');
+  assert.equal(limited.status, 429);
+});
+
 test('the other presets are data only and build their own command lines', async () => {
   assert.deepEqual(JSON.parse(JSON.stringify(PRESETS)), PRESETS);
   assert.ok(PRESETS.codex && PRESETS['gemini-cli']);

@@ -117,10 +117,13 @@ export function cliAgent(cfg = {}) {
         if (db && runId) db.recordInputs(runId, step.id ?? '', { transcript: raw });
         let proof;
         if (stream) {
-          const { result, isError, ...rest } = stream;
+          const { result, isError, apiStatus, ...rest } = stream;
           proof = { run: runId ?? null, step: step.id ?? null, agent: preset, isError, ...rest };
           if (db && runId) db.noteRun(runId, { model: stream.model, account: account?.name, cost: stream.costUsd, tokens: stream.usage.tokens, commit });
-          if (isError) throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof });
+          // The kind comes from what the CLI reports, not from words: the status of a failed model call (429, 5xx), or a stop
+          // of the session itself (max turns, an error while it ran), which is fatal whatever the agent's last words say.
+          // Only a bare error with neither is read by its text, as the CLI wrote it.
+          if (isError) throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(apiStatus ? { status: apiStatus } : /^error_/.test(stream.subtype ?? '') ? { kind: 'fatal' } : {}) });
         }
         const r = parseResult(text);
         // A blocked agent asks: the runner turns its result into a question for the owner (choices and suggestion when

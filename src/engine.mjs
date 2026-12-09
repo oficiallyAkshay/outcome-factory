@@ -31,7 +31,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   let pool;
   const poolOf = () => (pool ??= (async () => {
     const accounts = a.accounts ?? (claude && swap ? await detect() : null);
-    return accounts?.length ? accountPool({ accounts, db: db ?? open(':memory:') }) /* with no work database the pool keeps its state in memory */ : null;
+    return accounts?.length ? accountPool({ accounts, db: db ?? open(':memory:'), recheckMs: pol.recheck }) /* with no work database the pool keeps its state in memory */ : null;
   })());
   // Each lane's ability catalog (lanes[].abilities) goes into the prompt of a run in that lane. Every worktree lives under
   // one parent folder beside the database (agent.worktrees to name another); macOS Spotlight skips a folder named *.noindex.

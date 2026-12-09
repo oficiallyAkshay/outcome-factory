@@ -10,7 +10,9 @@
 const KINDS = ['subscription', 'api-key'];
 const LIMIT = /rate.?limit|usage limit|limit reached|quota|too many requests|\b429\b|credit balance|overloaded_error/i;
 
-export const isLimitError = e => LIMIT.test(String(e?.message ?? e) + ' ' + String(e?.err ?? ''));
+// A status the error carries decides first (429 is a limit, any other status is not); an error tagged fatal carries the agent's own
+// words, never read; only an error with neither is read by its text.
+export const isLimitError = e => e?.status !== undefined ? Number(e.status) === 429 : e?.kind !== 'fatal' && LIMIT.test(String(e?.message ?? e) + ' ' + String(e?.err ?? ''));
 
 function check(a) {
   if (!a?.name) throw new Error('account needs a name');
