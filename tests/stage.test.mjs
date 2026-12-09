@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
+import { ask } from '../src/questions.mjs';
 
 const ticket = (id, more = {}) => ({ id, source: 'tracker', job: 'build', ...more });
 
@@ -153,4 +154,29 @@ test('a tracker state mapped to a word that is no intent or stage is held, never
   const { intentOf } = await import('../src/stage.mjs');
   for (const v of ['Done', 'closd', '', undefined]) assert.equal(intentOf(v), 'held', String(v));
   for (const [v, want] of [['open', 'open'], ['closed', 'closed'], ['done', 'closed'], ['stopped', 'cancelled'], ['ready', 'open']]) assert.equal(intentOf(v), want);
+});
+
+test('a run that waits only for its agent step to start again (a redo) is running, not waiting for the owner', () => {
+  const db = open(':memory:');
+  db.upsertTicket(ticket('T-1'));
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'review' });
+  db.setStep('r1', 'review/review', 'done'); db.setStep('r1', 'review/apply', 'done');
+  // The apply step failed after an answer: both steps reset, the run waits for a slot.
+  db.setStep('r1', 'review/review', 'redo'); db.setStep('r1', 'review/apply', 'redo');
+  db.moveRun('r1', ['running'], 'waiting');
+  assert.equal(db.refreshStage('T-1'), 'running', 'no question and nothing to wait on');
+  // A run that waits on a check still waits; and an open question still makes the ticket wait.
+  db.setStep('r1', 'review/apply', 'waiting', { wake: ['x'] });
+  assert.equal(db.refreshStage('T-1'), 'waiting');
+});
+
+test('no question opens without its words, so the owner never sees a blank box', () => {
+  const db = open(':memory:');
+  db.upsertTicket(ticket('T-1'));
+  for (const text of [undefined, '', '   ', '\n'])
+    assert.throws(() => ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'e', text, choices: ['Yes'] }), /invalid question/);
+  assert.equal(db.entries('T-1', 'question').length, 0);
+  assert.equal(db.refreshStage('T-1'), 'ready');
+  // A question with words and no choices is a free-text question: it carries its words.
+  assert.equal(ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'e', text: 'What should the title say?' }), 1);
 });
