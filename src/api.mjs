@@ -82,9 +82,9 @@ function createWatcher(db, { view = rows => rows, maxBuffered = 1 << 20, maxClie
     // A lesson row goes through lessonView, the same view the lessons list uses, without its history (the page reloads the list on the message).
     lesson: src('lessons', ({ change, ...l }) => lessonView({ ...l, runs: JSON.parse(l.runs) })),
   };
-  // An entry moves the board only when it feeds a hold or an explain: a question, an answer or a billing alarm entry.
+  // An entry moves the board only when it feeds a hold or an explain: a question, an answer or a finding (the billing hold).
   const BOARD = new Set(['ticket', 'run', 'outcome', 'line', 'alarm']);
-  const moves = (k, d) => BOARD.has(k) || (k === 'entry' && (d.kind === 'question' || d.kind === 'answer' || String(d.key).startsWith('alarm:billing:')));
+  const moves = (k, d) => BOARD.has(k) || (k === 'entry' && (d.kind === 'question' || d.kind === 'answer' || d.kind === 'finding'));
   const clients = new Set();
   const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   // The messages for every row of the given kinds changed after the marks, oldest change first, then one board signal.

@@ -1165,7 +1165,7 @@ test('a question or billing entry alone sends a board signal; a plain note entry
     const q = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'question', key: 'q1', round: 1, body: { text: 'ok?' } }) });
     assert.match(q, /event: entry\n/);
     assert.match(q, /event: board\n/);
-    const b = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'finding', key: 'alarm:billing:web:1', body: { repo: 'web', round: 1 } }) });
+    const b = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'finding', key: 'billing:web:1', body: { repo: 'web', round: 1 } }) });
     assert.match(b, /event: board\n/);
     const n = await readStream(base, {}, t => count(t, 'entry') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'note', key: 'n1', body: {} }) });
     assert.doesNotMatch(n, /event: board\n/);
