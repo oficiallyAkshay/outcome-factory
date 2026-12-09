@@ -210,7 +210,7 @@ export function createController(db, cfg) {
     return r => { const t = db.ticket(r.ticket); return !!t && (mayMove(t, B, L) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null))); };
   };
 
-  // Only the owner stops work that has begun: the tracker stopping the ticket, or the lane going off or plan-only; the
+  // Only the owner stops work that has begun: the tracker stopping the ticket, or the lane going off; the
   // build goes back to ready, and one the tracker stopped stays stopped. A build that other work now outranks keeps
   // going; the engine releases only a claim that has started no step. A waiting run is left alone: it holds no slot.
   function withdraw() {

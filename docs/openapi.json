@@ -157,10 +157,6 @@
               "at": { "type": "integer", "description": "When the step row was last written (ms since epoch)." }
             }
           },
-          "run_lane": {
-            "type": ["string", "null"],
-            "description": "The lane or pool stamped by the ticket's last run start."
-          },
           "job": {
             "type": [
               "string",
