@@ -47,8 +47,6 @@ export function createController(db, cfg) {
   const mono = cfg.mono ?? (() => performance.now());
   const clockJump = pol('clockJump');
   let lastWall = null, lastMono = null, graceUntil = 0;
-  // Every account exhausted: the pool wrote the time to the database, so no new job starts until then and a restart does
-  // not forget it. The API reads the pause and the start guard too: a change tells it (onGate).
   const pausedUntil = () => db.capacityUntil() ?? 0;
   const gate = cfg.onGate ?? (() => {});
   db.on('change', k => { if (k === 'gate') gate(); });
@@ -74,7 +72,6 @@ export function createController(db, cfg) {
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id, ev.source);
     }
     if (ev.type === 'ticket.done' && ev.ticket) db.setIntent(ev.ticket, 'closed');
-    // The owner's commands, from the app, the command line and the stray sweep: each door appends one event, and this is where it applies.
     if (ev.type === 'cancel') { try { cancelRun(db, p.run); } catch (e) { if (!e.apiError) throw e; } }
     if (ev.type === 'restart') db.reopen(ev.ticket);
     if (ev.type === 'answer' && !answer(db, ev.ticket, p)) db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });
@@ -180,7 +177,6 @@ export function createController(db, cfg) {
     db.wake();
   }
 
-  // A run can end outside its job: a cancel of a waiting run, a job that could not load.
   async function sweep() {
     if (!adapters.agent?.finish) return;
     const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')), mark = db.now();
@@ -233,7 +229,6 @@ export function createController(db, cfg) {
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn' })) continue;
-      if (!byTracker) db.addEntry({ ticket: t.id, kind: 'withdrawn', body: { run: r.id }, key: `withdrawn:${r.id}` });
       log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : 'other work ranks ahead of it now'}`);
     }
   }
@@ -244,7 +239,6 @@ export function createController(db, cfg) {
   async function hold() {
     for (const r of db.runsIn('running', 'interrupted')) {
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', { reason: 'withdrawn' })) continue;
-      db.addEntry({ ticket: r.ticket, kind: 'withdrawn', body: { run: r.id, paused: true }, key: `withdrawn:${r.id}` });
       log(`${r.ticket} withdrawn: paused`);
     }
     await disarmArmed([...OPEN_RUN, 'cancelled'], 'paused');
@@ -354,7 +348,6 @@ export function createController(db, cfg) {
       log(`${r.ticket} waiting run ${r.id} cancelled: the tracker stopped the ticket`);
     }
     endCancels();
-    // A cancelled run must not leave its pull request armed: it would merge while the tracker says stopped.
     await disarmArmed(['cancelled'], 'cancelled');
     await bound(repost(db, adapters, rules)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     if (stopping) return 0;
@@ -396,7 +389,6 @@ export function createController(db, cfg) {
     // event woke is checked again after `recheck`. Its finished steps are skipped.
     let wanted; // the tickets a fresh plan picks, read once and only when a run with no wait left needs it
     const moves = mover();
-    // A hold is never silent: the outage alarm stands while any waiting step has waited out OUTAGE_HOLDS faults in a row.
     const stuck = db.runsIn('waiting').map(r => db.waitingStep(r.id)?.output).filter(o => o?.faults >= OUTAGE_HOLDS);
     const said = db.alarms().find(a => a.key === 'engine:outage');
     if (stuck.length) {
@@ -442,7 +434,6 @@ export function createController(db, cfg) {
     return started;
   }
 
-  // When a waiting run is due on its own clock: now with no held step, else its retry time or the recheck after the step.
   function waitAt(held) { return !held ? db.now() : held.output?.retryAt ?? held.at + recheck; }
 
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.

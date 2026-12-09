@@ -115,7 +115,6 @@ export function linear({
 
   let self; // the id of the account that owns the API key
   const teamStates = {}, teamIds = {};
-  // A state by its name; a default name (Todo, In Progress, Done, Canceled) the team does not use falls back to the team's state of that type.
   const TYPE_OF = { Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Canceled: 'canceled' };
   async function teamIdOf(key) {
     const id = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;

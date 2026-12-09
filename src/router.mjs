@@ -26,7 +26,6 @@ function holdReason(db, t, ctx) {
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
   const open = (t.blockers ?? []).filter(b => (ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done');
   if (open.length) return { code: 'blocked', text: `Blocked by ${open.join(', ')}`, open };
-  // An outcome's review runs once its work children have settled; a gate child never holds it.
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
   const n = kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).length;
   if (n) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
@@ -45,7 +44,6 @@ export function billingHold(db, repo) {
   return a && !db.entries(a.ticket, 'answer').some(x => x.round === a.body.round) ? a : null;
 }
 
-// A cycle is reported, never followed.
 export function blockerCycles(db) {
   const open = Object.fromEntries(db.tickets().filter(t => t.stage !== 'done').map(t => [t.id, t]));
   const edges = id => (open[id].blockers ?? []).filter(b => b in open);
@@ -111,7 +109,6 @@ export function board(db, L, all = db.tickets()) {
   const rows = new Map(db.outcomes().map(o => [o.id, o]));
   const laneOfValue = new Map(), laneOfOutcome = new Map();
   for (const l of L.lanes) if (!l.catchAll) for (const v of l.values ?? []) laneOfValue.set(v, l.id);
-  // A lane by outcomes holds those outcomes wherever they live.
   for (const l of L.lanes) if (!l.catchAll) for (const o of l.outcomes ?? []) laneOfOutcome.set(o, l.id);
   const laneById = new Map(L.lanes.map(l => [l.id, l]));
   const catchAll = L.lanes.find(l => l.catchAll)?.id ?? null;
@@ -135,7 +132,6 @@ export function board(db, L, all = db.tickets()) {
   const cells = new Map();
   for (const p of place.values()) { const c = p.lane ?? ''; if (!cells.has(c)) cells.set(c, []); cells.get(c).push(p); }
   for (const c of cells.values()) c.sort((a, b) => a.order - b.order || a.created - b.created || a.id.localeCompare(b.id)).forEach((p, i) => { p.pos = i; });
-  // A lane that lists jobs takes only those; any other job of its outcomes has no lane.
   const route = t => {
     if (poolOfJob.has(t.job)) return poolOfJob.get(t.job);
     const lane = place.get(outcomeKey(t))?.lane ?? null;
@@ -145,7 +141,6 @@ export function board(db, L, all = db.tickets()) {
   return { place, route };
 }
 
-// keep: the tickets whose build already runs; at a tie they go first, so equal work never swaps.
 const byTurn = (B, keep = new Set()) => (a, b) => {
   const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b));
   return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || keep.has(b.id) - keep.has(a.id) || a.id.localeCompare(b.id);

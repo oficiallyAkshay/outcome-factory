@@ -9,7 +9,6 @@ import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from 
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
-// A build whose branch held no new commits opened no pull request: the PR steps pass through.
 const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
 
 export function builtins(adapters, rules = {}) {
@@ -22,7 +21,6 @@ export function builtins(adapters, rules = {}) {
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim(),
     'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters, rules),
-    // A failure goes back to the agent through the step's onFail, with the failure lines first.
     'repo.check': async ({ run, ticket, step }) => {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim().slice(-2000);
@@ -50,12 +48,10 @@ export function builtins(adapters, rules = {}) {
       return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, blockers: t.blockers })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : [])];
     },
-    // with.rounds: the review rounds that may write work before the outcome asks its owner (default 3).
     'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
   const waits = {
-    // A merge is armed once the checks pass, so a finished check wakes the merge wait too.
     'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const n = pullOf(db, run);
@@ -93,7 +89,6 @@ export function builtins(adapters, rules = {}) {
       if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n);
       return false;
     }),
-    // After the merge: held until the repository's named deploy of the merged commit is done; met at once with none named.
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const state = await hub(ticket).deploy?.(pullOf(db, run));

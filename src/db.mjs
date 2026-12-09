@@ -112,7 +112,6 @@ const MIGRATIONS = [
   `ALTER TABLE tickets ADD COLUMN body TEXT;`,
   `ALTER TABLE tickets ADD COLUMN repo TEXT;`,
   `CREATE TABLE IF NOT EXISTS intake (name TEXT PRIMARY KEY, value TEXT NOT NULL);`,
-  // 7: from a v0.3.0 database to now.
   db => {
     db.exec(FROM_V030);
     // The Done-when lines of the tickets the database holds, read once; a later write of a ticket's text keeps them.
@@ -278,22 +277,18 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // The app's, the command line's and the local board's own tickets may be edited by them; a ticket another source owns keeps its source.
       const own = s => s === 'ui' || s === 'cli' || s === 'local';
       if (cur.source && own(t.source) && !own(cur.source)) throw new Error(`ticket ${t.id} is owned by ${cur.source}`);
-      // An update the tracker made before the one stored is old news: the ticket keeps the newer data.
       if (t.seen && cur.seen && t.seen < cur.seen) return api.ticket(t.id);
       const m = { rank: 0, priority: 0, blockers: [], labels: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
       const intent = t.intent ?? cur.intent ?? 'open';
-      // A reopen (closed or cancelled, then open) is a restart: a run that stopped before it no longer stops the ticket.
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
       const first = cur.stage ?? stageOf({ ...m, intent, opened }, stageFacts(db, [m.id]).get(m.id));
-      // line: a write that does not name it (a tracker pull, which never knows it) keeps the stored one.
       st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,line,updated,labels)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels`)
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, (t.line === undefined ? cur.line : t.line) ?? null, now(), JSON.stringify(m.labels));
       if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
-      // A line asked for before the ticket was known (see setLine) lands when the ticket first arrives, if its outcome has that line.
       if (!cur.id) {
         const pend = api.pendingLine(t.id);
         if (pend) {
@@ -314,7 +309,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     ticket: id => row(st('SELECT * FROM tickets WHERE id=?').get(id)),
     outcome: id => { const o = st('SELECT id, ord, created FROM outcomes WHERE id=?').get(id); return o && { id: o.id, order: o.ord, created: o.created }; },
     outcomes: () => st('SELECT id, ord, created FROM outcomes ORDER BY ord, created, id').all().map(o => ({ id: o.id, order: o.ord, created: o.created })),
-    // The page's drag sets an outcome's order.
     placeOutcome(id, { order } = {}) {
       const cur = api.outcome(id);
       if (!cur) return null;
@@ -360,7 +354,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
     },
     lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
-    // The Done-when line a ticket serves (a whole number from 1, or null for none), whatever its source: the field is the engine's, and a tracker pull never clears it.
     setLine(id, line) {
       if (line !== null && !(Number.isInteger(line) && line >= 1)) throw new Error('line must be a whole number from 1, or null');
       return api.tx(() => {
@@ -406,7 +399,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     addEntry(e) {
       assertValid('entry', e);
-      // The kinds are the names under schemas/entry.json $defs, each the schema of its body: the one list and the one check.
       const shape = SCHEMAS.entry.$defs[e.kind];
       if (!shape) throw new Error(`an entry kind is not known: ${e.kind}`);
       const bad = validate(shape, e.body);
@@ -539,7 +531,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)', ...(take ? ['epoch=epoch+1'] : [])] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
-      // A reason of null clears it (an owner's cancel of a withdrawn run); undefined leaves it.
       if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
@@ -548,8 +539,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return moved;
       });
     },
-    // What an agent call of a run used: the latest model and account, its cost and tokens added up, and the repository
-    // commit the run started from (the first one kept).
     noteRun(id, { model, account, cost, tokens, commit, ciMinutes, ciCost } = {}) {
       st(`UPDATE runs SET model=coalesce(?,model), account=coalesce(?,account), cost=coalesce(cost,0)+?, tokens=coalesce(tokens,0)+?,
         repo_commit=coalesce(repo_commit,?), ci_minutes=CASE WHEN ? IS NULL THEN ci_minutes ELSE coalesce(ci_minutes,0)+? END,
@@ -575,7 +564,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {
-          // kv(name) and meta(name) with no value only read: they pass, as the reads above do.
           if (!((m === 'kv' || m === 'meta') && a[1] === undefined)) held();
           return api[m](...a);
         });
@@ -583,8 +571,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       h.moveRun = (id, from, to, o = {}) => api.moveRun(id, from, to, { ...o, epoch });
       return h;
     },
-    // A job passes the epoch it holds: the write is refused (and throws) once the run was taken over, in the same
-    // statement, so a job that lost its run cannot overwrite the new holder's step.
     setStep(run, id, state, output, epoch) {
       const r = st(`INSERT INTO steps (run,id,state,attempts,output,at) SELECT ?,?,?,?,?,? WHERE ?7 IS NULL OR (SELECT epoch FROM runs WHERE id=?1)=?7
         ON CONFLICT(run,id) DO UPDATE SET state=excluded.state, attempts=CASE WHEN steps.state='running' AND excluded.state='running' THEN steps.attempts+1 WHEN excluded.state='redo' THEN 1 ELSE steps.attempts END,
@@ -605,7 +591,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if ((words ?? []).some(w => w instanceof RegExp ? w.test(t) : new RegExp(`\\b${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(t))) return 'private word';
       return null;
     },
-    // A text seen before only gains the source; a refused text is never stored (returns null).
     keepLesson({ text, scope = 'all', status = 'proposed', source = null }) {
       if (api.lessonRefusal(text)) return null;
       const id = api.lessonId(text);
@@ -639,7 +624,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       changed('lesson');
       return api.lessons().find(l => l.id === nid) ?? null;
     },
-    // The kept lessons a ticket's run reads: those for all, its repository and its board (its team, else its source).
     lessonsFor: t => st(`SELECT * FROM lessons WHERE status='kept' AND scope IN ('all', ?, ?) ORDER BY at, id`)
       .all(`repo:${t.repo ?? ''}`, `board:${t.team ?? t.source ?? ''}`).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
     kv(name, value) {
@@ -663,7 +647,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     setGuardReason(r) { if ((r ?? null) !== api.guardReason()) { api.meta('guard_reason', r ?? null); changed('gate'); } },
     startFails: run => Number(api.meta(`startfails:${run}`) ?? 0),
     setStartFails: (run, n) => api.meta(`startfails:${run}`, n || null),
-    // The run's pull request number: one fact, written by the step that opens the pull request, never read from step outputs.
     pr: run => Number(api.meta(`pr:${run}`)) || null,
     setPr: (run, n) => api.meta(`pr:${run}`, n),
     bumpChange() {

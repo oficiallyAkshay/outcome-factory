@@ -9,7 +9,6 @@
   "proof":{"type":"object"},
   "stage":{"type":"object","additionalProperties":false,"required":["stage"],"properties":{"stage":{"$ref":"ticket#/$defs/stage"}}},
   "made":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},
-  "withdrawn":{"type":"object","additionalProperties":false,"required":["run"],"properties":{"run":{"type":"string"},"paused":{"type":"boolean"}}},
   "released":{"type":"object","additionalProperties":false,"required":["blocker","ticket"],"properties":{"blocker":{"type":"string"},"ticket":{"type":"string"}}},
   "ticked":{"type":"object","additionalProperties":false,"required":["line"],"properties":{"line":{"type":"integer"}}},
   "ci":{"type":"object","additionalProperties":false,"required":["run","pr","head"],"properties":{"run":{"type":"string"},"pr":{"type":"integer"},"head":{"type":"string"},"minutes":{"type":["number","null"]},"cost":{"type":["number","null"]}}}},

@@ -1,4 +1,3 @@
-// The engine ships no runbooks of its own: the config repository fills them.
 import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -7,7 +6,6 @@ import { layoutOf, checkLanes, KEYS, MODES } from './lanes.mjs';
 import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
 
-// An app-managed engine (OF_ENGINE_HOME) serves the page build the app installs beside it.
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
 
 export const DEFAULTS = Object.fromEntries(['port', 'slots'].map(k => [k, SCHEMAS.config.properties[k].default]));
@@ -51,10 +49,8 @@ export function loadConfig(file, { job = false } = {}) {
   const text = readFileSync(path, 'utf8');
   const cfg = assertValid('config', JSON.parse(text));
   const runbooks = readDir(join(base, cfg.runbooks ?? 'runbooks'), 'runbook', job);
-  // An agent step's index file lives in the config folder, but the agent runs in a worktree.
   for (const rb of Object.values(runbooks)) for (const s of rb.steps) if (s.kind === 'agent' && s.index) s.index = resolve(base, s.index);
   const workflows = readDir(join(base, cfg.workflows ?? 'workflows'), 'workflow', job, runbooks);
-  // The runner treats a workflow as a runbook of steps that run other runbooks.
   for (const wf of Object.values(workflows)) {
     const file = wf.files?.length ? [{ id: 'file', kind: 'code', run: 'workflow.file', with: { workflow: wf.id } }] : [];
     runbooks[wf.id] = { id: wf.id, steps: [...file, ...wf.runbooks.map((r, i) => ({ id: `${i + 1}-${r}`, kind: 'workflow', workflow: r }))] };
@@ -107,7 +103,6 @@ export function settings(file) {
   return { paused: raw.paused === true, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
 }
 
-// Written whole through a rename, so the engine's reload never reads half a file.
 export function saveSettings(file, change) {
   if (!change || typeof change !== 'object' || Array.isArray(change)) throw httpError(400, 'body must be an object');
   const other = Object.keys(change).filter(k => !['paused', 'companions'].includes(k));
@@ -145,7 +140,6 @@ export function setLaneMode(file, id, mode) {
   return lane;
 }
 
-// A lane or pool keeps its mode, description and abilities.
 export function saveLanes(file, body) {
   const path = resolve(file);
   if (!KEYS.includes(body?.key)) throw httpError(400, `key must be one of ${KEYS.join(', ')}`);

@@ -23,7 +23,6 @@ const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
 // the kind on its error; an error with none is fatal.
 export const kindOf = classify;
 
-// The wait before try n+1 after n short faults in a row: base, doubled each time, at most max (the policy values by default).
 export const backoff = (n, base = DEFAULT_POLICY.stepBackoff, max = DEFAULT_POLICY.stepBackoffMax) => Math.min(base * 2 ** Math.max(0, n - 1), max);
 
 function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
@@ -76,7 +75,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
         // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
         // checks again after a backoff that grows with each fault in a row.
-        // A run of them longer than limits.transientTries fails the step, as a code step does.
         if (kindOf(e) === 'transient') return transientLeft(prior, policy, e) ? holdTransient(db, { run, sid, prior, e, policy }) : failStep(db, run, sid, e, rules.classes);
         // A billing refusal is no fault of the branch: no agent round. One question per repository tells the owner once;
         // its finding entry is the hold.
@@ -94,7 +92,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
         if (e?.checksFailed && e.head) {
           const before = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).at(-1)?.body.head;
-          // Recorded after the call succeeds, so a failed call leaves the one rerun unspent.
           const key = `rerun:${run}:${sid}:${e.head}`;
           if (before === e.head && !db.entrySeq(key)) {
             await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
@@ -112,7 +109,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         return failStep(db, run, sid, e, rules.classes);
       }
-      // The waiting step names the events that wake it (its check's `wake`); the controller checks it again only then.
       if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null); return { state: 'waiting', step: sid }; }
       db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
     }
@@ -138,7 +134,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (step.kind === 'code') {
           const fn = code[step.run];
           if (!fn) throw new Error(`no code step: ${step.run}`);
-          // A supplied command is an input of the run: a resumed run whose command changed records the change.
           if (step.command) db.recordInputs(run, step.id, { command: step.command });
           // A step that never settles must not hold its lane slot for ever (its heartbeat keeps the claim alive): it
           // fails after its own `timeout` or the policy's step timeout. A step with a command has its own kill at
@@ -201,7 +196,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (kindOf(e) === 'transient' && transientLeft(prior, policy, e))
           return holdTransient(db, { run, sid, prior, e, policy });
         if (tries++ < (step.retries ?? 0)) continue;
-        // A code step the repository refuses (a push its hooks reject) goes back to the agent with the reason (onFail).
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail,
             text: `The ${step.id} step failed. Fix the cause in this branch, run only the test files of the files you changed, by path, and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
@@ -224,7 +218,6 @@ function noteProof(db, ticket, at, proof) {
 // keeps waiting, with the capped back-off, until it ends.
 const charged = e => !(isServerFault(e) || e?.rateLimited || e?.retryAt);
 
-// True while the step may wait out one more short fault in a row (limits.transientTries counts them).
 function transientLeft(prior, policy = {}, e) {
   return !charged(e) || (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1;
 }
@@ -239,8 +232,6 @@ function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
 
-// A failed step and its run's result carry the error kind and the owner's class (from the install's list; a class
-// outside it, or none, is 'other').
 function failStep(db, run, sid, e, classes) {
   const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes);
   db.setStep(run, sid, 'failed', { error, kind, class: cls });
@@ -268,13 +259,11 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head 
 // Only a cancel ends as cancelled: the move to any other state applies to a running run, in the same statement, so a
 // cancel that lands after the last check is never turned back into waiting, done or failed.
 export function finishRun(db, id, state) {
-  // A review that wrote more work or asked ends with the reason keep_open, written with the move to done.
   const keepOpen = state === 'done' && db.runSteps(id).some(s => s.output?.keepOpen === true);
   if (state === 'cancelled') return db.moveRun(id, ['running', 'cancelling'], state);
   return db.moveRun(id, ['running'], state, keepOpen ? { reason: 'keep_open' } : {}) || db.moveRun(id, ['cancelling'], 'cancelled');
 }
 
-// Run one claimed run to its next stop and write the result: done, waiting, failed, cancelled, or interrupted.
 // The heartbeat renews the claim while a step runs, and it sees a cancel asked for from another process.
 export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DEFAULT_POLICY).claimTtl, beat = Math.max(50, Math.floor(ttl / 3)), stopping = () => false, log = () => {}, onLost = () => {} } = {}) {
   const raw = db;
@@ -293,7 +282,6 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   db = raw.forRun(runId, epoch);
   const check = () => {
     if (raw.run(runId)?.state === 'cancelling') cancelled = true;
-    // Another controller took this run: stop and write nothing more.
     else if (!raw.renewClaim(runId, epoch, ttl)) { if (!lost) { lost = true; try { onLost(); } catch {} } }
   };
   check();
@@ -326,7 +314,6 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   }
   else if (res.state === 'waiting') finishRun(db, runId, 'waiting');
   else if (res.state === 'interrupted') {
-    // Shut down between steps: the run keeps its claim state so the next start resumes it at once.
     db.moveRun(runId, ['running'], 'interrupted');
   } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: { kind: 'fatal', class: 'other', ...res } }); finishRun(db, runId, 'failed'); }
   // A run that ended (done, failed or cancelled) gives its worktree back; its
@@ -339,7 +326,6 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   return res;
 }
 
-// Ask a run to stop. A run with a live job is marked 'cancelling' and its job stops; any other run ends now.
 export function cancelRun(db, id) {
   const run = db.run(id);
   if (!run) throw httpError(404, 'no run');
@@ -350,7 +336,6 @@ export function cancelRun(db, id) {
   if (['cancelling', 'cancelled'].includes(run.state)) return { ok: true, state: run.state };
   const to = run.state === 'running' ? 'cancelling' : ['waiting', 'interrupted'].includes(run.state) ? 'cancelled' : null;
   if (to && db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to)) { db.wake(); return { ok: true, state: to }; }
-  // The run moved between the read and the write (the controller won the race): report where it is now.
   const now = db.run(id).state;
   if (['cancelling', 'cancelled'].includes(now)) return { ok: true, state: now };
   throw httpError(409, `run is ${now}`, { details: { state: now } });

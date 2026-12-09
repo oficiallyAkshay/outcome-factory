@@ -2,7 +2,6 @@
 // Another CLI: pick a preset (presets.mjs) or pass cmd, args and output. The prompt goes to the CLI on stdin, never on
 // the command line: a prompt of any size fits (a long one made the spawn fail with E2BIG).
 // An agent step starts from an index file: the prompt names that file and the ticket, and asks for the RESULT line.
-// With a repo set, each run works in its own git worktree (worktree.mjs); finish({ run }) removes it when the run ends.
 // Settings (config or step): timeout in seconds (the whole process tree is killed), silent in seconds (no output that
 // long stops the run as hung; default 20 minutes, 0 = off), maxTurns, permissionMode, model.
 // model: a step's own, else the config's models[purpose] (purpose: build, plan, interpret), else the config's model,

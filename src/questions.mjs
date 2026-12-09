@@ -27,7 +27,6 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
   });
 }
 
-// base: the engine's address, which attachment links point at.
 export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', classes } = {}) {
   const before = openQuestion(db, ticket);
   const round = ask(db, ticket, { classes, ...q });

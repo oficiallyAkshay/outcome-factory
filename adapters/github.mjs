@@ -37,7 +37,6 @@ export function rateGuard({ floor = 100, every = 50, maxAge = 5 * 60_000, now = 
 
 const shared = rateGuard();
 
-// What a failed check's annotations say when GitHub would not run a job for the account's billing.
 const BILLING = /account payments have failed|spending limit/i;
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
 const checkRunId = url => /\/(?:job|runs)\/(\d+)\/?$/.exec(url ?? '')?.[1];
@@ -54,7 +53,6 @@ function pushError(e, branch) {
   return Object.assign(new Error(`push of ${branch} ${kind === 'refused' ? 'refused' : 'failed'}: ${msg}`), { kind, out: e?.out, err: e?.err });
 }
 
-// GitHub's two wordings for a merge method the repository refuses.
 const NOT_ALLOWED = /merge method \w+ merging is not allowed|\w+ merges are not allowed/i;
 const METHODS = ['squash', 'rebase', 'merge'];
 
@@ -65,7 +63,6 @@ export const MERGE_LATER = 'merge-when-green';
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
-// requiredCheck: the one check that decides a merge; empty = every check counts.
 export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy } = {}) {
   const { callMs = 120_000, pushMs = 300_000, grace } = limits;
   // The base branch and remote (adapters.agent.base and remote) every push, diff and pull request here uses: the same
@@ -170,7 +167,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       }
       return sum;
     },
-    // Once per workflow run, not per failed check.
     async rerunFailed(number) {
       const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
       const { failing } = summarizeChecks(rollup);

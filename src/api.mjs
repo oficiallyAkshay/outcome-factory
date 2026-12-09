@@ -1,5 +1,4 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
-// Routes live in one table; docs/openapi.json describes it, and a test keeps them equal.
 import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
