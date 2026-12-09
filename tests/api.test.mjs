@@ -494,6 +494,7 @@ test('a typed answer is recorded through the answer route with no agent in betwe
   assert.equal((await post('A-1', { round: 2, choice: 'Blue' })).status, 409, 'no question in that round');
   assert.equal((await post('A-1', { round: 1, choice: 'Red' })).status, 400, 'a choice the question does not offer');
   assert.equal((await post('A-1', { round: 1 })).status, 400, 'neither a choice nor text');
+  assert.equal((await post('A-1', { round: 1, text: 'the blue one, I think' })).status, 400, 'text that names no choice');
   const r = await post('A-1', { round: 1, choice: 'Green', text: 'and a thin border' });
   assert.equal(r.status, 201);
   assert.deepEqual(await r.json(), { round: 1, added: true });

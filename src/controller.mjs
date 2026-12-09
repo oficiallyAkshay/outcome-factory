@@ -83,7 +83,8 @@ export function createController(db, cfg) {
     // The owner's commands, from the app, the command line and the stray sweep: each door appends one event, and this is where it applies.
     if (ev.type === 'cancel') { try { cancelRun(db, p.run); } catch (e) { if (!e.apiError) throw e; } } // a run that moved on meanwhile: nothing left to cancel
     if (ev.type === 'restart') db.reopen(ev.ticket);
-    if (ev.type === 'answer') answer(db, ev.ticket, p);
+    // An answer that drives nothing (a round that is not open, words that name no choice) is kept as a note.
+    if (ev.type === 'answer' && !answer(db, ev.ticket, p)) db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });
     if (ev.type === 'goal') addGoal(db, p, { id: ev.ticket, job: adapters.tracker?.parentJob });
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own);
     // any other note is kept as it is, and so is a note the intake marked untrusted (its author may not drive a run).

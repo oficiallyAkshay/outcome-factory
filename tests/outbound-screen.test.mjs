@@ -206,7 +206,9 @@ test('outbound-screen-a-typed-approval-clears-the-stop', async () => {
   const runbook = { id: 'ship', steps: [{ id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-1' } }] };
   const go = run => runJob(db, { run, runbook, ticket: { id: 'T-1' }, code });
   assert.equal((await go('r1')).state, 'waiting');
-  await takeNote(db, 'T-1', { id: 'n1', text: 'yes, approved' });
+  await takeNote(db, 'T-1', { id: 'n0', text: 'yes, approved' });
+  assert.equal((await go('r1')).state, 'waiting', 'words near the choice are no approval');
+  await takeNote(db, 'T-1', { id: 'n1', text: 'Approve' });
   assert.equal((await go('r1')).state, 'done');
   assert.deepEqual(hub.pushed, ['of/T-1']);
 });

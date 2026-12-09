@@ -270,7 +270,7 @@ test('a typed Stop at the round cap writes no more work', async () => {
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   await drive(c, db, 'G', t => t.stage === 'waiting', 20);
   assert.equal(tracker.made.length, 1);
-  await takeNote(db, 'G', { id: 'n1', text: 'Stop, that is enough' });
+  await takeNote(db, 'G', { id: 'n1', text: 'Stop' });
   assert.equal(db.entries('G', 'answer').at(-1).body.choice, 'Stop');
   for (let i = 0; i < 12; i++) { await c.tick(); await c.settle(); }
   assert.equal(tracker.made.length, 1);
@@ -284,7 +284,7 @@ test('a typed Stop at the round cap ends the review: no new review run starts on
   const c = engine(db, { agent, tracker }, { review: capped(1), build: BUILD });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   await drive(c, db, 'G', t => t.stage === 'waiting', 20);
-  await takeNote(db, 'G', { id: 'n1', text: 'Stop, that is enough' });
+  await takeNote(db, 'G', { id: 'n1', text: 'Stop' });
   for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
   const runs = () => db.raw.prepare("SELECT COUNT(*) n FROM runs WHERE ticket='G'").get().n;
   const before = runs();
