@@ -2,12 +2,10 @@
 // An outcome lives in the lane of its home (its repository or team); every ticket of it runs there, except a job
 // that a pool runs, which runs in that pool. Inside a lane, free slots go by outcome order; one outcome waits on
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
-import { layoutOf, modeOf } from './lanes.mjs';
+import { modeOf } from './lanes.mjs';
 
 // ctx (optional, from plan): byId, every ticket by id; asked, the ids with any question; billed, the repositories with
 // an open billing alarm. Saves a query per ticket.
-export function isReady(db, t, ctx) { return holdReason(db, t, ctx) === null; }
-
 const heldBy = t => ((t.intent ?? 'open') !== 'open' ? `held: its intent is ${t.intent}` : null);
 
 // The start path asks only the intent half (holdReason); a waiting run asks both before it resumes, and so does the stop of a run.
@@ -17,9 +15,9 @@ export function mayMove(t, B, L) {
   return !heldBy(t) && !!lane && modeOf(lane) === 'live';
 }
 
-// The first reason a ticket is not ready, as { code, text, n? }, or null. isReady and the explainer both ask this one
+// The first reason a ticket is not ready, as { code, text, n? }, or null. The planner and the explainer both ask this one
 // function, so the rules and their reasons cannot drift.
-function holdReason(db, t, ctx) {
+export function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (!t.job) return { code: 'nojob', text: 'no job is set' };
@@ -31,11 +29,9 @@ function holdReason(db, t, ctx) {
   const n = kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).length;
   if (n) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
-  if ((!ctx || ctx.asked.has(t.id)) && openQuestion(db, t.id) !== null) return { code: 'question', text: 'Waits for your answer' };
+  if ((!ctx || ctx.asked.has(t.id)) && db.openQuestion(t.id) !== null) return { code: 'question', text: 'Waits for your answer' };
   return null;
 }
-
-export const openQuestion = (db, ticketId) => db.openQuestion(ticketId);
 
 // GitHub refused a repository's checks for the account's billing and the owner has not answered the question yet: no
 // ticket of that repository is claimed.
@@ -103,8 +99,6 @@ export const isGate = t => t?.kind === 'gate';
 // Urgent: the tracker's priority 1. It goes before every other ready ticket, whatever its lane, outcome or rank.
 const isUrgent = t => t.priority === 1;
 
-const asLayout = (lanes, slots, pools) => (lanes && !Array.isArray(lanes) && lanes.lanes ? lanes : layoutOf(lanes ?? [], slots, pools ?? []));
-
 // Returns { place: Map(key -> { id, lane, order, home, done, tickets }), route(t) }; all: every ticket.
 export function board(db, L, all = db.tickets()) {
   const byKey = new Map();
@@ -153,11 +147,6 @@ const byTurn = (B, keep = new Set()) => (a, b) => {
   return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || keep.has(b.id) - keep.has(a.id) || a.id.localeCompare(b.id);
 };
 
-// True when the run has opened a pull request: the one case where a closed ticket's build should finish.
-export function hasPr(db, runId) {
-  return db.pr(runId) !== null;
-}
-
 // The runs that hold a slot: running, except a run whose job only re-checks a wait. The planner and the API both
 // count slots from this one list.
 export function workingRuns(db) {
@@ -176,9 +165,8 @@ export function usage(db, L, B = board(db, L), runs = workingRuns(db)) {
   return used;
 }
 
-// lanes: the config's lanes (or a layout); slots: the machine total that lanes by outcomes share.
-export function plan(db, lanes, slots, pools) {
-  return planState(db, asLayout(lanes, slots, pools)).picks;
+export function plan(db, L) {
+  return planState(db, L).picks;
 }
 
 // Lanes and pools in another mode keep their tickets but get no slot.
@@ -196,13 +184,13 @@ export function schedule(db, L, { paused = false, busy = false } = {}) {
 // A build that is not picked should stop. At a tie the build that already runs wins, so equal work never swaps.
 // A build whose ticket the tracker closed keeps its slot only when it already has a pull request: it finishes its last
 // steps. A closed ticket with no pull request is stopped like a cancelled one.
-export function ideal(db, lanes, slots, pools) {
-  return planState(db, asLayout(lanes, slots, pools), { fresh: true }).picks;
+export function ideal(db, L) {
+  return planState(db, L, { fresh: true }).picks;
 }
 
 function planState(db, L, { fresh = false } = {}) {
   const working = workingRuns(db);
-  const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && hasPr(db, r.id)) : working;
+  const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && db.pr(r.id) !== null) : working;
   // A waiting run with no step left to wait on (a redo) is about to resume into agent work: it competes like a running build.
   const inc = new Set(fresh ? [...working, ...db.runsIn('interrupted', 'waiting').filter(r => r.state === 'interrupted' || !db.waitingStep(r.id))].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
   // A ticket whose run is still open (a wait re-check, a resume) is never started twice.
@@ -220,7 +208,7 @@ function planState(db, L, { fresh = false } = {}) {
   const B = board(db, L, all);
   const cap = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.slots]));
   const used = usage(db, L, B, running);
-  const can = t => (inc.has(t.id) ? isReady(db, { ...t, stage: 'ready' }, ctx) : !busy.has(t.id) && isReady(db, t, ctx));
+  const can = t => (inc.has(t.id) ? holdReason(db, { ...t, stage: 'ready' }, ctx) === null : !busy.has(t.id) && holdReason(db, t, ctx) === null);
   // Lanes by outcomes keep their rank (a higher lane goes first) and their minimum (a lane below it goes first).
   const rank = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.rank ?? 0]));
   const min = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.min ?? 0]));
@@ -247,11 +235,6 @@ function planState(db, L, { fresh = false } = {}) {
 const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-export function explain(db, ticketId, lanes = [], slots = 1, pools = [], opts) {
-  const t = db.ticket(ticketId);
-  return t ? explainer(db, asLayout(lanes, slots, pools), opts)(t) : `no ticket ${ticketId}`;
-}
-
 // The plan, cycles and children are read once for many tickets.
 export function explainer(db, L, { paused = false } = {}) {
   let s, cycles;
@@ -259,7 +242,7 @@ export function explainer(db, L, { paused = false } = {}) {
   return t => {
     if (t.stage === 'done') return 'done';
     if (t.stage === 'running') return 'running now';
-    if (openQuestion(db, t.id)) return 'Waits for your answer';
+    if (db.openQuestion(t.id)) return 'Waits for your answer';
     const hold = holdReason(db, t);
     if (hold && hold.code !== 'blocked') return hold.text;
     cycles ??= blockerCycles(db);

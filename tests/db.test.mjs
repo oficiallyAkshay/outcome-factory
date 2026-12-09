@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { open, snapshots, SCHEMA_VERSION } from '../src/db.mjs';
 import { plan } from '../src/router.mjs';
+import { layoutOf } from '../src/lanes.mjs';
 import { v030 } from './fixtures/v030-db.mjs';
 
 const DAY = 86_400_000;
@@ -144,7 +145,7 @@ test('plan() over 10,000 tickets with blockers does not read the database once p
   const count = (o, k) => { const f = o[k]; o[k] = (...a) => { reads++; return f.apply(o, a); }; };
   for (const k of Object.keys(db)) if (typeof db[k] === 'function') count(db, k);
   count(db.raw, 'prepare');
-  const p = plan(db, lanes, 30);
+  const p = plan(db, layoutOf(lanes, 30, []));
   assert.equal(p.length, 30);
   assert.ok(reads < N / 20, `plan() made ${reads} database reads over ${N} tickets`);
 });

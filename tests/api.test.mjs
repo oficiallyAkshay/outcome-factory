@@ -8,7 +8,6 @@ import { request as httpRequest } from 'node:http';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { ask } from '../src/questions.mjs';
-import { openQuestion } from '../src/router.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { createController } from '../src/controller.mjs';
 
@@ -431,7 +430,7 @@ test('a typed answer is recorded through the answer route with no agent in betwe
   assert.equal(a.length, 1);
   assert.deepEqual([a[0].round, a[0].body.choice, a[0].body.text], [1, 'Green', 'and a thin border']);
   assert.equal(db.pendingEvents().length, 0, 'the event is handled, and no note is left for an agent to read');
-  assert.equal(openQuestion(db, 'A-1'), null);
+  assert.equal(db.openQuestion('A-1'), null);
   const again = await post('A-1', { round: 1, choice: 'Green', text: 'and a thin border' });
   assert.equal(again.status, 200);
   const ab = await again.json();

@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { v030 } from './fixtures/v030-db.mjs';
-import { isReady, plan, explain } from '../src/router.mjs';
+import { plan } from '../src/router.mjs';
+import { isReady, explain } from './fixtures/router-view.mjs';
+import { layoutOf } from '../src/lanes.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { takeNote } from '../src/questions.mjs';
@@ -58,7 +60,7 @@ test('a gate child never holds its outcome review', () => {
   db.upsertTicket({ id: 'W', source: 's', parent: 'G', job: 'build', intent: 'closed' });
   db.upsertTicket({ id: 'X', source: 's', parent: 'G', job: null, kind: 'gate', intent: 'open' });
   assert.equal(isReady(db, db.ticket('G')), true);
-  assert.deepEqual(plan(db, LANES, 2).map(p => p.ticket.id), ['G']);
+  assert.deepEqual(plan(db, layoutOf(LANES, 2, [])).map(p => p.ticket.id), ['G']);
 });
 
 test('an outcome review waits while a work child is open, and starts when its work children are done or stopped', () => {
@@ -68,7 +70,7 @@ test('an outcome review waits while a work child is open, and starts when its wo
   db.upsertTicket({ id: 'W2', source: 's', parent: 'G', job: 'build', intent: 'closed' });
   db.upsertTicket({ id: 'X', source: 's', parent: 'G', kind: 'gate', intent: 'open' });
   assert.equal(isReady(db, db.ticket('G')), false);
-  assert.equal(explain(db, 'G', LANES, 2), 'waits for 1 open child ticket');
+  assert.equal(explain(db, 'G', layoutOf(LANES, 2, [])), 'waits for 1 open child ticket');
   db.setIntent('W1', 'cancelled');
   assert.equal(isReady(db, db.ticket('G')), true);
 });
@@ -78,7 +80,7 @@ test('a gate child never runs', () => {
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   db.upsertTicket({ id: 'X', source: 's', parent: 'G', job: 'build', kind: 'gate', intent: 'open' });
   assert.equal(isReady(db, db.ticket('X')), false);
-  assert.match(explain(db, 'X', LANES, 2), /gate/);
+  assert.match(explain(db, 'X', layoutOf(LANES, 2, [])), /gate/);
 });
 
 test('a ticket is work unless it says gate', () => {

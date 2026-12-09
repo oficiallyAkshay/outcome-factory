@@ -10,7 +10,7 @@ import { open } from '../src/db.mjs';
 import { runJob, executeRun, kindOf, backoff } from '../src/runner.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 import { createController } from '../src/controller.mjs';
-import { isReady } from '../src/router.mjs';
+import { isReady } from './fixtures/router-view.mjs';
 import { worktrees, branchFor } from '../adapters/agent/worktree.mjs';
 import { github, rateGuard } from '../adapters/github.mjs';
 import { classify as errorKind } from '../src/error-kind.mjs';

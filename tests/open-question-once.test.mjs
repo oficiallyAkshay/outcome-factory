@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { stageFacts } from '../src/stage.mjs';
-import { openQuestion } from '../src/router.mjs';
 
 // A question of an older round added after a newer, answered one: every reader must agree it is not open.
 test('the stage, the router and the kernel agree on one open question, even out of order', async () => {
@@ -16,7 +15,7 @@ test('the stage, the router and the kernel agree on one open question, even out 
   q('A-2', 1);
   const staged = [...stageFacts(db.raw)].filter(([, f]) => f.asked).map(([id]) => id);
   assert.deepEqual(staged, ['A-2'], 'stage');
-  assert.equal(openQuestion(db, 'A-1'), null, 'router');
+  assert.equal(db.openQuestion('A-1'), null, 'router');
   assert.equal(db.openQuestion('A-1'), null, 'kernel, one ticket');
   assert.deepEqual(db.openQuestionIds(), ['A-2'], 'kernel, all tickets');
 });
