@@ -277,6 +277,19 @@ test('a snapshot is kept before a migration climb and the newest few are kept', 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a database from before the entry list moved to the schema loses the trigger that held a second copy', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'old.db');
+    const first = open(path);
+    first.raw.exec(`CREATE TRIGGER entries_kind_known BEFORE INSERT ON entries WHEN NEW.kind NOT IN ('note') BEGIN SELECT RAISE(ABORT, 'an entry kind is not known'); END; UPDATE meta SET value='31' WHERE key='version'`);
+    first.close();
+    const db = open(path);
+    assert.equal(db.raw.prepare(`SELECT count(*) n FROM sqlite_master WHERE name='entries_kind_known'`).get().n, 0);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a corrupt work database refuses to start and names the newest snapshot', () => {
   const dir = tmp();
   try {

@@ -141,7 +141,10 @@ test('the kernel refuses a run state, a step state, a ticket intent and an entry
   assert.equal(db.run('K-10#1').state, 'running');
   assert.throws(() => db.setStep('K-10#1', 's', 'finished', null), /step state is not known/);
   assert.throws(() => db.raw.prepare("UPDATE tickets SET intent='archived' WHERE id='K-10'").run(), /intent is not known/);
-  assert.throws(() => db.raw.prepare("INSERT INTO entries (key,ticket,kind,body,at) VALUES ('x','K-10','qustion','{}',1)").run(), /entry kind is not known/);
+  assert.throws(() => db.addEntry({ ticket: 'K-10', kind: 'qustion', body: {} }), /entry kind is not known/);
+  assert.throws(() => db.addEntry({ ticket: 'K-10', kind: 'stage', body: { stage: 'later' } }), /invalid stage entry body: \$\.stage/);
+  assert.throws(() => db.addEntry({ ticket: 'K-10', kind: 'ticked', body: { line: '1' } }), /invalid ticked entry body: \$\.line/);
+  assert.throws(() => db.addEntry({ ticket: 'K-10', kind: 'finding', body: { error: 5 } }), /invalid finding entry body: \$\.error/);
 });
 
 test('a question and an answer are never changed or deleted', () => {

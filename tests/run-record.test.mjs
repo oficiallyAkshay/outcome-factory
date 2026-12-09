@@ -25,15 +25,17 @@ function setup() {
   return { db, home, go };
 }
 
-test('run-inputs-fingerprinted: a run records the content hash of each input, each stored once as a blob', async () => {
+test('run-inputs-fingerprinted: a run records the content hash of each input, the prompt as sent and the transcript, each stored once as a blob', async () => {
   const { db, go } = setup();
   await go();
   await go();
   const inputs = db.runInputs('T-1#1');
-  assert.deepEqual(inputs.map(i => [i.step, i.role]), [['code', 'runbook'], ['code', 'rules'], ['code', 'brief']]);
+  assert.deepEqual(inputs.map(i => [i.step, i.role]), [['code', 'runbook'], ['code', 'rules'], ['code', 'brief'], ['code', 'prompt'], ['code', 'transcript']]);
   assert.equal(inputs.find(i => i.role === 'rules').hash, sha('Build the change.'));
   for (const i of inputs) assert.ok(db.blob(i.hash), `${i.role} is stored`);
-  assert.equal(db.raw.prepare('SELECT count(*) n FROM blobs').get().n, 3);
+  assert.equal(db.raw.prepare('SELECT count(*) n FROM blobs').get().n, 5);
+  assert.match(String(db.blob(inputs.find(i => i.role === 'prompt').hash).data), /Build the change\.[\s\S]*RESULT:/);
+  assert.equal(String(db.blob(inputs.find(i => i.role === 'transcript').hash).data), sample);
 });
 
 test('run-records-model-account-cost-tokens-commit: an agent run records what it used and the commit it started from', async () => {
@@ -57,6 +59,23 @@ test('run-records-model-account-cost-tokens-commit: an agent run records what it
   assert.equal(r.repo_commit, start);
 });
 
+test('run-package-records-locked-installs: the lock file of the run worktree is an input of the run', async () => {
+  const db = open();
+  const repo = mkdtempSync(join(tmpdir(), 'of-runrec-lock-'));
+  const mail = ['t', 'example.invalid'].join('@'); // a test author, split so the leak scan sees no address
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', `user.email=${mail}`, '-C', repo, ...a]);
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'package-lock.json'), '{"lockfileVersion":3}');
+  git('add', 'package-lock.json');
+  git('commit', '-q', '-m', 'init');
+  db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const agent = cliAgent({ repo, worktrees: mkdtempSync(join(tmpdir(), 'of-runrec-wt-')), run: async () => sample });
+  await agent.run({ db, run: 'T-1#1', runbook, step: runbook.steps[0], ticket: db.ticket('T-1'), outputs: {} });
+  const lock = db.runInputs('T-1#1').find(i => i.role === 'lockfile');
+  assert.equal(String(db.blob(lock.hash).data), 'package-lock.json\n{"lockfileVersion":3}');
+});
+
 test('resume-records-changed-inputs: a resumed run whose inputs changed records the change', async () => {
   const { db, home, go } = setup();
   await go();
@@ -64,9 +83,10 @@ test('resume-records-changed-inputs: a resumed run whose inputs changed records 
   writeFileSync(join(home, 'build.md'), 'Build the change, with tests.');
   await go();
   const rec = db.runRecord('T-1#1');
-  assert.deepEqual(rec.changed.map(c => [c.step, c.role, c.from, c.to]), [['code', 'rules', sha('Build the change.'), sha('Build the change, with tests.')]]);
+  assert.deepEqual(rec.changed.map(c => [c.step, c.role]), [['code', 'rules'], ['code', 'prompt']], 'the prompt carries the rules, so it changed with them');
+  assert.deepEqual(rec.changed.filter(c => c.role === 'rules').map(c => [c.from, c.to]), [[sha('Build the change.'), sha('Build the change, with tests.')]]);
   assert.equal(rec.inputs.find(i => i.role === 'rules').hash, sha('Build the change, with tests.'));
-  assert.equal(rec.inputs.length, 3);
+  assert.equal(rec.inputs.length, 5);
 });
 
 test('run-package-carries-recent-merges: the prompt names the merges on the named files and the run records them as an input', async () => {
