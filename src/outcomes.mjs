@@ -1,12 +1,14 @@
 // An outcome: a head ticket that runs the outcome review, and its children. A child is work or a gate (a closing
 // ticket, a round review): work holds the review, a gate never does and closes with its outcome.
 //   createOutcome  the one create verb: a typed goal, an outcome from the app and a tracker's parent all get the review job.
-//   doneWhen       the Done-when lines of a ticket's text; tickLine and tickMet project a met line back to the tracker.
+//   tickMet        project a met Done-when line back to the tracker (the lines themselves are read in stage.mjs).
+//   addGoal        a typed goal: an outcome head G-<n> that runs the review.
 //   closeOutcome   the review said met: close the gates and release the blocks the outcome holds on other tickets.
 //   reviewRounds   the review rounds that wrote work since the owner last said go on (the round cap counts them).
 import { isGate, settled } from './router.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { choiceOf } from './questions.mjs';
+import { nextId } from '../adapters/tracker/local.mjs';
 
 export const REVIEW_JOB = 'review';
 // The review rounds an outcome may write before it asks its owner whether to go on.
@@ -19,6 +21,24 @@ export function createOutcome(db, t, { job } = {}) {
   return db.upsertTicket({ ...(db.ticket(t.id) ? {} : { stage: 'ready' }), ...t, parent: null, kind: 'work', job });
 }
 
+// A typed goal: a parent ticket G-<n> that runs the outcome review. Its first line is the title; the whole text is the body.
+// repos: the config's adapters.repos. With one repo the goal takes it; with several the goal must name one.
+export function addGoal(db, { text, repo = null } = {}, { repos = null, source = 'cli', key = null, job = undefined } = {}) {
+  if (typeof text !== 'string' || !text.trim()) throw Object.assign(new Error('text is required: what the goal is and when it is done'), { status: 400 });
+  const names = Object.keys(repos ?? {});
+  if (repo && names.length && !names.includes(repo)) throw Object.assign(new Error(`no repo ${repo}; known: ${names.join(', ')}`), { status: 400 });
+  if (!repo && names.length > 1) throw Object.assign(new Error(`name a repo with --repo: ${names.join(', ')}`), { status: 400 });
+  const body = text.trim();
+  const title = body.split('\n')[0].trim().slice(0, 200);
+  // The id is read and written in one transaction (BEGIN IMMEDIATE takes the write lock first), so two processes on one database cannot pick the same G-n.
+  // The goal and its keyed event are one transaction: a retry finds both or neither. The payload keeps the request, so a reused key can be told from a replay.
+  return db.tx(() => {
+    const t = createOutcome(db, { id: nextId(db, 'G'), source: 'local', title, body, blockers: [], stage: 'ready', repo: repo ?? names[0] ?? null }, { job });
+    db.addEvent({ key: key ?? `goal:${t.id}`, source, type: 'goal', ticket: t.id, payload: { text: body, repo: repo ?? null } }); // wakes the controller
+    return t;
+  });
+}
+
 // The engine's own doors: the app and the API ('ui') and the command line ('cli'). A tracker sets its own parents' job.
 const OWN_SOURCES = ['ui', 'cli'];
 
@@ -27,33 +47,6 @@ const OWN_SOURCES = ['ui', 'cli'];
 export function isOutcomeHead(t, runbooks = {}) {
   if (!OWN_SOURCES.includes(t.source) || t.parent || isGate(t)) return false;
   return !t.job || (Object.keys(runbooks).length > 0 && !(t.job in runbooks));
-}
-
-// The Done-when lines of a ticket's text: the list items under a "Done when" heading, up to the next heading or a
-// blank line after the list, with any checkbox taken off. The text is the tracker's; a tick on it is not a result.
-export const doneWhen = body => items(String(body ?? '').split('\n')).map(x => x.text);
-function items(rows) {
-  const at = rows.findIndex(l => /^\s*(#+\s*)?(done when|kept true when)\b/i.test(l));
-  const out = [];
-  if (at < 0) return out;
-  for (let i = at + 1; i < rows.length; i++) {
-    if (/^\s*#/.test(rows[i]) || (out.length && !rows[i].trim())) break;
-    const m = rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?(.+?)\s*$/);
-    if (m) out.push({ i, text: m[2] });
-  }
-  return out;
-}
-
-// The text with Done-when line `line` ticked, when that line still reads `text` and has an open checkbox; else null.
-// Nothing else in the text changes.
-export function tickLine(body, line, text) {
-  const rows = String(body ?? '').split('\n');
-  const it = items(rows)[line - 1];
-  if (it?.text !== text) return null;
-  const ticked = rows[it.i].replace(/^(\s*[-*]\s*)\[ \]/, '$1[x]');
-  if (ticked === rows[it.i]) return null;
-  rows[it.i] = ticked;
-  return rows.join('\n');
 }
 
 // Project the met lines to the tracker: each is ticked once per run that judged it (a stable key), and a tick that

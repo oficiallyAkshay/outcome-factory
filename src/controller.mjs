@@ -15,7 +15,6 @@ import { takeNote, repost } from './questions.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead } from './outcomes.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
-import { prNumber } from './steps.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 
 // A wait that no event woke is checked again after this long: the slow fallback for a missed webhook.
@@ -34,7 +33,7 @@ export function freeBytes(path) {
 }
 
 export function createController(db, cfg) {
-  let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
+  let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
     minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir) } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   const bound = p => bounded(p, pol('callTimeout'));
@@ -101,7 +100,7 @@ export function createController(db, cfg) {
     const launched = db.now();
     const handle = {}; // this launch's own entry: an end acts on the run only while the entry is still this one
     if (!proc) {
-      const done = executeRun(db, runId, { runbooks, code, waits, adapters, policy }, { ttl, stopping: () => stopping, log })
+      const done = executeRun(db, runId, { runbooks, code, waits, adapters, rules, policy }, { ttl, stopping: () => stopping, log })
         .then(res => ({ lost: res?.state === 'lost' }), e => { log(`${runId} ${e.message ?? e}`); return { fault: true }; }) // a job process exits 2 on the same throw
         .then(({ lost, fault }) => {
           const mine = live.get(runId) === handle;
@@ -260,7 +259,7 @@ export function createController(db, cfg) {
   // A live run's arm step then reads MERGE_LATER.
   const disarmedHold = new Set();
   async function disarmArmed(states, why) {
-    const runs = db.raw.prepare(`SELECT r.id, r.state FROM runs r WHERE r.state IN (${states.map(() => '?').join(',')}) AND EXISTS (SELECT 1 FROM steps s WHERE s.run=r.id AND s.output LIKE '%/pull/%')`).all(...states);
+    const runs = db.raw.prepare(`SELECT r.id, r.state FROM runs r WHERE r.state IN (${states.map(() => '?').join(',')}) AND EXISTS (SELECT 1 FROM meta WHERE key='pr:'||r.id)`).all(...states);
     for (const { id: run, state } of runs) {
       const live = OPEN_RUN.includes(state);
       // The once-per-pause memory is keyed by run and state: a run that moves to 'cancelled' in the pause (its in-flight
@@ -271,8 +270,7 @@ export function createController(db, cfg) {
       if (Number(db.meta(`disarmwait:${run}`) ?? 0) > db.now()) continue;
       const ticket = db.ticket(db.run(run).ticket);
       const steps = db.runSteps(run);
-      let n = null;
-      try { n = prNumber(Object.fromEntries(steps.map(x => [x.id, x.output]))); } catch { /* no pull request */ }
+      const n = db.pr(run);
       if (n === null) continue;
       // The arm step names the alarm: the one that reads armed or MERGE_LATER, else the one that is called arm.
       const armId = (steps.find(x => x.output === 'armed' || x.output === MERGE_LATER) ?? steps.find(x => /(^|\/)arm$/.test(x.id)))?.id ?? 'arm';
@@ -363,7 +361,7 @@ export function createController(db, cfg) {
     // A cancelled run must not leave its pull request armed: it would merge while the tracker says stopped.
     await disarmArmed(['cancelled'], 'cancelled');
     // A question whose tracker post failed is posted again, paused or not: the owner still has to see it.
-    await bound(repost(db, adapters)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
+    await bound(repost(db, adapters, rules)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     if (stopping) return 0;
     if (db.now() < pausedUntil()) return 0;
     db.setCapacityUntil(null); // the pause ran out: the board reads it as gone

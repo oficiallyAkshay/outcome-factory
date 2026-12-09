@@ -389,6 +389,7 @@ test('a build whose ticket the tracker closed keeps running once it has a pull r
   assert.equal(await ctl.tick(), 1);
   assert.ok(await until(() => release));
   db.setStep(db.runs()[0].id, 'pr', 'done', 'https://example.invalid/o/r/pull/5');
+  db.setPr(db.runs()[0].id, 5);
   db.setIntent('c2', 'closed');
   await ctl.tick();
   assert.equal(db.runs()[0].state, 'running', 'a closed ticket whose build has a pull request finishes');

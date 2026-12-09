@@ -62,7 +62,7 @@ async function withDeadline(call, limit, what, onLate, kind = 'transient') {
 // The runner's last bound on an agent step is the limit the adapter reports for it (agent.limitMs(step)) plus two kill
 // graces. An adapter that reports none gets the step's own time or the policy's.
 
-export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '' }) {
+export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '' }) {
   assertValid('runbook', (({ children, ...rb }) => rb)(runbook)); // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field
   const outputs = {};
   for (const step of runbook.steps) {
@@ -82,20 +82,20 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
         // checks again after a backoff that grows with each fault in a row.
         // A run of them longer than limits.transientTries fails the step, as a code step does.
-        if (kindOf(e) === 'transient') return transientLeft(prior, policy) ? holdTransient(db, { run, sid, prior, e, policy }) : failStep(db, run, sid, e, adapters.classes);
+        if (kindOf(e) === 'transient') return transientLeft(prior, policy) ? holdTransient(db, { run, sid, prior, e, policy }) : failStep(db, run, sid, e, rules.classes);
         // A billing refusal is no fault of the branch: no agent round. One question per repository tells the owner once; its finding entry is the hold.
         if (kindOf(e) === 'billing') {
           if (!billingHold(db, ticket.repo)) {
-            const round = await raise(db, ticket.id, { text: `GitHub would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: ['Billing fixed'], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters);
+            const round = await raise(db, ticket.id, { text: `GitHub would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: ['Billing fixed'], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
             db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
           }
-          return failStep(db, run, sid, e, adapters.classes);
+          return failStep(db, run, sid, e, rules.classes);
         }
         // A conflict sends the run back to an earlier step (onConflict), with an instruction to rebase.
         // Failed checks go back the same way, with the failing checks named.
         // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
         const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
-        if (cwd && transientLeft(prior, policy) && (await settleGenerated({ cwd, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: adapters.generated, base: adapters.agentBase, remote: adapters.agentRemote }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
+        if (cwd && transientLeft(prior, policy) && (await settleGenerated({ cwd, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
         // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
         // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
         if (e?.checksFailed && e.head) {
@@ -113,7 +113,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
               : `The pull request's checks failed. Read each failing check's log (gh pr checks, gh run view --log-failed), fix the cause in this branch, run those tests again and commit. ${String(e.message ?? e)}` });
           if (r) return r;
         }
-        return failStep(db, run, sid, e, adapters.classes);
+        return failStep(db, run, sid, e, rules.classes);
       }
       // The waiting step names the events that wake it (its check's `wake`); the controller checks it again only then.
       if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null); return { state: 'waiting', step: sid }; }
@@ -168,16 +168,18 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         } else if (step.kind === 'workflow') {
           const child = runbooks[step.workflow];
           if (!child) throw new Error(`no runbook: ${step.workflow}`);
-          const res = await runJob(db, { run, runbook: child, ticket, runbooks, code, waits, adapters, shouldStop, policy, cap, resumes, scope: `${sid}>` });
+          const res = await runJob(db, { run, runbook: child, ticket, runbooks, code, waits, adapters, rules, shouldStop, policy, cap, resumes, scope: `${sid}>` });
           if (res.state !== 'done') return res;
           out = res.outputs;
         }
+        noteProof(db, ticket, `${run}:${step.id}`, out?.proof);
         out = capOutput(out, cap);
         db.setStep(run, sid, 'done', out);
         outputs[step.id] = out;
         break;
       } catch (e) {
         if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
+        noteProof(db, ticket, `${run}:${step.id}`, e?.proof);
         // A rate limit is not a failure: the step waits for the reset, then runs again; earlier steps stay done.
         if (e?.rateLimited || e?.retryAt) {
           db.setStep(run, sid, 'waiting', { retryAt: e.retryAt ?? null, error: String(e.message ?? e) });
@@ -192,7 +194,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // An agent may omit the recommendation or the evidence; its question is still asked, never dropped.
           if (!q.suggestion) q.suggestion = 'The agent gave no recommendation';
           if (!(Array.isArray(q.evidence) ? q.evidence.length : q.evidence)) q.evidence = `step ${sid}: ${q.text}`;
-          const round = await raise(db, ticket.id, { ...q, attachments }, adapters);
+          const round = await raise(db, ticket.id, { ...q, attachments }, adapters, rules);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };
         }
@@ -206,11 +208,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             text: `The ${step.id} step failed. Fix the cause in this branch, run the repository's checks again and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
           if (r) return r;
         }
-        return failStep(db, run, sid, e, adapters.classes);
+        return failStep(db, run, sid, e, rules.classes);
       }
     }
   }
   return { state: 'done', outputs };
+}
+
+// The agent's proof of a session (its cost, usage and turns) is a record of the ticket, written once per session.
+// The adapter returns it, on the output of a step that finished and on the error of one that did not.
+function noteProof(db, ticket, at, proof) {
+  if (proof) db.addEntry({ ticket: ticket.id, kind: 'proof', body: proof, key: `proof:${at}:${proof.sessionId}` });
 }
 
 // True while the step may wait out one more short fault in a row (limits.transientTries counts them).
@@ -293,7 +301,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   timer.unref?.();
   let res;
   try {
-    res = await runJob(db, { run: runId, runbook, ticket, runbooks: runbook.children ?? engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters, policy: engine.policy, shouldStop: () => cancelled || lost || stopping() });
+    res = await runJob(db, { run: runId, runbook, ticket, runbooks: runbook.children ?? engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters, rules: engine.rules, policy: engine.policy, shouldStop: () => cancelled || lost || stopping() });
   } catch (e) {
     if (isLocalFault(e)) {
       // The cut-off step is marked interrupted, as a planned stop does, so the fault does not use up its resume budget.

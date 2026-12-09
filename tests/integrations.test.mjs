@@ -19,7 +19,7 @@ test('cswap with two logins: the run uses the one with the most room, through cs
   const accounts = await cswapAccounts({ run: listing(login(1, 90), login(2, 10), login(3, 0, 'error')) });
   assert.deepEqual(accounts.map(a => a.name), ['cswap-1', 'cswap-2']);
   const calls = [];
-  const agent = cliAgent({ env: accountPool({ accounts }).env, run: async (cmd, args) => { calls.push([cmd, ...args.slice(0, 3)]); return '{"type":"result","result":"ok"}'; } });
+  const agent = cliAgent({ env: accountPool({ accounts, db: openDb(':memory:') }).env, run: async (cmd, args) => { calls.push([cmd, ...args.slice(0, 3)]); return '{"type":"result","result":"ok"}'; } });
   await agent.complete('hi');
   assert.deepEqual(calls[0].slice(0, 4), ['cswap', 'run', '2', '--']);
 });

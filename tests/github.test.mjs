@@ -151,7 +151,7 @@ test('the rate guard backs off after GitHub says the limit is hit', async () => 
 
 // The steps and wait checks that runbooks name.
 const pr = { pr: 'https://github.com/o/r/pull/9' };
-const ctx = (extra = {}) => ({ ticket: { id: 'T-1', title: 'Do it' }, outputs: { ...pr }, step: {}, ...extra });
+const ctx = (extra = {}) => { const db = open(':memory:'); db.setPr('T-1#1', 9); return { db, run: 'T-1#1', ticket: { id: 'T-1', title: 'Do it' }, outputs: { ...pr }, step: {}, ...extra }; };
 const fakeHub = (over = {}) => ({ checks: async () => ({ state: 'pass', failing: [], pending: [] }), conflicts: async () => false, pr: async () => ({ state: 'OPEN' }), ...over });
 
 test('the github.checks.green wait passes on green, waits on pending, and fails on red', async () => {
@@ -332,6 +332,7 @@ test('CI minutes and spend go into the run record once the checks finish', async
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  db.setPr('T-1#1', 9);
   const usage = async () => ({ head: 'abc', minutes: 4, cost: 0.032 });
   const wait = c => builtins({ github: fakeHub({ checks: async () => c, ciUsage: usage }) }).waits['github.checks.green'](ctx({ db, run: 'T-1#1' }));
   assert.equal(await wait({ state: 'pending', failing: [], pending: ['ci'] }), false);

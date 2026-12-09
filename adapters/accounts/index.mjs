@@ -5,8 +5,7 @@
 //   unit: what limit counts, 'runs' (default) or a field of the proof entry's usage (tokens, cost_usd ...).
 // The pool picks the account with the most headroom, records usage per run, marks an account exhausted on a
 // limit error and retries on another. When every account is exhausted it writes the pause (db.setCapacityUntil) and
-// throws an error that carries retryAt, which the runner waits out.
-import { open } from '../../src/db.mjs';
+// throws an error that carries retryAt, which the runner waits out. The engine hands the pool its database handle.
 
 const KINDS = ['subscription', 'api-key'];
 const LIMIT = /rate.?limit|usage limit|limit reached|quota|too many requests|\b429\b|credit balance|overloaded_error/i;
@@ -20,11 +19,9 @@ function check(a) {
   return a;
 }
 
-export function accountPool({ accounts = [], db: given, now = given?.now ?? Date.now, environ = process.env, resetMs = 60 * 60_000, recheckMs = 10 * 60_000 } = {}) {
+export function accountPool({ accounts = [], db, now = db.now, environ = process.env, resetMs = 60 * 60_000, recheckMs = 10 * 60_000 } = {}) {
   const list = accounts.map(check);
   const byName = Object.fromEntries(list.map(a => [a.name, a]));
-  // Without a work database the pool keeps its state in a database of its own in memory: one code path for both.
-  const db = given ?? open(':memory:', { now });
   let seq = 0;
 
   const windowMs = a => (a.windowHours ?? 24) * 3600_000;

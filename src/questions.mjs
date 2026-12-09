@@ -31,7 +31,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
 // Ask and post: a new question goes to the tracker (a comment) and to chat. An open question is not posted again.
 // One channel that fails does not stop the other. base: the engine's address, which attachment links point at.
 // The tracker post is owed while the question is open and no qt: entry records the landed comment (repost reads that).
-export async function raise(db, ticket, q, { tracker, chat, base = '', classes } = {}) {
+export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', classes } = {}) {
   const before = openQuestion(db, ticket);
   const round = ask(db, ticket, { classes, ...q });
   if (before) return round;
@@ -55,11 +55,11 @@ async function toTracker(db, ticket, round, { tracker, base = '' }) {
 }
 
 // Post again each open question whose tracker post has not landed.
-export async function repost(db, adapters) {
+export async function repost(db, adapters, { base = '' } = {}) {
   if (!adapters?.tracker?.comment) return;
   for (const ticket of db.openQuestionIds()) {
     const round = openQuestion(db, ticket)?.round;
-    if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, adapters);
+    if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, { tracker: adapters.tracker, base });
   }
 }
 

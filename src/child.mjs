@@ -3,8 +3,8 @@
 import { privateWords, screenText, cleared } from './screen.mjs';
 
 // Screen the texts of a set of child tickets ({ title, body }) in one pass; a stop raises its question on the parent.
-export function screenChildren(db, adapters, parent, specs) {
-  cleared(db, parent, screenText(Object.fromEntries(specs.flatMap((t, i) => [[`ticket ${i + 1} title`, t.title], [`ticket ${i + 1} body`, t.body]])), privateWords(adapters.screen?.wordsFile)));
+export function screenChildren(db, screen, parent, specs) {
+  cleared(db, parent, screenText(Object.fromEntries(specs.flatMap((t, i) => [[`ticket ${i + 1} title`, t.title], [`ticket ${i + 1} body`, t.body]])), privateWords(screen?.wordsFile)));
 }
 
 // File one child under `parent`. A `key` already recorded on the parent returns its id and files nothing.

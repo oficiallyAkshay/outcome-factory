@@ -10,9 +10,9 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { createApi } from '../src/api.mjs';
 
-const failing = (err, adapters = {}) => ({
+const failing = (err, rules = {}) => ({
   runbooks: { bad: { id: 'bad', steps: [{ id: 'a', kind: 'code', run: 'boom' }] } },
-  code: { boom: () => { throw err; } }, waits: {}, adapters,
+  code: { boom: () => { throw err; } }, waits: {}, adapters: {}, rules,
 });
 async function stop(db, id, engine) {
   if (!db.ticket(id)) db.upsertTicket({ id, source: 'test', job: 'bad' });

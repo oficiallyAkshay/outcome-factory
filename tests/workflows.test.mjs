@@ -164,8 +164,8 @@ test('exec settles with a rejection when the command ignores SIGTERM and a child
 });
 
 
-function fileOpts(db, adapters, files) {
-  const cfg = { runbooks: {}, workflows: { w: { id: 'w', runbooks: [], files } } };
+function fileOpts(db, adapters, files, screen) {
+  const cfg = { runbooks: {}, workflows: { w: { id: 'w', runbooks: [], files } }, screen };
   const runbook = { id: 'w', steps: [{ id: 'file', kind: 'code', run: 'workflow.file', with: { workflow: 'w' } }] };
   return { run: 'r', runbook, runbooks: {}, ticket: { id: 'P-9' }, code: workflowSteps(adapters, cfg) };
 }
@@ -177,17 +177,17 @@ test('workflow.file screens the text it files, files into the db and fails witho
   // a tracker with a create call: the ticket is in the db at once, and a private word stops the filing
   const db = open(':memory:');
   const tracker = fakeTracker();
-  const adapters = { tracker, screen: { wordsFile } };
-  const bad = await runJob(db, fileOpts(db, adapters, [{ key: 'k', title: 'T', text: 'the sekrit plan' }]));
+  const adapters = { tracker };
+  const bad = await runJob(db, fileOpts(db, adapters, [{ key: 'k', title: 'T', text: 'the sekrit plan' }], { wordsFile }));
   assert.notEqual(bad.state, 'done');
   assert.equal(tracker.created.length, 0);
-  const ok = await runJob(db, fileOpts(db, adapters, [{ key: 'k', title: 'T', text: 'a plain plan' }]));
+  const ok = await runJob(db, fileOpts(db, adapters, [{ key: 'k', title: 'T', text: 'a plain plan' }], { wordsFile }));
   assert.equal(ok.state, "done", ok.error);
   assert.equal(tracker.created.length, 1);
   assert.ok(db.ticket(tracker.created[0].id ?? 'none') || db.entries('P-9', 'made').length === 1);
   // no tracker create: the job fails, and nothing is filed
   const db2 = open(':memory:');
-  const res = await runJob(db2, fileOpts(db2, { tracker: {}, screen: { wordsFile } }, [{ key: 'k', title: 'T', text: 'a plain plan' }]));
+  const res = await runJob(db2, fileOpts(db2, { tracker: {} }, [{ key: 'k', title: 'T', text: 'a plain plan' }], { wordsFile }));
   assert.notEqual(res.state, 'done');
   assert.match(res.error, /no tracker with a create call/);
   assert.equal(db2.entries('P-9', 'made').length, 0);

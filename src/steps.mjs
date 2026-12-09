@@ -8,26 +8,29 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { privateWords, screenDiff, screenText, cleared } from './screen.mjs';
 
+// The run's pull request number, the one fact the open step recorded.
+const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
+
 // A build whose branch held no new commits opened no pull request: the PR steps pass through.
 const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
 
-export function builtins(adapters) {
+export function builtins(adapters, rules = {}) {
   // One install may span many repositories: the ticket's repo picks its GitHub adapter.
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
   // The outbound screen (src/screen.mjs) with the install's settings; the word list is read at each use, so an
   // edit of the file needs no restart and a file gone refuses.
-  const screen = adapters.screen ?? {};
+  const screen = rules.screen ?? {};
   const words = () => privateWords(screen.wordsFile);
   const say = (db, ticket, texts) => cleared(db, ticket.id, screenText(texts, words()));
   // A step's own `timeout` (seconds) wins over the policy's step timeout.
-  const timeoutOf = step => step.timeout ? step.timeout * 1000 : adapters.policy?.stepTimeout;
+  const timeoutOf = step => step.timeout ? step.timeout * 1000 : rules.policy?.stepTimeout;
   // The output of the work's own command is content, not a fault of the transport: its text (a test that prints
   // 'connection refused' or 'database is locked') must not read as a network or local fault. A command that exits
   // non-zero is tagged fatal, so it goes to onFail or fails the step; a timeout, an abort or a spawn fault keeps its own kind.
   const content = e => { if (typeof e?.code === 'number' && !e.timedOut && !e.aborted && !e.kind) e.kind = 'fatal'; throw e; };
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim(),
-    'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters),
+    'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters, rules),
     // The repository's own check before a push (its command in the step), run in the run's worktree.
     // A failure goes back to the agent through the step's onFail, with the failure lines first.
     'repo.check': async ({ run, ticket, step }) => {
@@ -52,13 +55,15 @@ export function builtins(adapters) {
       cleared(db, ticket.id, stops);
       return h.push({ branch, cwd: step.cwd });
     },
-    'github.pr.open': async ({ db, ticket, outputs, step }) => {
+    'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
       say(db, ticket, { branch: pr.branch, title: pr.title, body: pr.body });
-      return hub(ticket).openPr(pr);
+      const url = await hub(ticket).openPr(pr);
+      db.setPr(run, prNumber({ url })); // the run's one pull request fact: later steps and the controller read it, never an output
+      return url;
     },
-    'github.pr.arm': async ({ ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(prNumber(outputs))),
-    'github.pr.merge': async ({ ticket, outputs, step }) => hub(ticket).merge(prNumber(outputs), { auto: !!step.auto }),
+    'github.pr.arm': async ({ db, run, ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(pullOf(db, run))),
+    'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket).merge(pullOf(db, run), { auto: !!step.auto }),
     // The outcome review. children: what the review reads. apply: act on its verdict (met, more or ask).
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
@@ -69,7 +74,7 @@ export function builtins(adapters) {
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : [])];
     },
     // with.rounds: the review rounds that may write work before the outcome asks its owner (default 3).
-    'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, { rounds: step.rounds ?? adapters.policy?.reviewRounds ?? REVIEW_ROUNDS }),
+    'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target }),
   };
   const waits = {
@@ -77,7 +82,7 @@ export function builtins(adapters) {
     // Met when every check passes; waits while any run; fails the job on a failed check or a conflict.
     'github.checks.green': wakesOn(['check.finished'], patient(async ({ db, run, ticket, outputs, step }) => {
       if (noPr(outputs)) return true;
-      const n = prNumber(outputs);
+      const n = pullOf(db, run);
       if (await hub(ticket).conflicts(n)) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       const { state, failing } = await hub(ticket).checks(n);
       if (['pass', 'fail'].includes(state)) await noteCi(db, run, ticket, hub(ticket), n);
@@ -87,7 +92,7 @@ export function builtins(adapters) {
     // A merge is armed once the checks pass, so a finished check wakes the merge wait too.
     'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], patient(async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
-      const n = prNumber(outputs);
+      const n = pullOf(db, run);
       const { state, mergeable, mergeStateStatus, statusCheckRollup, headRefName, headRefOid } = await hub(ticket).pr(n);
       if (state === 'MERGED') { if (headRefName) await hub(ticket).deleteBranch?.(headRefName); return true; }
       if (state === 'CLOSED') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
@@ -117,7 +122,7 @@ export function builtins(adapters) {
 // met: the outcome closes, with its gates, and the blocks it holds on other tickets are released. ask: the question
 // goes on the outcome. more: each ticket is made once per run (a retry reuses what it made), under the outcome, with
 // its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner instead of writing more.
-async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW_ROUNDS } = {}) {
+async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds = REVIEW_ROUNDS } = {}) {
   const r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
   db.tx(() => {
@@ -131,7 +136,7 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
   }
   if (r.verdict === 'ask') {
     const q = r.question ?? {};
-    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null }, adapters);
+    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
   if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more or ask');
@@ -141,10 +146,10 @@ async function applyReview(db, run, ticket, outputs, adapters, { rounds = REVIEW
   if (!made && reviewRounds(db, ticket.id, run) >= rounds) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
     await raise(db, ticket.id, { text: `This outcome has had ${rounds} review rounds and is not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`,
-      choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters);
+      choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters, rules);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
-  screenChildren(db, adapters, ticket.id, r.tickets);
+  screenChildren(db, rules.screen, ticket.id, r.tickets);
   const ids = [];
   for (const [i, t] of r.tickets.entries()) {
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);

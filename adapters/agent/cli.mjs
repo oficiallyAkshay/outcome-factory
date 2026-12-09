@@ -113,7 +113,6 @@ export function cliAgent(cfg = {}) {
         if (stream) {
           const { result, isError, ...rest } = stream;
           proof = { run: runId ?? null, step: step.id ?? null, agent: preset, isError, ...rest };
-          if (db) db.addEntry({ ticket: ticket.id, kind: 'proof', body: proof, key: `proof:${runId}:${step.id}:${stream.sessionId}` });
           if (db && runId) db.noteRun(runId, { model: stream.model, account: account?.name, cost: stream.costUsd, tokens: stream.usage.tokens, commit });
           if (isError) throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof });
         }
@@ -124,7 +123,7 @@ export function cliAgent(cfg = {}) {
         // The run's worktree branch holds the commits, whatever branch the agent names: the push step reads it from here.
         if (dir) r.branch = await wt.branchAt(runId, ticket?.id);
         if (Object.keys(cut).length) r.cut = cut;
-        return proof ? { ...r, proof: { usage: proof.usage, costUsd: proof.costUsd, turns: proof.turns, sessionId: proof.sessionId } } : r;
+        return proof ? { ...r, proof } : r; // the proof entry: the runner writes it, here and on a failed step (error.proof)
       });
     },
     // The run's worktree, for steps that work in it (the check before a push).
