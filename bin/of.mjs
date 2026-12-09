@@ -1,10 +1,9 @@
 #!/usr/bin/env node
-// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | restart <id> | service | schema check | runbook check | workflow plan <id> | lanes | lane | learn | screen history <repo>
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
@@ -29,7 +28,6 @@ import { settleStrays } from '../src/strays.mjs';
 import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
-import { spawn } from 'node:child_process';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -202,7 +200,8 @@ const commands = {
     loop();
     const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg) * 1000);
     beat();
-    const stop = () => stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) });
+    let restarting = false; // a stop sets it too: an update that ends while the engine stops never starts a new engine
+    const stop = () => (restarting = true, stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) }));
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
@@ -210,10 +209,9 @@ const commands = {
     // runs the engine owns the switch: OF_UPDATE_AUTO=0 or 1 at start, PUT /api/update/auto while it runs.
     let autoSwitch = process.env.OF_UPDATE_AUTO === '0' ? false : process.env.OF_UPDATE_AUTO === '1' ? true : null;
     const auto = () => autoSwitch ?? b.cfg.update.auto !== false;
-    let restarting = false;
     const restartOnce = version => { if (restarting) return; restarting = true; return restart(version); };
     let updating = null; // one update at a time: the timer and the app's button share it
-    const runUpdate = () => (updating ??= update().finally(() => { updating = null; }));
+    const runUpdate = () => (updating ??= work.track('update', update)().finally(() => { updating = null; }));
     // The app's "install now": runs even when auto is off. The answer goes out before the restart.
     const updateNow = async () => {
       const r = await runUpdate();
