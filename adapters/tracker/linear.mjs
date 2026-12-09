@@ -39,6 +39,9 @@ export function linear({
   const isGate = i => gateRes.some(r => r.test(i.title ?? '')) || (i.labels?.nodes ?? []).some(l => gateLabels.includes(l.name));
   const outcomeFor = i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? null); // no project: no outcome, a standalone ticket (never the team key)
   const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
+  // Backlog is parked, not stopped: nobody started the ticket, so no config may map it to a stop (a stopped ticket reads as
+  // failed or cancelled and can be refiled). A mapping to an open or ready intent stays; a stop or cancel becomes held.
+  for (const k of Object.keys(map.in)) if (/^backlog$/i.test(k) && ['stopped', 'cancelled'].includes(map.in[k])) map.in[k] = 'held';
   const limit = { remaining: null, reset: null, retryAt: null };
   function readLimit(headers) {
     const rem = headers.get('x-ratelimit-requests-remaining');
