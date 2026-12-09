@@ -47,7 +47,7 @@ test('one alert per ticket and kind: a repeat stop updates its comment, never du
   };
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'bad' });
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { stopped: null } }, cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { stopped: null } } });
   const stopWith = async (n, kind, error) => {
     db.addEntry({ ticket: 'T-1', kind: 'finding', body: { kind, class: 'other', error } });
     db.addEntry({ ticket: 'T-1', kind: 'stage', body: { stage: 'stopped' }, key: `stage:T-1:stopped:${n}` });
