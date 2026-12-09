@@ -34,7 +34,7 @@ export function loadConfig(file, { job = false } = {}) {
   const base = dirname(path);
   const text = readFileSync(path, 'utf8');
   const cfg = assertValid('config', JSON.parse(text));
-  const runbooks = {};
+  const runbooks = Object.create(null); // a job named `constructor` is no runbook
   const dir = join(base, cfg.runbooks ?? 'runbooks');
   if (existsSync(dir)) for (const f of readdirSync(dir).filter(f => f.endsWith('.json'))) {
     let rb;
@@ -45,7 +45,7 @@ export function loadConfig(file, { job = false } = {}) {
     if (rb.id in runbooks) { if (job) { console.error(`skipping runbook file ${f}: duplicate id ${rb.id}`); continue; } throw new Error(`duplicate runbook id ${rb.id} (in ${f})`); }
     runbooks[rb.id] = rb;
   }
-  const workflows = {};
+  const workflows = Object.create(null);
   const wdir = join(base, cfg.workflows ?? 'workflows');
   if (existsSync(wdir)) for (const f of readdirSync(wdir).filter(f => f.endsWith('.json'))) {
     let wf;
