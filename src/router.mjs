@@ -140,13 +140,6 @@ const byTurn = (B, keep = new Set()) => (a, b) => {
   return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || keep.has(b.id) - keep.has(a.id) || a.id.localeCompare(b.id);
 };
 
-<<<<<<< HEAD
-=======
-export function hasPr(db, runId) {
-  return db.pr(runId) !== null;
-}
-
->>>>>>> origin/cut/rest
 // The runs that hold a slot: running, except a run whose job only re-checks a wait. The planner and the API both
 // count slots from this one list.
 export function workingRuns(db) {
@@ -164,13 +157,8 @@ export function usage(db, L, B = board(db, L), runs = workingRuns(db)) {
   return used;
 }
 
-<<<<<<< HEAD
 export function plan(db, L) {
   return planState(db, L).picks;
-=======
-export function plan(db, lanes, slots, pools) {
-  return planState(db, asLayout(lanes, slots, pools)).picks;
->>>>>>> origin/cut/rest
 }
 
 export function inMode(L, m) {
@@ -182,20 +170,11 @@ export function schedule(db, L, { paused = false, busy = false } = {}) {
   return paused || busy ? [] : plan(db, inMode(L, 'live'));
 }
 
-<<<<<<< HEAD
-// The builds that should run now if nothing ran: every working build competes again with every ready ticket.
-// A build that is not picked should stop. At a tie the build that already runs wins, so equal work never swaps.
-// A build whose ticket the tracker closed keeps its slot only when it already has a pull request: it finishes its last
-// steps. A closed ticket with no pull request is stopped like a cancelled one.
-export function ideal(db, L) {
-  return planState(db, L, { fresh: true }).picks;
-=======
 // The builds that should run now if nothing ran: every working build competes again with every ready ticket. A build that is not
 // picked should stop; at a tie the build that already runs wins. A build whose ticket the tracker closed keeps its slot only when it
 // already has a pull request (it finishes its last steps); with none it is stopped like a cancelled one.
-export function ideal(db, lanes, slots, pools) {
-  return planState(db, asLayout(lanes, slots, pools), { fresh: true }).picks;
->>>>>>> origin/cut/rest
+export function ideal(db, L) {
+  return planState(db, L, { fresh: true }).picks;
 }
 
 function planState(db, L, { fresh = false } = {}) {
@@ -244,15 +223,6 @@ function planState(db, L, { fresh = false } = {}) {
 const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-<<<<<<< HEAD
-// The plan, cycles and children are read once for many tickets.
-=======
-export function explain(db, ticketId, lanes = [], slots = 1, pools = [], opts) {
-  const t = db.ticket(ticketId);
-  return t ? explainer(db, asLayout(lanes, slots, pools), opts)(t) : `no ticket ${ticketId}`;
-}
-
->>>>>>> origin/cut/rest
 export function explainer(db, L, { paused = false } = {}) {
   let s, cycles;
   const state = () => (s ??= planState(db, inMode(L, 'live')));
