@@ -1914,6 +1914,10 @@
                         }
                       }
                     },
+                    "tick_age_ms": {
+                      "type": ["integer", "null"],
+                      "description": "How long ago the engine's last tick finished; null before the first. A loop that is stuck shows as a growing number, and an alarm with key engine:stalled follows."
+                    },
                     "capacity_until": {
                       "type": [
                         "integer",

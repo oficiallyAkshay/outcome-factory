@@ -8,7 +8,7 @@ import { join, extname, normalize, relative, isAbsolute, sep } from 'node:path';
 import { schedule, explain, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { decideLaneMode } from './compare.mjs';
-import { createHooks, trackerHealth, readRaw } from './intake.mjs';
+import { createHooks, trackerHealth, readRaw, tickAge } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { reviewRounds, planGoal, REVIEW_JOB } from './outcomes.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
@@ -554,6 +554,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       stages,
       lanes: [...L.lanes, ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, slots: l.slots })),
       slots: { used: running.length, total: L.total },
+      tick_age_ms: tickAge(db), // how long ago the last tick finished (null before the first); a dead loop shows as a growing number
       capacity_until: capacityUntil(), // the time every account is exhausted until, or null
       guard: db.guardReason(), // why new runs wait: busy (CPU or memory) or low disk, or null
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },

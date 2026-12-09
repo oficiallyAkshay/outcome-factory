@@ -1229,6 +1229,9 @@ test('a capacity pause shows in stats, why and next; a guard reason shows in sta
     assert.deepEqual(await get('/api/next'), []);
     assert.match((await get('/api/tickets/ABC-1/why')).why, /capacity/);
     assert.ok((await get('/api/stats')).capacity_until > db.now());
+    assert.equal((await get('/api/stats')).tick_age_ms, null);
+    db.meta('tick', db.now() - 5000);
+    assert.ok((await get('/api/stats')).tick_age_ms >= 5000, 'the stats name how long ago the last tick finished');
     db.meta('guard_reason', 'low disk: 1.0 GB free');
     assert.equal((await get('/api/stats')).guard, 'low disk: 1.0 GB free');
     assert.equal(typeof srv.changed, 'function');
