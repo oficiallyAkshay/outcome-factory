@@ -158,7 +158,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, limits = {}, paused = () => false, onSettings = () => {} } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, limits = {}, paused = () => false, onSettings = () => {}, updates = null } = {}) {
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
@@ -202,9 +202,18 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const t = db.ticket(id);
     return t && ctx.isHead(t) ? outcomeKey(t) : null;
   };
+  const updater = () => { if (!updates) throw httpError(409, 'this engine has no updater'); return updates; };
 
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
+    // Updates, for the app: is a newer engine out, install it now (even when auto is off), and the auto switch.
+    { method: 'GET', path: '/api/update', handler: async ({ res }) => json(res, 200, await updater().status()) },
+    { method: 'POST', path: '/api/update', handler: async ({ res }) => json(res, 200, await updater().run()) },
+    { method: 'PUT', path: '/api/update/auto', handler: async ({ req, res }) => {
+      const { auto } = await body(req);
+      if (typeof auto !== 'boolean') throw httpError(400, 'auto must be true or false');
+      json(res, 200, { auto: updater().setAuto(auto) });
+    } },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100);
       const { rows, total } = db.page('tickets', { limit, offset });

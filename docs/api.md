@@ -80,7 +80,7 @@ The review rounds that write work have a cap (3 by default; `with.rounds` on the
 the outcome asks its owner (a question with `cap: true`, choices `Go on` and `Stop`) instead of writing more. An
 answer starts the count again.
 
-Each Done-when line of an outcome's text is a record (`lines` on the ticket): `line` (from 1), `text`, `state`
+Each Done-when line of an outcome's text is a record (`lines` on the ticket): `line` (from 1), `text` (the title: the list item), `detail` (the description: the indented rows under the item, joined with a space, or null; changing it alone keeps the state), `state`
 (`open`, `met` or `not met`), `value`, `evidence` and the `run` that judged it. The text comes from the tracker; a
 changed line is open again, and a tick on the tracker is not a result. The review's RESULT gives one entry per line
 (`lines: [{ line, met, value, evidence }]`), written in one transaction. A `met` verdict is refused while any line is

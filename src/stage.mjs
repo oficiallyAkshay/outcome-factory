@@ -69,7 +69,10 @@ export function stageFacts(raw, ids = null) {
 
 // The Done-when lines of a ticket's text: the list items under a "Done when" heading, up to the next heading or a
 // blank line after the list, with any checkbox taken off. The text is the tracker's; a tick on it is not a result.
+// An indented row under an item that is not itself an item is that item's description (several join with a space).
+// doneWhen is the titles; doneWhenDetail is { text, detail } with detail null when the item has none.
 export const doneWhen = body => items(String(body ?? '').split('\n')).map(x => x.text);
+export const doneWhenDetail = body => items(String(body ?? '').split('\n')).map(x => ({ text: x.text, detail: x.detail }));
 function items(rows) {
   const at = rows.findIndex(l => /^\s*(#+\s*)?(done when|kept true when)\b/i.test(l));
   const out = [];
@@ -77,11 +80,17 @@ function items(rows) {
   for (let i = at + 1; i < rows.length; i++) {
     if (/^\s*#/.test(rows[i]) || (out.length && !rows[i].trim())) break;
     const m = rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?(.+?)\s*$/);
-    if (m) out.push({ i, text: m[2] });
+    if (m) out.push({ i, text: m[2], detail: null });
+    else if (out.length && /^\s+\S/.test(rows[i]) && !/^\s*\d+[.)]\s/.test(rows[i])) {
+      const last = out[out.length - 1];
+      last.detail = last.detail ? `${last.detail} ${rows[i].trim()}` : rows[i].trim();
+    }
   }
   return out;
 }
 
+// The text with Done-when line `line` ticked, when that line still reads `text` and has an open checkbox; else null.
+// Nothing else in the text changes.
 export function tickLine(body, line, text) {
   const rows = String(body ?? '').split('\n');
   const it = items(rows)[line - 1];

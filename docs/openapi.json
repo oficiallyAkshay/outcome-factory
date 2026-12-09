@@ -44,7 +44,8 @@
         "required": ["line", "text", "state"],
         "properties": {
           "line": { "type": "integer", "description": "Its place in the Done-when list, from 1." },
-          "text": { "type": "string" },
+          "text": { "type": "string", "description": "The line's short title: the list item's text." },
+          "detail": { "type": ["string", "null"], "description": "The line's longer description: the indented rows under the list item in the ticket text, joined with a space; null when it has none. Changing it alone does not reopen the line." },
           "state": { "type": "string", "enum": ["open", "met", "not met"] },
           "value": { "type": ["string", "null"] },
           "evidence": { "type": ["string", "null"] },
@@ -820,6 +821,40 @@
   },
   "security": [{ "bearer": [] }],
   "paths": {
+    "/api/update": {
+      "get": {
+        "summary": "Whether a newer engine is out, and whether the engine installs updates on its own. A good check is kept 5 minutes.",
+        "responses": {
+          "200": { "description": "Update status.", "content": { "application/json": { "schema": { "type": "object", "required": ["version", "latest", "available", "auto"], "properties": {
+            "version": { "type": "string", "description": "The running engine version." },
+            "latest": { "type": ["string", "null"], "description": "The newest released version, or null when no check has worked yet." },
+            "available": { "type": "boolean", "description": "True when latest is newer than version." },
+            "auto": { "type": "boolean", "description": "Whether the engine installs updates on its own." } } } } } },
+          "409": { "description": "This engine has no updater.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "post": {
+        "summary": "Install a newer engine now, even when auto is off. On installed, the engine restarts on it right after this answer; running jobs keep running.",
+        "responses": {
+          "200": { "description": "What the update did.", "content": { "application/json": { "schema": { "type": "object", "required": ["state"], "properties": {
+            "state": { "type": "string", "enum": ["current", "available", "installed", "failed"] },
+            "version": { "type": "string" },
+            "error": { "type": "string" } } } } } },
+          "409": { "description": "This engine has no updater.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/update/auto": {
+      "put": {
+        "summary": "Turn automatic updates on or off for this run of the engine. An app that runs the engine owns this switch.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["auto"], "properties": { "auto": { "type": "boolean" } } } } } },
+        "responses": {
+          "200": { "description": "The switch as set.", "content": { "application/json": { "schema": { "type": "object", "required": ["auto"], "properties": { "auto": { "type": "boolean" } } } } } },
+          "400": { "description": "auto is not true or false.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "This engine has no updater.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/version": {
       "get": {
         "security": [],

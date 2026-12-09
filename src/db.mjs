@@ -6,7 +6,7 @@ import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSyn
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
-import { stageOf, stageFacts, openQuestionRows, doneWhen, OPEN_RUN } from './stage.mjs';
+import { stageOf, stageFacts, openQuestionRows, doneWhenDetail, OPEN_RUN } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 
 
@@ -30,7 +30,7 @@ const RUN_ENDED = `EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN (${E
 // created later fires first: the state triggers come last, so a value the kernel does not know is refused by that name.
 const FROM_V030 = `${Object.entries(ADDED).flatMap(([t, cols]) => cols.map(c => `ALTER TABLE ${t} ADD COLUMN ${c};`)).join('\n  ')}
   CREATE TABLE outcomes (id TEXT PRIMARY KEY, ord INTEGER NOT NULL, created INTEGER NOT NULL, ${COUNT});
-  CREATE TABLE lines (outcome TEXT NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL,
+  CREATE TABLE lines (outcome TEXT NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL, detail TEXT,
     state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','met','not met')), value TEXT, evidence TEXT, run TEXT, at INTEGER, ${COUNT},
     PRIMARY KEY (outcome, line));
   CREATE TABLE lessons (id TEXT PRIMARY KEY, text TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'all',
@@ -117,7 +117,7 @@ const MIGRATIONS = [
     db.exec(FROM_V030);
     // The Done-when lines of the tickets the database holds, read once; a later write of a ticket's text keeps them.
     for (const t of db.prepare('SELECT id, body FROM tickets').all())
-      doneWhen(t.body).forEach((text, i) => db.prepare('INSERT INTO lines (outcome,line,text) VALUES (?,?,?)').run(t.id, i + 1, text));
+      doneWhenDetail(t.body).forEach((l, i) => db.prepare('INSERT INTO lines (outcome,line,text,detail) VALUES (?,?,?,?)').run(t.id, i + 1, l.text, l.detail));
   },
 ];
 const PENDING_LINE_MS = 7 * 24 * 3600 * 1000;
@@ -296,7 +296,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels`)
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, line, now(), JSON.stringify(m.labels));
-      if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
+      if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body));
       api.refreshStage(t.id);
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());
@@ -351,7 +351,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         return api.refreshStage(id);
       });
     },
-    lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
+    lines: outcome => st('SELECT line, text, detail, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
     setLine(id, line) {
       if (line !== null && !(Number.isInteger(line) && line >= 1)) throw new Error('line must be a whole number from 1, or null');
       return api.tx(() => {
@@ -380,12 +380,18 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     dropPendingLine: id => api.kvDelete(`pendingLine:${id}`),
     prunePendingLines() { for (const k of api.kvKeys('pendingLine:')) api.pendingLine(k.slice('pendingLine:'.length)); },
-    readLines(outcome, texts) {
+    readLines(outcome, lines) {
       api.tx(() => {
-        texts.forEach((text, i) => st(`INSERT INTO lines (outcome,line,text) VALUES (?,?,?) ON CONFLICT(outcome,line) DO UPDATE
-          SET text=excluded.text, state='open', value=NULL, evidence=NULL, run=NULL, at=NULL WHERE text IS NOT excluded.text`).run(outcome, i + 1, text));
-        st('DELETE FROM lines WHERE outcome=? AND line>?').run(outcome, texts.length);
-        st('UPDATE tickets SET line=NULL WHERE coalesce(outcome,parent)=? AND line>?').run(outcome, texts.length);
+        lines.forEach((l, i) => {
+          const { text, detail = null } = typeof l === 'string' ? { text: l } : l;
+          st(`INSERT INTO lines (outcome,line,text,detail) VALUES (?,?,?,?) ON CONFLICT(outcome,line) DO UPDATE
+            SET text=excluded.text, detail=excluded.detail, state=CASE WHEN text IS excluded.text THEN state ELSE 'open' END,
+            value=CASE WHEN text IS excluded.text THEN value END, evidence=CASE WHEN text IS excluded.text THEN evidence END,
+            run=CASE WHEN text IS excluded.text THEN run END, at=CASE WHEN text IS excluded.text THEN at END
+            WHERE text IS NOT excluded.text OR detail IS NOT excluded.detail`).run(outcome, i + 1, text, detail);
+        });
+        st('DELETE FROM lines WHERE outcome=? AND line>?').run(outcome, lines.length);
+        st('UPDATE tickets SET line=NULL WHERE coalesce(outcome,parent)=? AND line>?').run(outcome, lines.length);
         changed('line');
       });
     },

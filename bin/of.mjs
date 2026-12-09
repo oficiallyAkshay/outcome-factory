@@ -169,7 +169,8 @@ const commands = {
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
-      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, limits: b.cfg.apiLimits });
+      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, limits: b.cfg.apiLimits,
+      updates: { status: () => updateStatus(), run: () => updateNow(), setAuto: on => (autoSwitch = on) } });
     b.gate = () => api.changed();
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
     api.listen(port, '127.0.0.1', () => {
@@ -205,16 +206,36 @@ const commands = {
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
-    // are handed over, not stopped and not waited for. Off with "update": { "auto": false } in the config.
-    const auto = () => b.cfg.update.auto !== false;
+    // are handed over, not stopped and not waited for. Off with "update": { "auto": false } in the config. An app that
+    // runs the engine owns the switch: OF_UPDATE_AUTO=0 or 1 at start, PUT /api/update/auto while it runs.
+    let autoSwitch = process.env.OF_UPDATE_AUTO === '0' ? false : process.env.OF_UPDATE_AUTO === '1' ? true : null;
+    const auto = () => autoSwitch ?? b.cfg.update.auto !== false;
+    let restarting = false;
+    const restartOnce = version => { if (restarting) return; restarting = true; return restart(version); };
+    let updating = null; // one update at a time: the timer and the app's button share it
+    const runUpdate = () => (updating ??= update().finally(() => { updating = null; }));
+    // The app's "install now": runs even when auto is off. The answer goes out before the restart.
+    const updateNow = async () => {
+      const r = await runUpdate();
+      if (r.state === 'installed') setTimeout(() => restartOnce(r.version), 200);
+      return r;
+    };
+    let seen = null; // the last good check, kept 5 minutes so a page that asks often does not hit GitHub each time
+    const updateStatus = async () => {
+      if (!seen || Date.now() - seen.at > 5 * 60_000) {
+        const r = await update({ install: false });
+        if (r.state !== 'failed') seen = { at: Date.now(), latest: r.state === 'available' ? r.version : VERSION };
+      }
+      return { version: VERSION, latest: seen?.latest ?? null, available: !!seen && seen.latest !== VERSION, auto: auto() };
+    };
     const restart = version => restartEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain({ except: ['update'] }), version, supervised: process.env.OF_SUPERVISED,
       spawnNew: () => spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true, env: { ...process.env, OF_REPLACES_PID: String(process.pid) } }).unref(),
       exit: code => process.exit(code) });
     const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick
       if (!auto()) return;
-      const r = await update();
+      const r = await runUpdate();
       if (r.state === 'failed') fault(b.db, 'update', r.error); else healed(b.db, 'update'); // a failed check or install is an engine alarm until a good one
-      if (r.state === 'installed') return restart(r.version);
+      if (r.state === 'installed') return restartOnce(r.version);
       if (r.state !== 'current') console.log(new Date().toISOString(), `update ${r.state}${r.version ? ` ${r.version}` : ''}${r.error ? `: ${r.error}` : ''}`);
     });
     // Update checks, the learning pass (off unless "learn": { "everyHours": n }) and the stray sweep run on one timer, never inside the tick.

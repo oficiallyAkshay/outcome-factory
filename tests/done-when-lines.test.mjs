@@ -106,3 +106,71 @@ test('a database from before the line records reads the lines of the tickets it 
   assert.deepEqual(db.lines('G').map(l => l.text), ['The page loads', 'Ten people sign up (now 3)', 'The log is clean']);
   db.close();
 });
+
+const DESCRIBED = 'Goal.\n\n## Done when\n\n* Plan folders are on main.\n  The plan folders are on the default branch\n  under `docs/`.\n* [ ] Next title\n1. numbered\n  2. indented numbered\n\n## Notes\n  not a description';
+
+test('an indented row under an item is its description, and never an item', async () => {
+  const { doneWhen, doneWhenDetail, tickLine } = await import('../src/outcomes.mjs');
+  assert.deepEqual(doneWhen(DESCRIBED), ['Plan folders are on main.', 'Next title']);
+  assert.deepEqual(doneWhenDetail(DESCRIBED), [
+    { text: 'Plan folders are on main.', detail: 'The plan folders are on the default branch under `docs/`.' },
+    { text: 'Next title', detail: null }]);
+  assert.deepEqual(doneWhenDetail(BODY).map(l => l.detail), [null, null, null]);
+  const ticked = tickLine(DESCRIBED, 2, 'Next title');
+  assert.match(ticked, /\* \[x\] Next title/);
+  assert.equal(tickLine(DESCRIBED, 1, 'Plan folders are on main.'), null); // no checkbox: nothing to tick
+  const box = '## Done when\n- [ ] Title\n  Long words\n';
+  assert.match(tickLine(box, 1, 'Title'), /- \[x\] Title\n  Long words/);
+});
+
+test('a changed description keeps the line state; a changed title reopens it', () => {
+  const db = open(':memory:');
+  const text = d => `## Done when\n* Title one\n  ${d}\n* Title two`;
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', body: text('first wording') });
+  assert.deepEqual(db.lines('G').map(l => l.detail), ['first wording', null]);
+  db.judgeLines('G', 'r1', [{ line: 1, met: true, value: 'v', evidence: 'e' }]);
+  db.upsertTicket({ id: 'G', source: 's', body: text('second wording') });
+  let l = db.lines('G')[0];
+  assert.deepEqual([l.detail, l.state, l.value, l.run], ['second wording', 'met', 'v', 'r1']);
+  db.upsertTicket({ id: 'G', source: 's', body: '## Done when\n* Title one\n* Title two' });
+  l = db.lines('G')[0];
+  assert.deepEqual([l.detail, l.state], [null, 'met']);
+  db.upsertTicket({ id: 'G', source: 's', body: '## Done when\n* Title uno\n  wording\n* Title two' });
+  l = db.lines('G')[0];
+  assert.deepEqual([l.text, l.detail, l.state, l.value], ['Title uno', 'wording', 'open', null]);
+});
+
+test('the API returns detail on every line, null when none', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', body: '## Done when\n* Title\n  Longer words\n* Plain' });
+  const srv = createApi(db).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  try {
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    const want = [['Title', 'Longer words'], ['Plain', null]];
+    const t = await (await fetch(`${base}/api/tickets/G`)).json();
+    assert.deepEqual(t.lines.map(l => [l.text, l.detail]), want);
+    const list = await (await fetch(`${base}/api/tickets`)).json();
+    assert.deepEqual((list.tickets ?? list).find(x => x.id === 'G').lines.map(l => [l.text, l.detail]), want);
+    const o = await (await fetch(`${base}/api/outcomes`)).json();
+    assert.deepEqual((o.outcomes ?? o).flatMap(x => x.lines ?? []).map(l => [l.text, l.detail]), want);
+  } finally { srv.close(); }
+});
+
+test('opening a database reads descriptions into existing lines once, and keeps their states', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const f = join(mkdtempSync(join(tmpdir(), 'of-detail-')), 'work.db');
+  const db = open(f);
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', body: '## Done when\n* Title\n  Longer words\n* Plain' });
+  db.judgeLines('G', 'r1', [{ line: 1, met: true, value: 'v' }]);
+  // As a database from 0.7.1 left it: no detail, and the backfill not yet done.
+  db.raw.exec(`UPDATE lines SET detail=NULL; DELETE FROM meta WHERE key='detailBackfill'`);
+  db.close();
+  const again = open(f);
+  assert.deepEqual(again.lines('G').map(l => [l.detail, l.state, l.value]), [['Longer words', 'met', 'v'], [null, 'open', null]]);
+  again.raw.exec(`UPDATE lines SET detail='kept'`);
+  again.close();
+  assert.equal(open(f).lines('G')[0].detail, 'kept', 'the backfill runs once');
+});
