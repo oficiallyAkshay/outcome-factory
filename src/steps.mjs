@@ -1,6 +1,7 @@
+import { resolve as resolvePath } from 'node:path';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { raise } from './questions.mjs';
+import { raise, choiceOf } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
@@ -13,6 +14,22 @@ const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull requ
 
 // No pull request is due: a step said so (NO_CHANGE), or an audit ended with its pick or with no findings (`noChange`: an audit changes nothing, so no push, no pull request, no title for the outbound screen to stop on).
 const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.noChange === true);
+
+// Work for the owner's look merges only after his yes (owner, 2026-12-09: a review ticket merged 13 page changes with no pick).
+async function ownerYes(db, run, ticket, outputs, n, adapters) {
+  if (!ticket.roles?.includes('owner-review')) return;
+  const approval = `merge:${ticket.id}:${n}`;
+  const q = db.entries(ticket.id, 'question').find(e => e.body?.approval === approval);
+  const a = q && db.entries(ticket.id, 'answer').find(x => x.round === q.round);
+  if (choiceOf(q?.body, a?.body) === 'Merge it') return;
+  if (a) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
+  const make = Object.values(outputs).find(o => o?.attachments?.length);
+  const dir = make && (await adapters.agent?.dir?.({ run, ticket }));
+  throw Object.assign(new Error(`pull request ${n} waits for the owner's yes`), { blocked: true, question: { approval, class: 'brand',
+    text: `This change is for your look. Merge it? ${ticket.title ?? ticket.id}`,
+    choices: [{ label: 'Merge it', description: 'The change goes live as shown.' }, { label: 'Do not merge', description: 'Nothing changes. The run stops.' }],
+    suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [] } });
+}
 
 export function builtins(adapters, rules = {}) {
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
@@ -48,7 +65,12 @@ export function builtins(adapters, rules = {}) {
       db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1]));
       return url;
     },
-    'github.pr.arm': async ({ db, run, ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(pullOf(db, run))),
+    'github.pr.arm': async ({ db, run, ticket, outputs }) => {
+      if (noPr(outputs)) return null;
+      const n = pullOf(db, run);
+      await ownerYes(db, run, ticket, outputs, n, adapters);
+      return hub(ticket).armMerge(n);
+    },
     'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket).merge(pullOf(db, run), { auto: !!step.auto }),
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
