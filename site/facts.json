@@ -1,22 +1,22 @@
 {
  "date": "2026-12-09",
- "lines": 7268,
- "files": 50,
+ "lines": 7004,
+ "files": 49,
  "dependencies": 0,
  "node": "22.13",
  "license": "MIT",
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 671
+   "lines": 669
   },
   {
    "file": "src/controller.mjs",
-   "lines": 557
+   "lines": 554
   },
   {
    "file": "src/api.mjs",
-   "lines": 533
+   "lines": 529
   },
   {
    "file": "adapters/github.mjs",
@@ -28,7 +28,7 @@
   },
   {
    "file": "bin/of.mjs",
-   "lines": 371
+   "lines": 351
   },
   {
    "file": "adapters/tracker/linear.mjs",
@@ -36,11 +36,11 @@
   },
   {
    "file": "src/router.mjs",
-   "lines": 298
+   "lines": 280
   },
   {
    "file": "src/config.mjs",
-   "lines": 272
+   "lines": 239
   },
   {
    "file": "adapters/agent/worktree.mjs",
@@ -48,15 +48,15 @@
   },
   {
    "file": "src/workflows.mjs",
-   "lines": 199
-  },
-  {
-   "file": "src/questions.mjs",
-   "lines": 197
+   "lines": 192
   },
   {
    "file": "src/steps.mjs",
    "lines": 190
+  },
+  {
+   "file": "src/questions.mjs",
+   "lines": 183
   },
   {
    "file": "adapters/platform/index.mjs",
@@ -68,7 +68,7 @@
   },
   {
    "file": "src/planner.mjs",
-   "lines": 156
+   "lines": 149
   },
   {
    "file": "src/intake.mjs",
@@ -83,14 +83,6 @@
    "lines": 135
   },
   {
-   "file": "src/compare.mjs",
-   "lines": 128
-  },
-  {
-   "file": "src/screen.mjs",
-   "lines": 124
-  },
-  {
    "file": "src/update.mjs",
    "lines": 124
   },
@@ -99,8 +91,12 @@
    "lines": 121
   },
   {
+   "file": "src/screen.mjs",
+   "lines": 118
+  },
+  {
    "file": "src/outcomes.mjs",
-   "lines": 111
+   "lines": 101
   },
   {
    "file": "src/stage.mjs",
@@ -115,12 +111,12 @@
    "lines": 92
   },
   {
-   "file": "src/lessons.mjs",
-   "lines": 84
-  },
-  {
    "file": "src/job-process.mjs",
    "lines": 83
+  },
+  {
+   "file": "src/lessons.mjs",
+   "lines": 79
   },
   {
    "file": "src/integrations.mjs",
@@ -129,10 +125,6 @@
   {
    "file": "adapters/exec.mjs",
    "lines": 65
-  },
-  {
-   "file": "src/lanes.mjs",
-   "lines": 53
   },
   {
    "file": "src/error-kind.mjs",
@@ -149,6 +141,10 @@
   {
    "file": "src/policy.mjs",
    "lines": 49
+  },
+  {
+   "file": "src/lanes.mjs",
+   "lines": 48
   },
   {
    "file": "adapters/group-track.mjs",
@@ -176,7 +172,7 @@
   },
   {
    "file": "src/child.mjs",
-   "lines": 24
+   "lines": 22
   },
   {
    "file": "adapters/agent/presets.mjs",
