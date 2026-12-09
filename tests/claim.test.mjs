@@ -207,3 +207,18 @@ test('of status does not build a controller: it leaves a stale cached stage alon
     assert.equal(stage(), 'running', 'status is read only');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('a stale lock is taken over by one starter at a time: a live takeover guard keeps the others out', () => {
+  const home = tmp();
+  const stale = `${deadPid()}\n`;
+  writeFileSync(lockFile(home), stale);
+  // another starter judged the lock stale first and holds the guard (a live process, this one)
+  writeFileSync(`${lockFile(home)}.takeover`, `${process.pid}\n${startOf(process.pid)}\n`);
+  assert.equal(lock({ home, pid: process.pid + 1 }), false, 'the second starter does not remove the lock');
+  assert.equal(readFileSync(lockFile(home), 'utf8'), stale, 'the stale lock is still there');
+  // a guard whose starter died is not a hold
+  writeFileSync(`${lockFile(home)}.takeover`, `${deadPid()}\n`);
+  assert.equal(lock({ home, pid: process.pid }), true);
+  assert.ok(!existsSync(`${lockFile(home)}.takeover`), 'a takeover leaves no guard behind');
+  assert.equal(Number(readFileSync(lockFile(home), 'utf8').split('\n')[0]), process.pid);
+});

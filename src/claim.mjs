@@ -50,17 +50,34 @@ export function claim({ home = engineHome(), port, version, pid = process.pid, n
 
 // The exclusive lock: one file made with O_EXCL before the engine boots, so two starts in the boot window cannot both pass.
 // It holds the pid; it is stale when that pid is dead or now runs a process with another start time (a reused pid) (or is in `except`, the engine a planned restart replaces).
-// Returns true when this process now holds it.
+// A stale lock is removed under a second exclusive file (the takeover guard), and only if it still reads as the stale
+// one: two starters that both judged it stale cannot each remove the other's fresh lock. The new lock is then made
+// with O_EXCL again, so whoever creates it first holds it. Returns true when this process now holds it.
 export function lock({ home = engineHome(), pid = process.pid, except = [] } = {}) {
   mkdirSync(home, { recursive: true });
+  const stamp = `${pid}\n${startOf(pid) ?? ''}\n`;
+  const guardFile = `${lockFile(home)}.takeover`;
+  const holder = text => { const [h, st] = text.split('\n'); return [Number(h.trim()), st?.trim()]; };
+  const create = (file, text) => { const fd = openSync(file, 'wx', 0o600); writeSync(fd, text); closeSync(fd); };
   for (let i = 0; i < 5; i++) {
-    try { const fd = openSync(lockFile(home), 'wx', 0o600); writeSync(fd, `${pid}\n${startOf(pid) ?? ''}\n`); closeSync(fd); return true; }
+    try { create(lockFile(home), stamp); return true; }
     catch (e) {
       if (e.code !== 'EEXIST') throw e;
-      let held, started; try { [held, started] = readFileSync(lockFile(home), 'utf8').split('\n'); held = Number(held.trim()); started = started?.trim(); } catch { continue; } // gone meanwhile: try again
+      let text; try { text = readFileSync(lockFile(home), 'utf8'); } catch { continue; } // gone meanwhile: try again
+      const [held, started] = holder(text);
       if (held === pid) return true;
       if (Number.isInteger(held) && held > 0 && same(held, started) && !except.includes(held)) return false;
-      rmSync(lockFile(home), { force: true }); // stale (or half-written by a dead process): take it over
+      // stale (or half-written by a dead process): take it over, alone
+      try { create(guardFile, stamp); }
+      catch (g) {
+        if (g.code !== 'EEXIST') throw g;
+        let other; try { other = holder(readFileSync(guardFile, 'utf8')); } catch { continue; }
+        if (other[0] !== pid && same(other[0], other[1])) return false; // another starter is taking it over now
+        rmSync(guardFile, { force: true }); // its starter died
+        continue;
+      }
+      try { if (readFileSync(lockFile(home), 'utf8') === text) rmSync(lockFile(home), { force: true }); } catch {}
+      finally { rmSync(guardFile, { force: true }); }
     }
   }
   return false;
