@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 6620,
+ "lines": 6615,
  "files": 49,
  "dependencies": 0,
  "node": "22.13",
@@ -8,7 +8,7 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 682
+   "lines": 678
   },
   {
    "file": "src/api.mjs",
@@ -96,7 +96,7 @@
   },
   {
    "file": "src/stage.mjs",
-   "lines": 102
+   "lines": 101
   },
   {
    "file": "src/outcomes.mjs",
