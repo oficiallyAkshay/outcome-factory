@@ -1,7 +1,7 @@
 {
  "date": "2026-12-09",
- "lines": 6615,
- "files": 49,
+ "lines": 7565,
+ "files": 53,
  "dependencies": 0,
  "node": "22.13",
  "license": "MIT",
@@ -20,7 +20,7 @@
   },
   {
    "file": "bin/of.mjs",
-   "lines": 355
+   "lines": 356
   },
   {
    "file": "src/runner.mjs",
@@ -36,11 +36,31 @@
   },
   {
    "file": "src/router.mjs",
-   "lines": 250
+   "lines": 261
+  },
+  {
+   "file": "src/router.mjs",
+   "lines": 261
+  },
+  {
+   "file": "src/router.mjs",
+   "lines": 261
   },
   {
    "file": "src/config.mjs",
    "lines": 225
+  },
+  {
+   "file": "adapters/platform/index.mjs",
+   "lines": 195
+  },
+  {
+   "file": "adapters/platform/index.mjs",
+   "lines": 195
+  },
+  {
+   "file": "adapters/platform/index.mjs",
+   "lines": 195
   },
   {
    "file": "src/workflows.mjs",
@@ -52,10 +72,6 @@
   },
   {
    "file": "adapters/agent/worktree.mjs",
-   "lines": 169
-  },
-  {
-   "file": "adapters/platform/index.mjs",
    "lines": 169
   },
   {

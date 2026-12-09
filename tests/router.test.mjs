@@ -129,6 +129,25 @@ test('outcomeKey: the outcome, else the parent, else the ticket', () => {
   assert.equal(outcomeKey({ id: 'ABC-1', outcome: null, parent: null }), 'ABC-1');
 });
 
+test('a ticket waits while an outcome above it is blocked, however deep it sits', () => {
+  const db = fresh();
+  goal(db, 'ABC-1'); kid(db, 'ABC-2', 'ABC-1');
+  goal(db, 'ABC-3', { blockers: ['ABC-1'] }); kid(db, 'ABC-4', 'ABC-3');
+  // A sub-outcome under the blocked outcome, with its own work: the grandchild waits too.
+  db.upsertTicket({ id: 'ABC-5', source: 'test', job: 'review', parent: 'ABC-3', outcome: 'ABC-3' }); kid(db, 'ABC-6', 'ABC-5', { outcome: 'ABC-3' });
+  assert.deepEqual(ids(plan(db, ALL(5))), ['ABC-2@all']);
+  assert.equal(explain(db, 'ABC-4', ALL(5)), 'its outcome ABC-3 is blocked by ABC-1');
+  assert.equal(explain(db, 'ABC-6', ALL(5)), 'its outcome ABC-3 is blocked by ABC-1');
+  db.setIntent('ABC-2', 'closed'); db.setIntent('ABC-1', 'closed');
+  assert.deepEqual(ids(plan(db, layoutOf([{ id: 'all', catchAll: true, slots: 5 }], 5, []))).sort(), ['ABC-4@all', 'ABC-6@all']);
+});
+
+test('an outcome blocked by its own work never holds that work', () => {
+  const db = fresh();
+  goal(db, 'ABC-1', { blockers: ['ABC-2'] }); kid(db, 'ABC-2', 'ABC-1');
+  assert.deepEqual(ids(plan(db, ALL(5))), ['ABC-2@all']);
+});
+
 test('explain names the open blocker', () => {
   const db = fresh();
   db.upsertTicket(T('b')); db.upsertTicket(T('a', { blockers: ['b'] }));

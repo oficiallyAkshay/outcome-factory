@@ -85,7 +85,7 @@ export function linear({
 
   function pickJob(i) {
     const names = i.labels?.nodes?.map(l => l.name) ?? [];
-    for (const n of names) if (jobLabels[n]) return jobLabels[n];
+    for (const n of names) if (Object.hasOwn(jobLabels, n)) return jobLabels[n];
     const tagged = names.find(n => n.startsWith('job:'));
     return tagged ? tagged.slice(4) : defaultJob;
   }

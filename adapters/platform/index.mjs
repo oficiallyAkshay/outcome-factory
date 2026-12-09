@@ -9,6 +9,7 @@ import { exec } from '../exec.mjs';
 
 const LABEL = 'dev.outcome-factory';
 const UNIT = 'outcome-factory';
+const KEYCHAIN_SERVICE = 'outcome-factory';
 const windowsStub = () => new Error('Windows is not supported yet: the platform adapter covers macOS and Linux');
 
 const logPathFor = home => join(home, '.outcome-factory/serve.log');
@@ -49,12 +50,37 @@ export function writeService(opts) {
   return f;
 }
 
+export const envNames = name => {
+  const up = name.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+  return [...new Set([name, `OF_${up}`, up])];
+};
+
 export function createPlatform({
-  os = nodeOs.platform(), home = nodeOs.homedir(), run = exec, spawnImpl = spawn,
+  os = nodeOs.platform(), home = nodeOs.homedir(), run = exec, env = process.env, spawnImpl = spawn,
   sys = nodeOs, uid = nodeOs.userInfo().uid, pid = process.pid,
 } = {}) {
   const logPath = logPathFor(home);
   const quiet = p => p.then(() => true, () => false);
+
+  async function secret(name) {
+    if (os === 'win32') throw windowsStub();
+    if (os === 'darwin') {
+      try {
+        const v = (await run('security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', name, '-w'])).trim();
+        if (v) return v;
+      } catch { /* not in the Keychain: try env */ }
+    }
+    for (const k of envNames(name)) if (env[k]) return env[k];
+    const where = os === 'darwin' ? `the Keychain (service ${KEYCHAIN_SERVICE}, account ${name}) or env ` : 'env ';
+    throw new Error(`no secret ${name}: set it in ${where}${envNames(name).slice(1).join(' or ')}`);
+  }
+
+  // Puts a secret into env under its own name when env has none, so the code that reads env (the Linear tracker, and
+  // every job process, which inherits it) finds a key that only the Keychain holds: the Mac app stores the Linear key there.
+  async function envSecret(name) {
+    if (env[name]) return true;
+    try { env[name] = await secret(name); return true; } catch { return false; }
+  }
 
   const launchd = {
     target: `gui/${uid}`,
@@ -165,5 +191,5 @@ export function createPlatform({
     get holds() { return holds; },
   };
 
-  return { os, logPath, service, rotateLog, busy, awake };
+  return { os, logPath, secret, envSecret, service, rotateLog, busy, awake };
 }
