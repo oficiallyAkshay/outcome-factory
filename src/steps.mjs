@@ -103,6 +103,13 @@ export function builtins(adapters, rules = {}) {
       if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n);
       return false;
     })),
+    // After the merge: held until the repository's named deploy of the merged commit is done; met at once with none named.
+    'github.deploy.done': patient(async ({ db, run, ticket, outputs }) => {
+      if (noPr(outputs)) return true;
+      const state = await hub(ticket).deploy?.(pullOf(db, run));
+      if (state === 'failure') throw Object.assign(new Error(`the deploy of pull request ${pullOf(db, run)} failed`), { kind: 'fatal' });
+      return state == null || state === 'success';
+    }),
   };
   return { code, waits };
 }

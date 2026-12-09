@@ -391,3 +391,24 @@ test('the GitHub adapter re-runs the failed jobs of a pull request, and failed c
   const hub = fakeHub({ pr: async () => view({ head: 'abc', checks: { failing: ['gate'], pending: [], cancelled: [] } }) });
   await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.checksFailed && e.head === 'abc' && e.pr === 9);
 });
+
+test('the GitHub adapter reads the deploy of the merged commit, only when the config names an environment', async () => {
+  const rows = [['pr view 7', { mergeCommit: { oid: 'm1' } }], ['deployments?sha=m1&environment=production', [{ id: 5 }, { id: 6 }]]];
+  const read = (a, b) => gh([...rows, ['deployments/5/statuses', a], ['deployments/6/statuses', b]], { deploy: 'production' }).g.deploy(7);
+  assert.equal(await read([{ state: 'success' }], [{ state: 'success' }]), 'success');
+  assert.equal(await read([{ state: 'success' }], [{ state: 'in_progress' }]), 'pending');
+  assert.equal(await read([{ state: 'success' }], [{ state: 'failure' }]), 'failure');
+  assert.equal(await gh([...rows, ['deployments?sha=m1', []]], { deploy: 'production' }).g.deploy(7), 'pending', 'no deployment yet: still waiting');
+  const none = gh([]);
+  assert.equal(await none.g.deploy(7), null, 'no deploy named: nothing to wait for');
+  assert.deepEqual(none.calls, []);
+});
+
+test('the github.deploy.done wait holds a run until the deploy of the merged commit is done, and fails it when the deploy failed', async () => {
+  const wait = state => builtins({ github: fakeHub({ deploy: async () => state }) }).waits['github.deploy.done'](ctx());
+  assert.equal(await wait(null), true, 'no deploy named: the wait is met at once');
+  assert.equal(await wait('pending'), false);
+  assert.equal(await wait('success'), true);
+  await assert.rejects(wait('failure'), e => e.kind === 'fatal' && /deploy/.test(e.message));
+  assert.equal(await builtins({ github: fakeHub({ deploy: async () => 'pending' }) }).waits['github.deploy.done'](ctx({ outputs: { x: 'no-change' } })), true, 'no pull request, no deploy');
+});
