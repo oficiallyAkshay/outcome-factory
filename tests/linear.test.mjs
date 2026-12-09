@@ -301,7 +301,7 @@ test('a Linear call and the update check carry an abort deadline, so a half-open
   assert.ok(seen.length && seen.every(s => s instanceof AbortSignal), 'every Linear fetch has a signal');
   const { latest } = await import('../src/update.mjs');
   let sig;
-  await latest({ repo: 'o/r', fetchImpl: async (u, init) => { sig = init.signal; return { ok: false }; } });
+  await latest({ repo: 'o/r', fetchImpl: async (u, init) => { sig = init.signal; return { ok: false, status: 404 }; } });
   assert.ok(sig instanceof AbortSignal, 'the update check has a signal');
 });
 
