@@ -14,6 +14,7 @@ import { VERSION } from './update.mjs';
 import { settings, saveSettings, saveLanes, setLaneMode } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
+import { rewriteQuestion } from './questions.mjs';
 import { MODEL_MS } from './policy.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
@@ -328,6 +329,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
         .map(r => ({ ticket: r.ticket, round: r.round, ...JSON.parse(r.body), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
       json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
+    } },
+    // Write an open, unanswered question again in plain words, in place: { round, text, choices: [{ label, description? }] }, the same count
+    // and order of choices (each still maps to its pick key). 409: answered, or not the open round. 400: another count, or no wording.
+    { method: 'PUT', path: '/api/questions/:ticket', handler: async ({ params, req, res }) => {
+      if (!db.ticket(params.ticket)) throw httpError(404, 'no ticket');
+      const b = await body(req);
+      try { json(res, 200, rewriteQuestion(db, params.ticket, b)); }
+      catch (e) { if (e.status) throw httpError(e.status, e.message); throw e; }
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');

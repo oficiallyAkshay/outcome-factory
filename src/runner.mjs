@@ -143,7 +143,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       // An answer that names no finding decides nothing (and a round that was not our question has no picks): ask once more.
       const found = q?.picks ?? findingsOf(made);
       if (found.length && (!q?.picks || picksOf(q, a.body ?? {}).unread)) {
-        const again = await raise(db, ticket.id, pickQuestion(found, { again: true }), adapters, rules);
+        const again = await raise(db, ticket.id, pickQuestion(found, { again: true, repo: ticket.repo }), adapters, rules);
         db.setStep(run, sid, 'waiting', { picks: { round: again, out: made, ...(finish ? { finish } : {}) } });
         return { state: 'waiting', step: sid, asked: again };
       }
@@ -230,7 +230,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         const gatedBy = found.length ? { result: out?.result } : null; // the text the gate reads, before the cap cuts it
         out = capOutput(out, cap);
         if (found.length && await pickGated(adapters, ticket, runbook, gatedBy)) {
-          const round = await raise(db, ticket.id, pickQuestion(found), adapters, rules);
+          const round = await raise(db, ticket.id, pickQuestion(found, { repo: ticket.repo }), adapters, rules);
           db.setStep(run, sid, 'waiting', { picks: { round, out } });
           return { state: 'waiting', step: sid, asked: round };
         }

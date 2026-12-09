@@ -8,11 +8,12 @@ import { ask } from '../src/questions.mjs';
 
 const TEXT = `The package ships its templates from the wrong folder: ${'a long explanation of the fault '.repeat(12)}so templates/package/package.json is not found.`;
 
-test('a pick choice keeps the finding\'s whole text in its description and in the evidence', () => {
+test('a pick keeps the finding\'s whole text in its evidence; the description is its plain sentences, never cut', () => {
   const q = pickQuestion([{ key: 'tpl', title: 'Templates path', problem: TEXT, text: TEXT, evidence: 'x' }]);
-  assert.equal(q.choices[0].description, TEXT);
   assert.ok(q.evidence[0].endsWith(TEXT));
-  assert.ok(!q.choices[0].description.endsWith('...'));
+  assert.equal(q.picks[0].text, TEXT);
+  const plain = pickQuestion([{ key: 'p', title: 'Templates path', plain: 'One long first sentence that is not cut. The fix moves the files. Then they are found.', text: TEXT }]);
+  assert.equal(plain.choices[0].description, 'One long first sentence that is not cut. The fix moves the files. Then they are found.');
 });
 
 test('a short title is cut at a word, never inside one', () => {
@@ -21,13 +22,14 @@ test('a short title is cut at a word, never inside one', () => {
   assert.equal(clip('short title', 60), 'short title');
 });
 
-test('an open pick question asked with cut descriptions is stored again in full from the picks\' own text', () => {
+test('an open pick question asked with cut descriptions is stored again from the picks\' own text, with no cut', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'A-1', source: 't', job: 'build', intent: 'open' });
   const picks = [{ key: 'tpl', label: 'Templates path', title: 'Templates path', text: TEXT }];
   ask(db, 'A-1', { text: 'The audit found 1 thing. Pick the ones to fix; the review groups them into tickets. Or pick none.', multi: true, picks,
     choices: [{ label: 'Templates path', description: `${TEXT.slice(0, 297)}...` }, { label: 'None of these' }], suggestion: 'Templates path', evidence: ['Templates path: cut'] });
   assert.equal(backfillPickLabels(db), 1);
-  assert.equal(db.openQuestion('A-1').body.choices[0].description, TEXT);
+  assert.ok(!/\.\.\.$/.test(db.openQuestion('A-1').body.choices[0].description ?? ''));
+  assert.ok(db.openQuestion('A-1').body.evidence[0].endsWith(TEXT));
   assert.equal(backfillPickLabels(db), 0, 'a second run changes nothing');
 });

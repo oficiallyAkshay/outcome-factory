@@ -35,11 +35,12 @@ test('a finding with no usable title is labelled by the first clause of its text
   assert.deepEqual(q.choices.slice(0, 2).map(c => c.label), ['Fix the door', 'Fix the door (2)']);
 });
 
-test('an answer by label, or by the old slug, maps to the key; the description keeps the full text', () => {
+test('an answer by label, or by the old slug, maps to the key; the description is the plain part, never the label again', () => {
   const q = pickQuestion(findings);
   assert.deepEqual(picksOf(q, { choice: 'Make the required check run on the tree that lands' }).keys, ['make-the-required-check-run-on-the-tree']);
-  assert.deepEqual(picksOf(q, { choice: 'make-the-version-check-require-a-newer-version; Stop testing on Node 20 (ci-cost, small)' }).keys, ['make-the-version-check-require-a-newer-version', 'stop-testing-on-node-20-ci-cost-small']);
-  assert.match(q.choices[2].description, /raw payloads/);
+  assert.deepEqual(picksOf(q, { choice: 'make-the-version-check-require-a-newer-version; Stop testing on Node 20' }).keys, ['make-the-version-check-require-a-newer-version', 'stop-testing-on-node-20-ci-cost-small']);
+  assert.equal(q.choices[2].description, undefined, 'a description that only repeats the label is left out');
+  assert.match(q.evidence[2], /raw payloads/);
   assert.equal(picksOf(q, { choice: NONE }).none, true);
 });
 
@@ -62,9 +63,9 @@ test('an open question with the old wording gets the new wording in its view; th
   const db = open(':memory:');
   db.upsertTicket({ id: 'A-2', source: 'test', title: 'Audit', job: 'build', intent: 'open' });
   const q = pickQuestion(findings);
-  ask(db, 'A-2', { ...q, text: q.text.replace('Pick the ones to fix; the review groups them into tickets. Or pick none.', 'Pick each one to file as a ticket, or pick none.') });
+  ask(db, 'A-2', { ...q, text: q.text.replace('things to fix. Pick the ones to fix, or pick none.', 'things. Pick each one to file as a ticket, or pick none.') });
   assert.match(db.openQuestion('A-2').body.text, /Pick each one to file as a ticket/);
   assert.equal(backfillPickLabels(db), 1);
-  assert.match(db.openQuestion('A-2').body.text, /^The audit found 8 things\. Pick the ones to fix; the review groups them into tickets\. Or pick none\.$/);
+  assert.match(db.openQuestion('A-2').body.text, /^The audit found 8 things to fix\. Pick the ones to fix, or pick none\.$/);
   assert.equal(backfillPickLabels(db), 0);
 });

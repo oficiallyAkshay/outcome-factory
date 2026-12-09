@@ -56,7 +56,8 @@ export function findingsOf(out, { loose = false } = {}) {
     return out.findings.filter(f => f && typeof f === 'object').map((f, i) => ({
       key: slug(f.key ?? f.title) || `finding-${i + 1}`, title: String(f.title ?? f.key ?? '').trim(), ...(typeof f.repo === 'string' && f.repo.trim() ? { repo: f.repo.trim() } : {}),
       ...(doneOf(f.done).length ? { done: doneOf(f.done) } : {}), ...(Number.isInteger(f.line) && f.line >= 1 ? { line: f.line } : {}),
-      text: [f.problem, f.evidence && `Evidence: ${f.evidence}`].filter(Boolean).join(' ').trim() || String(f.title ?? '').trim() })).filter(f => f.key);
+      ...(f.problem ? { plain: String(f.problem).trim() } : {}), ...((f.detail ?? f.evidence) ? { detail: String(f.detail ?? f.evidence).trim() } : {}),
+      text: [f.problem, (f.detail ?? f.evidence) && `Evidence: ${f.detail ?? f.evidence}`].filter(Boolean).join(' ').trim() || String(f.title ?? '').trim() })).filter(f => f.key);
   }
   const m = /for the owner to pick:\s*([\s\S]*)$/i.exec(typeof out?.result === 'string' ? out.result : '');
   if (!m) return loose ? looseFindings(out?.result) : [];
@@ -78,7 +79,7 @@ export function findingsOf(out, { loose = false } = {}) {
 const LABEL_MAX = 80;
 const isSlug = x => /^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(String(x ?? '').trim());
 function readable(x) {
-  let t = String(x ?? '').replace(/\s+/g, ' ').trim();
+  let t = String(x ?? '').replace(/\s+/g, ' ').replace(/\s*\([^()]*\)/g, '').trim(); // a "(kind, size)" tag or a "(file:line)" never shows in a label
   const cut = t.search(/:|;| - |, (?:which|so|and|but|because)\b/);
   if (cut > 0) t = t.slice(0, cut);
   t = t.replace(/\s*\.{3}$/, '');
@@ -101,18 +102,30 @@ function labelled(list) {
   });
 }
 
+// What the owner reads under a choice (owner, 2026-12-09: "human unreadable"): at most three short sentences of the finding's plain
+// problem. A sentence that holds a path, a line number, a run id, a commit or code stays out (it is evidence, kept whole in the
+// question's evidence and in the filed ticket), and so does a sentence that only repeats the label.
+const TECH = /`|\b[\w.-]+(?:\/[\w.-]+){2,}|\b[\w-]+\/[\w-]+\.\w+|\b[\w-]+\.(?:m?js|cjs|json|ya?ml|md|ts|tsx|swift|py|sh|toml|html|css|plist)\b|\b[\w.-]+:\d+(?:-\d+)?\b|\brun \d{6,}|\b[0-9a-f]{9,40}\b/i;
+const sentences = t => String(t ?? '').split(/(?<=[.!?])\s+(?=[A-Z0-9"'(])/).map(x => x.trim()).filter(Boolean);
+const same = (a, b) => String(a).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === String(b).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+export function plainOf(f, label = '') {
+  const own = typeof f?.plain === 'string' ? f.plain : String(f?.text ?? '').split(/\s*\b(?:Evidence|Where|Repro|Detail):/)[0];
+  const marks = /\b(?:Current|Result|Expected|Problem|Fix):\s*/g;
+  return sentences(own.replace(marks, '')).filter(x => !TECH.test(x) && !same(x, label) && !same(x, f?.title ?? '')).slice(0, 3).join(' ');
+}
+
 // The question the findings make. A choice is the finding's readable label; its description is its text; picks keep label and key
 // together, so an answer that names a label (or the old slug) maps back to the key.
 // again: the owner's last answer named no finding, so the same question is asked once more and says so.
-export function pickQuestion(findings, { again = false } = {}) {
+export function pickQuestion(findings, { again = false, repo = null } = {}) {
   const seen = new Set();
   const list = labelled(findings.map(f => { let k = f.key, n = 2; while (seen.has(k)) k = `${f.key}-${n++}`; seen.add(k); return { ...f, key: k }; }));
   return {
-    text: `${again ? 'Your answer did not match a finding. ' : ''}The audit found ${list.length} thing${list.length === 1 ? '' : 's'}. Pick the ones to fix; the review groups them into tickets. Or pick none.`,
-    choices: [...list.map(f => ({ label: f.label, description: f.text })), { label: NONE }, { label: ELSE, description: 'Type what to file instead' }],
+    text: `${again ? 'Your answer did not match a finding. ' : ''}The audit${repo ? ` of ${String(repo).split('/').pop()}` : ''} found ${list.length} thing${list.length === 1 ? '' : 's'} to fix. Pick the ones to fix, or pick none.`,
+    choices: [...list.map(f => { const d = plainOf(f, f.label); return d ? { label: f.label, description: d } : { label: f.label }; }), { label: NONE }, { label: ELSE, description: 'Type what to file instead' }],
     multi: true, class: 'other', suggestion: list[0].label,
     evidence: list.map(f => `${f.label}: ${f.text}`),
-    picks: list.map(({ key, label, title, text, repo, done, line }) => ({ key, label, title, text, ...(repo ? { repo } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}) })),
+    picks: list.map(({ key, label, title, text, plain, detail, repo, done, line }) => ({ key, label, title, text, ...(plain ? { plain } : {}), ...(detail ? { detail } : {}), ...(repo ? { repo } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}) })),
   };
 }
 
@@ -145,12 +158,13 @@ export function backfillPickLabels(db) {
   for (const r of db.raw.prepare(`SELECT ticket, round FROM entries WHERE kind='question' AND body LIKE '%"picks"%'`).all()) {
     const open = db.openQuestion(r.ticket);
     if (!open || open.round !== r.round || !Array.isArray(open.body.picks) || !open.body.picks.length) continue;
-    const oldText = / Pick each one to file as a ticket, or pick none\.$/.test(open.body.text ?? ''); // the wording before the review grouped the picks
+    const OLD = /(things?)\.(?: Pick each one to file as a ticket, or pick none\.| Pick the ones to fix; the review groups them into tickets\. Or pick none\.)$/; // the older wordings
+    const oldText = OLD.test(open.body.text ?? '');
     // A description cut short by the earlier clip (it ends in "...") is stored again in full from the pick's own text.
     const cut = (open.body.choices ?? []).some(c => /\.\.\.$/.test(c?.description ?? '') && open.body.picks.some(p => (p.text ?? '').length > (c.description ?? '').length - 3 && String(p.text).startsWith(String(c.description).slice(0, -3))));
     if (open.body.picks.every(p => p.label) && !oldText && !cut) continue;
     const view = pickQuestion(open.body.picks);
-    const text = oldText ? open.body.text.replace(/ Pick each one to file as a ticket, or pick none\.$/, ' Pick the ones to fix; the review groups them into tickets. Or pick none.') : open.body.text;
+    const text = oldText ? open.body.text.replace(OLD, '$1 to fix. Pick the ones to fix, or pick none.') : open.body.text;
     db.setQuestionView(r.ticket, r.round, { ...(db.questionView(r.ticket, r.round) ?? {}), text, choices: view.choices, suggestion: view.suggestion, evidence: view.evidence, picks: view.picks });
     made++;
   }
@@ -241,7 +255,7 @@ export function reopenForPicks(db, id, { result = null, findings = null } = {}) 
       if (!db.startRun({ id: run, ticket: id, job: last.job, lane: last.lane })) return null;
       for (const s of steps) if (s !== make && s.state === 'done') db.setStep(run, s.id, 'done', s.output);
     }
-    const r = ask(db, id, pickQuestion(found));
+    const r = ask(db, id, pickQuestion(found, { repo: t.repo }));
     db.setStep(run, live ? stopped.id : make?.id ?? `${last.job}/make`, 'waiting', { picks: { round: r, out, ...(live ? { finish: NO_CHANGE } : {}) } });
     if (!live) db.moveRun(run, ['running'], 'waiting', { keepStage: true });
     db.addEntry({ ticket: id, kind: 'note', key: `picks-reopen:${id}`, body: { text: `Taken back for the owner's picks: ${found.length} findings, question round ${r}, run ${run}.` } });

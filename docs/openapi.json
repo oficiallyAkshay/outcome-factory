@@ -1664,6 +1664,90 @@
         }
       }
     },
+    "/api/questions/{ticket}": {
+      "put": {
+        "summary": "Write an open, unanswered question again in plain words, in place. The choices keep their count and order, so each still maps to its pick key; the picks' labels follow. The asked entry stays; a note entry records the rewrite.",
+        "parameters": [
+          {
+            "name": "ticket",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ticket id."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "round",
+                  "text",
+                  "choices"
+                ],
+                "properties": {
+                  "round": {
+                    "type": "integer"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "choices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "label"
+                      ],
+                      "properties": {
+                        "label": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "suggestion": {
+                    "type": "string"
+                  },
+                  "evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{ ticket, round, choices }."
+          },
+          "400": {
+            "description": "Another choice count, or no wording."
+          },
+          "404": {
+            "description": "No such ticket."
+          },
+          "409": {
+            "description": "The question is answered, or the round is not the open one."
+          }
+        }
+      }
+    },
     "/api/questions": {
       "get": {
         "summary": "List questions as records, oldest first: one row per ticket and round, with the typed body, answered and the answer.",

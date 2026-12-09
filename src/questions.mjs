@@ -224,3 +224,34 @@ export function backfillQuestionViews(db, { words = () => [] } = {}) {
   }
   return made;
 }
+
+// Rewrite an open, unanswered question in plain words, in place (owner, 2026-12-09: the audit choices were "human unreadable").
+// { round, text, choices }: the choices keep their order and count, so each still maps to the same pick key; the picks' labels follow
+// the new labels, so an answer by the new label (or the old slug) resolves. The entry as it was asked stays; the reader's view
+// (question_views) holds the new wording, and a note entry records what it replaced. Throws { status, message } for a refusal.
+export function rewriteQuestion(db, ticket, { round, text, choices, suggestion, evidence } = {}) {
+  const refuse = (status, message) => Object.assign(new Error(message), { status });
+  const label = c => (typeof c === 'string' ? c : c?.label);
+  return db.tx(() => {
+    const asked = db.entries(ticket, 'question').find(e => e.round === round);
+    if (!asked) throw refuse(409, 'no question in that round');
+    if (db.entries(ticket, 'answer').some(e => e.round === round)) throw refuse(409, 'the question is answered');
+    const open = db.openQuestion(ticket);
+    if (!open || open.round !== round) throw refuse(409, 'that round is not the open question');
+    if (typeof text !== 'string' || !text.trim()) throw refuse(400, 'text is the new wording of the question');
+    const old = open.body.choices ?? [];
+    if (!Array.isArray(choices) || choices.length !== old.length) throw refuse(400, `choices must keep the count (${old.length})`);
+    const next = choices.map(c => ({ label: String(label(c) ?? '').trim(), ...(typeof c?.description === 'string' && c.description.trim() ? { description: c.description.trim() } : {}) }));
+    if (next.some(c => !c.label)) throw refuse(400, 'every choice needs a label');
+    if (new Set(next.map(c => c.label.toLowerCase())).size !== next.length) throw refuse(400, 'choice labels must differ');
+    const picks = (open.body.picks ?? []).map((p, i) => ({ ...p, label: next[i].label }));
+    const was = label(old.find(c => label(c) === open.body.suggestion)) ?? null;
+    const at = was === null ? -1 : old.findIndex(c => label(c) === was);
+    const sug = typeof suggestion === 'string' && suggestion.trim() ? suggestion.trim() : at >= 0 ? next[at].label : open.body.suggestion;
+    const ev = Array.isArray(evidence) && evidence.length ? evidence.map(String) : picks.length ? picks.map(p => `${p.label}: ${p.text ?? ''}`.trim()) : open.body.evidence;
+    db.setQuestionView(ticket, round, { ...(db.questionView(ticket, round) ?? {}), text: text.trim(), choices: next, suggestion: sug, evidence: ev, ...(picks.length ? { picks } : {}) });
+    db.addEntry({ ticket, kind: 'note', key: `q-rewrite:${ticket}:${round}:${db.now()}`, body: { text: `The question of round ${round} was written again in plain words. It first read: ${String(open.body.text ?? '').replace(/\s+/g, ' ').slice(0, 300)}` } });
+    db.refreshStage?.(ticket);
+    return { ticket, round, choices: next.length };
+  });
+}
