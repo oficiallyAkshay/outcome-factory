@@ -227,3 +227,20 @@ test('an audit-pick job that finds nothing records a plain "No findings" note an
   assert.ok(n, 'the card can show why there was no question');
   assert.match(n.body.text, /CI median 20 s/);
 });
+
+// An audit changes nothing: after its pick (or with no findings) no push or pull request follows, so the outbound screen never reads
+// its ticket title (OSS-1952 and OSS-1954 stopped on "Astra" and "Ensemble" in the title, and "Remove the lines" could not remove a title).
+test('an audit-pick job never reaches the push and the pull request, so a private word in its title stops nothing', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'OSS-1', source: 'test', title: 'Conductor', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'OSS-2', source: 'test', title: 'Astra: CI audit', parent: 'OSS-1', job: 'build', intent: 'open', labels: ['role:audit-pick'] });
+  db.startRun({ id: 'OSS-2#1', ticket: 'OSS-2', job: 'build' });
+  const called = [];
+  const rb = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'push' }, { id: 'pr', kind: 'code', run: 'pr' }] };
+  const { builtins } = await import('../src/steps.mjs');
+  const real = builtins({ tracker: local({ db }), github: { push: async () => { called.push('push'); return 'b'; }, openPr: async () => { called.push('pr'); return 'x'; } } }).code;
+  const adapters = { agent: { run: async () => ({ status: 'done', result: 'Full audit, no finding.' }) }, tracker: local({ db }) };
+  const res = await runJob(db, { run: 'OSS-2#1', runbook: rb, ticket: db.ticket('OSS-2'), adapters, code: { push: real['github.push'], pr: real['github.pr.open'] } });
+  assert.equal(res.state, 'done');
+  assert.deepEqual(called, []);
+});
