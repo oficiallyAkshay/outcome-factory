@@ -127,7 +127,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // Every commit the branch adds to the base (the remote's default branch unless named), message and patch, for the
     // outbound screen (a push sends each commit, not only their net change), and whether the base already names a text (a host the repository used before).
     async diff({ branch, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
-      return String(await run('git', ['log', '-p', '--reverse', '--no-color', '--no-ext-diff', '-M', '-U0', '--format=%x00%B', `${remote}/${base}..refs/heads/${branch}`], dir ? { cwd: dir } : undefined));
+      return String(await run('git', ['-c', 'core.quotePath=false', 'log', '-p', '--cc', '--text', '--reverse', '--no-color', '--no-ext-diff', '--no-textconv', '-M', '-U0', '--format=%x00%B%n%x00%x00', `${remote}/${base}..refs/heads/${branch}`], dir ? { cwd: dir } : undefined));
     },
     async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
       return run('git', ['grep', '-q', '-F', '-e', text, `${remote}/${base}`], dir ? { cwd: dir } : undefined).then(() => true, () => false);

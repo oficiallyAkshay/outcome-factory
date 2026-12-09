@@ -33,17 +33,21 @@ export function changes(diff) {
   const lines = [], paths = new Set();
   let from = null, path = null, msg = false;
   for (let line of String(diff).split('\n')) {
-    if (line.startsWith('\0')) { path = null; msg = true; line = line.slice(1); } // a commit of a log: its message comes first
+    // A commit of a log: \0, its message, then \0\0. A message holds no NUL and a diff line never starts with one.
+    if (line.startsWith('\0\0')) { msg = false; continue; }
+    if (line.startsWith('\0')) { path = null; msg = true; line = line.slice(1); }
+    if (msg) { lines.push({ path: '(commit message)', sign: 'm', text: line }); continue; }
+    const cc = /^diff --cc (.+)$/.exec(line); // a merge's own changes
+    if (cc) { path = null; paths.add(unquote(cc[1])); continue; }
     const head = /^diff --git (.+)$/.exec(line);
     if (head) {
-      path = null; msg = false;
+      path = null;
       // "a/P b/P": the two halves are the same path; a renamed file also has its rename lines.
       const h = head[1], n = (h.length - 5) / 2;
       if (h.startsWith('a/') && Number.isInteger(n) && h.slice(2, 2 + n) === h.slice(h.length - n)) paths.add(unquote(h.slice(2, 2 + n)));
       else for (const m of /^"?a\/(.*?)"? "?b\/(.*?)"?$/.exec(h)?.slice(1) ?? [h]) paths.add(m);
       continue;
     }
-    if (msg) { lines.push({ path: '(commit message)', sign: 'm', text: line }); continue; }
     const move = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
     if (move) { paths.add(unquote(move[1])); continue; }
     if (line.startsWith('--- ')) { from = unquote(line.slice(4)).replace(/^a\//, ''); continue; }
@@ -93,13 +97,13 @@ export function screenState(screen = {}) {
 // file names hold a private word, as { commit, where }. With no word list it refuses: an empty answer would mean clean.
 export async function screenHistory(repo, words, run) {
   if (!words.length) throw refusal('no private word list is set (screen.wordsFile)');
-  const log = String(await run('git', ['-C', repo, 'log', '--all', '-p', '--no-color', '--no-ext-diff', '-U0', '--format=%x00%H%n%B']));
+  const log = String(await run('git', ['-C', repo, '-c', 'core.quotePath=false', 'log', '--all', '-p', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--format=%x00%H%n%B%n%x00%x00']));
   const hit = s => words.some(w => w.test(s));
   const out = [];
-  for (const chunk of log.split('\0').slice(1)) {
-    const [commit, ...rest] = chunk.split('\n'), body = rest.join('\n'), at = body.search(/^diff --git /m);
-    const { lines, paths } = changes(at < 0 ? '' : body.slice(at));
-    const where = [hit(at < 0 ? body : body.slice(0, at)) && 'message', lines.some(l => l.sign === '+' && hit(l.text)) && 'added lines',
+  for (const chunk of log.split(/^\0(?!\0)/m).slice(1)) {
+    const [commit, ...rest] = chunk.split('\n'), body = rest.join('\n');
+    const { lines, paths } = changes(`\0${body}`);
+    const where = [lines.some(l => l.sign === 'm' && hit(l.text)) && 'message', lines.some(l => l.sign === '+' && hit(l.text)) && 'added lines',
       paths.some(hit) && 'file names'].filter(Boolean);
     if (where.length) out.push({ commit, where });
   }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -12,7 +12,7 @@ import { open } from '../src/db.mjs';
 import { github } from '../adapters/github.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
-import { screenDiff, screenState } from '../src/screen.mjs';
+import { screenDiff, screenState, screenHistory } from '../src/screen.mjs';
 import { replyJob } from '../src/questions.mjs';
 
 // The steps over adapters that carry the engine's outbound screen.
@@ -231,7 +231,7 @@ test('outbound-screen-sees-a-rename-a-mode-change-and-a-binary-by-path', async (
   const out = 'diff --git a/.github/ci.yml b/docs/ci.yml\nsimilarity index 100%\nrename from .github/ci.yml\nrename to docs/ci.yml\n';
   assert.equal((await screenDiff(out, { protected: ['.github/**'] })).length, 1);
   const word = 'diff --git a/a.md b/secret-project.md\nsimilarity index 100%\nrename from a.md\nrename to secret-project.md\n';
-  assert.deepEqual((await screenDiff(word, { words: [/secret.?project/i] })).map(s => s.rule), ['private-words']);
+  assert.deepEqual((await screenDiff(word, { words: [/secret.?project/i, /zoë/i] })).map(s => s.rule), ['private-words']);
   // A change outside the protected paths is clean.
   assert.deepEqual(await screenDiff('diff --git a/a.md b/b.md\nsimilarity index 100%\nrename from a.md\nrename to b.md\n', { protected: ['.github/**'] }), []);
 });
@@ -331,3 +331,40 @@ test('outbound-screen-reads-every-commit-that-leaves-not-only-the-net-diff', asy
   assert.deepEqual(pushed, []);
   rmSync(root, { recursive: true, force: true });
 });
+
+// What a push sends, read through the real adapter: each way a word could hide from the diff.
+const hides = {
+  'a commit message that imitates a diff header': (repo, w, g) => { writeFileSync(join(repo, 'q.txt'), '1\n'); g('add', '.'); g('commit', '-qm', 'diff --git a/q b/q\nthe secret project'); },
+  'a branch that marks files as not diffable': (repo, w, g) => { writeFileSync(join(repo, '.gitattributes'), '* -diff\n'); writeFileSync(join(repo, 's.txt'), 'the secret project\n'); g('add', '.'); g('commit', '-qm', 'y'); },
+  'a text with a null byte (a binary file)': (repo, w, g) => { writeFileSync(join(repo, 'b.bin'), Buffer.from('\0the secret project\0')); g('add', '.'); g('commit', '-qm', 'y'); },
+  'a change made only in a merge commit': (repo, w, g) => {
+    g('checkout', '-qb', 'side', 'main'); writeFileSync(join(repo, 's1.txt'), '1\n'); g('add', '.'); g('commit', '-qm', 's');
+    g('checkout', '-q', 'of/T-1'); writeFileSync(join(repo, 'm.txt'), '1\n'); g('add', '.'); g('commit', '-qm', 'm');
+    g('merge', '--no-ff', '--no-commit', '-q', 'side'); writeFileSync(join(repo, 'evil.txt'), 'the secret project\n'); g('add', '.'); g('commit', '-qm', 'merge');
+  },
+  'a path with a non-ASCII name': (repo, w, g) => { writeFileSync(join(repo, 'zoë-client.txt'), '1\n'); g('add', '.'); g('commit', '-qm', 'x'); },
+  'a symlink whose target holds the word': (repo, w, g) => { symlinkSync('the secret project', join(repo, 'l')); g('add', '.'); g('commit', '-qm', 'x'); },
+  'a text file with a text conversion driver': (repo, w, g) => { writeFileSync(join(repo, '.gitattributes'), '* diff=hide\n'); g('config', 'diff.hide.textconv', 'echo clean #'); writeFileSync(join(repo, 't.txt'), 'the secret project\n'); g('add', '.'); g('commit', '-qm', 'y'); },
+  'a commit message with a control character that ends a marker': (repo, w, g) => { writeFileSync(join(repo, 'q.txt'), '1\n'); g('add', '.'); g('commit', '-qm', 'a\n\u0001diff --git a/q b/q\nthe secret project'); },
+};
+for (const [name, make] of Object.entries(hides)) {
+  test(`outbound-screen-sees-${name.replaceAll(' ', '-')}`, async () => {
+    const root = dir(), remote = join(root, 'remote.git'), repo = join(root, 'repo');
+    const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'init.defaultBranch=main', '-C', repo, ...a], { stdio: 'pipe' }).toString();
+    execFileSync('git', ['init', '-q', '--bare', remote]); execFileSync('git', ['clone', '-q', remote, repo], { stdio: 'pipe' });
+    writeFileSync(join(repo, 'a.js'), 'x\n');
+    g('add', '.'); g('commit', '-qm', 'base'); g('branch', '-M', 'main'); g('push', '-q', 'origin', 'main'); g('remote', 'set-head', 'origin', 'main');
+    g('checkout', '-qb', 'of/T-1');
+    make(repo, root, g);
+    const pushed = [], db = open(':memory:');
+    db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
+    const hub = github({ cwd: repo, run: exec, guard: { before: async () => {}, exhausted() {} } });
+    const adapters = screened({ github: { ...hub, push: async a => pushed.push(a.branch) } }, { screen: { wordsFile: wordsFile('secret.?project', 'zoë') }, db });
+    assert.equal((await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }))).blocked, true);
+    assert.deepEqual(pushed, []);
+    // The history screen reads the same text.
+    const hits = await screenHistory(repo, [/secret.?project/i, /zoë/i], exec);
+    assert.ok(hits.length > 0, 'the history screen saw it too');
+    rmSync(root, { recursive: true, force: true });
+  });
+}
