@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { ask, raise, answer, takeNote, replyJob, takeInstructions, giveInstructions, questionThread, repost } from '../src/questions.mjs';
+import { ask, raise, answer, takeNote, choiceOf, replyJob, takeInstructions, giveInstructions, repost } from '../src/questions.mjs';
 import { runJob } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -56,7 +56,6 @@ test('a question is posted to the tracker as a comment and to chat', async () =>
   assert.match(f.comments[0].body, /Which name\?/);
   assert.match(f.comments[0].body, /x \/ y/);
   assert.match(f.posts[0].text, /a: Which name\?/);
-  assert.equal(questionThread(db, 'a', 1), 't1');
 });
 
 test('a question still posts to chat when the tracker fails', async () => {
@@ -73,7 +72,7 @@ test('the reply job answers a note that is a question and posts where the note c
   db.upsertTicket(T('a'));
   const f = fakes();
   await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Which name?', choices: ['x', 'y'] }, f);
-  const thread = questionThread(db, 'a', 1);
+  const thread = 't1'; // the thread the fake chat opened for the question
   // From chat, in the question's thread: the reply goes to that thread.
   const r1 = await takeNote(db, 'a', { id: 'n1', text: 'what does x mean?', source: 'chat', thread }, { interpret: f.agent.interpret, reply: f });
   assert.equal(r1.kind, 'question');
@@ -86,7 +85,7 @@ test('the reply job answers a note that is a question and posts where the note c
   assert.equal(db.entries('a', 'reply').length, 2);
   // The question stays open; the next answer closes it.
   assert.equal(db.ticket('a').stage, 'waiting');
-  const r3 = await takeNote(db, 'a', { id: 'n3', text: 'neither, use z' }, { interpret: f.agent.interpret, reply: f });
+  const r3 = await takeNote(db, 'a', { id: 'n3', text: 'x' }, { interpret: f.agent.interpret, reply: f });
   assert.equal(r3.round, 1);
   assert.equal(db.ticket('a').stage, 'ready');
 });
@@ -186,7 +185,7 @@ test('the CLI agent passes instructions in its prompt and has a reply method', a
 test('a note that fails to read does not stop the tick: later events apply, work starts, and with a question open the note is taken as the answer', async () => {
   // Changed 2026-12-08: a failed read used to keep the note unread, which lost the owner's answer to an open question.
   const db = open();
-  const c = createController(db, { lanes: [{ id: 'm', min: 0, max: 2, rank: 1 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'x' }] } }, code: { x: () => 1 },
+  const c = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 2 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'x' }] } }, code: { x: () => 1 },
     adapters: { agent: { interpret: async () => { throw new Error('capacity: every account is exhausted'); } } } });
   db.upsertTicket({ id: 'A', source: 't', job: 'build' });
   ask(db, 'A', { suggestion: 'yes', evidence: 'a test', text: 'q' });
@@ -208,7 +207,7 @@ test('a blocked build agent asks its question, the run waits, and the answer rea
   const base = cliAgent({ preset: 'codex', run });
   const agent = { run: async ctx => { seen.push(ctx.instructions ?? []); return base.run(ctx); } };
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md', retries: 1 }] };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
   assert.equal(calls, 1, 'a blocked step is not retried');
@@ -223,6 +222,23 @@ test('a blocked build agent asks its question, the run waits, and the answer rea
   assert.equal(calls, 2);
   assert.match(seen[1].join('\n'), /The owner answered: Fix it/);
   assert.equal(db.ticket('L-1').stage, 'done');
+});
+
+test('an answer names a choice only when it is that choice exactly; any other words are a free-text answer, and only the open round takes one', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'X-1', source: 't', job: 'build' });
+  for (const [id, text, choice] of [['n1', 'yes, not the second one', null], ['n2', "don't fix it", null], ['n3', '  fix IT ', 'Fix it']]) {
+    const round = ask(db, 'X-1', { suggestion: 'Yes', evidence: 'a test', text: `Ship it (${id})?`, choices: ['Yes', 'Fix it'] });
+    assert.equal((await takeNote(db, 'X-1', { id, text })).kind, 'answer', text);
+    const a = db.entries('X-1', 'answer').find(e => e.round === round);
+    assert.equal(a.body.choice, choice, `the choice of "${text}"`);
+    assert.equal(a.body.text, text, 'the words are kept as written');
+  }
+  // A round that is not the open one takes no answer, however it is sent.
+  const open4 = ask(db, 'X-1', { suggestion: 'Yes', evidence: 'a test', text: 'And then?', choices: ['Go'] });
+  assert.equal(answer(db, 'X-1', { round: 1, choice: 'Yes' }), false, 'a late answer to an old round');
+  assert.equal(db.entries('X-1', 'answer').length, 3);
+  assert.equal(answer(db, 'X-1', { round: open4, choice: 'Go' }), true);
 });
 
 test('an answer is never lost when the note reader fails: with a question open, the note is the answer', async () => {
@@ -250,7 +266,7 @@ test('a question is a typed record: choices by label, attachments as blob links,
   const f = fakes();
   const hash = db.putBlob(Buffer.from('picture bytes'), 'image/png');
   await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Which logo?', choices: ['Round', { label: 'Square', description: 'sharp corners' }],
-    attachments: [{ hash, name: 'logo.png', type: 'image/png' }] }, { ...f, base: 'http://engine.test' });
+    attachments: [{ hash, name: 'logo.png', type: 'image/png' }] }, f, { base: 'http://engine.test' });
   const q = db.entries('a', 'question')[0].body;
   assert.deepEqual(q.choices, [{ label: 'Round' }, { label: 'Square', description: 'sharp corners' }]);
   assert.deepEqual(q.attachments, [{ hash, name: 'logo.png', type: 'image/png' }]);
@@ -268,7 +284,7 @@ test('a blocked agent asks the way a review does: its question reaches the track
   const run = async () => 'RESULT: {"status":"blocked","result":"Which colour?","suggestion":"Yes","evidence":"a test","choices":["Blue","Green"]}';
   const agent = cliAgent({ preset: 'codex', run });
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, chat: f.chat } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, chat: f.chat } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
   await c.tick(); await c.settle();
@@ -276,7 +292,6 @@ test('a blocked agent asks the way a review does: its question reaches the track
   assert.equal(f.comments.length, 1);
   assert.match(f.comments[0].body, /Which colour\?\nChoices: Blue \/ Green/);
   assert.equal(f.posts.length, 1);
-  assert.equal(questionThread(db, 'L-1', 1), 't1');
 });
 
 test('a typed answer reaches the blocked agent as its choice and text when the run resumes', async () => {
@@ -287,7 +302,7 @@ test('a typed answer reaches the blocked agent as its choice and text when the r
   const base = cliAgent({ preset: 'codex', run });
   const agent = { run: async ctx => { seen.push(ctx.instructions ?? []); return base.run(ctx); } };
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
   assert.equal(answer(db, 'L-1', { round: 1, choice: 'Green', text: 'a darker one' }), true);
@@ -305,7 +320,7 @@ test('a blocked agent result carries attachments as worktree file paths, and the
   const run = async () => 'RESULT: {"status":"blocked","result":"Does it look right?","suggestion":"Yes","evidence":"a test","choices":["Yes","Fix it"],"attachments":["shot.png","../outside.txt"]}';
   const agent = cliAgent({ preset: 'codex', run, cwd: dir });
   const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
-  const c = createController(db, { lanes: [{ id: 'all', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker, base: 'http://engine.test' } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: runbook }, adapters: { agent, tracker: f.tracker }, rules: { base: 'http://engine.test' } });
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
   const hash = createHash('sha256').update('png bytes').digest('hex');
@@ -362,7 +377,6 @@ test('a question whose tracker post fails is recorded and posted again under its
   const tracker = { comment: async (id, body, key) => { if (down) throw new Error('tracker down'); keys.push(key); } };
   const c = createController(db, { adapters: { tracker } });
   await raise(db, 'a', { text: 'Which one?', suggestion: 'The first', evidence: 'it is the smaller change' }, { tracker });
-  assert.equal(db.entries('a', 'note').find(e => e.key === 'qf:a:1')?.body.error, 'tracker down');
   await c.tick();
   assert.deepEqual(keys, []);
   down = false;
@@ -391,19 +405,6 @@ test('a-question-carries-class-recommendation-and-evidence', async () => {
   assert.deepEqual([body.class, body.suggestion, body.evidence], ['money', 'Yes', ['costs rose 20%']]);
   assert.equal(db.entries('d', 'question')[0].body.class, 'other'); // a class outside the list
   assert.match(posted[0], /Class: money\n[\s\S]*Suggested: Yes\nEvidence: costs rose 20%/);
-});
-
-test('a post failure that updates the stored question entry publishes the entry change', async () => {
-  const db = fresh();
-  db.upsertTicket(T('pub'));
-  const tracker = { comment: async () => { throw new Error('tracker down'); } };
-  const seen = [];
-  db.on('change', k => seen.push(k));
-  await raise(db, 'pub', { text: 'Which one?', suggestion: 'The first', evidence: 'smaller' }, { tracker });
-  seen.length = 0;
-  await repost(db, { tracker });
-  assert.equal(db.entries('pub', 'note').find(e => e.key === 'qf:pub:1')?.body.error, 'tracker down');
-  assert.ok(seen.includes('entry'), 'the stream sees the new error text');
 });
 
 test('an instruction an agent step never finished with is given again to the next run', async () => {
@@ -435,4 +436,64 @@ test('an answer reaches the next agent step as an instruction, once', () => {
   assert.match(got[0], /B: go/);
   giveInstructions(db, 'ad', 'r1', 's', taken);
   assert.deepEqual(takeInstructions(db, 'ad', 'r2', 's', []), []);
+});
+
+test('an answer event that drives nothing is kept as a note, and a late answer to an old round never drives the new round', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'E-1', source: 't', job: 'build' });
+  ask(db, 'E-1', { suggestion: 'A', evidence: 'a test', text: 'First?', choices: ['A', 'B'] });
+  answer(db, 'E-1', { round: 1, choice: 'A' });
+  ask(db, 'E-1', { suggestion: 'C', evidence: 'a test', text: 'Second?', choices: ['C', 'D'] });
+  const c = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1 });
+  db.addEvent({ key: 'late', source: 'ui', type: 'answer', ticket: 'E-1', payload: { round: 1, choice: 'B', text: 'changed my mind' } });
+  await c.tick(); await c.settle();
+  assert.equal(db.entries('E-1', 'answer').length, 1, 'round 2 has no answer');
+  assert.equal(db.entries('E-1', 'note')[0].body.text, 'B: changed my mind');
+  assert.equal(db.ticket('E-1').stage, 'waiting');
+});
+
+test('a question whose tracker post keeps failing leaves one alarm after the push tries; a post that lands clears it', async () => {
+  const db = fresh();
+  db.upsertTicket(T('T-1'));
+  let fail = true;
+  const tracker = { comment: async () => { if (fail) throw new Error('tracker down'); } };
+  const round = await raise(db, 'T-1', { text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
+  assert.deepEqual(db.alarms(), [], 'one failure is only counted');
+  await repost(db, { tracker }); await repost(db, { tracker });
+  assert.equal(db.alarms().length, 1);
+  assert.match(db.alarms()[0].text, /question 1 is not posted to the tracker after 3 tries: tracker down/);
+  assert.equal(db.alarms()[0].ticket, 'T-1');
+  fail = false;
+  await repost(db, { tracker });
+  assert.deepEqual(db.alarms(), []);
+  assert.equal(db.keyed(`qt:T-1:${round}`).length, 1);
+});
+
+test('a question the outbound screen refuses to post leaves its alarm at once, not after retries', async () => {
+  const db = fresh();
+  db.upsertTicket(T('T-2'));
+  const tracker = { comment: async () => { throw Object.assign(new Error('outbound screen stopped: private-words (1 line)'), { blocked: true }); } };
+  await raise(db, 'T-2', { text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
+  assert.match(db.alarms()[0].text, /not posted to the tracker: outbound screen stopped/);
+});
+
+test('a chat post that never answers ends after the call time instead of waiting on the network library\'s default', async () => {
+  const hang = (url, init) => new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason)));
+  const started = Date.now(), alive = setTimeout(() => {}, 5000); // the abort timer does not keep the loop alive by itself
+  await assert.rejects(chat({ webhook: 'http://127.0.0.1:1/x', fetchImpl: hang, policy: { callTimeout: 30 } }).post('hello'), e => e.name === 'TimeoutError');
+  await assert.rejects(chat({ token: 't', channel: 'c', fetchImpl: hang, policy: { callTimeout: 30 } }).post('hello'), e => e.name === 'TimeoutError');
+  clearTimeout(alive);
+  assert.ok(Date.now() - started < 3000);
+});
+
+test('a note binds a choice only from the owner\'s own words, never from the reader agent\'s', async () => {
+  const db = fresh();
+  db.upsertTicket(T('a'));
+  ask(db, 'a', { text: 'Push this?', choices: ['Approve', 'Refuse'], suggestion: 'Refuse', evidence: 'the screen', class: 'security' });
+  await takeNote(db, 'a', { id: 'n1', text: 'hmm, not sure, maybe later' }, { interpret: async () => ({ kind: 'answer', text: 'Approve' }) });
+  assert.equal(choiceOf(db.entries('a', 'question')[0].body, db.entries('a', 'answer')[0].body), null);
+  ask(db, 'a', { text: 'Push again?', choices: ['Approve', 'Refuse'], suggestion: 'Refuse', evidence: 'the screen', class: 'security' });
+  await takeNote(db, 'a', { id: 'n2', text: 'approve' }, { interpret: async () => ({ kind: 'answer', text: 'something else' }) });
+  const second = db.entries('a', 'answer').find(x => x.round === 2);
+  assert.equal(choiceOf(db.entries('a', 'question').find(x => x.round === 2).body, second.body), 'Approve');
 });

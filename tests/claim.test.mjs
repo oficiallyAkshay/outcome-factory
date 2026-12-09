@@ -1,7 +1,7 @@
 // One engine per Mac: the claim file, the refusal of a second serve, stale claims, and the planned restart.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
@@ -109,6 +109,15 @@ test('of tick refuses to run a second controller while an engine runs, and ticks
   } finally { first.kill('SIGKILL'); rmSync(home, { recursive: true, force: true }); }
 });
 
+test('a lock file with no pid yet belongs to a starter that is writing it; one left empty for long is stale', () => {
+  const home = tmp();
+  writeFileSync(lockFile(home), '');
+  assert.equal(lock({ home, pid: process.pid + 1 }), false, 'a second starter does not take a lock that is being written');
+  const old = new Date(Date.now() - 10_000);
+  utimesSync(lockFile(home), old, old);
+  assert.equal(lock({ home, pid: process.pid + 1 }), true, 'an empty lock left by a dead starter is taken over');
+});
+
 test('the engine lock is exclusive while its pid lives, and stale when the pid is dead or replaced', () => {
   const home = tmp();
   assert.equal(lock({ home, pid: process.pid }), true);
@@ -193,19 +202,32 @@ test('of tick stands down while engine.lock is held by a live process, and frees
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('of status and of event do not build a controller: they leave a stale cached stage alone', async () => {
+test('of status does not build a controller: it leaves a stale cached stage alone', async () => {
   const home = tmp(), work = tmp();
   const cli = (...a) => spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: work, env: { ...process.env, OF_HOME: home, OF_PORT: '0' }, encoding: 'utf8' });
   try {
     assert.equal(cli('init', '.').status, 0);
-    assert.equal(cli('goal', 'a goal for the stage test').status, 0);
     const { DatabaseSync } = await import('node:sqlite');
     const file = join(work, 'state/work.db');
+    const made = (await import('../src/db.mjs')).open(file); made.upsertTicket({ id: 'G-1', source: 'local', job: 'review', intent: 'open' }); made.close(); // a goal appends an event that the engine applies, so the ticket is made here
     const stage = () => { const d = new DatabaseSync(file); try { return d.prepare('SELECT stage FROM tickets').get().stage; } finally { d.close(); } };
     const d = new DatabaseSync(file); d.prepare(`UPDATE tickets SET stage='running'`).run(); d.close();
     assert.equal(cli('status').status, 0);
     assert.equal(stage(), 'running', 'status is read only');
-    assert.equal(cli('event', JSON.stringify({ key: 'k1', source: 'cli', type: 'note', ticket: null, payload: {} })).status, 0);
-    assert.equal(stage(), 'running', 'event only adds the event');
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a stale lock is taken over by one starter at a time: a live takeover guard keeps the others out', () => {
+  const home = tmp();
+  const stale = `${deadPid()}\n`;
+  writeFileSync(lockFile(home), stale);
+  // another starter judged the lock stale first and holds the guard (a live process, this one)
+  writeFileSync(`${lockFile(home)}.takeover`, `${process.pid}\n${startOf(process.pid)}\n`);
+  assert.equal(lock({ home, pid: process.pid + 1 }), false, 'the second starter does not remove the lock');
+  assert.equal(readFileSync(lockFile(home), 'utf8'), stale, 'the stale lock is still there');
+  // a guard whose starter died is not a hold
+  writeFileSync(`${lockFile(home)}.takeover`, `${deadPid()}\n`);
+  assert.equal(lock({ home, pid: process.pid }), true);
+  assert.ok(!existsSync(`${lockFile(home)}.takeover`), 'a takeover leaves no guard behind');
+  assert.equal(Number(readFileSync(lockFile(home), 'utf8').split('\n')[0]), process.pid);
 });

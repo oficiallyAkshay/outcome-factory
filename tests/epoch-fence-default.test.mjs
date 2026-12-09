@@ -23,7 +23,6 @@ test('the epoch fence is closed by default: a writer that was never listed is re
   const e = db.addEntry({ ticket: 'z', kind: 'finding', key: 'e1', body: { v: 1 } });
   for (const [name, f] of Object.entries({
     clearAlarm: () => h.clearAlarm('a1'),
-    setEntryBody: () => h.setEntryBody('e1', { v: 2 }),
     readLines: () => h.readLines('z', ['one']),
     reopen: () => h.reopen('z'),
     kvWrite: () => h.kv('k', 'late'),

@@ -1,17 +1,21 @@
 // The outbound screen (rule 5): before the engine pushes or writes anything public, it reads what would leave.
-// A diff stops on a protected path, too many removed lines, a host the base never named, or a private word; a public
-// text (branch name, pull request title and body, ticket text, comment) stops on a private word. A stop is approved
-// once for its exact lines (a hash), so a new diff needs a new approval. When unsure (an unreadable word list, a
-// diff that cannot be read) it refuses.
+// A pure module: text and paths in, stops out. A diff stops on a protected path (a rename, a mode change, a binary
+// or a symlink counts, by its old and new path), too many removed lines, a host the base never named, an added
+// credential, or a private word; a public text stops on a private word. A stop is approved once for its exact
+// lines (a hash), so a new diff needs a new approval. When unsure (an unreadable word list, a diff that cannot be
+// read) it refuses. A word list that is not set at all is the owner's choice of none, and the other rules run.
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { choiceOf } from './questions.mjs';
 
-export const MAX_DELETIONS = 150; // net removed lines a change may carry without an approval
-export const APPROVE = 'Approve', REFUSE = 'Refuse';
+// The screen (an added line stops the push, a question never quotes one) and the leak scan (a tracked file fails the check) read this one list.
+export const KEY_SHAPES = [/\b(sk|ghp|gho|lin_api|xox[bp])[_-][A-Za-z0-9]{16,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/];
 
-// The private words: one regular expression a line (a line starting # is a comment), from a file kept outside the
-// repository. A file that is set but unreadable throws, so the screen refuses.
+// Both screens read this one git log (lead: text before the author line). The agent writes this repository's refs and config, so nothing it can set may change the read: no replace refs or grafts, fixed prefixes and encoding.
+export const logArgs = (lead = '') => ['--no-replace-objects', '-c', 'core.quotePath=false', 'log', '-p', '--root', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--src-prefix=a/', '--dst-prefix=b/', '--encoding=UTF-8', `--format=%x00${lead}%an <%ae>%n%cn <%ce>%n%B%n%x00%x00`];
+
+const MAX_DELETIONS = 150; // net removed lines a change may carry without an approval
+
+// One regular expression a line, from a file kept outside the repository. A file that is set but unreadable throws, so the screen refuses.
 export function privateWords(file) {
   if (!file) return [];
   try {
@@ -19,78 +23,91 @@ export function privateWords(file) {
   } catch (e) { throw refusal(`the private word list cannot be read: ${e.message}`); }
 }
 
-const refusal = reason => Object.assign(new Error(`outbound screen refused: ${reason}`), { kind: 'refused' });
-const glob = g => new RegExp(`^${g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\/?|\*|\?/g, m => ({ '?': '[^/]', '*': '[^/]*', '**/': '(.*/)?' })[m] ?? '.*')}$`);
-const HOST = /\b(?:https?|wss?|ftp):\/\/([a-z0-9.-]+\.[a-z]{2,})/gi;
+export const refusal = reason => Object.assign(new Error(`outbound screen refused: ${reason}`), { kind: 'refused' });
+// Not path.matchesGlob: it does not match a dotfile with *, so a protected `*` would let .env through.
+const GLOB_PART = { '?': '[^/]', '*': '[^/]*', '**/': '(.*/)?' };
+const glob = g => new RegExp(`^${g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\/?|\*|\?/g, m => GLOB_PART[m] ?? '.*')}$`);
+const HOST = /(?:(?:\b(?:https?|wss?|ftp|sftp|ssh|git):\/\/|(?<![\w:/.])\/\/)(?:[^/\s@?#\\]*@)?|\b[\w.-]+@(?=[^\s@]+:))([\p{L}\p{N}.-]+\.\p{L}{2,}|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\])/giu;
 const hostsOf = text => [...text.matchAll(HOST)].map(m => m[1].toLowerCase());
 
-// The changed lines of a unified diff: { path, sign, text } for each added (+) or removed (-) line.
-export function changedLines(diff) {
-  const out = [];
-  let from = null, path = null;
-  for (const line of String(diff).split('\n')) {
-    if (line.startsWith('--- ')) { from = line.slice(4).replace(/^a\//, ''); continue; }
-    if (line.startsWith('+++ ')) { const to = line.slice(4).replace(/^b\//, ''); path = to === '/dev/null' ? from : to; continue; }
-    if (path && /^[+-]/.test(line)) out.push({ path, sign: line[0], text: line.slice(1) });
+// lines: { path, sign, text } for each added (+) or removed (-) line. paths: every file the diff names, by its old and
+// new path (a rename, a mode change, a binary and a symlink show no + or - line, so the lines alone never see them).
+const unquote = p => (p.startsWith('"') ? p.replace(/^"|"$/g, '').replace(/\\(["\\])/g, '$1') : p);
+function changes(diff) {
+  const lines = [], paths = new Set();
+  let from = null, path = null, msg = false, hunk = false; // hunk: inside a patch's lines, where "+++ " is an added line, not a file header
+  for (let line of String(diff).split('\n')) {
+    // A log commit is \0, its message, then \0\0: a message holds no NUL and a diff line never starts with one.
+    if (line.startsWith('\0\0')) { msg = false; continue; }
+    if (line.startsWith('\0')) { path = null; hunk = false; msg = true; line = line.slice(1); }
+    if (msg) { lines.push({ path: '(commit message)', sign: 'm', text: line }); continue; }
+    if (line.startsWith('diff ')) hunk = false;
+    else if (line.startsWith('@@')) { hunk = true; continue; }
+    const cc = /^diff --cc (.+)$/.exec(line);
+    if (cc) { path = null; paths.add(unquote(cc[1])); continue; }
+    const head = /^diff --git (.+)$/.exec(line);
+    if (head) {
+      path = null;
+      // "a/P b/P": the two halves are the same path; a renamed file also has its rename lines.
+      const h = head[1], n = (h.length - 5) / 2;
+      if (h.startsWith('a/') && Number.isInteger(n) && h.slice(2, 2 + n) === h.slice(h.length - n)) paths.add(unquote(h.slice(2, 2 + n)));
+      else for (const m of /^"?a\/(.*?)"? "?b\/(.*?)"?$/.exec(h)?.slice(1) ?? [h]) paths.add(m);
+      continue;
+    }
+    const move = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
+    if (move) { paths.add(unquote(move[1])); continue; }
+    if (!hunk && line.startsWith('--- ')) { from = unquote(line.slice(4)).replace(/^a\//, ''); continue; }
+    if (!hunk && line.startsWith('+++ ')) { const to = unquote(line.slice(4)).replace(/^b\//, ''); path = to === '/dev/null' ? from : to; if (path) paths.add(path); continue; }
+    if (path && /^[+-]/.test(line)) lines.push({ path, sign: line[0], text: line.slice(1) });
   }
-  return out;
+  return { lines, paths: [...paths] };
 }
 
-// The stops of a diff: [{ rule, lines }]. known(host) answers whether the base already names a host.
-export async function screenDiff(diff, { protected: paths = [], maxDeletions = MAX_DELETIONS, hosts = [], words = [] } = {}, known = async () => false) {
-  const lines = changedLines(diff), stops = [];
+// Returns [{ rule, lines }]. known(host) answers whether the base already names a host.
+export async function screenDiff(diff, { protected: protect = [], maxDeletions = MAX_DELETIONS, hosts = [], words = [] } = {}, known = async () => false) {
+  const { lines, paths } = changes(diff), stops = [];
   const add = (rule, hit) => hit.length && stops.push({ rule, lines: hit });
-  const globs = paths.map(glob);
-  add('protected', lines.filter(l => globs.some(g => g.test(l.path))));
+  const globs = protect.map(glob), guarded = p => globs.some(g => g.test(p));
+  // A protected path stops whatever changed in it; a file with no changed line (a rename, a mode change, a binary) is named by its path.
+  add('protected', [...lines.filter(l => guarded(l.path)), ...paths.filter(p => guarded(p) && !lines.some(l => l.path === p)).map(p => ({ path: p, sign: '', text: '(changed)' }))]);
   const removed = lines.filter(l => l.sign === '-');
   if (removed.length - (lines.length - removed.length) > maxDeletions) add('deletions', removed);
   const old = new Set([...hosts.map(h => h.toLowerCase()), ...removed.flatMap(l => hostsOf(l.text))]);
   const fresh = [];
   for (const h of new Set(lines.filter(l => l.sign === '+').flatMap(l => hostsOf(l.text)))) if (!old.has(h) && !(await known(h))) fresh.push(h);
   add('new-host', lines.filter(l => l.sign === '+' && hostsOf(l.text).some(h => fresh.includes(h))));
+  add('secret', lines.filter(l => l.sign === '+' && KEY_SHAPES.some(p => p.test(l.text))));
   const hit = s => words.some(w => w.test(s));
-  add('private-words', [...lines.filter(l => l.sign === '+' && hit(l.text)), ...[...new Set(lines.map(l => l.path))].filter(hit).map(p => ({ path: p, sign: 'path', text: p }))]);
+  add('private-words', [...lines.filter(l => l.sign !== '-' && hit(l.text)), ...paths.filter(hit).map(p => ({ path: p, sign: 'path', text: p }))]);
   return stops;
 }
 
-// The stops of public texts ({ name: text }): one private-words stop naming the texts that hit.
+// texts: { name: text }; one private-words stop names the texts that hit.
 export function screenText(texts, words = []) {
   const hit = Object.entries(texts).filter(([, t]) => t && words.some(w => w.test(String(t)))).map(([name, t]) => ({ path: name, sign: 'text', text: String(t) }));
   return hit.length ? [{ rule: 'private-words', lines: hit }] : [];
 }
 
-// The approval key of a set of stops: a hash of every stopped line, exactly.
 export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => [l.path, l.sign, l.text])]))).digest('hex');
 
-// Let the stops through only with an approval of this exact key. With none, the run stops with a typed question
-// (Approve or Refuse) that carries the key; a Refuse answer is a refusal with the reason. A private word is never
-// quoted in the question, nor a file name that may hold one.
-export function cleared(db, ticket, stops) {
-  if (!stops.length) return;
-  const key = approvalKey(stops);
-  const q = db.entries(ticket, 'question').find(e => e.body?.screen === key);
-  const a = q && db.entries(ticket, 'answer').find(x => x.round === q.round);
-  const reason = stops.map(s => `${s.rule} (${s.lines.length} ${s.lines.length === 1 ? 'line' : 'lines'})`).join(', ');
-  if (choiceOf(q?.body, a?.body) === APPROVE) return;
-  if (a) throw refusal(`${reason}; the owner refused`);
-  const quote = s => s.rule === 'private-words' ? s.lines.map(l => (l.sign === 'text' ? `the ${l.path} holds a private word` : 'a changed line or file name holds a private word'))
-    : s.rule === 'deletions' ? [`${s.lines.length} removed lines`] : s.lines.map(l => `${l.path} ${l.sign}${l.text}`);
-  const text = [`The outbound screen stopped this change: ${reason}.`, ...[...new Set(stops.flatMap(quote))]].join('\n');
-  throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text, choices: [APPROVE, REFUSE], screen: key, class: 'security', suggestion: REFUSE, evidence: `the screen's rules that stopped it: ${reason}` } });
+export function screenState(screen = {}) {
+  let words;
+  try { words = screen.wordsFile ? `${privateWords(screen.wordsFile).length} private word patterns` : 'no private word list set, so private words are not screened'; }
+  catch (e) { return { ok: false, detail: e.message }; }
+  return { ok: true, detail: `${words}; ${screen.protected?.length ?? 0} protected paths, deletion cap ${screen.maxDeletions ?? MAX_DELETIONS}` };
 }
 
-// The history screen, run before a repository goes public: each commit on any ref whose message, added lines or
-// file names hold a private word, as { commit, where }. With no word list it refuses: an empty answer would mean clean.
+// Run before a repository goes public. With no word list it refuses: an empty answer would mean clean.
 export async function screenHistory(repo, words, run) {
   if (!words.length) throw refusal('no private word list is set (screen.wordsFile)');
-  const log = String(await run('git', ['-C', repo, 'log', '--all', '-p', '--no-color', '--no-ext-diff', '-U0', '--format=%x00%H%n%B']));
+  const log = String(await run('git', ['-C', repo, ...logArgs('%H%n'), '--all'], { whole: true }));
   const hit = s => words.some(w => w.test(s));
   const out = [];
-  for (const chunk of log.split('\0').slice(1)) {
-    const [commit, ...rest] = chunk.split('\n'), body = rest.join('\n'), at = body.search(/^diff --git /m);
-    const lines = changedLines(at < 0 ? '' : body.slice(at));
-    const where = [hit(at < 0 ? body : body.slice(0, at)) && 'message', lines.some(l => l.sign === '+' && hit(l.text)) && 'added lines',
-      lines.some(l => hit(l.path)) && 'file names'].filter(Boolean);
+  for (const chunk of log.split(/^\0(?!\0)/m).slice(1)) {
+    const [commit, ...rest] = chunk.split('\n'), body = rest.join('\n');
+    const { lines, paths } = changes(`\0${body}`);
+    const where = [lines.some(l => l.sign === 'm' && hit(l.text)) && 'message', lines.some(l => l.sign === '+' && hit(l.text)) && 'added lines',
+      paths.some(hit) && 'file names'].filter(Boolean);
     if (where.length) out.push({ commit, where });
   }
   return out;

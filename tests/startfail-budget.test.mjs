@@ -10,11 +10,11 @@ test('a load fault never fails a run, however often it repeats', async () => {
   try {
     db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
     db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'm', ttl: 60_000, owner: 'x' });
-    const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
+    const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
     for (let i = 0; i < 8; i++) ctl.settleExit('T-1#1', 0, 3, null);
     assert.equal(db.run('T-1#1').state, 'running');
-    assert.equal(db.meta('startfails:T-1#1'), null);
-    assert.equal(db.meta('loadfaults'), '8');
+    assert.equal(db.alarmed('start:T-1#1').count, 0);
+    assert.match(db.alarms().find(a => a.key === 'engine:load').text, /could not load \(fault 8\)/, 'the load fault is a real alarm, not a log line');
   } finally { db.close(); }
 });
 
@@ -23,8 +23,8 @@ test('a run that reaches waiting starts its fault count again', () => {
   try {
     db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
     db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'm', ttl: 60_000, owner: 'x' });
-    db.meta('startfails:T-1#1', 3);
+    for (let i = 0; i < 3; i++) db.alarm({ key: 'start:T-1#1' });
     db.moveRun('T-1#1', ['running'], 'waiting');
-    assert.equal(db.meta('startfails:T-1#1'), null);
+    assert.equal(db.alarmed('start:T-1#1').count, 0);
   } finally { db.close(); }
 });

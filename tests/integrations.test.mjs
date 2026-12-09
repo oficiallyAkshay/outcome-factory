@@ -19,7 +19,7 @@ test('cswap with two logins: the run uses the one with the most room, through cs
   const accounts = await cswapAccounts({ run: listing(login(1, 90), login(2, 10), login(3, 0, 'error')) });
   assert.deepEqual(accounts.map(a => a.name), ['cswap-1', 'cswap-2']);
   const calls = [];
-  const agent = cliAgent({ env: accountPool({ accounts }).env, run: async (cmd, args) => { calls.push([cmd, ...args.slice(0, 3)]); return '{"type":"result","result":"ok"}'; } });
+  const agent = cliAgent({ env: accountPool({ accounts, db: openDb(':memory:') }).env, run: async (cmd, args) => { calls.push([cmd, ...args.slice(0, 3)]); return '{"type":"result","result":"ok"}'; } });
   await agent.complete('hi');
   assert.deepEqual(calls[0].slice(0, 4), ['cswap', 'run', '2', '--']);
 });
@@ -44,13 +44,15 @@ test('integrations list what is installed, and install runs only the fixed comma
   await assert.rejects(tools.install('rm'), { status: 404 });
 });
 
-test('a page from another origin cannot start an install', async () => {
+test('an install needs the token, and a page from another origin cannot start one', async () => {
   let installs = 0;
-  const server = createApi(openDb(':memory:'), { tools: { list: async () => [], install: async () => ({ n: ++installs }) } });
+  const server = createApi(openDb(':memory:'), { token: 's', tools: { list: async () => [], install: async () => ({ n: ++installs }) } });
   await new Promise(ok => server.listen(0, '127.0.0.1', ok));
   const url = `http://127.0.0.1:${server.address().port}/api/integrations/poolshark/install`;
-  assert.equal((await fetch(url, { method: 'POST', headers: { origin: 'https://evil.example' } })).status, 403);
-  assert.equal((await fetch(url, { method: 'POST', headers: { origin: new URL(url).origin } })).status, 200);
+  const auth = { authorization: 'Bearer s' };
+  assert.equal((await fetch(url, { method: 'POST' })).status, 401);
+  assert.equal((await fetch(url, { method: 'POST', headers: { ...auth, origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await fetch(url, { method: 'POST', headers: { ...auth, origin: new URL(url).origin } })).status, 200);
   assert.equal(installs, 1);
   server.close();
 });

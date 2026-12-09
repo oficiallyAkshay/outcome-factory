@@ -1,6 +1,6 @@
 // One engine per Mac. A running engine claims <home>/engine.json (home is OF_HOME, else ~/.outcome-factory) so a
 // second `serve` stands down and anything that wants the engine reads its address from there instead of guessing a port.
-import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, openSync, closeSync, writeSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, openSync, closeSync, writeSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -17,18 +17,18 @@ export function readClaim(home = engineHome()) {
   } catch { return null; }
 }
 
-export const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 // The pid is the process that was recorded, not a later one that reused the number: alive, and (when a start time was
 // recorded) the same start time. A record without a start time (an older engine) is judged by the pid alone.
-export const same = (pid, started) => alive(pid) && (!started || startOf(pid) === started);
+const same = (pid, started) => alive(pid) && (!started || startOf(pid) === started);
 
 // The engine that holds the claim, or null when there is none, its process is gone, or it does not answer.
 // `except` lists pids that may not count (the engine this one replaces during a planned restart).
 export async function running({ home = engineHome(), fetchImpl = fetch, except = [], timeout = 1500 } = {}) {
   const c = readClaim(home);
   if (!c || except.includes(c.pid) || !same(c.pid, c.procStart)) return null;
-  // /api/version needs no token and only the engine answers it with a version: another local service on the old port does not count
+  // Only the engine answers /api/version with a version: another local service on the old port does not count.
   try {
     const r = await fetchImpl(`${c.url ?? `http://127.0.0.1:${c.port}`}/api/version`, { signal: AbortSignal.timeout(timeout) });
     const body = r.ok ? await r.json() : null;
@@ -48,25 +48,41 @@ export function claim({ home = engineHome(), port, version, pid = process.pid, n
   return c;
 }
 
-// The exclusive lock: one file made with O_EXCL before the engine boots, so two starts in the boot window cannot both pass.
-// It holds the pid; it is stale when that pid is dead or now runs a process with another start time (a reused pid) (or is in `except`, the engine a planned restart replaces).
-// Returns true when this process now holds it.
+// The exclusive lock: one file made with O_EXCL before the engine boots, so two starts in the boot window cannot both pass. It holds the
+// pid; it is stale when that pid is dead, runs a process with another start time (a reused pid), or is in `except`.
+// A stale lock is removed under a second exclusive file, and only if it still reads as the stale one: two starters that both judged it
+// stale cannot each remove the other's fresh lock. The new lock is made with O_EXCL again. Returns true when this process holds it.
 export function lock({ home = engineHome(), pid = process.pid, except = [] } = {}) {
   mkdirSync(home, { recursive: true });
+  const stamp = `${pid}\n${startOf(pid) ?? ''}\n`;
+  const guardFile = `${lockFile(home)}.takeover`;
+  const holder = text => { const [h, st] = text.split('\n'); return [Number(h.trim()), st?.trim()]; };
+  const create = (file, text) => { const fd = openSync(file, 'wx', 0o600); writeSync(fd, text); closeSync(fd); };
   for (let i = 0; i < 5; i++) {
-    try { const fd = openSync(lockFile(home), 'wx', 0o600); writeSync(fd, `${pid}\n${startOf(pid) ?? ''}\n`); closeSync(fd); return true; }
+    try { create(lockFile(home), stamp); return true; }
     catch (e) {
       if (e.code !== 'EEXIST') throw e;
-      let held, started; try { [held, started] = readFileSync(lockFile(home), 'utf8').split('\n'); held = Number(held.trim()); started = started?.trim(); } catch { continue; } // gone meanwhile: try again
+      let text; try { text = readFileSync(lockFile(home), 'utf8'); } catch { continue; } // gone meanwhile: try again
+      const [held, started] = holder(text);
       if (held === pid) return true;
+      // A file with no pid yet is a starter between its create and its write: it holds the lock. One that stays so is a dead starter's.
+      if (!held && Date.now() - statSync(lockFile(home), { throwIfNoEntry: false })?.mtimeMs < 2000) return false;
       if (Number.isInteger(held) && held > 0 && same(held, started) && !except.includes(held)) return false;
-      rmSync(lockFile(home), { force: true }); // stale (or half-written by a dead process): take it over
+      try { create(guardFile, stamp); }
+      catch (g) {
+        if (g.code !== 'EEXIST') throw g;
+        let other; try { other = holder(readFileSync(guardFile, 'utf8')); } catch { continue; }
+        if (other[0] !== pid && same(other[0], other[1])) return false; // another starter is taking it over now
+        rmSync(guardFile, { force: true }); // its starter died
+        continue;
+      }
+      try { if (readFileSync(lockFile(home), 'utf8') === text) rmSync(lockFile(home), { force: true }); } catch {}
+      finally { rmSync(guardFile, { force: true }); }
     }
   }
   return false;
 }
 
-// Removes the claim and the lock only while they still name this process, so a newer engine's files are never taken down.
 export function release({ home = engineHome(), pid = process.pid } = {}) {
   let done = false;
   if (readClaim(home)?.pid === pid) { rmSync(claimFile(home), { force: true }); done = true; }

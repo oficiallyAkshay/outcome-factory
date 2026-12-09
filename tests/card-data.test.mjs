@@ -16,10 +16,10 @@ async function serve(db, opts = {}) {
   await new Promise(r => srv.once('listening', r));
   return { srv, base: `http://127.0.0.1:${srv.address().port}` };
 }
-const goal = db => db.upsertTicket({ id: 'G-1', source: 'local', job: 'review', title: 'Goal', body: 'Goal\n\nDone when:\n- [ ] one\n- [ ] two', stage: 'running' });
+const goal = db => db.upsertTicket({ id: 'G-1', source: 'local', job: 'review', title: 'Goal', body: 'Goal\n\nDone when:\n- [ ] one\n- [ ] two' });
 
 test('a ticket the review writes stores the Done-when line it serves, and the children step gives it back', async () => {
-  for (const tracker of [null, 'local', 'fake']) {
+  for (const tracker of ['local', 'fake']) { // every engine has a tracker: the local one when the config names none
     const db = open();
     goal(db);
     let n = 0;
@@ -46,7 +46,7 @@ test('a tracker pull or webhook that does not know the line never clears it; an 
     await ctl.settle();
     assert.equal(db.ticket('L-2').title, 'Child renamed');
     assert.equal(db.ticket('L-2').line, 2, 'the pull kept the stored line');
-    db.upsertTicket({ ...db.ticket('L-2'), line: null });
+    db.upsertTicket({ id: 'L-2', source: 'linear', parent: 'L-1', outcome: 'L-1', job: 'build', title: 'Child', line: null });
     assert.equal(db.ticket('L-2').line, null, 'a write that names line null clears it');
     assert.throws(() => db.upsertTicket({ id: 'L-3', source: 'linear', line: 0 }), /line/);
   });

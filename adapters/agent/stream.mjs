@@ -15,6 +15,7 @@ export function parseStream(text) {
     result: res.result ?? '',
     isError: Boolean(res.is_error),
     subtype: res.subtype ?? null,
+    apiStatus: Number(res.api_error_status) || null, // the HTTP status of a failed model call, when the CLI says one
     sessionId: res.session_id ?? init.session_id ?? null,
     model: init.model ?? null,
     costUsd: res.total_cost_usd ?? res.cost_usd ?? null,

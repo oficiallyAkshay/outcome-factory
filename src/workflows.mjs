@@ -10,7 +10,6 @@ import { screenChildren, fileChild } from './child.mjs';
 const PLACEHOLDER = /\{\{\s*([\w.-]+)\s*\}\}/g;
 const keyOf = (f, i) => f.key ?? String(i + 1);
 
-// The edges between runbooks and workflows: a workflow to each name it lists, a runbook to each workflow step.
 function edges({ runbooks = {}, workflows = {} }) {
   const g = new Map();
   const add = (from, to) => { if (!g.has(from)) g.set(from, new Set()); g.get(from).add(to); };
@@ -20,7 +19,6 @@ function edges({ runbooks = {}, workflows = {} }) {
   return g;
 }
 
-// Every cycle, each once, as a path that starts and ends on the same name.
 export function workflowCycles(world) {
   const g = edges(world);
   const state = new Map();
@@ -70,8 +68,6 @@ function resolveParams(wf, given, { strict }) {
   return out;
 }
 
-// The plan of a workflow: its parameters, the tree of runbooks and workflows it runs, and the tickets it files.
-// Nothing runs and nothing is filed: this is the dry run.
 export function planWorkflow(id, { runbooks = {}, workflows = {}, params = {}, strict = true } = {}) {
   const g = edges({ runbooks, workflows });
   const near = reachable(g, id);
@@ -110,7 +106,6 @@ export function formatPlan(plan, depth = 0) {
   return lines.join('\n');
 }
 
-// Order files so each blocker comes before the tickets it blocks; keep the given order otherwise.
 function fileOrder(files) {
   const byKey = new Map();
   for (const f of files) {
@@ -129,40 +124,27 @@ function fileOrder(files) {
   return order;
 }
 
-// File a plan's tickets through the tracker's create call. Returns { key: ticket id }.
-// With `db` (the running ticket's database) each ticket goes through the shared child filing: the outbound screen,
-// the local fallback when the tracker has no create call, one upsert, and a record on the parent.
-export async function fileTickets(plan, tracker, { parent = null, db = null, adapters = {} } = {}) {
+export async function fileTickets(plan, { parent = null, db, adapters = {}, screen }) {
   const files = plan.files.map((f, i) => ({ ...f, key: keyOf(f, i) }));
   const order = fileOrder(files);
-  if (!order.length) return {};
-  if (!db && typeof tracker?.create !== 'function') throw new Error('no tracker with a create call');
   const ids = {};
-  if (db) {
-    screenChildren(db, adapters, parent, order.map(f => ({ title: f.title, body: f.text ?? null })));
-    for (const f of order) ids[f.key] = await fileChild(db, { ...adapters, tracker }, parent, { title: f.title, body: f.text ?? null, blockers: (f.blockedBy ?? []).map(b => ids[b]), job: f.runbook ?? null, key: `file:${parent ?? ''}:${f.key}` });
-    return ids;
-  }
-  for (const f of order) {
-    const { id } = await tracker.create({ title: f.title, body: f.text ?? null, parent, blockers: (f.blockedBy ?? []).map(b => ids[b]), job: f.runbook ?? null, key: `file:${parent ?? ''}:${f.key}` });
-    ids[f.key] = id;
-  }
+  if (!order.length) return ids;
+  if (typeof adapters.tracker?.create !== 'function') throw new Error('no tracker with a create call');
+  screenChildren(db, screen, parent, order.map(f => ({ title: f.title, body: f.text ?? null })));
+  for (const f of order) ids[f.key] = await fileChild(db, adapters, parent, { title: f.title, body: f.text ?? null, blockers: (f.blockedBy ?? []).map(b => ids[b]), job: f.runbook ?? null, key: `file:${parent ?? ''}:${f.key}` });
   return ids;
 }
 
-// The code step a workflow with files runs first: it files the workflow's tickets under the running ticket.
-// The step is durable, so a finished filing never runs again.
 export function workflowSteps(adapters, cfg) {
   return {
     'workflow.file': async ({ step, ticket, db }) => {
       const plan = planWorkflow(step.with?.workflow ?? step.workflow, { runbooks: cfg.runbooks, workflows: cfg.workflows, params: ticket.params ?? {}, strict: false });
-      return fileTickets(plan, adapters.tracker, { parent: ticket.id, db, adapters });
+      return fileTickets(plan, { parent: ticket.id, db, adapters, screen: cfg.screen });
     },
   };
 }
 
 // Code steps and wait checks from the config's own module: `"code": "./steps.mjs"`.
-// The module exports `code` and `waits`, or a default function (adapters) => ({ code, waits }).
 export async function loadCodeSteps(cfg, adapters = {}) {
   const rel = cfg.code;
   if (!rel) return { code: {}, waits: {} };
@@ -173,8 +155,6 @@ export async function loadCodeSteps(cfg, adapters = {}) {
   return { code: { ...(got.code ?? {}) }, waits: { ...(got.waits ?? {}) } };
 }
 
-// Check every runbook slot and workflow: named code steps, wait checks, runbooks, index files,
-// file blockers and parameters, and cycles. Returns a list of problems; empty means all is well.
 export function checkConfig(cfg, { code = {}, waits = {} } = {}) {
   const { runbooks = {}, workflows = {} } = cfg;
   const problems = [];

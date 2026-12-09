@@ -1,5 +1,5 @@
-// The platform adapter: secrets, the login service, its log, a load guard and sleep prevention.
-// macOS (Keychain, launchd, caffeinate) and Linux (env, systemd --user, systemd-inhibit). Windows is a stub that says so.
+// The platform adapter: the login service, its log, a load guard and sleep prevention.
+// macOS (launchd, caffeinate) and Linux (systemd --user, systemd-inhibit). Windows is a stub that says so.
 // Every OS call goes through `run` (a command runner) or `spawnImpl`, so tests pass fakes and a temp home.
 import { writeFileSync, mkdirSync, rmSync, existsSync, statSync, copyFileSync, renameSync, truncateSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -50,7 +50,6 @@ export function writeService(opts) {
   return f;
 }
 
-// The env names a secret may live under: the name as given, then OF_NAME, then NAME ("linear-key" -> LINEAR_KEY).
 export const envNames = name => {
   const up = name.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
   return [...new Set([name, `OF_${up}`, up])];
@@ -136,7 +135,7 @@ export function createPlatform({
     },
   };
 
-  // Copy-then-truncate, so the service keeps writing to the same open file. Returns true when it rotated.
+  // Copy-then-truncate, so the service keeps writing to the same open file.
   function rotateLog({ path = logPath, maxBytes = 10 * 1024 * 1024, keep = 5 } = {}) {
     if (!existsSync(path) || statSync(path).size <= maxBytes) return false;
     rmSync(`${path}.${keep}`, { force: true });
@@ -157,7 +156,7 @@ export function createPlatform({
     } catch { return sys.freemem(); }
   }
 
-  // Busy when the 1-minute load per CPU passes maxLoad (default 1.75: a Mac in normal use stays under it) or free memory falls under minFree (a share of the total).
+  // maxLoad 1.75 per CPU: a Mac in normal use stays under it. minFree is a share of the total memory.
   async function busy({ maxLoad = 1.75, minFree = 0.05 } = {}) {
     const load = sys.loadavg()[0] / Math.max(1, sys.cpus().length);
     const freeRatio = (await freeBytes()) / sys.totalmem();
