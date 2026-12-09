@@ -78,15 +78,18 @@ export async function screenDiff(diff, { protected: protect = [], maxDeletions =
   add('new-host', lines.filter(l => l.sign === '+' && hostsOf(l.text).some(h => fresh.includes(h))));
   add('secret', lines.filter(l => l.sign === '+' && KEY_SHAPES.some(p => p.test(l.text))));
   const hit = s => words.some(w => w.test(s));
-  add('private-words', [...lines.filter(l => l.sign !== '-' && hit(l.text)), ...paths.filter(hit).map(p => ({ path: p, sign: 'path', text: p }))]);
+  add('private-words', [...lines.filter(l => l.sign !== '-' && hit(l.text)).map(l => ({ ...l, found: found(words, l.text) })), ...paths.filter(hit).map(p => ({ path: p, sign: 'path', text: p, found: found(words, p) }))]);
   return stops;
 }
 
 // texts: { name: text }; one private-words stop names the texts that hit.
 export function screenText(texts, words = []) {
-  const hit = Object.entries(texts).filter(([, t]) => t && words.some(w => w.test(String(t)))).map(([name, t]) => ({ path: name, sign: 'text', text: String(t) }));
+  const hit = Object.entries(texts).filter(([, t]) => t && words.some(w => w.test(String(t)))).map(([name, t]) => ({ path: name, sign: 'text', text: String(t), found: found(words, String(t)) }));
   return hit.length ? [{ rule: 'private-words', lines: hit }] : [];
 }
+
+// The words of the list that a text holds, as written in the text (the owner wants the question to name them, 2026-12-09).
+export const found = (words, s) => [...new Set(words.flatMap(w => { const g = new RegExp(w.source, w.flags.includes('g') ? w.flags : `${w.flags}g`); return [...String(s).matchAll(g)].map(m => m[0]); }))].slice(0, 5);
 
 export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => [l.path, l.sign, l.text])]))).digest('hex');
 

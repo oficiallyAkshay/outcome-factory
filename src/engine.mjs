@@ -1,6 +1,7 @@
 // Build what a job needs from an install's config: runbooks, adapters, code steps and wait checks.
 // The controller and every job process build it the same way, so a job runs the same in either.
 import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
 import { open } from './db.mjs';
 import { loadConfig } from './config.mjs';
 import { resolvePolicy, MODEL_MS } from './policy.mjs';
@@ -11,7 +12,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { github } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal } from './screen.mjs';
-import { cleared } from './questions.mjs';
+import { cleared, backfillQuestionViews } from './questions.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
@@ -21,6 +22,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const co = cfg.companions ?? {};
   // Every lesson writer is held to the screen's word list, read at each check.
   db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen?.wordsFile) });
+  // A question stored in the older wording gets its plain view at start (the entry itself never changes).
+  if (db?.questionsWithoutView) backfillQuestionViews(db, { words: () => privateWords(cfg.screen?.wordsFile) });
   const a = { ...cfg.adapters, ...(!cfg.adapters?.agent && Object.hasOwn(PRESETS, co.agent) && { agent: { preset: co.agent } }) };
   const swap = !co.logins || co.logins === 'claude-swap';
   // adapters.accounts: the pool agent runs draw from (see adapters/accounts). Not set: the logins cswap holds,
@@ -83,14 +86,19 @@ export function screened(adapters, { screen = {}, db } = {}) {
         stops.push(...await screenDiff(diff, { ...screen, words }, host => g.named(host, a)));
       }
       gate(a.ticket, stops);
-      return go(a);
+      const pushed = await go(a);
+      // screen.status: a commit status posted on the pushed head once the screen passed it (a repository rule may require it, such as
+      // `public-scan`), so the merge does not wait on a check no one else posts.
+      if (screen.status && g.status) await g.status({ ...a, context: screen.status, state: 'success', description: 'clean (Outcome Factory outbound screen)' });
+      return pushed;
     },
     async openPr(go, a) { say(a.ticket, { branch: a.branch, title: a.title, body: a.body }); return go(a); },
     async release(go, a) { say(a.ticket, { tag: a.tag, title: a.title, notes: a.notes }); return go(a); },
   });
   return {
     ...adapters,
-    tracker: wrap(adapters.tracker, { async comment(go, ticket, text, key) { say(ticket, { comment: text }); return go(ticket, text, key); } }),
+    // screen.tracker false: the tracker is private, so its comments are not screened for private words.
+    tracker: wrap(adapters.tracker, { async comment(go, ticket, text, key) { if (screen.tracker !== false) say(ticket, { comment: text }); return go(ticket, text, key); } }),
     chat: wrap(adapters.chat, { async post(go, text, o) { say(null, { post: text }); return go(text, o); } }),
     github: code(adapters.github),
     githubFor: adapters.githubFor && (t => code(adapters.githubFor(t))),
@@ -99,9 +107,11 @@ export function screened(adapters, { screen = {}, db } = {}) {
 
 // A repository by name: only a name the config lists (a ticket's `constructor` is no repository).
 const repoOf = (repos, name) => (Object.hasOwn(repos, name) ? repos[name] : undefined);
-function routedAgent(repos, cfg) {
+export function routedAgent(repos, cfg) {
   const made = {};
   const forRepo = name => {
+    // An outcome review has no repository of its own: it reads and writes tickets only, so it runs in a plain folder.
+    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, cwd: cfg.cwd ?? tmpdir() }));
     const r = repoOf(repos, name);
     if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
     return (made[name] ??= cliAgent({ ...cfg, repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined }));

@@ -105,6 +105,11 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       catch (e) { throw pushError(e, branch); }
       return branch;
     },
+    // A commit status on the pushed head: { branch, commit?, context, state, description }.
+    async status({ branch, commit, cwd: dir = cwd, context, state = 'success', description = '' }) {
+      const sha = commit ?? String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}`], dir ? { cwd: dir } : undefined)).trim();
+      await gh('api', `${api}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description}`);
+    },
     async tip({ branch, cwd: dir = cwd }) {
       return String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], dir ? { cwd: dir } : undefined)).trim();
     },
@@ -152,6 +157,8 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
         checks: { failing, pending, cancelled: (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => c.detailsUrl) }, branch: p.headRefName, head: p.headRefOid };
     },
+    // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
+    async view(number) { return json('pr', 'view', String(number), '--json', 'url,state,mergeStateStatus,statusCheckRollup'); },
     async deleteBranch(branch) {
       try { await gh('api', '-X', 'DELETE', `${api}/git/refs/heads/${branch}`); }
       catch (e) { if (!/reference does not exist|HTTP 422|HTTP 404/i.test(String(e.message))) throw e; }

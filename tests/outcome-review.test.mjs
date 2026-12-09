@@ -162,9 +162,11 @@ test('each engine fault is one keyed alarm that counts up, and the outcome revie
   db.upsertTicket({ id: 'X-1', source: 'local', title: 'Held', blockers: ['G-1'], intent: 'open' });
   db.setIntent('G-1-1', 'closed');
   const { closeOutcome } = await import('../src/outcomes.mjs');
-  const tracker = { unblock: async () => { throw new Error('tracker down'); } };
-  await closeOutcome(db, db.ticket('G-1'), { tracker });
-  await closeOutcome(db, db.ticket('G-1'), { tracker });
+  const tracker = { tick: async () => { throw new Error('tracker down'); } };
+  db.raw.prepare(`INSERT INTO lines (outcome, line, text, state, run) VALUES ('G-1', 2, 'Works', 'met', 'G-1#1')`).run();
+  const { tickMet } = await import('../src/outcomes.mjs');
+  await tickMet(db, db.ticket('G-1'), { tracker });
+  await tickMet(db, db.ticket('G-1'), { tracker });
   const alarms = db.alarms();
   assert.equal(alarms.length, 1, 'one record for one fault key');
   assert.equal(alarms[0].count, 2, 'a repeat counts up');
@@ -196,16 +198,53 @@ test('a tick or release that fails then succeeds on a retry clears its alarm', a
   db.upsertTicket({ id: 'X-1', source: 'local', title: 'Held', blockers: ['G-1'], intent: 'open' });
   db.setIntent('G-1-1', 'closed');
   db.raw.prepare(`INSERT INTO lines (outcome, line, text, state, run) VALUES ('G-1', 2, 'Works', 'met', 'G-1#1')`).run();
-  const { closeOutcome, tickMet } = await import('../src/outcomes.mjs');
+  const { tickMet } = await import('../src/outcomes.mjs');
   let down = true;
   const tracker = {
-    tick: async () => { if (down) throw new Error('rate limited'); },
-    unblock: async () => { if (down) throw new Error('tracker down'); } };
+    tick: async () => { if (down) throw new Error('rate limited'); } };
   await tickMet(db, db.ticket('G-1'), { tracker });
-  await closeOutcome(db, db.ticket('G-1'), { tracker });
-  assert.deepEqual(db.alarms().map(a => a.key).sort(), ['release:G-1:X-1', 'tick:G-1:2']);
+  assert.deepEqual(db.alarms().map(a => a.key).sort(), ['tick:G-1:2']);
   down = false;
   await tickMet(db, db.ticket('G-1'), { tracker });
-  await closeOutcome(db, db.ticket('G-1'), { tracker });
   assert.deepEqual(db.alarms(), [], 'a recovered fault is not an open alarm');
+});
+
+test('an outcome review runs for an outcome with no repository of its own, though the repositories are known', async () => {
+  const db = open(':memory:');
+  let reviews = 0;
+  const agent = { run: async () => { reviews++; return { status: 'done', result: 'met', verdict: 'met' }; } };
+  const githubFor = t => { throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); };
+  const adapters = { agent, tracker: fakeTracker(), githubFor };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
+  await drive(c, db, 'G', t => t.stage === 'done');
+  assert.equal(reviews, 1);
+  assert.equal(db.ticket('G').stage, 'done');
+});
+
+test('the routed agent runs a ticket with no repository in a plain folder, and a named repository still needs its entry', async () => {
+  const { routedAgent } = await import('../src/engine.mjs');
+  let cwd;
+  const run = async (cmd, args, opts) => { cwd = opts.cwd; return 'RESULT: done'; };
+  const agent = routedAgent({}, { run, output: 'text', cwd: '/tmp' });
+  const out = await agent.run({ index: 'i.md', ticket: { id: 'G' }, outputs: {} });
+  assert.equal(out.result, 'done');
+  assert.equal(cwd, '/tmp');
+  await assert.rejects(() => agent.run({ index: 'i.md', ticket: { id: 'T', repo: 'nope' }, outputs: {} }), /no repo nope/);
+});
+
+test('closing an outcome keeps the blocks it holds on other tickets: the tracker link stays and is not removed', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'G-1', source: 'local', title: 'Goal', intent: 'open' });
+  db.upsertTicket({ id: 'G-1-1', source: 'local', parent: 'G-1', outcome: 'G-1', title: 'Child', intent: 'open' });
+  db.upsertTicket({ id: 'X-1', source: 'local', title: 'Held', blockers: ['G-1'], intent: 'open' });
+  db.setIntent('G-1-1', 'closed');
+  const { closeOutcome } = await import('../src/outcomes.mjs');
+  const calls = [];
+  const tracker = { unblock: async (...a) => { calls.push(a); } };
+  const r = await closeOutcome(db, db.ticket('G-1'), { tracker });
+  assert.deepEqual(calls, [], 'no relation is removed on the tracker');
+  assert.deepEqual(r.released, [['G-1', 'X-1']]);
+  assert.deepEqual(db.ticket('X-1').blockers, ['G-1'], 'the ticket still lists its blocker');
 });

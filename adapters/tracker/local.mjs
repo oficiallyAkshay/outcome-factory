@@ -31,6 +31,10 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
       const kind = t.kind === 'gate' || gates.some(r => r.test(t.title ?? '')) ? 'gate' : 'work';
       return db.upsertTicket(childTicket(db, { job: defaultJob, ...t, kind })); // fileChild keeps the key's 'made' record
     },
+    async block(blocker, id) {
+      const t = db.ticket(id);
+      if (t && !t.blockers.includes(blocker)) db.upsertTicket({ ...t, blockers: [...t.blockers, blocker] });
+    },
     async unblock(blocker, id) {
       const t = db.ticket(id);
       if (t?.blockers.includes(blocker)) db.upsertTicket({ id, source: t.source, blockers: t.blockers.filter(b => b !== blocker) });

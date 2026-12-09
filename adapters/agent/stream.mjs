@@ -33,3 +33,30 @@ function usageOf(u, cost) {
   };
   return { ...usage, tokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite, cost_usd: cost ?? 0 };
 }
+
+// What an agent is doing, in a few plain words, from one tool call of the stream.
+export function actOf(name, input = {}) {
+  const f = p => String(p ?? '').split('/').filter(Boolean).slice(-2).join('/');
+  const t = { Read: () => `Reading ${f(input.file_path)}`, Edit: () => `Editing ${f(input.file_path)}`, Write: () => `Writing ${f(input.file_path)}`, MultiEdit: () => `Editing ${f(input.file_path)}`,
+    Grep: () => `Searching for ${String(input.pattern ?? '').slice(0, 30)}`, Glob: () => `Finding ${String(input.pattern ?? '').slice(0, 30)}`,
+    Bash: () => (input.description ? String(input.description).replace(/^./, c => c.toUpperCase()) : `Running ${String(input.command ?? '').split('\n')[0].slice(0, 40)}`),
+    WebFetch: () => 'Reading a web page', WebSearch: () => 'Searching the web', Task: () => 'Asking a helper', Agent: () => 'Asking a helper' }[name];
+  return t ? t() : String(name ?? 'Working').replace(/^mcp__[^_]+__/, '').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+}
+
+// A stdout listener for a stream-json run: calls onAct(text) at most once in 1.5 seconds with the newest tool call.
+export function actWatcher(onAct, { gap = 1500, now = () => Date.now() } = {}) {
+  let buf = '', last = -Infinity;
+  return chunk => {
+    buf += chunk; let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (!line.includes('tool_use')) continue;
+      try {
+        const m = JSON.parse(line);
+        const use = m.type === 'assistant' && (m.message?.content ?? []).filter(b => b.type === 'tool_use').at(-1);
+        if (use && now() - last >= gap) { last = now(); onAct(actOf(use.name, use.input)); }
+      } catch {}
+    }
+  };
+}

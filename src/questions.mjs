@@ -1,11 +1,26 @@
 // Questions over many rounds. An answer is a choice, free text, or both. Words are never matched to the offered choices:
 // an answer names a choice only when it is that choice exactly (its label); any other words are a free-text answer.
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
-import { approvalKey, refusal, KEY_SHAPES } from './screen.mjs';
+import { approvalKey, refusal, KEY_SHAPES, screenText } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 
 const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
+
+// A question is read by a person, so its text is kept readable (owner, 2026-12-09): lines of at most 160 characters,
+// at most 8 lines and 1200 characters, no run of spaces. Text that is mostly symbols (a pasted diff or markup)
+// is refused: the writer must say what it asks in plain words.
+export function tidyQuestion(text) {
+  const raw = String(text ?? '').replace(/\r/g, '').trim();
+  const letters = (raw.match(/\p{L}/gu) ?? []).length;
+  if (raw.length >= 20 && letters < raw.replace(/\s/g, '').length * 0.5)
+    throw Object.assign(new Error('a question must be plain words that say what it asks, not pasted code or markup'), { kind: 'fatal' });
+  const lines = raw.split('\n').map(l => l.replace(/[ \t]+/g, ' ').trim()).filter(Boolean).map(l => (l.length > 160 ? `${l.slice(0, 157)}...` : l));
+  const kept = lines.slice(0, 8);
+  if (lines.length > kept.length) kept.push(`...and ${lines.length - kept.length} more`);
+  const out = kept.join('\n');
+  return out.length > 1200 ? `${out.slice(0, 1197)}...` : out;
+}
 
 // A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and returns the open round.
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
@@ -19,7 +34,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
-    db.addEntry({ ticket, kind: 'question', round, body: { text, choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(screen ? { screen } : {}) }, key: `q:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(screen ? { screen } : {}) }, key: `q:${ticket}:${round}` });
     db.refreshStage(ticket);
     return round;
   });
@@ -156,7 +171,7 @@ export function giveInstructions(db, ticket, run, step, keys) {
 
 // A stop of the outbound screen passes only with an Approve of this exact key. A private word is never quoted in the
 // question, nor a file name that may hold one.
-const APPROVE = 'Approve', REFUSE = 'Refuse';
+export const APPROVE = 'Approve', REFUSE = 'Refuse', REMOVE = 'Remove the lines';
 export function cleared(db, ticket, stops) {
   if (!stops.length) return;
   const key = approvalKey(stops);
@@ -164,10 +179,43 @@ export function cleared(db, ticket, stops) {
   const a = q && db.entries(ticket, 'answer').find(x => x.round === q.round);
   const reason = stops.map(s => `${s.rule} (${s.lines.length} ${s.lines.length === 1 ? 'line' : 'lines'})`).join(', ');
   if (choiceOf(q?.body, a?.body) === APPROVE) return;
+  if (a && choiceOf(q?.body, a.body) === REMOVE) throw refusal(`${reason}; the owner chose to remove the stopped lines: take them out of the change and send it again`);
   if (a) throw refusal(`${reason}; the owner refused`);
-  const show = l => (KEY_SHAPES.some(p => p.test(l.text)) ? `${l.path} adds a line that looks like a credential` : `${l.path} ${l.sign}${l.text}`);
-  const quote = s => s.rule === 'private-words' ? s.lines.map(l => (l.sign === 'text' ? `the ${l.path} holds a private word` : 'a changed line or file name holds a private word'))
+  // Plain words, short lines: what stopped and how much, then at most 5 stopped lines cut to 100 characters. A private word is
+  // named (the owner wants it, 2026-12-09); a credential line is never quoted.
+  const show = l => (KEY_SHAPES.some(p => p.test(l.text)) ? `${l.path} adds a line that looks like a credential` : `${l.path} ${l.sign}${String(l.text).replace(/\s+/g, ' ').slice(0, 100)}`);
+  const quote = s => s.rule === 'private-words' ? s.lines.map(l => { const w = (l.found ?? []).map(x => `"${x}"`).join(', '); return l.sign === 'text' ? `the ${l.path} holds a private word${w ? `: ${w}` : ''}` : `${l.path} holds a private word${w ? `: ${w}` : ''}`; })
     : s.rule === 'deletions' ? [`${s.lines.length} removed lines`] : s.lines.map(show);
-  const text = [`The outbound screen stopped this change: ${reason}.`, ...[...new Set(stops.flatMap(quote))]].join('\n');
-  throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text, choices: [APPROVE, REFUSE], screen: key, class: 'security', suggestion: REFUSE, evidence: `the screen's rules that stopped it: ${reason}` } });
+  const all = [...new Set(stops.flatMap(quote))];
+  const text = [`Let this change go out? The outbound screen stopped it: ${reason}.`, ...all.slice(0, 5), ...(all.length > 5 ? [`...and ${all.length - 5} more`] : [])].join('\n');
+  throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text, choices: [{ label: APPROVE, description: 'Let these lines go out.' }, { label: REMOVE, description: 'Take the stopped lines out and send the change again.' }, { label: REFUSE, description: 'Keep them in. This run stops.' }], screen: key, class: 'security', suggestion: REMOVE, evidence: `the screen's rules that stopped it: ${reason}` } });
+}
+
+// ---- Plain wording for stored questions ------------------------------------------------------------------------------
+// A question entry is a decision record and never changes. The plain wording a reader sees is its view (question_views):
+// written with the question when the engine can, and by this backfill for a question stored in the older wording.
+// An outbound-screen stop becomes: "Let this change go out? The outbound screen stopped it: <reason>." and its lines (a
+// private word is named when the screen can find it again in the ticket's title), with Approve, Remove the lines, Refuse.
+export function plainScreenView(body, { title = '', words = [] } = {}) {
+  const m = String(body?.text ?? '').match(/^(?:Let this change go out\? )?The outbound screen stopped (?:this change|it): (.+?)\.?(?:\n|$)/);
+  if (!m) return null;
+  const rest = String(body.text).split('\n').slice(1).map(l => l.trim()).filter(Boolean);
+  const named = screenText({ title }, words)[0]?.lines[0]?.found ?? [];
+  const lines = rest.map(l => (/^the title holds a private word$/.test(l) && named.length ? `the title holds a private word: ${named.map(w => `"${w}"`).join(', ')}` : l));
+  return {
+    text: [`Let this change go out? The outbound screen stopped it: ${m[1]}.`, ...lines].join('\n'),
+    choices: [{ label: APPROVE, description: 'Let these lines go out.' }, { label: REMOVE, description: 'Take the stopped lines out and send the change again.' }, { label: REFUSE, description: 'Keep them in. This run stops.' }],
+    suggestion: REMOVE,
+  };
+}
+
+// Give every question that has no view its plain wording, where it has one. Safe to run at every start: it only adds rows.
+export function backfillQuestionViews(db, { words = () => [] } = {}) {
+  let made = 0;
+  for (const q of db.questionsWithoutView()) {
+    if (!q.body?.screen) continue;
+    const v = plainScreenView(q.body, { title: q.title ?? '', words: words() });
+    if (v) { db.setQuestionView(q.ticket, q.round, v); made++; }
+  }
+  return made;
 }

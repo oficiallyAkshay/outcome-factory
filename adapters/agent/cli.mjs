@@ -2,7 +2,7 @@
 // Another CLI: pick a preset (presets.mjs) or pass cmd, args and output. The prompt goes to the CLI on stdin, never on
 // the command line: a prompt of any size fits (a long one made the spawn fail with E2BIG).
 import { PRESETS } from './presets.mjs';
-import { parseStream } from './stream.mjs';
+import { parseStream, actWatcher } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
@@ -62,7 +62,7 @@ export function cliAgent(cfg = {}) {
 
   const limitMs = (step = {}) => (step.timeout ?? cfg.timeout ?? policy.stepTimeout / 1000) * 1000;
 
-  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build' } = {}) {
+  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', onAct } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = limitMs(step), silent = (set('silent') ?? 20 * 60) * 1000;
     const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model });
@@ -70,7 +70,7 @@ export function cliAgent(cfg = {}) {
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
     // An account may run the CLI through its own launcher (cswap run <n> --), which starts `claude` itself.
     const [cmd, ...head] = account?.wrap && spec.cmd === 'claude' ? account.wrap : [spec.cmd];
-    try { raw = await run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...Object.fromEntries([...BASICS, ...(spec.env ?? [])].flatMap(k => (process.env[k] === undefined ? [] : [[k, process.env[k]]]))), ...vars }, bare: true, input: prompt, signal }); }
+    try { raw = await run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...Object.fromEntries([...BASICS, ...(spec.env ?? [])].flatMap(k => (process.env[k] === undefined ? [] : [[k, process.env[k]]]))), ...vars }, bare: true, input: prompt, signal, ...(onAct && spec.output === 'stream-json' && { onStdout: actWatcher(onAct) }) }); }
     catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) raw = e.out; else throw e; }
     if (spec.output !== 'stream-json') return { text: String(raw), raw: String(raw) };
     const s = parseStream(raw);
@@ -96,7 +96,7 @@ export function cliAgent(cfg = {}) {
         `Earlier step outputs: ${parts.outputs}\n${CONTRACT}`;
       if (db && runId) db.recordInputs(runId, step.id ?? '', { runbook: runbook && JSON.stringify(runbook), rules: text, brief: `${ticket.title ?? ''}\n${ticket.body ?? ''}`, lessons: lessons.length ? lessons.join('\n') : null, merges: merged || null, labels: ticket.labels?.join('\n') || null, prompt, lockfile: lockfile(dir) });
       return env(async (vars, account) => {
-        const { text, stream, raw } = await call(prompt, { dir, step, vars, account, signal });
+        const { text, stream, raw } = await call(prompt, { dir, step, vars, account, signal, onAct: db && runId ? t => { try { db.noteAct(runId, t); } catch {} } : undefined });
         if (db && runId) db.recordInputs(runId, step.id ?? '', { transcript: String(raw).slice(-256 * 1024) }); // the end holds the result; the proof entry holds cost and usage
         let proof;
         if (stream) {

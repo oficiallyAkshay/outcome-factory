@@ -57,9 +57,10 @@ export async function tickMet(db, outcome, { tracker } = {}) {
   }
 }
 
-// Each release is recorded on the outcome, so a retry sends it once. The tracker's release is a projection: one that
-// fails is an alarm and is tried again on the next close, never fails the review.
-export async function closeOutcome(db, outcome, { tracker } = {}) {
+// Close an outcome's gates and note the blocks it (or one of its gates) holds on tickets outside it.
+// The blocks stay on the tracker (owner, 2026-12-09): a ticket whose blocker is done is simply not held by it, and the
+// link keeps showing the order the work ran in. Each note is recorded on the outcome once.
+export async function closeOutcome(db, outcome) {
   const gates = db.children(outcome.id).filter(isGate);
   for (const g of gates) if (!settled(g)) db.setIntent(g.id, 'closed');
   const held = new Set([outcome.id, ...gates.map(g => g.id)]);
@@ -69,10 +70,7 @@ export async function closeOutcome(db, outcome, { tracker } = {}) {
     for (const b of t.blockers.filter(x => held.has(x))) {
       const key = `released:${b}:${t.id}`;
       if (db.entries(outcome.id, 'released').some(e => e.key === key)) continue;
-      try { await tracker?.unblock?.(b, t.id); }
-      catch (e) { db.alarm({ key: `release:${b}:${t.id}`, ticket: outcome.id, text: `could not release ${t.id} from ${b}: ${e.message ?? e}` }); continue; }
       db.addEntry({ ticket: outcome.id, kind: 'released', key, body: { blocker: b, ticket: t.id } });
-      db.clearAlarm(`release:${b}:${t.id}`);
       released.push([b, t.id]);
     }
   }
