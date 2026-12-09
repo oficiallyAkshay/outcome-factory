@@ -16,6 +16,7 @@ import { httpError } from './http-error.mjs';
 import { VERSION } from './update.mjs';
 import { settings, saveSettings, saveLanes, setLaneMode } from './config.mjs';
 import { assertValid } from './schema.mjs';
+import { MODEL_MS } from './policy.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -514,7 +515,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   ];
   // The routes that call a model or start a process: each has a deadline (504 when it passes), an abort signal that
   // fires when the client leaves or the deadline passes, and a share of a small in-flight limit per class, model or process (429 above it).
-  const MODEL = limits.model ?? 200_000, PROC = limits.process ?? 30_000;
+  const MODEL = limits.model ?? MODEL_MS, PROC = limits.process ?? 30_000;
   const guards = new Map([['POST /api/planner', ['model', MODEL]], ['POST /api/planner/stream', ['model', MODEL]], ['GET /api/integrations', ['process', PROC]],
     ['POST /api/integrations/:id/install', ['process', limits.install ?? 6 * 60_000]], ['GET /api/roles', ['process', PROC]], ['POST /api/roles/:role', ['process', PROC]]]);
   // Each class (model calls, process routes) has its own in-flight count, so slow planner calls cannot take every

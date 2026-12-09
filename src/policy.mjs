@@ -28,6 +28,8 @@ export const DEFAULT_LIMITS = {
 
 // How many times a write to the tracker is tried before its failure is recorded on the ticket (the Linear push and the post of a question).
 export const PUSH_TRIES = 3;
+// The API's model-call deadline unless api.modelSeconds sets one: the route and the planner's own call (20 s shorter) both read it.
+export const MODEL_MS = 200_000;
 
 // The one resolved default policy: code that runs without a policy object reads this, never a literal of its own.
 export const DEFAULT_POLICY = resolvePolicy(DEFAULT_LIMITS);
