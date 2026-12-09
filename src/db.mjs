@@ -235,6 +235,10 @@ const MIGRATIONS = [
     BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;`,
   // 35: the wake question of a waiting run (an event of its ticket since a time) reads this index, not the whole events table.
   `CREATE INDEX IF NOT EXISTS events_ticket_at ON events(ticket, at, type);`,
+  // 36: the run's pull request is one recorded fact (meta pr:<run>); a run that has not ended gets it from the step output that held the URL.
+  `INSERT OR IGNORE INTO meta (key,value) SELECT 'pr:'||run, CAST(substr(u, instr(u,'/pull/')+6) AS INTEGER)
+    FROM (SELECT run, json_extract(output, CASE json_type(output) WHEN 'text' THEN '$' ELSE '$.url' END) u FROM steps WHERE run IN (SELECT id FROM runs WHERE ended IS NULL))
+    WHERE u LIKE 'http%/pull/%' GROUP BY run;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 

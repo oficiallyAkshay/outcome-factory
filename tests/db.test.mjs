@@ -363,3 +363,22 @@ test('a transaction inside a transaction is a savepoint: a caught inner error un
   });
   assert.deepEqual(db.entries('N-1', 'note').map(e => e.key).sort(), ['n:after', 'n:outer']);
 });
+
+test('a run that has not ended keeps its pull request across an update from the old shape, which recorded it only in a step output', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'old.db');
+    const first = open(path);
+    for (const id of ['live', 'over']) { first.upsertTicket({ id: `T-${id}`, source: 'test', job: 'build', intent: 'open' }); first.startRun({ id, ticket: `T-${id}`, job: 'build' }); }
+    first.setStep('live', 'make', 'done', { result: 'see https://github.com/o/r/pull/3' });
+    first.setStep('live', 'open', 'done', 'https://github.com/o/r/pull/7');
+    first.setStep('over', 'open', 'done', 'https://github.com/o/r/pull/9');
+    first.moveRun('over', ['running'], 'done');
+    first.raw.exec(`DELETE FROM meta WHERE key LIKE 'pr:%'; UPDATE meta SET value='35' WHERE key='version'`);
+    first.close();
+    const db = open(path);
+    assert.equal(db.pr('live'), 7);
+    assert.equal(db.pr('over'), null);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
