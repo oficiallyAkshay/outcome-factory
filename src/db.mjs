@@ -4,8 +4,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { stageOf, stageFacts, openQuestionRows, doneWhen, OPEN_RUN } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -249,12 +249,12 @@ const MIGRATIONS = [
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
 // Snapshots: the work database holds the only copy of the decision records, so a copy (VACUUM INTO) is kept beside it
-// in <db>.snapshots/, the newest KEEP of them. One is taken before a migration climb and on a timer (see bin/of.mjs).
-const KEEP = 5;
+// in <db>.snapshots/. One is taken before a migration climb and on a timer (see bin/of.mjs). With snapshots.copyTo set,
+// the timer also copies them to that folder, which the same prune rule keeps.
+const KEEP = 5, KEEP_DAYS = 7, DAY = 86_400_000;
 const snapDir = path => `${path}.snapshots`;
-export function snapshots(path) {
-  try { return readdirSync(snapDir(path)).filter(f => /^\d+-v\d+\.db$/.test(f)).sort().reverse().map(f => join(snapDir(path), f)); } catch { return []; }
-}
+const copiesIn = dir => { try { return readdirSync(dir).filter(f => /^\d+-v\d+\.db$/.test(f)).sort().reverse().map(f => join(dir, f)); } catch { return []; } };
+export const snapshots = path => copiesIn(snapDir(path));
 function snapshot(db, path, version, at = Date.now()) {
   const dir = snapDir(path);
   mkdirSync(dir, { recursive: true });
@@ -267,11 +267,21 @@ function snapshot(db, path, version, at = Date.now()) {
   renameSync(tmp, join(dir, name));
   return join(dir, name);
 }
-// The newest KEEP copies stay; a half copy that a kill left behind goes too.
-const prune = path => {
-  for (const old of snapshots(path).slice(KEEP)) rmSync(old, { force: true });
-  try { for (const f of readdirSync(snapDir(path))) if (f.includes('.part')) rmSync(join(snapDir(path), f), { force: true }); } catch { /* no folder yet */ }
-};
+// What a folder of copies keeps: the newest KEEP, the newest pre-migration copy (one from an older schema version) and
+// the newest copy of each of the last KEEP_DAYS days; a half copy that a kill left behind goes too.
+function prune(dir, now = Date.now()) {
+  const files = copiesIn(dir), at = f => Number(basename(f).split('-')[0]), days = new Set();
+  const keep = new Set([...files.slice(0, KEEP), files.find(f => Number(/-v(\d+)\.db$/.exec(f)[1]) < SCHEMA_VERSION)]);
+  for (const f of files) { const d = Math.floor(now / DAY) - Math.floor(at(f) / DAY); if (d < KEEP_DAYS && !days.has(d)) { days.add(d); keep.add(f); } }
+  for (const f of files) if (!keep.has(f)) rmSync(f, { force: true });
+  try { for (const f of readdirSync(dir)) if (f.includes('.part')) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
+}
+// The copies beside the database that the other folder lacks go there; a failure leaves the copies beside the database as they are.
+function mirror(path, dir) {
+  mkdirSync(dir, { recursive: true });
+  for (const f of snapshots(path)) { const to = join(dir, basename(f)); if (!existsSync(to)) { copyFileSync(f, `${to}.part`); renameSync(`${to}.part`, to); } }
+  prune(dir);
+}
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
 function refuse(path, why) {
   const newest = snapshots(path)[0];
@@ -301,12 +311,12 @@ function migrate(db, path) {
       .run(String(SCHEMA_VERSION));
     db.exec('COMMIT');
   } catch (e) { try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back (full disk, IO error) */ } if (copy) rmSync(copy, { force: true }); throw e; }
-  if (copy) prune(path);
+  if (copy) prune(snapDir(path));
 }
 
 const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the controller across processes
 
-export function open(path = ':memory:', { now = () => Date.now() } = {}) {
+export function open(path = ':memory:', { now = () => Date.now(), copyTo = null } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
   let db;
@@ -368,7 +378,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   let held = [];
   const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch(kind)));
   const api = {
-    snapshot: () => { if (path === ':memory:') return null; const copy = snapshot(db, path, SCHEMA_VERSION); prune(path); return copy; },
+    snapshot: () => { if (path === ':memory:') return null; const copy = snapshot(db, path, SCHEMA_VERSION); prune(snapDir(path)); if (copyTo) mirror(path, copyTo); return copy; },
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'), // wake the controller with no new event (work done beside the tick)
@@ -755,6 +765,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (api.lessonRefusal(text)) return null;
       const id = api.lessonId(text);
       st(`INSERT INTO lessons (id,text,scope,status,runs,at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        status=CASE WHEN excluded.status='kept' AND lessons.status='proposed' THEN 'kept' ELSE lessons.status END,
         runs=CASE WHEN ? IS NULL OR EXISTS (SELECT 1 FROM json_each(lessons.runs) WHERE value=?) THEN lessons.runs ELSE json_insert(lessons.runs,'$[#]',?) END`)
         .run(id, text.trim(), scope, status, JSON.stringify(source ? [source] : []), now(), source, source, source);
       changed('lesson');

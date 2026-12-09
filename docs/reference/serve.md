@@ -31,7 +31,7 @@ What grows and what prunes it:
 | `entries`, `steps`, `runs`, `run_inputs`, `blobs`, `outcomes`, `lines`, `lessons` | Never. Each tick reads only the open runs, the unhandled events and the runs that still need a disarm. |
 | `alarms` | One row per key; a recovered alarm keeps its row with count 0. |
 | `meta`, intake `kv` | One row per cancelled run that opened a pull request (`disarmed:`) and one per tracker issue; never pruned. |
-| Snapshots of the work database (`<db>.snapshots/`) | The newest 5 are kept. |
+| Snapshots of the work database (`<db>.snapshots/`) | The newest 5, the newest copy from before a migration and the newest copy of each of the last 7 days are kept. With `snapshots.copyTo` (a folder, on another disk or volume; boot key) in the config, each hourly snapshot is also copied there and the same rule prunes that folder; a copy that cannot be written there raises the `snapshot` alarm and leaves the copy beside the database as it is. |
 | Pinned configs (`.config-*.json`) | Removed after an hour, by the serving engine. |
 | `serve.log` | Rotated at 10 MB, 5 files kept. |
 | Worktrees | Removed when the run ends; a run that waits keeps its worktree. |

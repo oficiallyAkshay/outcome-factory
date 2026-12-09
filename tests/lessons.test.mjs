@@ -35,6 +35,18 @@ test('the lesson store keeps one row per text, adds each new source, and refuses
   assert.deepEqual(db.lessons({ status: 'kept' }).map(l => l.id), [id]);
 });
 
+test('a later import with status kept promotes a text stored as proposed, and a retired text stays retired', () => {
+  const db = open();
+  const a = db.keepLesson({ text: 'Name the repository in each ticket' });
+  const b = db.keepLesson({ text: 'Ask before you spend money' });
+  db.setLesson(b, 'retired');
+  db.keepLesson({ text: 'Name the repository in each ticket', status: 'kept', source: 'file:a.md' });
+  db.keepLesson({ text: 'Ask before you spend money', status: 'kept', source: 'file:a.md' });
+  assert.equal(db.lessons().find(l => l.id === a).status, 'kept');
+  assert.deepEqual(db.lessons().find(l => l.id === a).history.map(h => h.status), ['proposed', 'kept']);
+  assert.equal(db.lessons().find(l => l.id === b).status, 'retired');
+});
+
 test('a run reads the kept lessons of its scope: all, its repository and its board', () => {
   const db = open();
   const keep = (text, scope) => db.setLesson(db.keepLesson({ text, scope }), 'kept');

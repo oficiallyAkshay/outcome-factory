@@ -327,6 +327,17 @@ test('the stray sweep interval and the pull backoff cap load from the config', (
   assert.equal(cfg.pullBackoffMaxMinutes, 2);
 });
 
+test('snapshots.copyTo loads against the config folder, is a boot key, and has no default', async () => {
+  const { restartKeys } = await import('../src/config.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'of-snap-'));
+  const f = join(dir, 'c.json');
+  writeFileSync(f, '{}');
+  assert.equal(loadConfig(f).snapshotCopyTo, null);
+  writeFileSync(f, JSON.stringify({ snapshots: { copyTo: '../away' } }));
+  assert.equal(loadConfig(f).snapshotCopyTo, join(dir, '..', 'away').replace(/\/$/, ''));
+  assert.deepEqual(restartKeys({}, { snapshots: { copyTo: 'x' } }), ['snapshots']);
+});
+
 test('an edit to a runbook file alone reloads the config', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   const f = join(dir, 'c.json');

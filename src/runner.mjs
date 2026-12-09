@@ -109,8 +109,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if ((e?.conflict || e?.checksFailed) && step.onConflict) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head,
             text: e.conflict
-              ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run the tests again and commit. ${String(e.message ?? e)}`
-              : `The pull request's checks failed. Read each failing check's log, fix the cause in this branch, run those tests again and commit. ${String(e.message ?? e)}` });
+              ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run only the test files of the files you changed, by path, and commit. ${String(e.message ?? e)}`
+              : `The pull request's checks failed. Read each failing check's log, fix the cause in this branch, run only the test files of the files you changed, by path, and commit. ${String(e.message ?? e)}` });
           if (r) return r;
         }
         return failStep(db, run, sid, e, rules.classes);
@@ -201,8 +201,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // one retry that says what is missing; a second bare question fails the step with that reason.
           const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
           if (lacks) {
-            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-lacks:${run}:${sid}`, body: { text: `Your question left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.` } })) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}`), { kind: 'fatal' }), rules.classes);
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-lacks:${run}:${sid}`, body: { text: `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.` } })) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}: ${q.text.slice(0, 1500)}`), { kind: 'fatal' }), rules.classes);
           }
           const round = await raise(db, ticket.id, { ...q, attachments }, adapters, rules);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
@@ -215,7 +215,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A code step the repository refuses (a push its hooks reject) goes back to the agent with the reason (onFail).
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail,
-            text: `The ${step.id} step failed. Fix the cause in this branch, run the repository's checks again and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
+            text: `The ${step.id} step failed. Fix the cause in this branch, run only the test files of the files you changed, by path, and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
           if (r) return r;
         }
         return failStep(db, run, sid, e, rules.classes);
@@ -332,6 +332,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   if (lost) { log(`${runId} lost its claim`); return { state: 'lost' }; }
   if (db.run(runId)?.state === 'cancelling') cancelled = true;
   if (cancelled) {
+    raw.interruptSteps(runId); // the stopped job left its step running
     finishRun(db, runId, 'cancelled');
     res = { state: 'cancelled' };
   } else if (res.state === 'done') {

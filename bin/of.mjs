@@ -61,7 +61,7 @@ async function boot() {
   try { const b = await bootOne(cfg0); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; } // the reason stays where doctor and status read it
 }
 async function bootOne(cfg0) {
-  const db = open(cfg0.db);
+  const db = open(cfg0.db, { copyTo: cfg0.snapshotCopyTo });
   const cfg = guardBoot(db, cfg0); // a lane the file turns live against a held cutover decision stays held
   let b;
   const { adapters, rules, code, waits } = await buildEngine(cfg, { db });

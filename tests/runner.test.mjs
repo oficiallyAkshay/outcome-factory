@@ -468,6 +468,15 @@ test('a redo is all or nothing: a cut part-way leaves no instruction and no rese
   assert.notEqual(db.step('r4', 'build/make')?.state, 'redo', 'the agent step was not reset alone');
 });
 
+test('a redo instruction tells the agent to run only the test files of the files it changed, by path, as its runbook does', async () => {
+  const { runJob } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  db.upsertTicket(T('R-2', 'build'));
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'push', onFail: 'make' }] };
+  await runJob(db, { run: 'r5', runbook, ticket: db.ticket('R-2'), code: { push: async () => { throw new Error('refused'); } }, adapters: { agent: { run: async () => ({ status: 'done' }) } } });
+  assert.match(db.entries('R-2', 'instruction')[0].body.text, /run only the test files of the files you changed, by path/);
+});
+
 test('every write a job makes through its handle is refused once its run was taken over', () => {
   const db = open(':memory:');
   db.upsertTicket(T('z', 'build'));
@@ -546,6 +555,8 @@ test('a blocked agent that gives no recommendation or evidence is told what is m
   assert.match(res.error, /without a recommendation and its evidence/);
   assert.equal(seen.length, 2, 'one retry');
   assert.match(seen[1].join('\n'), /left out a recommendation and its evidence/);
+  assert.match(seen[1].join('\n'), /Which one\?/, 'the retry keeps the first question');
+  assert.match(res.error, /: Which one\?$/, 'the failure carries the question');
   assert.equal(db.entries('B-1', 'question').length, 0, 'nothing was asked on a default');
 });
 
