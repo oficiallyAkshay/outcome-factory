@@ -65,7 +65,7 @@ Outcome Factory takes the goals you rank and works each one to done, on your own
 - 🔁 **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts.
 - 🙋 **It asks, you decide.** A question comes with options and a recommendation. Only the branch that needs your answer waits.
 - 🧰 **Bring your own tools.** Your tracker, your code host, your coding agents, your chat, on your machine.
-- 📖 **Small enough to read.** About 7,400 lines in 50 files, no dependencies.
+- 📖 **Small enough to read.** About 7,400 lines in 49 files, no dependencies.
 
 ## Lanes
 
