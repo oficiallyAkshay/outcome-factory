@@ -30,6 +30,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `classes` | the built-in list | The owner's classes a stop or a question may carry; a class outside the list becomes `other`. |
 | `port` | `7420` | The port of the API and the web view, on 127.0.0.1 only. |
 | `db` | `state/work.db` | The SQLite file, relative to this folder. Keep `state/` out of git. |
+| `snapshots` | none | `{ "copyTo": "<folder>" }`: a folder on another disk or volume that also receives each hourly copy of the SQLite file. The copies beside the file are `state/work.db.snapshots/`. |
 | `web` | `null` | A folder of web files to serve, or `null` for none. |
 | `runbooks` | `runbooks` | The folder of runbooks. |
 | `workflows` | `workflows` | The folder of workflows. |

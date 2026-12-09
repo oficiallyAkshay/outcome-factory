@@ -4,7 +4,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync } from 'node:fs';
+import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { stageOf, stageFacts, openQuestionRows, doneWhen, OPEN_RUN } from './stage.mjs';
@@ -249,7 +249,8 @@ const MIGRATIONS = [
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
 // Snapshots: the work database holds the only copy of the decision records, so a copy (VACUUM INTO) is kept beside it
-// in <db>.snapshots/. One is taken before a migration climb and on a timer (see bin/of.mjs).
+// in <db>.snapshots/. One is taken before a migration climb and on a timer (see bin/of.mjs). With snapshots.copyTo set,
+// the timer also copies them to that folder, which the same prune rule keeps.
 const KEEP = 5, KEEP_DAYS = 7, DAY = 86_400_000;
 const snapDir = path => `${path}.snapshots`;
 const copiesIn = dir => { try { return readdirSync(dir).filter(f => /^\d+-v\d+\.db$/.test(f)).sort().reverse().map(f => join(dir, f)); } catch { return []; } };
@@ -274,6 +275,12 @@ function prune(dir, now = Date.now()) {
   for (const f of files) { const d = Math.floor(now / DAY) - Math.floor(at(f) / DAY); if (d < KEEP_DAYS && !days.has(d)) { days.add(d); keep.add(f); } }
   for (const f of files) if (!keep.has(f)) rmSync(f, { force: true });
   try { for (const f of readdirSync(dir)) if (f.includes('.part')) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
+}
+// The copies beside the database that the other folder lacks go there; a failure leaves the copies beside the database as they are.
+function mirror(path, dir) {
+  mkdirSync(dir, { recursive: true });
+  for (const f of snapshots(path)) { const to = join(dir, basename(f)); if (!existsSync(to)) { copyFileSync(f, `${to}.part`); renameSync(`${to}.part`, to); } }
+  prune(dir);
 }
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
 function refuse(path, why) {
@@ -309,7 +316,7 @@ function migrate(db, path) {
 
 const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the controller across processes
 
-export function open(path = ':memory:', { now = () => Date.now() } = {}) {
+export function open(path = ':memory:', { now = () => Date.now(), copyTo = null } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
   let db;
@@ -371,7 +378,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   let held = [];
   const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch(kind)));
   const api = {
-    snapshot: () => { if (path === ':memory:') return null; const copy = snapshot(db, path, SCHEMA_VERSION); prune(snapDir(path)); return copy; },
+    snapshot: () => { if (path === ':memory:') return null; const copy = snapshot(db, path, SCHEMA_VERSION); prune(snapDir(path)); if (copyTo) mirror(path, copyTo); return copy; },
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'), // wake the controller with no new event (work done beside the tick)

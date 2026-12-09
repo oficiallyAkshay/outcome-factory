@@ -301,6 +301,26 @@ test('pruning keeps the newest 5, the newest pre-migration copy and the newest c
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('with a copy folder set, a snapshot also lands there and the same prune rule applies; a failed second copy raises but leaves the copy beside the database', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), away = join(dir, 'away');
+    const db = open(path, { copyTo: away });
+    for (let i = 0; i < 8; i++) { db.snapshot(); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3); }
+    const names = d => readdirSync(d).filter(f => f.endsWith('.db')).sort();
+    assert.equal(names(away).length, 5);
+    assert.deepEqual(names(away), names(`${path}.snapshots`));
+    db.close();
+    const file = join(dir, 'a-file');
+    writeFileSync(file, 'x');
+    const bad = open(path, { copyTo: join(file, 'under') }); // a folder cannot be made under a file
+    const before = snapshots(path).length;
+    assert.throws(() => bad.snapshot());
+    assert.equal(snapshots(path).length, Math.min(before + 1, 5), 'the copy beside the database was still taken');
+    bad.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('the tick reads only the cancelled runs that opened a pull request and are not yet disarmed, and a waiting run reads its ticket events through an index', () => {
   const db = open(':memory:');
   for (const id of ['a', 'b', 'c']) { db.upsertTicket({ id: `T-${id}`, source: 'test', job: 'build', intent: 'open' }); db.startRun({ id, ticket: `T-${id}`, job: 'build' }); db.moveRun(id, ['running'], 'cancelled'); }
