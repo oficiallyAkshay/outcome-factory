@@ -1,31 +1,31 @@
 .nochat { width: 100%; max-width: 1200px; margin: clamp(28px, 5vh, 56px) auto 0; }
 .nochat .ncfit { position: relative; width: 100%; }
-.nochat .ncstage { position: absolute; left: 0; top: 0; transform-origin: 0 0; border: 1px solid #26241f; border-radius: 14px; overflow: hidden; background: #0b0b0c; }
+.nochat .ncstage { position: absolute; left: 0; top: 0; transform-origin: 0 0; border: 1px solid #26241f; border-radius: 4px; overflow: hidden; background: #0b0b0c; }
 .nochat .nccap { margin-top: 22px; min-height: 1.5em; text-align: center; font-size: clamp(18px, 2.1vw, 28px); color: #cfcac1; letter-spacing: -0.01em; transition: opacity .3s; }
 .nochat .nccap.off { opacity: 0; }
 .nochat .ncstage .nccv { z-index: 1; position: absolute; left: 0; top: 0; opacity: 0; transition: opacity .6s; }
 .nochat .ncstage .nccv.on { opacity: 1; }
 .nochat .ncstage .nccv .gbar { display: none; }
 /* the chat that gets closed: plain grey, no brand */
-.nochat .ncstage .ncwin { position: absolute; z-index: 3; display: flex; flex-direction: column; background: #202022; border: 1px solid #3b3b3f; border-radius: 12px; overflow: hidden; font: 14px/1.4 -apple-system, "Helvetica Neue", Arial, sans-serif; color: #c9c9cc; transition: background .6s, opacity .35s, transform .35s, border-color .6s; }
+.nochat .ncstage .ncwin { position: absolute; z-index: 3; display: flex; flex-direction: column; background: #202022; border: 1px solid #3b3b3f; border-radius: 4px; overflow: hidden; font: 14px/1.4 -apple-system, "Helvetica Neue", Arial, sans-serif; color: #c9c9cc; transition: background .6s, opacity .35s, transform .35s, border-color .6s; }
 .nochat .ncstage .ncwin.ghost { background: transparent; border-color: #2c2c30; }
 .nochat .ncstage .ncwin.gone { opacity: 0; transform: translateY(8px) scale(.97); }
 .nochat .ncstage .nchead { flex: none; height: 42px; display: flex; align-items: center; gap: 12px; padding: 0 10px 0 16px; background: #2a2a2d; border-bottom: 1px solid #3b3b3f; font-size: 13px; color: #a0a0a5; }
 .nochat .ncstage .nchead b { font-weight: 600; color: #c9c9cc; }
 .nochat .ncstage .nchead .ncwatch { margin-left: auto; font-variant-numeric: tabular-nums; }
-.nochat .ncstage .ncx { width: 26px; height: 26px; border-radius: 6px; border: 0; background: #38383c; color: #c9c9cc; display: grid; place-items: center; transition: transform .15s, background .15s; }
+.nochat .ncstage .ncx { width: 26px; height: 26px; border-radius: 4px; border: 0; background: #38383c; color: #c9c9cc; display: grid; place-items: center; transition: transform .15s, background .15s; }
 .nochat .ncstage .ncx.press { transform: scale(.85); background: #5a5a60; }
 .nochat .ncstage .ncbody { flex: 1; position: relative; overflow: hidden; }
 .nochat .ncstage .nctrack { position: absolute; left: 0; right: 0; top: 0; padding: 14px 18px; will-change: transform; }
 .nochat .ncstage .ncrow { display: flex; flex-direction: column; gap: 7px; margin-bottom: 16px; }
 .nochat .ncstage .ncrow.u { align-items: flex-end; }
 .nochat .ncstage .ncl { display: block; }
-.nochat .ncstage .ncbar { height: 8px; border-radius: 4px; background: #3d3d41; }
-.nochat .ncstage .ncrow.u .ncbar { background: #4a4a50; height: 24px; border-radius: 12px; }
-.nochat .ncstage .nctxt { padding: 6px 13px; border-radius: 14px; background: #4a4a50; color: #e2e2e5; white-space: nowrap; font-size: 14px; }
+.nochat .ncstage .ncbar { height: 8px; border-radius: 2px; background: #3d3d41; }
+.nochat .ncstage .ncrow.u .ncbar { background: #4a4a50; height: 24px; border-radius: 8px; }
+.nochat .ncstage .nctxt { padding: 6px 13px; border-radius: 8px; background: #4a4a50; color: #e2e2e5; white-space: nowrap; font-size: 14px; }
 .nochat .ncstage .ncrow.a .nctxt { background: none; padding: 0; color: #a0a0a5; }
 .nochat .ncstage .ncfoot { flex: none; padding: 12px 14px; background: #202022; border-top: 1px solid #3b3b3f; }
-.nochat .ncstage .ncbox { height: 40px; display: flex; align-items: center; padding: 0 14px; border: 1px solid #4a4a50; border-radius: 10px; color: #8a8a90; background: #2a2a2d; }
+.nochat .ncstage .ncbox { height: 40px; display: flex; align-items: center; padding: 0 14px; border: 1px solid #4a4a50; border-radius: 6px; color: #8a8a90; background: #2a2a2d; }
 .nochat .ncstage .ncbox i { width: 1.5px; height: 18px; margin-left: 2px; background: #e2e2e5; animation: nc-blink 1s steps(1) infinite; }
 @keyframes nc-blink { 50% { opacity: 0; } }
 .nochat .ncstage .ncfx { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
@@ -34,7 +34,7 @@
 @media (prefers-reduced-motion: reduce) { .nochat .ncstage .ncbox i { animation: none; } }
 
 .nochat .ncstage .ncwin.mv { transition: left .8s cubic-bezier(.6,0,.2,1), top .8s cubic-bezier(.6,0,.2,1), width .8s cubic-bezier(.6,0,.2,1), height .8s cubic-bezier(.6,0,.2,1), background .6s, opacity .45s, transform .45s, border-color .6s; }
-.nochat .ncstage .ncwin.sm { font-size: 12px; border-radius: 10px; }
+.nochat .ncstage .ncwin.sm { font-size: 12px; border-radius: 4px; }
 .nochat .ncstage .ncwin.sm .nchead { height: 32px; font-size: 12px; padding-left: 12px; }
 .nochat .ncstage .ncwin.sm .ncwatch { display: none; }
 .nochat .ncstage .ncwin.sm .nctrack { padding: 10px 12px; }
@@ -46,15 +46,15 @@
 .nochat .ncstage .ncwin.sm .ncbox { height: 26px; font-size: 11px; padding: 0 10px; }
 .nochat .ncstage .ncwin.pre { opacity: 0; transform: scale(.92); }
 .nochat .ncstage .ncwin.comp .ncfoot { opacity: 0; transition: opacity .3s; }
-.nochat .ncstage .ncflag { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; border: 1px solid #4a3a22; background: #16140f; color: #e0a458; font-size: 11px; font-weight: 600; }
+.nochat .ncstage .ncflag { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 4px; border: 1px solid #4a3a22; background: #16140f; color: #e0a458; font-size: 11px; font-weight: 600; }
 .nochat .ncstage .ncflag i { width: 7px; height: 7px; border-radius: 50%; background: #e0a458; }
 .nochat .ncstage .ncwait { position: absolute; left: 0; right: 0; bottom: 0; padding: 40px 18px 14px; background: linear-gradient(rgba(32,32,34,0), #202022 38%); }
 .nochat .ncstage .ncwait p { color: #e2e2e5; font-size: 14px; margin-bottom: 10px; }
 .nochat .ncstage .ncopts { display: flex; gap: 8px; }
-.nochat .ncstage .ncopt { padding: 7px 14px; border-radius: 8px; border: 1px solid #55555b; background: #323236; color: #e2e2e5; font: inherit; font-size: 13px; transition: background .15s, transform .15s; }
+.nochat .ncstage .ncopt { padding: 7px 14px; border-radius: 5px; border: 1px solid #55555b; background: #323236; color: #e2e2e5; font: inherit; font-size: 13px; transition: background .15s, transform .15s; }
 .nochat .ncstage .ncopt.press { background: #66666c; transform: scale(.96); }
 .nochat .ncstage .ncsq { position: absolute; left: 14px; right: 14px; top: 12px; opacity: 0; transition: opacity .5s .1s; display: flex; flex-direction: column; gap: 9px; }
-.nochat .ncstage .ncsq b { display: block; height: 7px; border-radius: 4px; background: #4a4a50; }
+.nochat .ncstage .ncsq b { display: block; height: 7px; border-radius: 2px; background: #4a4a50; }
 .nochat .ncstage .ncsq u { display: flex; gap: 6px; flex-wrap: wrap; text-decoration: none; }
 .nochat .ncstage .ncsq u i { width: 18px; height: 18px; border-radius: 3px; background: #3d3d41; }
 .nochat .ncstage .ncwin.comp .ncsq { opacity: 1; }
@@ -62,3 +62,7 @@
 .nochat .ncstage .ncold { position: absolute; left: 0; right: 0; top: 18px; z-index: 4; text-align: center; font-size: 14px; letter-spacing: .08em; text-transform: uppercase; color: #9a958c; opacity: 0; transition: opacity .6s; }
 .nochat .ncstage .ncold.on { opacity: 1; }
 .nochat .ncstage .nccur { position: absolute; left: 0; top: 0; z-index: 20; width: 22px; height: 22px; opacity: 0; pointer-events: none; }
+
+.nochat .ncstage .ncwin.sm .ncrow.u .ncbar { border-radius: 6px; }
+.nochat .ncstage .ncwin.sm .nctxt { border-radius: 6px; }
+.nochat .ncstage .ncm { position: absolute; display: block; z-index: 2; pointer-events: none; }

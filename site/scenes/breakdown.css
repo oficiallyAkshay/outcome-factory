@@ -49,3 +49,21 @@
 @keyframes bd-pu { 0% { box-shadow: 0 0 0 0 rgba(247,248,248,.5); } 100% { box-shadow: 0 0 0 10px rgba(247,248,248,0); } }
 .breakdown.breakdown .bd-cursor { position: absolute; left: 0; top: 0; z-index: 8; pointer-events: none; opacity: 0; transition: transform 1s cubic-bezier(.4,0,.2,1), opacity .3s; margin: -3px 0 0 -5px; }
 .breakdown.breakdown .bd-opimg { display: block; width: 100%; height: 40px; object-fit: cover; border-radius: 4px; margin-top: 6px; }
+.breakdown.breakdown { width: min(1240px, 100%); }
+.breakdown.breakdown .bd-stage { grid-template-columns: 290px minmax(0,1fr); }
+.breakdown.breakdown .oc-none:empty { display: none; }
+.breakdown.breakdown .oc-row.m .oc-none { color: var(--ok); font-style: normal; font-weight: 560; }
+.breakdown.breakdown .oc-none[data-w="Passed"] { color: var(--ok); font-style: normal; font-weight: 560; }
+.breakdown.breakdown .bd-dw { padding: 8px 14px 0; font-size: 11px; font-weight: 560; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.breakdown.breakdown .oc.reached .oc-tt, .breakdown.breakdown .oc.reached .oc-card .oc-tt { color: var(--text); opacity: 1; }
+.breakdown.breakdown .oc-tk.bd-amb { background: var(--acc); box-shadow: none; color: var(--acc-ink); }
+.breakdown.breakdown .oc-tk.bd-amb::after { content: "?"; font-size: 10px; font-weight: 700; width: auto; height: auto; background: none; -webkit-mask: none; mask: none; }
+.breakdown.breakdown .bd-count { margin-top: auto; font-size: 14px; color: var(--muted); line-height: 1.5; min-height: 4.5em; }
+.breakdown.breakdown .bd-cp b { color: var(--text); font-weight: 560; font-size: 16px; }
+.breakdown.breakdown .bd-cp.you, .breakdown.breakdown .bd-cp.you b { color: var(--acc); }
+.breakdown.breakdown .bd-found { position: absolute; left: 0; right: 0; bottom: 34px; text-align: center; font-size: 16px; color: var(--muted); opacity: 0; transition: opacity .26s; }
+.breakdown.breakdown .bd-found.on { opacity: 1; }
+.breakdown.breakdown .bd-opimg { height: 44px; }
+.breakdown.breakdown .bd-reach { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; font-weight: 560; color: var(--ok); }
+.breakdown.breakdown .bd-reach svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.breakdown.breakdown .oc-tt { color: var(--text); }

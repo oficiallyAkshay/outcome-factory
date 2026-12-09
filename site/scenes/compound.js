@@ -22,27 +22,68 @@
   size();
 
   // ---- items: a real component in a wrapper we move with the Web Animations API ---------------------------------------
-  function tf(it, x, y, s) { return 'translate(' + x + 'px,' + y + 'px) scale(' + s + ') translate(-50%,-50%)'; }
-  function mk(node, x, y, s, o) {
-    var d = document.createElement('div'); d.className = 'cp-it'; d.appendChild(node.el); host.appendChild(d);
-    var it = { d: d, n: node, cx: x, cy: y, s: s, o: o };
-    it.w = d.offsetWidth; it.h = d.offsetHeight; d.style.transform = tf(it, x, y, s); d.style.opacity = o; return it;
+  function tf(o) { return 'translate(' + o.cx + 'px,' + o.cy + 'px) scale(' + o.sx + ',' + o.sy + ') translate(-50%,-50%)'; }
+  function mk(node, x, y, s, o, behind) {
+    var d = document.createElement('div'); d.className = 'cp-it';
+    d.appendChild(node.el);
+    if (behind) host.insertBefore(d, behind.d); else host.appendChild(d);
+    var it = { d: d, n: node, cx: x, cy: y, sx: s, sy: s, o: o };
+    it.w = d.offsetWidth; it.h = d.offsetHeight; d.style.transform = tf(it); d.style.opacity = o; return it;
   }
-  function go(it, t, ms, delay) {
-    it.h = it.d.offsetHeight;
-    var from = { transform: tf(it, it.cx, it.cy, it.s), opacity: it.o };
-    var to = { cx: it.cx, cy: it.cy, s: it.s, o: it.o }; for (var k in t) to[k] = t[k];
-    it.cx = to.cx; it.cy = to.cy; it.s = to.s; it.o = to.o;
-    var end = { transform: tf(it, to.cx, to.cy, to.s), opacity: to.o };
-    it.d.style.transform = end.transform; it.d.style.opacity = end.opacity;
+  function go(it, t, ms, delay, opt) {
+    opt = opt || {}; it.h = it.d.offsetHeight;
+    var from = { cx: it.cx, cy: it.cy, sx: it.sx, sy: it.sy, o: it.o }; for (var k in (opt.from || {})) from[k] = opt.from[k];
+    for (var j in t) { if (j === 's') { it.sx = it.sy = t.s; } else it[j] = t[j]; }
+    it.d.style.transform = tf(it); it.d.style.opacity = it.o;
     if (reduced || !ms) return Promise.resolve();
-    var a = it.d.animate([from, end], { duration: ms, easing: EASE, delay: delay || 0, fill: 'backwards' });
-    return a.finished.catch(function () {});
+    var kf = [{ transform: tf(from), opacity: from.o }];
+    if (opt.fade) kf.push({ opacity: it.o, offset: opt.fade });
+    kf.push({ transform: tf(it), opacity: it.o });
+    return it.d.animate(kf, { duration: ms, easing: EASE, delay: delay || 0, fill: 'backwards' }).finished.catch(function () {});
   }
   function rm(it) { if (it && it.d.parentNode) it.d.parentNode.removeChild(it.d); }
+  function rectOf(e) { var a = e.getBoundingClientRect(), b = stage.getBoundingClientRect(); return { x: a.left - b.left, y: a.top - b.top, w: a.width, h: a.height, cx: a.left - b.left + a.width / 2, cy: a.top - b.top + a.height / 2 }; }
+  function bbox(list) {
+    var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    list.forEach(function (r) { x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h); });
+    return { w: x1 - x0, h: y1 - y0, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
+  }
   function cellsOf(it) { return [].slice.call(it.d.querySelectorAll('.oc-row .oc-tk')); }
-  function centreOf(e) { var a = e.getBoundingClientRect(), b = stage.getBoundingClientRect(); return { x: a.left - b.left + a.width / 2, y: a.top - b.top + a.height / 2, w: a.width }; }
-  function topOf(it) { return it.cy - it.h * it.s / 2; }
+  function topOf(it) { return it.cy - it.h * it.sy / 2; }
+  // The frame of a new card grows out of the box its parts make together, then the parts travel into it.
+  function grow(T, srcs, ms) {
+    var bb = bbox(srcs.map(function (s) { return rectOf(s.d); }));
+    return go(T, { o: 1 }, ms, 0, { from: { cx: bb.cx, cy: bb.cy, sx: bb.w / T.w, sy: bb.h / T.h, o: 0 }, fade: .3 });
+  }
+  // One thing becomes a part of the next: same element, moved and squeezed onto the part's box; the part shows as it lands.
+  function fold(src, part, uni, ms, delay) {
+    var r = rectOf(part); src.h = src.d.offsetHeight;
+    var sx = r.w / src.w, sy = uni ? sx : r.h / src.h;
+    return go(src, { cx: r.cx, cy: r.cy, sx: sx, sy: sy }, ms, delay);
+  }
+  function land(T, srcs) { T.d.classList.remove('cp-hp', 'cp-hpc'); return Promise.all(srcs.map(function (s) { return go(s, { o: 0 }, 220); })).then(function () { srcs.forEach(rm); }); }
+  // Height change of a card that stays one card (a card closing, a card reaching).
+  function reshape(it, fn, ms) {
+    var h0 = it.d.offsetHeight; fn(); var h1 = it.d.offsetHeight; it.h = h1;
+    if (reduced || h0 === h1) return Promise.resolve();
+    it.d.style.overflow = 'hidden';
+    return it.d.animate([{ height: h0 + 'px' }, { height: h1 + 'px' }], { duration: ms, easing: EASE }).finished.catch(function () {}).then(function () { it.d.style.overflow = ''; });
+  }
+  function closeCard(it, ms) {
+    var h0 = it.d.offsetHeight; it.d.classList.add('cp-clip'); var h1 = it.d.offsetHeight; it.d.classList.remove('cp-clip'); it.h = h1;
+    if (reduced) { it.d.classList.add('cp-clip'); return Promise.resolve(); }
+    it.d.style.overflow = 'hidden';
+    var a = it.d.animate([{ height: h0 + 'px' }, { height: h1 + 'px' }], { duration: ms, easing: EASE, fill: 'forwards' });
+    return a.finished.catch(function () {}).then(function () { it.d.classList.add('cp-clip'); it.d.style.overflow = ''; a.cancel(); });
+  }
+  function deco(n, mode) {
+    var oc = n.oc;
+    function run() {
+      if (mode === 'row') oc.querySelectorAll('.oc-row .lb').forEach(function (lb) { if (!lb.querySelector('.cp-tag')) { var t = document.createElement('b'); t.className = 'cp-tag'; t.textContent = 'Done when'; lb.insertBefore(t, lb.firstChild); } });
+      else { var card = oc.querySelector('.oc-card'), rows = card && card.querySelector('.oc-rows'); if (rows && !oc.classList.contains('done') && !card.querySelector('.cp-dw')) { var h = document.createElement('div'); h.className = 'cp-dw'; h.textContent = 'Done when'; card.insertBefore(h, rows); } }
+    }
+    new MutationObserver(run).observe(oc, { childList: true }); run(); return n;
+  }
 
   // ---- run control -----------------------------------------------------------------------------------------------------
   var gen = 0, STOP = {};
@@ -64,13 +105,14 @@
   function addSq() { if (hist.children.length < 14) hist.appendChild(U.cell('d')); }
 
   // ---- the content -----------------------------------------------------------------------------------------------------
-  var TITLES = { 4: 'The game is out everywhere', 5: 'The studio pays for itself', 6: 'Five games in five years', 7: "A life's work", 8: 'Level 8', 9: 'Level 9' };
-  var SIBS = { 5: ['A second game is out', 'A third game is out'], 6: ['Games four and five are out', 'A fan community runs itself'], 7: ['A craft you can teach', 'A name people trust'], 8: ['Done', 'Done'], 9: ['Done', 'Done'] };
+  var TITLES = { 4: 'The game is out everywhere', 5: 'The studio pays for itself', 6: 'Five games in five years', 7: "A life's work" };
+  var SIBS = { 5: ['A second game is out', 'A third game is out'], 6: ['Games four and five are out', 'A fan community runs itself'], 7: ['A craft you can teach', 'A name people trust'] };
   function compound(title, kids, holds) { return U.outcomeNode({ id: 'OF-11', title: title, kids: kids.map(function (t, i) { return { id: 'OF-' + (30 + i), title: t, holds: !!holds && i === 0 }; }) }); }
   function reachedCard(title, id) { var n = U.outcomeNode({ id: id || 'OF-13', title: title }); n.setReached(true); return n; }
   var LINE = function (t, st) { return { text: t, met: st === 'met', tickets: st === 'met' ? ['d', 'd', 'd'] : ['o', 'o', 'o'] }; };
-  var lineCard = function (t) { var n = U.outcomeNode({ id: 'OF-1', title: '', open: true, lines: [LINE(t, 'todo')] }); n.el.classList.add('cp-line'); return n; };
+  var lineCard = function (t) { var n = U.outcomeNode({ id: 'OF-1', title: '', open: true, width: 520, lines: [LINE(t, 'todo')] }); n.el.classList.add('cp-line'); return deco(n, 'row'); };
   var ticket = function (t, st) { return U.ticketCard({ id: 'OF-' + (100 + Math.floor(Math.random() * 90)), title: t, state: st || 'n', width: 212 }); };
+  var sleepA = function (ms) { return A(sleep(ms)); };
 
   var firstTicket = null;
   function clearAll() { host.replaceChildren(host.querySelector('.gwires') || document.createElement('i')); hist.replaceChildren(); lab.classList.remove('on'); }
@@ -87,87 +129,96 @@
     cap('Tickets add up to lines. Lines to outcomes. Outcomes to bigger ones. Without limit.');
     for (var i = 0; i < 4; i++) addSq();
   }
+  function pop(it, y) { go(it, { cy: y + 18, s: it.sx * .93, o: 0 }, 0); return go(it, { cy: y, s: it.sx / .93, o: 1 }, 520); }
 
   async function story(first) {
     var T1 = firstTicket, s1 = 2.0 * Fr, row = 1.15 * Fr, rs = 1.15 * Fc, ss = 1.0 * Fc;
     // 1. TICKET
-    if (!first || !T1) { showTicketFrame(); T1 = firstTicket; T1.n.setState('n'); await A(go(T1, { o: 0, cy: cy + 24, s: s1 * .92 }, 0)); await A(go(T1, { o: 1, cy: cy, s: s1 }, 600)); }
+    if (!first || !T1) { showTicketFrame(); T1 = firstTicket; T1.n.setState('n'); go(T1, { o: 0, cy: cy + 24, s: s1 * .92 }, 0); await A(go(T1, { o: 1, cy: cy, s: s1 }, 700)); }
     setRail(0); cap('One small piece of work.');
-    setLabel('Ticket', 'one piece of work', cy - 52 * 2.0 * Fr, false);
-    await A(sleep(500)); T1.n.setState('r'); await A(sleep(1500)); T1.n.setState('d'); await A(sleep(900));
+    setLabel('Ticket', 'one piece of work', cy - 52 * s1, false);
+    await sleepA(1500); T1.n.setState('r'); await sleepA(2000); T1.n.setState('d'); await sleepA(1400);
     addSq();
-    // 2. DONE WHEN: two more tickets, then the fold into one line
+    // 2. DONE WHEN: two more tickets finish, then all three travel into the three squares of one line
     setRail(1); cap('Pieces add up to a line: what done means.');
-    var gap = 262 * Fr, ry = cy - 52 * Fr;
+    var gap = 262 * Fr, ry = cy - 60 * Fr;
+    setLabel('Tickets', 'three pieces of work', ry - 60 * Fr, false);
     var T2 = mk(ticket('Write the store text', 'n'), cx, ry + 24, row, 0), T3 = mk(ticket('Take the screenshots', 'n'), cx + gap, ry + 24, row, 0);
-    await A(Promise.all([go(T1, { cx: cx - gap, cy: ry, s: row }, 600), go(T2, { cx: cx, cy: ry, o: 1 }, 500, 150), go(T3, { cx: cx + gap, cy: ry, o: 1 }, 500, 300)]));
+    await A(Promise.all([go(T1, { cx: cx - gap, cy: ry, s: row }, 700), go(T2, { cx: cx, cy: ry, o: 1 }, 600, 200), go(T3, { cx: cx + gap, cy: ry, o: 1 }, 600, 400)]));
+    await sleepA(500); T2.n.setState('r'); T3.n.setState('r'); await sleepA(1000); T2.n.setState('d'); await sleepA(500); T3.n.setState('d'); await sleepA(1100);
+    var L1 = mk(lineCard('The store page is ready for Apple'), cx, cy + 100 * Fc, rs, 0, T1); L1.d.classList.add('cp-hpc');
+    var cells = cellsOf(L1);
     setLabel('Done when', 'what finished means', ry - 60 * Fr, false);
-    T2.n.setState('r'); T3.n.setState('r'); await A(sleep(650)); T2.n.setState('d'); await A(sleep(350)); T3.n.setState('d'); await A(sleep(500));
-    var L1 = mk(lineCard('The store page is ready for Apple'), cx, cy + 96 * Fc, rs, 0);
-    await A(go(L1, { o: 1 }, 350));
-    var cells = cellsOf(L1).map(centreOf), cw = cells[0].w;
-    await A(Promise.all([T1, T2, T3].map(function (t, i) { return go(t, { cx: cells[i].x, cy: cells[i].y, s: cw / 212 }, 700, i * 110); })));
-    [T1, T2, T3].forEach(rm);
+    await A(Promise.all([grow(L1, [T1, T2, T3], 900)].concat([T1, T2, T3].map(function (t, i) { return fold(t, cells[i], true, 1000, i * 90); }))));
     L1.n.setLine(0, { text: 'The store page is ready for Apple', met: false, tickets: ['d', 'd', 'd'] });
-    await A(sleep(350)); L1.n.setLine(0, { text: 'The store page is ready for Apple', met: true, tickets: ['d', 'd', 'd'] });
-    addSq(); await A(sleep(500));
-    await A(go(L1, { cy: cy, s: rs }, 500)); await A(sleep(500));
-    // 3. OUTCOME: two more lines pass, three lines fold into one outcome card
+    await A(land(L1, [T1, T2, T3]));
+    await sleepA(500); L1.n.setLine(0, { text: 'The store page is ready for Apple', met: true, tickets: ['d', 'd', 'd'] });
+    addSq(); setLabel('Done when', 'what finished means', topOf(L1), false);
+    await A(go(L1, { cy: cy }, 700)); setLabel('Done when', 'what finished means', topOf(L1), false); await sleepA(1700);
+    // 3. OUTCOME: two more lines pass, the three lines travel into the rows of one outcome card
     setRail(2); cap('Lines add up to an outcome.');
-    var pitch = 78 * Fc, slot = [cy - pitch, cy, cy + pitch];
-    var L2 = mk(lineCard('The game plays start to end'), cx, slot[1] + 20, ss, 0), L3 = mk(lineCard('Twenty players finished level one'), cx, slot[2] + 20, ss, 0);
-    await A(Promise.all([go(L1, { cy: slot[0], s: ss }, 600), go(L2, { cy: slot[1], o: 1 }, 500, 200), go(L3, { cy: slot[2], o: 1 }, 500, 400)]));
-    setLabel('Done when', 'three lines, each passed', slot[0] - 36 * Fc, false);
-    await A(sleep(350)); L2.n.setLine(0, LINE('The game plays start to end', 'met')); await A(sleep(350)); L3.n.setLine(0, LINE('Twenty players finished level one', 'met')); await A(sleep(600));
-    var O = mk(U.outcomeNode({ id: 'OF-12', title: 'The game is live on the App Store', open: true, lines: [LINE('The game plays start to end', 'met'), LINE('The store page is ready for Apple', 'met'), LINE('Twenty players finished level one', 'met')] }), cx, cy, ss, 0);
-    await A(Promise.all([go(O, { o: 1 }, 600), go(L1, { cy: cy, s: .94 * Fc, o: 0 }, 600), go(L2, { cy: cy, s: .94 * Fc, o: 0 }, 600), go(L3, { cy: cy, s: .94 * Fc, o: 0 }, 600)]));
-    [L1, L2, L3].forEach(rm); addSq();
+    var pitch = 82 * Fc, slot = [cy - pitch, cy, cy + pitch];
+    var L2 = mk(lineCard('The game plays start to end'), cx, slot[1], ss, 0), L3 = mk(lineCard('Twenty players finished level one'), cx, slot[2], ss, 0);
+    await A(Promise.all([go(L1, { cy: slot[0], s: ss }, 700), pop(L2, slot[1]), go(L3, { cy: slot[2] + 18, s: ss * .93, o: 0 }, 0)]));
+    await A(pop(L3, slot[2]));
+    setLabel('Done when', 'three lines', slot[0] - 38 * Fc, false);
+    await sleepA(500); L2.n.setLine(0, LINE('The game plays start to end', 'todo').tickets ? { text: 'The game plays start to end', met: false, tickets: ['d', 'd', 'd'] } : 0); await sleepA(450); L2.n.setLine(0, LINE('The game plays start to end', 'met'));
+    await sleepA(450); L3.n.setLine(0, { text: 'Twenty players finished level one', met: false, tickets: ['d', 'd', 'd'] }); await sleepA(450); L3.n.setLine(0, LINE('Twenty players finished level one', 'met')); await sleepA(1300);
+    var O = mk(deco(U.outcomeNode({ id: 'OF-12', title: 'The game is live on the App Store', open: true, lines: [LINE('The game plays start to end', 'met'), LINE('The store page is ready for Apple', 'met'), LINE('Twenty players finished level one', 'met')] }), 'head'), cx, cy, ss, 0, L1);
+    O.d.classList.add('cp-hp');
+    var rows = [].slice.call(O.d.querySelectorAll('.oc-rows .oc-row'));
     setLabel('Outcome', 'a goal, met', topOf(O), false);
-    O.n.setBadge('review'); await A(sleep(1000)); O.n.setBadge(null); O.n.setReached(true); O.n.setOpen(false); await A(sleep(700));
-    // 4. COMPOUND OUTCOME
+    await A(Promise.all([grow(O, [L1, L2, L3], 900), fold(L1, rows[1], false, 1000, 0), fold(L2, rows[0], false, 1000, 90), fold(L3, rows[2], false, 1000, 180)]));
+    await A(land(O, [L1, L2, L3])); addSq();
+    await sleepA(700); O.n.setBadge('review'); await sleepA(1300); await A(reshape(O, function () { O.n.setBadge(null); O.n.setReached(true); O.n.setOpen(false); }, 700));
+    setLabel('Outcome', 'a goal, met', topOf(O), false); await sleepA(1700);
+    // 4. COMPOUND OUTCOME: three outcome cards travel into the three rows of one compound card
     setRail(3); cap('Outcomes add up to a bigger one.');
-    var p4 = 112 * Fc, sl = [cy - p4, cy, cy + p4];
-    var O2 = mk(U.outcomeNode({ id: 'OF-13', title: 'Live on Google Play' }), cx, sl[1] + 20, ss, 0), O3 = mk(U.outcomeNode({ id: 'OF-14', title: 'A website that sells it' }), cx, sl[2] + 20, ss, 0);
-    await A(Promise.all([go(O, { cy: sl[0] }, 600), go(O2, { cy: sl[1], o: 1 }, 500, 200), go(O3, { cy: sl[2], o: 1 }, 500, 400)]));
+    var p4 = 116 * Fc, sl = [cy - p4, cy, cy + p4];
+    var O2 = mk(U.outcomeNode({ id: 'OF-13', title: 'Live on Google Play' }), cx, sl[1], ss, 0), O3 = mk(U.outcomeNode({ id: 'OF-14', title: 'A website that sells it' }), cx, sl[2], ss, 0);
+    go(O3, { cy: sl[2] + 18, s: ss * .93 }, 0);
+    await A(Promise.all([go(O, { cy: sl[0] }, 700), pop(O2, sl[1])])); await A(pop(O3, sl[2]));
     setLabel('Outcomes', 'three goals, met', sl[0] - 44 * Fc, false);
-    await A(sleep(300)); O2.n.setReached(true); await A(sleep(350)); O3.n.setReached(true); await A(sleep(650));
-    var C = mk(compound(TITLES[4], ['The game is live on the App Store', 'Live on Google Play', 'A website that sells it']), cx, cy, rs, 0);
-    await A(Promise.all([go(C, { o: 1 }, 650), go(O, { cy: cy, s: .94 * Fc, o: 0 }, 650), go(O2, { cy: cy, s: .94 * Fc, o: 0 }, 650), go(O3, { cy: cy, s: .94 * Fc, o: 0 }, 650)]));
-    [O, O2, O3].forEach(rm); addSq();
+    await sleepA(400); await A(reshape(O2, function () { O2.n.setReached(true); }, 450)); await sleepA(250); await A(reshape(O3, function () { O3.n.setReached(true); }, 450)); await sleepA(900);
+    var C = mk(compound(TITLES[4], ['The game is live on the App Store', 'Live on Google Play', 'A website that sells it']), cx, cy, rs, 0, O); C.d.classList.add('cp-hp');
+    var kr = [].slice.call(C.d.querySelectorAll('.oc-kid'));
     setLabel('Compound outcome', 'an outcome made of outcomes', topOf(C), false);
-    await A(sleep(1300));
-    // 5+. AGAIN, faster each time
-    var DUR = { 5: 3000, 6: 2000, 7: 1400, 8: 1000, 9: 800 }, prevTitle = TITLES[4];
-    var CAPS = { 5: 'That whole outcome is now one piece of a bigger one.', 6: 'And again.', 7: 'And again.', 8: 'It keeps adding up. There is no top.', 9: 'It keeps adding up. There is no top.' };
-    for (var n = 5; n <= 9; n++) {
-      var T = DUR[n], q = n === 5 ? 1 : 0.6;
+    await A(Promise.all([grow(C, [O, O2, O3], 900), fold(O, kr[0], false, 1000, 0), fold(O2, kr[1], false, 1000, 90), fold(O3, kr[2], false, 1000, 180)]));
+    await A(land(C, [O, O2, O3])); addSq();
+    await sleepA(2000);
+    // 5+. AGAIN: the whole card closes up and becomes one row of the next
+    var DUR = { 5: 2600, 6: 2200, 7: 1800 }, prevTitle = TITLES[4];
+    var CAPS = { 5: 'That whole outcome is now one piece of a bigger one.', 6: 'And again.', 7: 'It keeps adding up. There is no top.' };
+    for (var n = 5; n <= 7; n++) {
+      var T = DUR[n];
       setRail(4, n); cap(CAPS[n]);
-      var R = mk(reachedCard(prevTitle), cx, sl[0], ss, 0);
-      await A(Promise.all([go(C, { cy: sl[0], s: .5 * Fc, o: 0 }, T * .2), go(R, { o: 1 }, T * .2)]));
-      rm(C);
-      var S2 = mk(reachedCard(SIBS[n][0], 'OF-' + (50 + n)), cx, sl[1] + 20, ss, 0), S3 = mk(reachedCard(SIBS[n][1], 'OF-' + (60 + n)), cx, sl[2] + 20, ss, 0);
-      setLabel('Compound outcome', 'level ' + n, sl[0] - 44 * Fc, n <= 6 ? false : true);
-      await A(Promise.all([go(S2, { cy: sl[1], o: 1 }, T * .2), go(S3, { cy: sl[2], o: 1 }, T * .2, T * .08)]));
-      await A(sleep(T * .12));
-      var kids = [prevTitle, SIBS[n][0], SIBS[n][1]], nt = TITLES[n];
-      C = mk(compound(nt, kids, true), cx, cy, rs, 0);
-      await A(Promise.all([go(C, { o: 1 }, T * .26), go(R, { cy: cy, s: .94 * Fc, o: 0 }, T * .26), go(S2, { cy: cy, s: .94 * Fc, o: 0 }, T * .26), go(S3, { cy: cy, s: .94 * Fc, o: 0 }, T * .26)]));
-      [R, S2, S3].forEach(rm); addSq();
-      setLabel('Compound outcome', 'level ' + n, topOf(C), n > 6);
-      prevTitle = nt;
-      await A(sleep(T * .12));
+      await A(Promise.all([closeCard(C, T * .2), go(C, { cy: sl[0], s: ss }, T * .24)]));
+      var S2 = mk(reachedCard(SIBS[n][0], 'OF-' + (50 + n)), cx, sl[1], ss, 0), S3 = mk(reachedCard(SIBS[n][1], 'OF-' + (60 + n)), cx, sl[2], ss, 0);
+      go(S3, { cy: sl[2] + 18, s: ss * .93 }, 0);
+      setLabel('Compound outcome', 'level ' + n, sl[0] - 44 * Fc, false);
+      await A(Promise.all([pop(S2, sl[1]), go(S3, { cy: sl[2], s: ss, o: 1 }, T * .2, T * .08)]));
+      await sleepA(T * .16);
+      var nt = TITLES[n], D = mk(compound(nt, [prevTitle, SIBS[n][0], SIBS[n][1]], true), cx, cy, rs, 0, C); D.d.classList.add('cp-hp');
+      var kk = [].slice.call(D.d.querySelectorAll('.oc-kid'));
+      setLabel('Compound outcome', 'level ' + n, topOf(D), false);
+      var fm = Math.max(800, T * .36);
+      await A(Promise.all([grow(D, [C, S2, S3], fm), fold(C, kk[0], false, fm, 0), fold(S2, kk[1], false, fm, 60), fold(S3, kk[2], false, fm, 120)]));
+      await A(land(D, [C, S2, S3])); addSq();
+      C = D; prevTitle = nt;
+      await sleepA(T * .2);
     }
     // 6. step back: the whole history is one square on one card
-    setRail(4, 10); cap('It keeps adding up. There is no top.');
-    var F = mk(U.outcomeNode({ id: 'OF-1', title: 'Whatever you dream next', open: true, lines: [{ text: 'Everything so far is one piece of it', tickets: ['o', 'd', 'd'] }] }), cx, cy, rs, 0);
-    await A(go(F, { o: 1 }, 500));
-    var fc = centreOf(cellsOf(F)[0]);
+    setRail(4, 8); cap('It keeps adding up. There is no top.');
+    var F = mk(U.outcomeNode({ id: 'OF-1', title: 'Whatever you dream next', open: true, lines: [{ text: 'Everything so far is one piece of it', tickets: ['o', 'd', 'd'] }] }), cx, cy, rs, 0, C);
+    F.d.classList.add('cp-hpc');
+    var fcell = cellsOf(F)[0];
     setLabel('And again', 'no top', topOf(F), false);
-    await A(go(C, { cx: fc.x, cy: fc.y, s: fc.w / 420, o: 1 }, 1000));
-    F.n.setLine(0, { text: 'Everything so far is one piece of it', met: false, tickets: ['d', 'd', 'd'] }); rm(C);
+    await A(Promise.all([grow(F, [C], 900), fold(C, fcell, true, 1100, 0)]));
+    F.n.setLine(0, { text: 'Everything so far is one piece of it', met: false, tickets: ['d', 'd', 'd'] });
+    await A(land(F, [C]));
     hist.style.transition = 'opacity .5s'; hist.style.opacity = 0;
-    await A(sleep(2200));
-    host.style.opacity = 0; lab.classList.remove('on'); await A(sleep(450));
+    await sleepA(2400);
+    host.style.opacity = 0; lab.classList.remove('on'); await sleepA(450);
   }
 
   async function loop() {

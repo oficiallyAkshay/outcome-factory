@@ -6,14 +6,14 @@
 <title>Outcome Factory</title>
 <meta name="description" content="More ideas than hours. Outcome Factory breaks each goal down, works on its own, and asks you only what only you can decide. Open source.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Ctitle%3EOutcome%20Factory%3C%2Ftitle%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%23050505%22%2F%3E%3Ctext%20x%3D%2216%22%20y%3D%2223%22%20font-family%3D%22Helvetica%2CArial%2Csans-serif%22%20font-size%3D%2220%22%20font-weight%3D%22700%22%20text-anchor%3D%22middle%22%20fill%3D%22%238fd08e%22%3EO%3C%2Ftext%3E%3C%2Fsvg%3E">
-<link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="appui.css?v=2">
-<link rel="stylesheet" href="scenes/breakdown.css?v=2">
-<link rel="stylesheet" href="scenes/asking.css?v=2">
-<link rel="stylesheet" href="scenes/workgraph.css?v=2">
-<link rel="stylesheet" href="scenes/verdict.css?v=2">
-<link rel="stylesheet" href="scenes/nochat.css?v=2">
-<link rel="stylesheet" href="scenes/compound.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="appui.css?v=3">
+<link rel="stylesheet" href="scenes/breakdown.css?v=3">
+<link rel="stylesheet" href="scenes/asking.css?v=3">
+<link rel="stylesheet" href="scenes/workgraph.css?v=3">
+<link rel="stylesheet" href="scenes/verdict.css?v=3">
+<link rel="stylesheet" href="scenes/nochat.css?v=3">
+<link rel="stylesheet" href="scenes/compound.css?v=3">
 <!--SCENE-CSS-->
 </head>
 <body>
@@ -72,36 +72,6 @@
   <div class="workgraph" aria-label="A short work graph runs to the end, hands off to the next one, and graphs chain on without end"></div>
 </section>
 
-  <!-- 2. Your order holds: what runs next is your order, and only what it needs jumps the line -->
-  <section class="scene dark tall" id="order">
-    <h2 class="big">Your order <span class="hl k2">holds</span>.</h2>
-    <div class="queue" aria-label="Your ranked goals on the left, the two running now on the right">
-      <div class="qcol"><span class="qlbl">Your order</span><ol class="qlist"></ol></div>
-      <div class="qmid" aria-hidden="true"><span class="qscan"></span></div>
-      <div class="qcol"><span class="qlbl">Running now</span><div class="qslots"><div class="qslot"></div><div class="qslot"></div></div><p class="qwhy"></p></div>
-    </div>
-  </section>
-
-  <!-- 3. AI that answers to you: every piece of work traces to a line you wrote, and reports back -->
-  <section class="scene dark tall" id="answers">
-    <h2 class="big">AI that <span class="hl k3">answers to you</span>.</h2>
-    <div class="trace" aria-label="Your goal, what done means, and the work under each line, reporting back up">
-      <svg class="twires" aria-hidden="true"></svg>
-      <div class="tgoal"><small>Your goal</small>The game from your page is live on the App Store</div>
-      <div class="tlines"></div>
-      <div class="twork"></div>
-    </div>
-  </section>
-
-  <!-- 4. It picks up where it stopped -->
-  <section class="scene dark tall" id="resume">
-    <h2 class="big">It picks up<br><span class="hl k1">where it stopped</span>.</h2>
-    <div class="days" aria-label="A run over nine days: each stop, and where it picked up">
-      <div class="dtrack"></div>
-      <div class="dcount"><div><b class="cOnce">0</b><span>steps done</span></div><div><b class="cStops">0</b><span>stops along the way</span></div><div><b class="cTwice">0</b><span>steps run twice</span></div></div>
-    </div>
-  </section>
-
   <!-- 6. Your taste, written down -->
   <section class="scene warm tall" id="taste">
     <h2 class="big">Your taste,<br>written down.</h2>
@@ -128,14 +98,15 @@
     </div>
   </section>
 
-  <!-- 8. Small enough to read -->
+  <!-- 8. Light, fast, yours -->
   <section class="scene dark tall" id="open">
-    <h2 class="big">Small enough<br>to <span class="hl k1">read</span>.</h2>
-    <div class="size" aria-label="Every file of the engine, sized by its lines">
-      <p class="snum"><b class="sLines">0</b> lines <span class="sFiles"></span></p>
-      <div class="tree"></div>
-      <p class="swhy">It keeps its memory in one local file, and leaves the work to your tools.</p>
-    </div>
+    <h2 class="big">Light.<br><span class="hl k1">Fast</span>. Yours.</h2>
+    <ul class="lite" aria-label="What it is made of">
+      <li><b>0</b><span>dependencies. Nothing to install but the app.</span></li>
+      <li><b>1 file</b><span>holds its memory, on your machine.</span></li>
+      <li><b>Your tools</b><span>Your tracker, your code host, your coding agents.</span></li>
+      <li><b>Open source</b><span>MIT. Read every line.</span></li>
+    </ul>
   </section>
 
   <!-- 9. The end -->
@@ -154,15 +125,15 @@
   <div class="ff-bar" role="group" aria-label="Repository numbers" hidden></div>
 </footer>
 
-<script src="story.js"></script>
-<script src="scenes.js"></script>
-<script src="appui.js?v=2"></script>
-<script src="scenes/breakdown.js?v=2"></script>
-<script src="scenes/asking.js?v=2"></script>
-<script src="scenes/workgraph.js?v=2"></script>
-<script src="scenes/verdict.js?v=2"></script>
-<script src="scenes/nochat.js?v=2"></script>
-<script src="scenes/compound.js?v=2"></script>
+<script src="story.js?v=3"></script>
+<script src="scenes.js?v=3"></script>
+<script src="appui.js?v=3"></script>
+<script src="scenes/breakdown.js?v=3"></script>
+<script src="scenes/asking.js?v=3"></script>
+<script src="scenes/workgraph.js?v=3"></script>
+<script src="scenes/verdict.js?v=3"></script>
+<script src="scenes/nochat.js?v=3"></script>
+<script src="scenes/compound.js?v=3"></script>
 <!--SCENE-JS-->
 </body>
 </html>

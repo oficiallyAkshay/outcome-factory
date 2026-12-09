@@ -122,25 +122,25 @@
       if (!await Z(1700)) return;
       // judge line 1: passed
       n.setReviewStep('Reading line 1'); scanTo(0);
-      if (!await Z(700)) return;
+      if (!await Z(850)) return;
       S.words[0] = 'Passed'; n.setLine(0, 'met'); evShow(0, 'met', 'Evidence.', '8 of 8 levels finished');
-      if (!await Z(1400)) return;
+      if (!await Z(1800)) return;
       // line 2: not passed, and why
       evHide(); n.setReviewStep('Reading line 2'); scanTo(1);
-      if (!await Z(700)) return;
+      if (!await Z(850)) return;
       S.words[1] = 'Not passed'; S.sync(); evShow(1, 'gap', 'Why.', 'Apple sent the store page back: age rating missing');
-      if (!await Z(1500)) return;
+      if (!await Z(1900)) return;
       // line 3: not passed, and why
       evHide(); n.setReviewStep('Reading line 3'); scanTo(2);
-      if (!await Z(700)) return;
+      if (!await Z(850)) return;
       S.words[2] = 'Not passed'; S.sync(); evShow(2, 'gap', 'Why.', 'Only 12 of 20 players finished: crash on older iPhones');
-      if (!await Z(1500)) return;
+      if (!await Z(1900)) return;
       evHide(); S.scan.style.opacity = 0;
       n.setReviewStep('1 passed. 2 not passed.');
       setCap('One line passed. Two did not.');
-      if (!await Z(1500)) return;                                     // the pause on the verdict
+      if (!await Z(1900)) return;                                     // the pause on the verdict
       n.setReviewStep('Filing what is missing');
-      if (!await Z(700)) return;
+      if (!await Z(900)) return;
       var items = [
         { text: 'Fix the crash on older iPhones', row: 2, slot: 1, id: 'OF-42', line: 2 },
         { text: 'Cut the trailer to 30 seconds', row: 1, slot: 0, id: 'OF-41', line: 1 },
@@ -150,11 +150,11 @@
       for (var k = 0; k < items.length; k++) {
         var it = items[k], r = rowW(it.row), ch;
         scanTo(it.row);                                               // the source line lights
-        if (!await Z(400)) return;
+        if (!await Z(500)) return;
         var tk = null, w = null;
-        if (!it.ask) { tk = mkTicket(it.slot, it.id, it.text); w = cv.wire({ el: n.el, portY: r.y - CARD.y }, tk, {}); w.draw(900); }
+        if (!it.ask) { tk = mkTicket(it.slot, it.id, it.text); w = cv.wire({ el: n.el, portY: r.y - CARD.y }, tk, {}); w.draw(1100); }
         ch = el('div', 'vdchip' + (it.ask ? ' ask' : ''), it.text); cv.world.appendChild(ch);
-        await fly(ch, cx + 6, r.y, it.ask ? QP.x : TK[it.slot].x, (it.ask ? QP.y : TK[it.slot].y) + 13, 1000, ok);
+        await fly(ch, cx + 6, r.y, it.ask ? QP.x : TK[it.slot].x, (it.ask ? QP.y : TK[it.slot].y) + 13, 1250, ok);
         if (!ok()) return;
         if (tk) { tk.el.classList.remove('vdhide'); n.setLine(it.line, ['r']); tix[it.id] = tk; }
         else {
@@ -164,7 +164,7 @@
           p.setAttribute('d', U.curveD(cx, r.y, QP.x, QP.y + 13)); cv.svg.appendChild(p); S.askw = p; requestAnimationFrame(function () { p.style.opacity = 1; });
         }
         ch.classList.add('gone');
-        if (!await Z(500)) return;
+        if (!await Z(700)) return;
       }
       S.scan.style.opacity = 0; n.setBadge(null);
       setCap('Filed 2 itself. Asked you 1.');

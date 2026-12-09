@@ -18,6 +18,7 @@
   var TOTAL = 41;
   var CAPS = ['One chat. It stops every time it needs you.', 'Six pieces of work. Six chats to babysit.', 'Same work. Each chat is now one card.', 'It asks only when it needs you. Nothing else waits.', 'No chat. One map. It calls you.', 'The work is a map, not a chat. It calls you only when it needs you.'];
   var QTITLE = 'Which picture leads the store page?';
+  var SLOW = +(new URLSearchParams(location.search).get('slow')) || 1;
   var CELL = { w: 372, h: 232, gx: 14, gy: 14, x0: 28, y0: 60 };
   function cellPos(i) { return { x: CELL.x0 + (i % 3) * (CELL.w + CELL.gx), y: CELL.y0 + Math.floor(i / 3) * (CELL.h + CELL.gy) }; }
   var REALMAIN = { 2: ['u', 'Is it done yet?'], 5: ['a', 'Still working on it…'], 9: ['u', 'Sorry, I lost track. Where were we?'], 13: ['u', 'Can you paste that again?'], 17: ['a', 'Still working on it…'] };
@@ -65,7 +66,7 @@
     function met(k, li) { nodes[k].setLine(li, { text: nodes[k].d.lines[li], met: true, tickets: M[k][li].slice() }); }
     function showNode(k, anim) {
       var n = nodes[k]; n.shown = true; n.el.style.opacity = 1;
-      if (anim && n.el.animate) n.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 450, easing: 'ease-out' });
+      if (anim === true && n.el.animate) n.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 450, easing: 'ease-out' });
       WIRES.forEach(function (w) { if (nodes[w[0]].shown && nodes[w[1]].shown && (w[0] === k || w[1] === k)) cv.wire(nodes[w[0]], nodes[w[1]], { draw: anim ? 700 : 0 }); });
       bits(false);
     }
@@ -110,6 +111,70 @@
     }
     function squares(c, d) {
       var u = el('u'); for (var i = 0; i < d.n[0] + d.n[1]; i++) u.appendChild(el('i')); c.sq.appendChild(u);
+    }
+
+
+    // FLIP morph: the chat window itself becomes the node card (box, radius, colours), its title glides to the node title,
+    // the transcript bars compress into the done-when lines and the ticket squares, then the real node takes over in place.
+    function morph(c, d, i) {
+      var n = nodes[d.k], win = c.win, DUR = 1000 * SLOW, ease = 'cubic-bezier(.5,0,.2,1)';
+      win.classList.remove('mv'); win.style.transition = 'none';
+      var sr = stage.getBoundingClientRect(), wr = win.getBoundingClientRect(), nr = n.el.getBoundingClientRect();
+      var rel = function (r, b) { return { x: (r.left - b.left) / scale, y: (r.top - b.top) / scale, w: r.width / scale, h: r.height / scale }; };
+      var to = rel(nr, sr), from = { l: parseFloat(win.style.left), t: parseFloat(win.style.top), w: parseFloat(win.style.width), h: parseFloat(win.style.height) };
+      var oc = n.el.querySelector('.oc-card'), ttE = n.el.querySelector('.oc-tt'), idE = n.el.querySelector('.oc-id'), hdE = n.el.querySelector('.oc-hd');
+      var tcs = getComputedStyle(ttE), ics = getComputedStyle(idE), hdR = rel(hdE.getBoundingClientRect(), nr);
+      var F = function (el_, kf, o) { return el_.animate(kf, Object.assign({ duration: DUR, easing: ease, fill: 'forwards' }, o || {})); };
+      // frame
+      var wcs = getComputedStyle(win);
+      F(win, [{ left: from.l + 'px', top: from.t + 'px', width: from.w + 'px', height: from.h + 'px', backgroundColor: wcs.backgroundColor, borderColor: wcs.borderTopColor, borderRadius: wcs.borderTopLeftRadius },
+              { left: to.x + 'px', top: to.y + 'px', width: to.w + 'px', height: to.h + 'px', backgroundColor: 'rgb(20,21,22)', borderColor: 'rgb(52,52,58)', borderRadius: '4px' }]);
+      // title bar becomes the card header; chat chrome folds away
+      var hs = getComputedStyle(c.head);
+      F(c.head, [{ height: hs.height, backgroundColor: hs.backgroundColor, borderBottomColor: hs.borderBottomColor }, { height: hdR.h + 'px', backgroundColor: 'rgba(255,255,255,0.035)', borderBottomColor: 'rgba(255,255,255,0)' }]);
+      [].forEach.call(c.head.children, function (k) { if (k !== c.title) F(k, [{ opacity: 1 }, { opacity: 0 }], { duration: DUR * .3 }); });
+      var fs = getComputedStyle(c.win.querySelector('.ncfoot'));
+      var foot = c.win.querySelector('.ncfoot'); foot.style.overflow = 'hidden';
+      F(foot, [{ height: fs.height, paddingTop: fs.paddingTop, paddingBottom: fs.paddingBottom, opacity: 1, borderTopWidth: '1px' }, { height: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0, borderTopWidth: '0px' }]);
+      F(c.body, [{ backgroundColor: 'rgba(0,0,0,0)' }, { backgroundColor: 'rgba(0,0,0,0.38)' }]);
+      // title glides
+      var tr0 = rel(c.title.getBoundingClientRect(), wr), t0cs = getComputedStyle(c.title);
+      var ti = el('span', 'ncm', c.title.textContent);
+      ti.style.cssText = 'left:' + tr0.x + 'px;top:' + tr0.y + 'px;white-space:nowrap;font-family:"Inter Var",-apple-system,sans-serif;font-weight:600;color:' + t0cs.color + ';font-size:' + t0cs.fontSize + ';line-height:' + tr0.h + 'px';
+      c.title.style.visibility = 'hidden'; win.appendChild(ti);
+      var tt = rel(ttE.getBoundingClientRect(), nr);
+      F(ti, [{ left: tr0.x + 'px', top: tr0.y + 'px', fontSize: t0cs.fontSize, lineHeight: tr0.h + 'px', color: t0cs.color }, { left: tt.x + 'px', top: tt.y + 'px', fontSize: tcs.fontSize, lineHeight: tt.h + 'px', color: tcs.color }]);
+      var idm = el('span', 'ncm', d.id); var ir = rel(idE.getBoundingClientRect(), nr);
+      idm.style.cssText = 'left:' + ir.x + 'px;top:' + ir.y + 'px;opacity:0;white-space:nowrap;font-size:' + ics.fontSize + ';line-height:' + ir.h + 'px;color:' + ics.color + ';font-family:"Inter Var",-apple-system,sans-serif';
+      win.appendChild(idm); F(idm, [{ opacity: 0 }, { opacity: 0 }, { opacity: 1 }], { offset: undefined });
+      // transcript bars -> line bars and ticket squares
+      var bars = [], br = c.body.getBoundingClientRect();
+      c.track.querySelectorAll('.ncl').forEach(function (b) { var r = b.getBoundingClientRect(); if (r.top < br.top - 4 || r.bottom > br.bottom + 4) return; bars.push({ src: b, r: rel(r, wr) }); });
+      bars.sort(function (a, b) { return a.r.y - b.r.y; });
+      var lbs = [].map.call(n.el.querySelectorAll('.oc-row .lb'), function (e) { return rel(e.getBoundingClientRect(), nr); });
+      var cls = [].map.call(n.el.querySelectorAll('.oc-row .oc-tk'), function (e) { return rel(e.getBoundingClientRect(), nr); });
+      var nl = Math.floor(bars.length * .6);
+      c.track.style.visibility = 'hidden';
+      var clones = [ti, idm];
+      bars.forEach(function (b, j) {
+        var cs = getComputedStyle(b.src), m = el('span', 'ncm');
+        if (b.src.classList.contains('nctxt')) { m.textContent = b.src.textContent; m.style.cssText += 'overflow:hidden;white-space:nowrap;font-size:' + cs.fontSize + ';padding:0;'; }
+        m.style.left = b.r.x + 'px'; m.style.top = b.r.y + 'px'; m.style.width = b.r.w + 'px'; m.style.height = b.r.h + 'px'; m.style.borderRadius = cs.borderTopLeftRadius;
+        var bg = cs.backgroundColor === 'rgba(0, 0, 0, 0)' ? '#3d3d41' : cs.backgroundColor; m.style.backgroundColor = bg;
+        win.appendChild(m); clones.push(m);
+        var tg, endBg, rad;
+        if (j < nl && lbs.length) { var L = lbs[Math.min(lbs.length - 1, Math.floor(j * lbs.length / nl))]; tg = { x: L.x, y: L.y + (L.h - 6) / 2, w: Math.min(L.w, 70 + (j % 3) * 8), h: 6 }; endBg = '#4a4a50'; rad = '3px'; }
+        else { var C = cls[(j - nl) % cls.length] || { x: 0, y: 0, w: 18, h: 18 }; tg = C; endBg = '#191A1B'; rad = '3px'; }
+        F(m, [{ left: b.r.x + 'px', top: b.r.y + 'px', width: b.r.w + 'px', height: b.r.h + 'px', backgroundColor: bg, color: cs.color, borderRadius: cs.borderTopLeftRadius },
+              { left: tg.x + 'px', top: tg.y + 'px', width: tg.w + 'px', height: tg.h + 'px', backgroundColor: endBg, color: 'rgba(0,0,0,0)', borderRadius: rad }], { duration: DUR * (.8 + (j % 5) * .04) });
+      });
+      // swap: the real node takes over in place, the frame and its contents hand over without a visible change
+      setTimeout(function () {
+        if (!win.isConnected) return;
+        n.el.style.opacity = 1; n.shown = true; bits(false);
+        clones.forEach(function (m) { m.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, fill: 'forwards' }); });
+        setTimeout(function () { c.alive = false; win.remove(); showNode(d.k, 'swap'); }, 240);
+      }, DUR * 1.05);
     }
 
     function stillState() {
@@ -170,22 +235,10 @@
         flag(cells[4], false);
         await wait(100); if (!alive()) return;
 
-        // 3. each chat becomes a card
+        // 3. each chat window IS its card: one object morphs from chat box to node box
         old.classList.remove('on'); setCap(CAPS[2]); cv.el.classList.add('on');
-        cells.forEach(function (c, i) {
-          var d = NODES[i], n = nodes[d.k], r = nodeRect(n), p = cellPos(i);
-          setTimeout(function () {
-            if (!alive()) return;
-            c.win.classList.add('mv', 'comp', 'sm'); squares(c, d); flag(c, false);
-            c.win.style.left = (p.x + CELL.w / 2 - r.w / 2) + 'px'; c.win.style.top = (p.y + CELL.h / 2 - r.h / 2) + 'px'; c.win.style.width = r.w + 'px'; c.win.style.height = r.h + 'px';
-            setTimeout(function () {
-              if (!alive()) return;
-              c.win.style.left = r.x + 'px'; c.win.style.top = r.y + 'px';
-              setTimeout(function () { if (!alive()) return; showNode(d.k, true); c.win.classList.add('gone'); setTimeout(function () { c.alive = false; c.win.remove(); }, 480); }, 750);
-            }, 750);
-          }, i * 130);
-        });
-        await wait(2700); if (!alive()) return;
+        cells.forEach(function (c, i) { flag(c, false); setTimeout(function () { if (alive()) morph(c, NODES[i], i); }, 100 + i * 90 * SLOW); });
+        await wait((1500 + 5 * 90 + 500) * SLOW); if (!alive()) return;
         tb.title.style.opacity = 1; bits(true);
         await wait(500); if (!alive()) return;
 

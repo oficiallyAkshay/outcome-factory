@@ -75,7 +75,7 @@
     await tick(1500, ok);
     // c. you answer
     const opt = q.el.querySelector('.op[data-key="' + (c.pick === 'A' || c.pick === 'C' ? c.pick : 'A') + '"]') || q.el.querySelector('.op');
-    cur.style.transition = 'none'; cur.style.transform = 'translate(' + (W - 60) + 'px,' + (H - 40) + 'px)'; cur.style.opacity = 1; void cur.offsetWidth;
+    cur.style.transition = 'none'; cur.style.transform = 'translate(' + (W - 330) + 'px,' + (H - 110) + 'px)'; cur.style.opacity = 1; void cur.offsetWidth;
     const target = c.pick === 'Ship without level 8' ? q.el.querySelector('.op') : opt;
     moveCur(target, 900); await tick(1000, ok);
     q.pick(c.pick); target.classList.add('ak-click'); await tick(550, ok);
@@ -83,6 +83,10 @@
     q.pressSend(); send.classList.add('ak-click'); await tick(350, ok);
     // d. the work updates
     cur.style.opacity = 0; askBox.close(); node.setQuestionPill(0); cv.redraw();
+    node.setLineTicket(c.line, c.line === 2 ? 3 : 0, 'running');
+    node.setBadge('review', 'Updating the plan'); say('Updating the plan.');
+    await tick(1400, ok);
+    node.setBadge(null);
     node.setLineTicket(c.line, c.line === 2 ? 3 : 0, 'running');
     c.apply(); say(c.cap); setTally(i + 1, [14, 28, 41][i]);
     await tick(2000, ok);
