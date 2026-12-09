@@ -755,6 +755,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       if (api.lessonRefusal(text)) return null;
       const id = api.lessonId(text);
       st(`INSERT INTO lessons (id,text,scope,status,runs,at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        status=CASE WHEN excluded.status='kept' AND lessons.status='proposed' THEN 'kept' ELSE lessons.status END,
         runs=CASE WHEN ? IS NULL OR EXISTS (SELECT 1 FROM json_each(lessons.runs) WHERE value=?) THEN lessons.runs ELSE json_insert(lessons.runs,'$[#]',?) END`)
         .run(id, text.trim(), scope, status, JSON.stringify(source ? [source] : []), now(), source, source, source);
       changed('lesson');
