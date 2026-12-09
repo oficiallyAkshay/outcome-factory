@@ -1780,7 +1780,7 @@
             }
           },
           "400": {
-            "description": "An order that is missing or not a whole number, or a body with a wave (waves are removed).",
+            "description": "An order that is missing or not a whole number.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1911,10 +1911,6 @@
                           "type": "integer"
                         }
                       }
-                    },
-                    "tick_age_ms": {
-                      "type": ["integer", "null"],
-                      "description": "How long ago the engine's last tick finished; null before the first. A loop that is stuck shows as a growing number, and an alarm with key engine:stalled follows."
                     },
                     "capacity_until": {
                       "type": [

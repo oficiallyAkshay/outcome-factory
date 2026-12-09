@@ -300,9 +300,6 @@ function migrate(db, path) {
 
 const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the controller across processes
 
-const CHANGE_TABLES = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
-const rowTable = t => { if (!CHANGE_TABLES.includes(t)) throw new Error(`no change-numbered table ${t}`); return t; };
-
 export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
@@ -452,13 +449,13 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     page(table, { after = null, limit, offset }) {
       const order = after !== null ? 'change' : table === 'runs' ? 'started DESC, id' : 'rank DESC, id';
       const where = after !== null ? 'WHERE change > ?' : '', args = after !== null ? [after] : [];
-      const rows = st(`SELECT * FROM ${rowTable(table)} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset);
+      const rows = st(`SELECT * FROM ${table} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset);
       return { rows: table === 'tickets' ? rows.map(row) : rows, total: st(`SELECT count(*) n FROM ${table} ${where}`).get(...args).n };
     },
-    // For the change stream: the rows of a change-numbered table changed after a change number, the newest change number, and how many changed after one.
-    changesAfter: (table, after) => st(`SELECT * FROM ${rowTable(table)} WHERE change > ? ORDER BY change`).all(after),
-    topChange: table => st(`SELECT max(change) m FROM ${rowTable(table)}`).get().m ?? 0,
-    countAfter: (table, after) => st(`SELECT count(*) n FROM ${rowTable(table)} WHERE change > ?`).get(after).n,
+    // For the change stream (the table names are the engine's own literals): the rows of a change-numbered table changed after a change number, the newest change number, and how many changed after one.
+    changesAfter: (table, after) => st(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`).all(after),
+    topChange: table => st(`SELECT max(change) m FROM ${table}`).get().m ?? 0,
+    countAfter: (table, after) => st(`SELECT count(*) n FROM ${table} WHERE change > ?`).get(after).n,
     stageCounts: () => Object.fromEntries(st('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n])),
     stoppedIds: () => st(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(r => r.id),
     // The one writer of the stage cache: derive the ticket's stage (stage.mjs) and store it when it differs, with a

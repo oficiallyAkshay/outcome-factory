@@ -369,7 +369,7 @@ test('PUT /api/lanes saves the config file, keeps a lane mode, and refuses a dup
   } finally { srv.close(); }
 });
 
-test('PUT /api/outcomes/:id/place sets the order and refuses a wave; tickets carry lane, order and team', async () => {
+test('PUT /api/outcomes/:id/place sets the order; tickets carry lane, order and team', async () => {
   const db = open();
   db.upsertTicket({ id: 'ABC-1', source: 't', job: 'review', repo: 'web-app', team: 'ABC' });
   db.upsertTicket({ id: 'ABC-2', source: 't', job: 'build', parent: 'ABC-1', outcome: 'ABC-1', team: 'ABC' });
@@ -388,7 +388,6 @@ test('PUT /api/outcomes/:id/place sets the order and refuses a wave; tickets car
     assert.equal(kid.order, undefined);
     assert.equal(kid.team, 'ABC');
     assert.deepEqual(await (await fetch(`${base}/api/tickets/ABC-2/why`)).json(), { ticket: 'ABC-2', why: 'starts next in web', explain: 'starts next in web' });
-    assert.equal((await put(base, '/api/outcomes/ABC-1/place', { wave: 2, order: 0 })).status, 400);
     assert.equal((await put(base, '/api/outcomes/ABC-1/place', { order: 1.5 })).status, 400);
     assert.equal((await put(base, '/api/outcomes/ABC-1/place', {})).status, 400);
     assert.equal((await put(base, '/api/outcomes/XYZ-9/place', { order: 0 })).status, 404);
@@ -1240,9 +1239,6 @@ test('a capacity pause shows in stats, why and next; a guard reason shows in sta
     assert.deepEqual(await get('/api/next'), []);
     assert.match((await get('/api/tickets/ABC-1/why')).why, /capacity/);
     assert.ok((await get('/api/stats')).capacity_until > db.now());
-    assert.equal((await get('/api/stats')).tick_age_ms, null);
-    db.meta('tick', db.now() - 5000);
-    assert.ok((await get('/api/stats')).tick_age_ms >= 5000, 'the stats name how long ago the last tick finished');
     db.meta('guard_reason', 'low disk: 1.0 GB free');
     assert.equal((await get('/api/stats')).guard, 'low disk: 1.0 GB free');
     assert.equal(typeof srv.changed, 'function');
