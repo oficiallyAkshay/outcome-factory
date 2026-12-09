@@ -19,7 +19,7 @@ const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'd
 const idOf = key => { const h = createHash('sha256').update(key).digest('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${'89ab'[parseInt(h[16], 16) & 3]}${h.slice(17, 20)}-${h.slice(20, 32)}`; };
 const intentOf = v => (v === 'new' ? 'held' : intentOfState(v));
 
-const RESCAN = 1, RESCAN_HOURS = 72;
+const RESCAN = 2; // bump it to make every install read the whole team once (a derived job, a parent or title change it had skipped)
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
   jobLabels = {}, defaultJob = 'build', parentJob = 'review', // parentJob: the job a parent ticket runs (the outcome review), so every outcome is reviewable
@@ -139,8 +139,11 @@ export function linear({
       const refused = repoLabels.length > 1 ? `two repo labels: ${repoLabels.join(', ')}` : null;
       const repo = refused ? undefined : repoLabels[0] ?? teamRepos[teamOfId(i.identifier)];
       const gate = !i.children?.nodes?.length && !!i.parent && isGate(i);
+      // An outcome head the board wrote as "Parent: ..." with Done-when lines and no child yet has no ticket to build: it runs the outcome review at once,
+      // which files its tickets (not only after children finish). A title pattern that skips such tickets does not skip it.
+      const bareHead = !i.children?.nodes?.length && !gate && /^\s*parent:/i.test(i.title ?? '') && /^\s*(#+\s*)?done when\b/im.test(i.description ?? '');
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, labels: (i.labels?.nodes ?? []).map(l => l.name), rank: -i.sortOrder, priority: i.priority ?? 0,
-        outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
+        outcome: outcomeFor(i), job: i.children?.nodes?.length || bareHead ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
         ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
     },
     // The read position lives in the work database, beside the push cursor, so a restored or recreated database
@@ -149,10 +152,10 @@ export function linear({
       const events = [];
       let since = db?.kv('linear:since') ?? null;
       // A change in Linear that the pull skipped (the issue was out of scope then) is behind the read position for good. Once per rescan
-      // version the pull looks back RESCAN_HOURS, so the engine takes every parent and title change it missed; the events' keys make a repeat harmless.
+      // version the pull reads the whole team, so the engine takes every parent and title change it missed; the events' keys make a repeat harmless.
       const rescan = !!(db && since && db.kv(`linear:rescan:${RESCAN}`) == null);
       const cursor = since;
-      if (rescan) { const back = new Date(Date.now() - RESCAN_HOURS * 3600_000).toISOString(); if (back < since) since = back; }
+      if (rescan) since = null;
       let after = null, newest = cursor;
       do {
         const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };

@@ -19,7 +19,7 @@ test('a parent or title change made in Linear while the pull skipped it is taken
   };
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl, outcomes: ['T-1'] });
   const evs = await t.pull(db);
-  assert.ok(filters[0] < '2026-12-09T16:00:00.000Z', 'the first pull looks back past the read position');
+  assert.equal(filters[0], null, 'the first pull after a rescan version reads the whole team');
   const ev = evs.find(e => e.ticket === 'T-20');
   assert.ok(ev, 'the changed ticket is read');
   assert.equal(ev.payload.parent, null);

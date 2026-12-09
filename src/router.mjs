@@ -28,8 +28,8 @@ export function holdReason(db, t, ctx) {
     if (a.paused) return { code: 'paused', text: `paused: its outcome ${a.id}` };
     p = a.parent;
   }
-  if (!t.job) return { code: 'nojob', text: 'no job is set' };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
+  if (!t.job) return { code: 'nojob', text: 'no job is set' };
   const open = (t.blockers ?? []).filter(b => (ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done');
   if (open.length) return { code: 'blocked', text: `Blocked by ${open.join(', ')}`, open };
   // A blocked outcome holds everything under it, however deep: an outcome's blockers mean its work waits, not only its
