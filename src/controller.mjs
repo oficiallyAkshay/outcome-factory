@@ -271,14 +271,14 @@ export function createController(db, cfg) {
       const holdKey = `${run}:${state}`;
       if (disarmedHold.has(holdKey)) continue;
       // A short fault waits out its retry time and never counts toward the give-up.
-      if (Number(db.meta(`disarmwait:${run}`) ?? 0) > db.now()) continue;
+      if (db.alarmed(`disarmwait:${run}`).until > db.now()) continue;
       const ticket = db.ticket(db.run(run).ticket);
       const steps = db.runSteps(run);
       const n = db.pr(run);
       if (n === null) continue;
       const armId = (steps.find(x => x.output === 'armed' || x.output === MERGE_LATER) ?? steps.find(x => /(^|\/)arm$/.test(x.id)))?.id ?? 'arm';
       const done = () => {
-        db.meta(`disarmwait:${run}`, null); db.meta(`disarmfail:${run}`, null); db.meta(`disarmtransient:${run}`, null);
+        db.clearAlarm(`disarmwait:${run}`); db.clearAlarm(`disarmfail:${run}`);
         if (live) { disarmedHold.add(holdKey); for (const x of steps) if (x.output === 'armed') db.setStep(run, x.id, 'done', MERGE_LATER); }
         else db.meta(`disarmed:${run}`, 1);
       };
@@ -292,14 +292,12 @@ export function createController(db, cfg) {
         // cap: giving up would leave the pull request armed. A fault that keeps failing for good (a repository no longer
         // mapped) is tried a few times, then given up with one alarm, so the scan does not call the tracker on every tick.
         if (kindOf(e) === 'transient') {
-          const n = Number(db.meta(`disarmtransient:${run}`) ?? 0) + 1;
-          db.meta(`disarmtransient:${run}`, n);
-          db.meta(`disarmwait:${run}`, e?.retryAt ?? db.now() + backoff(n, pol('stepBackoff'), pol('stepBackoffMax')));
+          const wait = e?.retryAt ?? db.now() + backoff(db.alarmed(`disarmwait:${run}`).count + 1, pol('stepBackoff'), pol('stepBackoffMax'));
+          db.alarm({ key: `disarmwait:${run}`, until: wait });
           continue;
         }
-        const tries = Number(db.meta(`disarmfail:${run}`) ?? 0) + 1;
-        if (tries < 5) db.meta(`disarmfail:${run}`, tries);
-        else {
+        const tries = db.alarm({ key: `disarmfail:${run}` });
+        if (tries >= 5) {
           db.alarm({ key: `disarm:${run}:${armId}`, ticket: ticket.id, text: `gave up disarming the merge of ${run} after ${tries} tries: ${e.message ?? e}` });
           done();
         }
