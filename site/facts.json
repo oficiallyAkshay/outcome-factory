@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 7165,
+ "lines": 7176,
  "files": 49,
  "dependencies": 0,
  "node": "22.13",
@@ -8,23 +8,23 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 762
+   "lines": 764
   },
   {
    "file": "src/api.mjs",
-   "lines": 642
+   "lines": 641
   },
   {
    "file": "src/controller.mjs",
-   "lines": 531
+   "lines": 529
+  },
+  {
+   "file": "src/runner.mjs",
+   "lines": 355
   },
   {
    "file": "bin/of.mjs",
    "lines": 351
-  },
-  {
-   "file": "src/runner.mjs",
-   "lines": 347
   },
   {
    "file": "adapters/github.mjs",
@@ -32,11 +32,11 @@
   },
   {
    "file": "adapters/tracker/linear.mjs",
-   "lines": 305
+   "lines": 304
   },
   {
    "file": "src/router.mjs",
-   "lines": 283
+   "lines": 282
   },
   {
    "file": "src/config.mjs",
@@ -48,7 +48,7 @@
   },
   {
    "file": "src/steps.mjs",
-   "lines": 204
+   "lines": 209
   },
   {
    "file": "src/workflows.mjs",
@@ -72,7 +72,7 @@
   },
   {
    "file": "adapters/agent/cli.mjs",
-   "lines": 154
+   "lines": 153
   },
   {
    "file": "src/schema.mjs",
@@ -87,16 +87,20 @@
    "lines": 119
   },
   {
-   "file": "src/outcomes.mjs",
-   "lines": 114
-  },
-  {
    "file": "src/setup.mjs",
    "lines": 112
   },
   {
    "file": "src/engine.mjs",
-   "lines": 106
+   "lines": 108
+  },
+  {
+   "file": "src/outcomes.mjs",
+   "lines": 107
+  },
+  {
+   "file": "src/stage.mjs",
+   "lines": 103
   },
   {
    "file": "src/screen.mjs",
@@ -104,7 +108,7 @@
   },
   {
    "file": "adapters/accounts/index.mjs",
-   "lines": 93
+   "lines": 90
   },
   {
    "file": "src/lessons.mjs",
@@ -119,16 +123,8 @@
    "lines": 75
   },
   {
-   "file": "src/stage.mjs",
-   "lines": 75
-  },
-  {
    "file": "src/integrations.mjs",
    "lines": 74
-  },
-  {
-   "file": "adapters/tracker/local.mjs",
-   "lines": 67
   },
   {
    "file": "adapters/exec.mjs",
@@ -141,6 +137,10 @@
   {
    "file": "src/restart.mjs",
    "lines": 52
+  },
+  {
+   "file": "adapters/tracker/local.mjs",
+   "lines": 49
   },
   {
    "file": "src/error-kind.mjs",
