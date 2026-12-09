@@ -59,7 +59,7 @@ export function cliAgent(cfg = {}) {
   const p = PRESETS[preset];
   if (!p && !cfg.cmd) throw new Error(`unknown agent preset: ${preset}`);
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
-  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
+  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}) }) : null;
 
   function argv({ maxTurns, permissionMode, model }) {
     const a = [...spec.args];

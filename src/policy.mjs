@@ -17,8 +17,8 @@ export const DEFAULT_LIMITS = {
   startFails: 5,           // a job that dies this many times before any step wrote fails its run
   cancelKillSeconds: 15,   // a job that has not stopped this long after a cancel is killed
   jobKillSeconds: 5,       // a job that sees a cancel by itself kills its group after this long
-  callSeconds: 120,        // a tick's adapter call, a gh or git read, and an agent interpret call end after this long
-  pushSeconds: 300,        // a git push, and an agent reply to a note, end after this long
+  callSeconds: 120,        // a tick's adapter call, a gh or git read, a worktree's fetch of the remote, and an agent interpret call end after this long
+  pushSeconds: 300,        // a git push, a worktree's other git calls, and an agent reply to a note, end after this long
   killGraceSeconds: 5,     // a timed-out command gets SIGTERM, then SIGKILL after this long
   clockJumpSeconds: 5,     // a wall clock that runs this far ahead of the monotonic one holds claim reclaim for a ttl
   pullBackoffSeconds: 30,  // the base wait after a failed tracker pull; it doubles per failure in a row (config key pullBackoffSeconds wins)
