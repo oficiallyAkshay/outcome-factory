@@ -5,9 +5,9 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings } from './picks.mjs';
-import { takeInstructions, giveInstructions, raise, classOf, answerInstruction } from './questions.mjs';
+import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled } from './questions.mjs';
 import { httpError } from './http-error.mjs';
-import { choiceFaults, askAgain } from './choice-rules.mjs';
+import { choiceFaults, pairFaults, askAgain } from './choice-rules.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
@@ -274,7 +274,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-choices:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, body: { text: askAgain(q.text, faults) } })) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's question was refused twice: ${faults.join('; ')}`), { kind: 'fatal' }), rules.classes);
           }
-          const round = await raise(db, ticket.id, { ...q, attachments }, adapters, rules);
+          // Pairs attached with no choice for each are sent back once; the guess reads file names, so a second time it goes through.
+          const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
+          if (loose.length && db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-pairs:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, body: { text: askAgain(q.text, loose) } })) continue;
+          const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments }, adapters, rules);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };
         }

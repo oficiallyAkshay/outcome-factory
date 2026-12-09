@@ -27,7 +27,7 @@ function inside(root, paths) {
   });
 }
 
-// A choice without its picture (`image` is a data address, too large for a prompt).
+// A choice without its picture (`image` may be a data address, too large for a prompt).
 const wordsOf = choices => choices?.map(c => (typeof c === 'string' ? c : (({ image, ...words }) => words)(c)));
 
 // The prompt budget: when the inputs together pass `budget` characters, the largest are cut first, each to one shared

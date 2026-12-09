@@ -2,6 +2,7 @@
 
 ## Next
 
+- A blocked agent's question has a short title (owner, 2026-12-09: "god awful long unredable question title"): text over 120 characters or over one line is split, the title is its first short question or sentence, and the rest is the first evidence; the agent still reads its whole question with the answer. Two or more before and after pairs attached with no choice for each, with its picture and `multi`, are sent back once. A choice's `image` may be the file name of an attachment.
 - The engine refuses a question that bundles its choices (owner, 2026-12-09, said twice: "Fix all 8 / Fix the numbers I name / Fix none"). A choice for all of them or for "the numbers I name", a question that asks about N findings with fewer than N choices or without `multi`, and a missing impact `description` are refused (`ask`, `PUT /api/questions/:ticket`, an agent's blocked `RESULT`, a review's `question` and `ask`); the agent is asked once more, then the step fails. A pair of plain words ("Yes", "No") needs no description. An agent's `multi` now reaches the question (it was dropped), and a choice may carry its `image`.
 - `filing.apart` (owner, 2026-12-09): `{ "<source ticket>": "<title>" }`. The picks of that source, or of any ticket under it, go to a fix outcome of their own with that title, never into `filing.compound`. Later picks extend it.
 - Every ticket says which new outcomes it filed (owner, 2026-12-09: the card says "Filed new outcome <id>"): `filed`, a list of `{ id, at }`, on `GET /api/tickets` and `GET /api/tickets/:id`.
