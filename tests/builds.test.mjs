@@ -88,7 +88,7 @@ test('a run that ends removes its worktree; a done run whose branch reached the 
 // A git runner for the push tests: real git, in the given folder.
 const realGit = (c, a, o) => new Promise((ok, no) => { try { ok(execFileSync(c, a, { ...o, stdio: 'pipe' }).toString()); } catch (e) { no(Object.assign(new Error(`${c} failed: ${e.stderr}`), { err: String(e.stderr) })); } });
 
-test('a push over a remote branch that is its ancestor is a plain push, and the same tip pushes nothing', async () => {
+test('a push over a remote branch that is its ancestor fast-forwards it under the lease it read, and the same tip pushes nothing', async () => {
   const { remote, repo } = remoteAndClone();
   const calls = [];
   const run = (c, a, o) => { calls.push(a.join(' ')); return realGit(c, a, o); };
@@ -97,10 +97,11 @@ test('a push over a remote branch that is its ancestor is a plain push, and the 
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'a');
   await hub.push({ branch: 'of/T-4' });
   assert.ok(calls.some(c => c.startsWith('push --force-with-lease=refs/heads/of/T-4: ')), 'a new branch must not exist yet');
+  const first = git(remote, 'rev-parse', 'of/T-4');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'b');
   calls.length = 0;
   await hub.push({ branch: 'of/T-4' });
-  assert.ok(calls.some(c => c === `push origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/T-4`), calls.join('\n'));
+  assert.ok(calls.some(c => c === `push --force-with-lease=refs/heads/of/T-4:${first} origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/T-4`), calls.join('\n'));
   assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/T-4'), 'b');
   calls.length = 0;
   await hub.push({ branch: 'of/T-4' });
@@ -129,7 +130,6 @@ test('a refused push carries a kind: a stale lease is transient, a hook that dec
   const fake = err => async (c, a) => {
     if (a[0] === 'rev-parse') return 'aaa\n';
     if (a[0] === 'ls-remote') return 'bbb\trefs/heads/of/T-6\n';
-    if (a[0] === 'merge-base') throw new Error('not an ancestor');
     if (a[0] === 'push') throw new Error(err);
     return '';
   };

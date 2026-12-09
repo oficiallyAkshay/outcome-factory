@@ -103,12 +103,9 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   }, e => { if (isRateFault(e)) throw e; return METHODS; });
   return {
     name: 'github',
-    // Idempotent and safe: read the remote branch first, then push with that value as the lease. A remote branch that
-    // is an ancestor of ours takes a plain push; one that holds other commits (an earlier run of the ticket) is
-    // replaced only if it is still the value read; no remote branch must still be none. Same tip: nothing to push.
-    // Pushes the named local branch, never HEAD: the checkout this runs in may sit on main while the run's work
-    // lives on its own branch (a worktree shares the branch refs).
-    // commit: the exact commit the outbound screen read (tip); the push sends it, never what the branch name points at now.
+    // Idempotent: read the remote branch, then push with that value as the lease, so a branch that moved since the read
+    // is refused; a branch that is not there yet must still not be. Same tip: nothing to push.
+    // Pushes the screened commit to the named branch, never HEAD or what the branch name points at now.
     async push({ branch, commit, cwd: dir = cwd, remote = cfgRemote }) {
       const git = (...a) => run('git', a, dir ? { cwd: dir } : undefined);
       const ref = `refs/heads/${branch}`;
@@ -117,14 +114,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       try { theirs = String(await git('ls-remote', remote, ref)).trim().split(/\s+/)[0] || null; }
       catch (e) { throw pushError(e, branch); }
       if (theirs === ours) return branch;
-      let lease = `--force-with-lease=${ref}:`;
-      if (theirs) {
-        try { await git('fetch', '--quiet', remote, `+${ref}:refs/remotes/${remote}/${branch}`); }
-        catch (e) { throw pushError(e, branch); }
-        const ahead = await git('merge-base', '--is-ancestor', theirs, ours).then(() => true, () => false);
-        lease = ahead ? null : `--force-with-lease=${ref}:${theirs}`;
-      }
-      try { await git('push', ...(lease ? [lease] : []), remote, `${ours}:${ref}`); }
+      try { await git('push', `--force-with-lease=${ref}:${theirs ?? ''}`, remote, `${ours}:${ref}`); }
       catch (e) { throw pushError(e, branch); }
       return branch;
     },
