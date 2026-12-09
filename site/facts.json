@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 6624,
+ "lines": 6851,
  "files": 49,
  "dependencies": 0,
  "node": "22.13",
@@ -8,11 +8,11 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 694
+   "lines": 745
   },
   {
    "file": "src/api.mjs",
-   "lines": 564
+   "lines": 628
   },
   {
    "file": "src/controller.mjs",
@@ -24,23 +24,27 @@
   },
   {
    "file": "src/runner.mjs",
-   "lines": 332
+   "lines": 333
   },
   {
    "file": "adapters/github.mjs",
-   "lines": 324
+   "lines": 331
   },
   {
    "file": "adapters/tracker/linear.mjs",
-   "lines": 301
+   "lines": 307
+  },
+  {
+   "file": "src/router.mjs",
+   "lines": 231
   },
   {
    "file": "src/config.mjs",
    "lines": 225
   },
   {
-   "file": "src/router.mjs",
-   "lines": 223
+   "file": "src/questions.mjs",
+   "lines": 221
   },
   {
    "file": "adapters/platform/index.mjs",
@@ -51,10 +55,6 @@
    "lines": 187
   },
   {
-   "file": "src/questions.mjs",
-   "lines": 173
-  },
-  {
    "file": "adapters/agent/worktree.mjs",
    "lines": 167
   },
@@ -63,16 +63,16 @@
    "lines": 167
   },
   {
+   "file": "src/engine.mjs",
+   "lines": 146
+  },
+  {
    "file": "src/planner.mjs",
    "lines": 146
   },
   {
    "file": "adapters/agent/cli.mjs",
    "lines": 144
-  },
-  {
-   "file": "src/engine.mjs",
-   "lines": 136
   },
   {
    "file": "src/setup.mjs",
@@ -92,7 +92,7 @@
   },
   {
    "file": "src/screen.mjs",
-   "lines": 114
+   "lines": 117
   },
   {
    "file": "src/stage.mjs",
@@ -100,7 +100,7 @@
   },
   {
    "file": "src/outcomes.mjs",
-   "lines": 97
+   "lines": 95
   },
   {
    "file": "src/claim.mjs",
@@ -123,12 +123,20 @@
    "lines": 65
   },
   {
+   "file": "adapters/agent/stream.mjs",
+   "lines": 62
+  },
+  {
    "file": "src/error-kind.mjs",
    "lines": 54
   },
   {
    "file": "src/restart.mjs",
    "lines": 51
+  },
+  {
+   "file": "adapters/tracker/local.mjs",
+   "lines": 48
   },
   {
    "file": "src/lanes.mjs",
@@ -139,20 +147,12 @@
    "lines": 46
   },
   {
-   "file": "adapters/tracker/local.mjs",
-   "lines": 44
-  },
-  {
    "file": "src/lessons.mjs",
    "lines": 41
   },
   {
    "file": "adapters/group-track.mjs",
    "lines": 40
-  },
-  {
-   "file": "adapters/agent/stream.mjs",
-   "lines": 35
   },
   {
    "file": "src/webhooks.mjs",

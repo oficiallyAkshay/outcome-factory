@@ -1118,3 +1118,62 @@ test('the update routes report, install and switch updates through the engine up
   assert.equal((await fetch(`${bare.base}/api/update`)).status, 409);
   bare.srv.close();
 });
+
+test('PUT /api/tickets/:id/pause pauses and starts a tracker ticket, and refuses a bad body or an unknown ticket', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'P-1', source: 'linear', job: 'review' });
+  const { srv, base } = await serve(db);
+  try {
+    const put = (id, b) => fetch(`${base}/api/tickets/${id}/pause`, { method: 'PUT', body: JSON.stringify(b) });
+    const r = await put('P-1', { paused: true });
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).paused, true);
+    assert.equal((await (await fetch(`${base}/api/tickets/P-1`)).json()).paused, true);
+    assert.equal((await (await put('P-1', { paused: false })).json()).paused, undefined);
+    assert.equal((await put('P-1', { paused: 'yes' })).status, 400);
+    assert.equal((await put('NOPE-1', { paused: true })).status, 404);
+  } finally { srv.close(); }
+});
+
+test('GET /api/tickets/:id/ci reads the pull request a ticket made and its checks; no pull request answers null; no GitHub is 501', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't', rank: 1, repo: 'r' });
+  db.upsertTicket({ id: 'T-2', source: 't', rank: 1, repo: 'r' });
+  db.startRun({ id: 'run1', ticket: 'T-1', job: 'build' });
+  db.setPr('run1', 28);
+  const asked = [];
+  const githubFor = t => ({ view: async n => { asked.push([t.id, n]); return { state: 'OPEN', url: 'https://github.com/o/r/pull/28', mergeStateStatus: 'BLOCKED', statusCheckRollup: [
+    { name: 'test (22)', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://x/1' }, { name: 'ci', status: 'IN_PROGRESS', conclusion: '', detailsUrl: 'https://x/2' }] }; } });
+  const { srv, base } = await serve(db, { githubFor });
+  const ci = await (await fetch(`${base}/api/tickets/T-1/ci`)).json();
+  assert.deepEqual(asked, [['T-1', 28]]);
+  assert.equal(ci.pr, 28);
+  assert.equal(ci.ci, 'pending');
+  assert.deepEqual(ci.checks.map(c => [c.name, c.conclusion]), [['test (22)', 'success'], ['ci', null]]);
+  assert.deepEqual(await (await fetch(`${base}/api/tickets/T-2/ci`)).json(), { pr: null });
+  assert.equal((await fetch(`${base}/api/tickets/NOPE/ci`)).status, 404);
+  srv.close();
+  const bare = await serve(db);
+  assert.equal((await fetch(`${bare.base}/api/tickets/T-1/ci`)).status, 501);
+  bare.srv.close();
+});
+
+test('PUT /api/tickets/:id/blockers puts and takes off blockers through the tracker; a loop is refused', async () => {
+  const db = open();
+  for (const id of ['B-1', 'B-2', 'B-3']) db.upsertTicket({ id, source: 't', job: 'build' });
+  const calls = [];
+  const tracker = { block: async (a, b) => calls.push(['block', a, b]), unblock: async (a, b) => calls.push(['unblock', a, b]) };
+  const { srv, base } = await serve(db, { tracker });
+  const put = (id, b) => fetch(`${base}/api/tickets/${id}/blockers`, { method: 'PUT', body: JSON.stringify(b) });
+  const r = await put('B-2', { add: ['B-1'] });
+  assert.equal(r.status, 200);
+  assert.deepEqual((await r.json()).blockers, ['B-1']);
+  assert.deepEqual(calls, [['block', 'B-1', 'B-2']]);
+  assert.equal((await put('B-1', { add: ['B-2'] })).status, 400, 'B-2 already waits on B-1');
+  assert.equal((await put('B-3', { add: ['B-3'] })).status, 400, 'a ticket cannot wait on itself');
+  assert.equal((await put('B-3', { add: ['NO'] })).status, 400);
+  assert.equal((await put('NO', { add: ['B-1'] })).status, 404);
+  assert.deepEqual((await (await put('B-2', { remove: ['B-1'] })).json()).blockers, []);
+  assert.deepEqual(calls.at(-1), ['unblock', 'B-1', 'B-2']);
+  srv.close();
+});

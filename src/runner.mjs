@@ -149,7 +149,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const instructions = takeInstructions(db, ticket.id, run, sid, taken);
           // The run package carries the kept lessons of the ticket's scope and the recent merges on the paths its text
           // names (a failed read leaves them out; the run goes on); lessons the agent returns are proposed for its repository.
-          const hub = adapters.githubFor?.(ticket) ?? adapters.github;
+          // An outcome review has no repository of its own: its run package then holds no recent merges.
+          const hub = (() => { try { return adapters.githubFor?.(ticket) ?? adapters.github; } catch { return null; } })();
           const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${live.title ?? ''}\n${live.body ?? ''}`))).catch(() => []) ?? [];
           const own = adapters.agent.limitMs?.(step);
           const agentLimit = Number.isFinite(own) ? own : step.timeout ? step.timeout * 1000 : policy.stepTimeout;

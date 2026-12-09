@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.0",
+    "version": "0.9.1",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -31,7 +31,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, no_outcome, no_line, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, no_outcome, no_line, no_blocker, cycle, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them."
@@ -141,10 +141,12 @@
             "description": "The lane its outcome lives in (the catch-all lane when no lane names its home), computed on every read: list, detail, place reply and stream. Null when no lane takes it."
           },
           "line": {
-            "type": ["integer", "null"],
+            "type": ["integer", "array", "null"],
+            "items": { "type": "integer", "minimum": 1 },
             "minimum": 1,
-            "description": "The Done-when line (from 1) of its outcome (its parent head) that this ticket serves, or null. The review that files the ticket gives it; a ui or cli ticket.upsert may set it; a tracker pull never clears it."
+            "description": "The Done-when line (from 1) of its outcome (its parent head) that this ticket serves, or null (a list when it serves several lines). The review that files the ticket gives it; a ui or cli ticket.upsert may set it; a tracker pull never clears it."
           },
+          "paused": { "type": "boolean", "description": "True when the ticket, or an outcome above it, is paused." },
           "now": {
             "description": "What the ticket's open run (running or waiting) is doing: its newest running or waiting step, or null when it has none. label is the step's runbook label, or null. The stream's step messages carry the same label; a ticket message is not sent for a step change.",
             "type": ["object", "null"],
@@ -154,7 +156,8 @@
               "step": { "type": "string", "description": "The step row id, such as build/make." },
               "label": { "type": ["string", "null"] },
               "state": { "type": "string", "enum": ["running", "waiting"] },
-              "at": { "type": "integer", "description": "When the step row was last written (ms since epoch)." }
+              "at": { "type": "integer", "description": "When the step row was last written (ms since epoch)." },
+              "act": { "type": "string", "description": "What the agent of a running step is doing now, in a few plain words (its newest tool call); absent when none." }
             }
           },
           "job": {
@@ -278,6 +281,8 @@
               "failed"
             ]
           },
+          "act": { "type": ["string", "null"], "description": "What the agent of the run's running step does now, in a few plain words; null when none." },
+          "act_at": { "type": ["integer", "null"], "description": "When act was last written (ms since epoch)." },
           "end_reason": {
             "type": [
               "string",
@@ -1173,7 +1178,7 @@
                 "type": "object",
                 "required": ["line"],
                 "properties": {
-                  "line": { "type": ["integer", "null"], "minimum": 1, "description": "The Done-when line number of the ticket's outcome, counted from 1; null for none." }
+                  "line": { "type": ["integer", "array", "null"], "items": { "type": "integer", "minimum": 1 }, "minimum": 1, "description": "A ticket that serves several lines gives a list of them. The Done-when line number of the ticket's outcome, counted from 1; null for none." }
                 }
               }
             }
@@ -1184,6 +1189,312 @@
           "202": { "description": "No such ticket yet: the line is kept pending for 7 days and applied when the ticket first arrives, if its outcome has that Done-when line.", "content": { "application/json": { "schema": { "type": "object", "required": ["pending"], "properties": { "pending": { "type": "boolean", "const": true } } } } } },
           "400": { "description": "line is not a whole number from 1 or null; or code no_outcome (the ticket has no outcome or parent to serve); or code no_line (the outcome has no Done-when line with that number).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/blockers": {
+      "put": {
+        "summary": "Put blockers on a ticket or take them off: the tracker that owns the ticket writes the relation. A block that would make a loop is refused.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ticket id."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "add": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Ticket ids that now block this one."
+                  },
+                  "remove": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Ticket ids that stop blocking it."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The ticket, with its blockers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A list is wrong, a blocker is unknown (code no_blocker), or the block would make a loop (code cycle).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such ticket.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "This engine has no tracker to write blocks to.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The tracker did not take it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tickets/{id}/ci": {
+      "get": {
+        "summary": "The pull request a ticket made and its checks, read from GitHub now: pr, url, state, checks (name, status, conclusion, url) and ci (pass, fail, pending or none). A ticket with no pull request answers pr null.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ticket id."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pull request and its checks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "pr": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "ci": {
+                      "type": "string",
+                      "enum": [
+                        "pass",
+                        "fail",
+                        "pending",
+                        "none"
+                      ]
+                    },
+                    "checks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "conclusion": {
+                            "type": "string"
+                          },
+                          "url": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such ticket.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "This engine has no GitHub access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "GitHub did not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tickets/{id}/pause": {
+      "put": {
+        "summary": "Pause or start a ticket or an outcome: a paused one holds everything under it. Runs already going finish.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ticket id."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "paused"
+                ],
+                "properties": {
+                  "paused": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The ticket, with paused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "paused must be true or false.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such ticket.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -1238,6 +1549,146 @@
           },
           "409": {
             "description": "The ticket is not stopped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/questions": {
+      "get": {
+        "summary": "List questions as records, oldest first: one row per ticket and round, with the typed body, answered and the answer.",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "open",
+                "answered",
+                "all"
+              ],
+              "default": "all"
+            }
+          },
+          {
+            "name": "ticket",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only this ticket's questions."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "description": "Most items to return (default 100)."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Items to skip."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The questions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "ticket": {
+                        "type": "string"
+                      },
+                      "round": {
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "choices": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "class": {
+                        "type": "string"
+                      },
+                      "suggestion": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "evidence": {},
+                      "attachments": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "at": {
+                        "type": "integer"
+                      },
+                      "answered": {
+                        "type": "boolean"
+                      },
+                      "answer": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "choice": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "at": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "x-total-count": {
+                "description": "All items, before paging.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad state, limit or offset.",
             "content": {
               "application/json": {
                 "schema": {

@@ -179,7 +179,7 @@ test('when the review says met, the outcome is done and its gate children are cl
   assert.equal(db.ticket('W').stage, 'done');
 });
 
-test('when the review says met, the blocks the outcome holds on other outcomes are released', async () => {
+test('when the review says met, the blocks the outcome holds on other outcomes stay on the tracker (owner, 2026-12-09)', async () => {
   const db = open(':memory:');
   const tracker = fakeTracker();
   const c = engine(db, { tracker, agent: { run: async () => ({ status: 'done', result: 'met', verdict: 'met' }) } });
@@ -188,9 +188,11 @@ test('when the review says met, the blocks the outcome holds on other outcomes a
   db.upsertTicket({ id: 'H', source: 's', job: 'review', intent: 'open', blockers: ['G'] });
   db.upsertTicket({ id: 'H-1', source: 's', parent: 'H', job: 'build', intent: 'open', blockers: ['X'] });
   await drive(c, db, 'G', t => t.stage === 'done');
-  assert.deepEqual(tracker.released.sort(), [['G', 'H'], ['X', 'H-1']]);
+  assert.deepEqual(tracker.released, [], 'no relation is removed: the link keeps showing the order the work ran in');
+  assert.deepEqual(db.ticket('H').blockers, ['G']);
+  assert.equal(db.entries('G', 'released').length, 2, 'each held block is noted once on the outcome');
   await c.tick(); await c.settle();
-  assert.equal(tracker.released.length, 2); // released once
+  assert.equal(db.entries('G', 'released').length, 2);
 });
 
 test('the local board releases a block by taking the blocker off the blocked ticket', async () => {

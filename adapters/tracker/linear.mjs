@@ -225,6 +225,12 @@ export function linear({
       const { issue } = await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: made?.issueCreate.issue.identifier ?? id });
       return { ...api.toTicket(issue), ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) };
     },
+    // Put a block: a "blocks" relation from blocker to blocked (a repeat changes nothing).
+    async block(blocker, blocked) {
+      const { issue } = await gql(`query($id:String!){issue(id:$id){relations{nodes{type relatedIssue{identifier}}}}}`, { id: blocker });
+      if ((issue?.relations?.nodes ?? []).some(r => r.type === 'blocks' && r.relatedIssue?.identifier === blocked)) return;
+      await gql(`mutation($a:String!,$b:String!){issueRelationCreate(input:{issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, { a: (await gql(`query($id:String!){issue(id:$id){id}}`, { id: blocker })).issue.id, b: (await gql(`query($id:String!){issue(id:$id){id}}`, { id: blocked })).issue.id });
+    },
     async unblock(blocker, blocked) {
       const { issue } = await gql(`query($id:String!){issue(id:$id){relations{nodes{id type relatedIssue{identifier}}}}}`, { id: blocker });
       for (const r of issue?.relations?.nodes ?? [])

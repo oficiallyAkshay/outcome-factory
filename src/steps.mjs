@@ -110,7 +110,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   });
   await tickMet(db, ticket, adapters);
   if (r.verdict === 'met') {
-    const { gates, released } = await closeOutcome(db, ticket, adapters);
+    const { gates, released } = await closeOutcome(db, ticket);
     return { verdict: 'met', closed: gates, released };
   }
   if (r.verdict === 'ask') {

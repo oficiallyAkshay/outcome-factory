@@ -20,6 +20,14 @@ export function mayMove(t, B, L) {
 export function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
+  // A paused ticket, or one under a paused outcome at any depth, waits until the owner starts it again.
+  if (t.paused) return { code: 'paused', text: 'paused' };
+  for (let p = t.parent, hops = 0; p && hops < 50; hops++) {
+    const a = ctx ? ctx.byId.get(p) : db.ticket(p);
+    if (!a) break;
+    if (a.paused) return { code: 'paused', text: `paused: its outcome ${a.id}` };
+    p = a.parent;
+  }
   if (!t.job) return { code: 'nojob', text: 'no job is set' };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
   const open = (t.blockers ?? []).filter(b => (ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done');

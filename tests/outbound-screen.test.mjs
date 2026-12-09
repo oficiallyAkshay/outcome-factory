@@ -37,7 +37,7 @@ test('outbound-screen-protected-path-stops-the-push', async () => {
   assert.equal(e.blocked, true);
   assert.match(e.question.text, /protected/);
   assert.match(e.question.text, /deploy\/keys\.conf \+a = 1/);
-  assert.deepEqual(e.question.choices, ['Approve', 'Refuse']);
+  assert.deepEqual(e.question.choices.map(c => c.label), ['Approve', 'Remove the lines', 'Refuse']);
   assert.deepEqual(hub.pushed, []);
   // The generic default protects nothing.
   await push(hub);
@@ -89,8 +89,9 @@ test('outbound-screen-private-word-in-diff-file-name-or-branch-stops-the-push', 
     const hub = hubWith(diff);
     const e = await stopOf(push(hub, { wordsFile: words }, { branch }));
     assert.match(e.question.text, /private-words/);
-    // The question names the place, never the word.
-    assert.doesNotMatch(e.question.text, /secret project|acme-\d/i);
+    // The question names the word it found (owner, 2026-12-09: "it should show the word"), and only the word, not its line.
+    assert.match(e.question.text, /"(secret project|acme-\d+)"/i);
+    assert.doesNotMatch(e.question.text, /about Secret Project|plain/);
     assert.deepEqual(hub.pushed, []);
   }
   // A removed line with the word is not a leak.
@@ -164,6 +165,14 @@ test('outbound-screen-approval-is-bound-to-the-changed-lines', async () => {
   assert.equal(r3.state, 'failed');
   assert.equal(r3.kind, 'refused');
   assert.match(r3.error, /protected \(1 line\); the owner refused/);
+  assert.equal(hub.pushed.length, 2);
+  // Remove the lines also ends the push, and tells the agent to take the lines out and send again.
+  diff = diffOf('deploy/a.conf', ['+a = 3']);
+  assert.equal((await go('r4')).state, 'waiting');
+  answer(db, 'T-1', { round: db.entries('T-1', 'question').at(-1).round, choice: 'Remove the lines' });
+  const r4 = await go('r4');
+  assert.equal(r4.kind, 'refused');
+  assert.match(r4.error, /remove the stopped lines/);
   assert.equal(hub.pushed.length, 2);
 });
 
@@ -391,4 +400,76 @@ test('outbound-screen-new-host-sees-a-login, an address, an ssh url and the scp 
   // A mail address is no host; a known host is not new.
   assert.deepEqual(await stops('write to noreply@evil.example please'), []);
   assert.deepEqual(await screenDiff(diffOf('a.js', ['+https://noreply@evil.example/x']), { hosts: ['evil.example'] }), []);
+});
+
+test('outbound-screen-posts-its-status-after-a-clean-push', async () => {
+  const posted = [];
+  const hub = { ...hubWith(diffOf('a.js', ['+const a = 1'])), status: async a => { posted.push(a); } };
+  await push(hub, { status: 'public-scan', wordsFile: wordsFile('secretname') });
+  assert.deepEqual(hub.pushed, ['of/T-1']);
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].context, 'public-scan');
+  assert.equal(posted[0].branch, 'of/T-1');
+  assert.equal(posted[0].state, 'success');
+  // A screen stop posts nothing; an install with no status context posts nothing.
+  const stopped = { ...hubWith(diffOf('a.js', ['+secretname here'])), status: async a => { posted.push(a); } };
+  await stopOf(push(stopped, { status: 'public-scan', wordsFile: wordsFile('secretname') }));
+  await push({ ...hubWith(diffOf('a.js', ['+b'])), status: async a => { posted.push(a); } }, {});
+  assert.equal(posted.length, 1);
+});
+
+test('outbound-screen-tracker-false-skips-the-word-check-on-tracker-comments', async () => {
+  const words = wordsFile('secret project');
+  const run = screen => {
+    const posted = [], db = open(':memory:');
+    db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
+    const t = screened({ tracker: { comment: async (id, text) => posted.push(text) } }, { screen, db }).tracker;
+    return { go: () => t.comment('T-1', 'did the secret project', 'k'), posted };
+  };
+  const on = run({ wordsFile: words });
+  assert.equal((await stopOf(on.go())).blocked, true);
+  const off = run({ wordsFile: words, tracker: false });
+  await off.go();
+  assert.equal(off.posted.length, 1);
+});
+
+test('outbound-screen-private-word-question-names-the-word-it-found', async () => {
+  const { found } = await import('../src/screen.mjs');
+  assert.deepEqual(found([/secretname/i], 'see SecretName and secretname here'), ['SecretName', 'secretname']);
+  assert.deepEqual(found([/nope/i], 'clean text'), []);
+});
+
+test('a question stored in the older wording gets a plain view; the entry itself does not change', async () => {
+  const { backfillQuestionViews } = await import('../src/questions.mjs');
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-9', title: 'Hastkala fixes', source: 'local', intent: 'open' });
+  const old = { text: 'The outbound screen stopped this change: private-words (1 line).\nthe title holds a private word', choices: [{ label: 'Approve' }, { label: 'Refuse' }], screen: 'k', suggestion: 'Refuse', evidence: 'x' };
+  db.addEntry({ ticket: 'T-9', kind: 'question', round: 1, body: old });
+  const words = [/hastkala/i];
+  assert.equal(backfillQuestionViews(db, { words: () => words }), 1);
+  assert.equal(backfillQuestionViews(db, { words: () => words }), 0, 'a second run adds nothing');
+  const q = db.entries('T-9', 'question')[0];
+  assert.match(q.body.text, /^Let this change go out\? The outbound screen stopped it: private-words \(1 line\)\./);
+  assert.match(q.body.text, /the title holds a private word: "Hastkala"/);
+  assert.deepEqual(q.body.choices.map(c => c.label), ['Approve', 'Remove the lines', 'Refuse']);
+  assert.equal(q.body.suggestion, 'Remove the lines');
+  assert.equal(q.body.screen, 'k', 'the approval key stays');
+  assert.deepEqual(JSON.parse(db.raw.prepare("SELECT body FROM entries WHERE ticket='T-9'").get().body), old, 'the stored entry is untouched');
+});
+
+test('a database an older build took to schema 36 opens, keeps its columns and rows, and its questions keep their views', async () => {
+  const file = join(dir(), 'old.db');
+  const db = open(file);
+  db.upsertTicket({ id: 'A-1', title: 'kept', source: 'local', intent: 'open' });
+  db.setQuestionView('A-1', 1, { text: 'plain' });
+  db.close();
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const raw = new DatabaseSync(file);
+  raw.exec(`UPDATE meta SET value='36' WHERE key='version'`);
+  raw.close();
+  const again = open(file);
+  assert.equal(again.ticket('A-1').title, 'kept');
+  assert.deepEqual(again.questionView('A-1', 1), { text: 'plain' });
+  assert.equal(again.setPaused('A-1', true), true);
+  again.close();
 });
