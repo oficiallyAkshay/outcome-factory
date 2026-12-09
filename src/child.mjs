@@ -20,7 +20,7 @@ export async function fileChild(db, adapters, parent, spec) {
   db.tx(() => {
     const stored = db.ticket(made.id);
     if (!stored) db.upsertTicket({ title: t.title, body: t.body ?? null, parent, blockers: t.blockers ?? [], job: t.job ?? null, ...made, line, source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
-    else if (line !== null && stored.line == null) db.setLine(made.id, line);
+    else if (line !== null && stored.line == null) db.upsertTicket({ id: stored.id, source: stored.source, line });
     if (key && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
   });
   return made.id;

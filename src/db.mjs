@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
+import { httpError } from './http-error.mjs';
 import { stageOf, stageFacts, openQuestionRows, doneWhen, OPEN_RUN } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 
@@ -296,24 +297,20 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
       const first = cur.stage ?? stageOf({ ...m, intent, opened }, stageFacts(db, [m.id]).get(m.id));
-      // line: a write that does not name it (a tracker pull, which never knows it) keeps the stored one.
+      // line: a write that does not name it (a tracker pull, which never knows it) keeps the stored one; a line asked for before
+      // the ticket was known (see setPendingLine) lands when it first arrives. A line its outcome has no row for is dropped and logged
+      // (an outcome whose lines are not read yet has none to check against: readLines clears it later if it falls past the end).
+      const pend = cur.id ? null : api.pendingLine(t.id);
+      if (pend) api.dropPendingLine(t.id);
+      let line = (t.line === undefined ? pend?.line ?? cur.line : t.line) ?? null;
+      const o = m.outcome ?? m.parent, have = o ? api.lines(o) : [];
+      if (line !== null && have.length && !have.some(l => l.line === line)) { log(`dropped line ${line} for ${t.id}: its outcome has no such Done-when line`); line = null; }
       st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,line,updated,labels)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, (t.line === undefined ? cur.line : t.line) ?? null, now(), JSON.stringify(m.labels));
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, line, now(), JSON.stringify(m.labels));
       if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
-      // A line asked for before the ticket was known (see setLine) lands when the ticket first arrives, if its outcome has that line.
-      if (!cur.id) {
-        const pend = api.pendingLine(t.id);
-        if (pend) {
-          api.dropPendingLine(t.id);
-          const o = m.outcome ?? m.parent;
-          if (t.line !== undefined) { /* the write names its own line */ }
-          else if (o && api.lines(o).some(l => l.line === pend.line)) st('UPDATE tickets SET line=? WHERE id=?').run(pend.line, t.id);
-          else log(`dropped the pending line ${pend.line} for ${t.id}: its outcome has no such Done-when line`);
-        }
-      }
       api.refreshStage(t.id);
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());
@@ -376,7 +373,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     setLine(id, line) {
       if (line !== null && !(Number.isInteger(line) && line >= 1)) throw new Error('line must be a whole number from 1, or null');
       return api.tx(() => {
-        if (!api.ticket(id)) return null;
+        const t = api.ticket(id);
+        if (!t) return null;
+        const o = t.outcome ?? t.parent;
+        if (line !== null && !o) throw httpError(400, `${id} has no outcome to serve`, { code: 'no_outcome' });
+        if (line !== null && !api.lines(o).some(l => l.line === line)) throw httpError(400, `${o} has no Done-when line ${line}`, { code: 'no_line' });
         st('UPDATE tickets SET line=?, updated=? WHERE id=?').run(line, now(), id);
         changed('ticket');
         return api.ticket(id);
@@ -403,6 +404,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         texts.forEach((text, i) => st(`INSERT INTO lines (outcome,line,text) VALUES (?,?,?) ON CONFLICT(outcome,line) DO UPDATE
           SET text=excluded.text, state='open', value=NULL, evidence=NULL, run=NULL, at=NULL WHERE text IS NOT excluded.text`).run(outcome, i + 1, text));
         st('DELETE FROM lines WHERE outcome=? AND line>?').run(outcome, texts.length);
+        st('UPDATE tickets SET line=NULL WHERE coalesce(outcome,parent)=? AND line>?').run(outcome, texts.length);
         changed('line');
       });
     },
@@ -595,7 +597,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'alarmed', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter', 'placedIn',
+        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };
       for (const m of Object.keys(api))
