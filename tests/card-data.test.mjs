@@ -19,7 +19,7 @@ async function serve(db, opts = {}) {
 const goal = db => db.upsertTicket({ id: 'G-1', source: 'local', job: 'review', title: 'Goal', body: 'Goal\n\nDone when:\n- [ ] one\n- [ ] two' });
 
 test('a ticket the review writes stores the Done-when line it serves, and the children step gives it back', async () => {
-  for (const tracker of [null, 'local', 'fake']) {
+  for (const tracker of ['local', 'fake']) { // every engine has a tracker: the local one when the config names none
     const db = open();
     goal(db);
     let n = 0;
