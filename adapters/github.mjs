@@ -54,8 +54,10 @@ const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, 
 // this push): transient, as the next try fetches again. A hook, a protected branch or no access: refused.
 function pushError(e, branch) {
   const msg = String(e?.message ?? e);
-  const kind = /stale info|fetch first|non-fast-forward|cannot lock ref/i.test(msg) || isServerFault(e) ? 'transient'
-    : /rejected|declined|protected branch|permission|denied|refused|GH00\d/i.test(msg) ? 'refused' : 'fatal';
+  const kind = /stale info|fetch first|non-fast-forward|cannot lock ref/i.test(msg) ? 'transient'
+    : /failed to push some refs|hook declined|denied|GH00\d/i.test(msg) ? 'refused' // the remote's own refusal, whatever else its output says
+    : isServerFault(e) ? 'transient'
+    : /rejected|declined|protected branch|permission|refused/i.test(msg) ? 'refused' : 'fatal';
   return Object.assign(new Error(`push of ${branch} ${kind === 'refused' ? 'refused' : 'failed'}: ${msg}`), { kind, out: e?.out, err: e?.err });
 }
 

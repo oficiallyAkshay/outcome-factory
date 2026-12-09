@@ -566,7 +566,6 @@ test('a fault of the whole machine (a credential refused) holds the step with no
     Object.assign(new Error('agent stopped: success: Invalid API key · Please run /login'), { status: 401 }),
     new Error("git push exited 128: fatal: Authentication failed for 'https://github.com/o/r.git/'"),
     new Error("git push exited 128: fatal: could not read Username for 'https://github.com': terminal prompts disabled"),
-    new Error("remote: Permission to o/r.git denied to bot.\nfatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403"),
   ];
   for (const fault of faults) {
     const db = open(':memory:');

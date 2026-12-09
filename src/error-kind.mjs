@@ -8,9 +8,9 @@ const LOCAL_TEXT = /\bSQLITE_(BUSY|LOCKED|FULL|IOERR)\w*|database (table )?is lo
 
 // GitHub's and git's words for a fault on the way to the remote, or on the server's side.
 const SERVER_TEXT = /something went wrong while executing your query|HTTP 50[0234]|50[234] (bad gateway|service unavailable|gateway time-?out)|connection reset|i\/o timeout|TLS handshake timeout|unexpected EOF/i;
-const NETWORK_TEXT = /error connecting to|could not resolve host|dial tcp|connection (refused|timed out)|network is unreachable|unable to access|remote end hung up|early EOF|fetch failed|network error|socket hang up|temporary failure|HTTP 5\d\d|\b(ECONN\w+|ETIMEDOUT)\b/i;
-// A credential the machine lost (an expired login, a refused token): no ticket caused it and none can cure it, so it is held like an outage.
-const AUTH_TEXT = /authentication failed|could not read (username|password)|invalid api key|please run \/login|bad credentials|returned error: 40[13]\b|\bHTTP 40[13]\b/i;
+const NETWORK_TEXT = /error connecting to|could not resolve host|dial tcp|connection (refused|timed out)|network is unreachable|unable to access(?![\s\S]*returned error: 4\d\d)|remote end hung up|early EOF|fetch failed|network error|socket hang up|temporary failure|HTTP 5\d\d|\b(ECONN\w+|ETIMEDOUT)\b/i;
+// A credential the machine lost (an expired login: a 401 or these words): no ticket caused it and none can cure it, so it is held like an outage. A 403 is a refusal for one repository or ticket.
+const AUTH_TEXT = /authentication failed|could not read (username|password)|invalid api key|please run \/login|bad credentials/i;
 // Git's words for a lock another git process holds: runs of one repo contend for ref and config locks, and a retry clears it.
 export const GIT_LOCK_TEXT = /cannot lock ref|could not lock config file|Unable to create '[^']*\.lock': File exists|Another git process seems to be running/i;
 const RATE_TEXT = /rate limit|\bHTTP 429\b|too many requests/i; // a 429 may carry no word of a limit in its body
@@ -26,7 +26,7 @@ function isNetworkFault(e) {
     if (['AbortError', 'TimeoutError'].includes(x.name)) return true;
   }
   const status = Number(e?.status ?? e?.statusCode);
-  if ((status >= 500 && status <= 599) || status === 401 || status === 403) return true;
+  if ((status >= 500 && status <= 599) || status === 401) return true;
   return NETWORK_TEXT.test(msg(e)) || AUTH_TEXT.test(msg(e));
 }
 // A GraphQL error (GitHub's or Linear's) is the server's own fault unless it names a thing that is not there.

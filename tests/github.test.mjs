@@ -422,3 +422,14 @@ test('the github.deploy.done wait holds a run until the deploy of the merged com
   await assert.rejects(wait('failure'), e => e.kind === 'fatal' && /deploy/.test(e.message));
   assert.equal(await builtins({ github: fakeHub({ deploy: async () => 'pending' }) }).waits['github.deploy.done'](ctx({ outputs: { x: 'no-change' } })), true, 'no pull request, no deploy');
 });
+
+test('a push the remote turned away is refused even when its output holds a network word; a lost connection stays transient', async () => {
+  const hook = 'remote: error: hook declined\n ! [remote rejected] b -> b (pre-receive hook declined)\nerror: failed to push some refs\nnot ok fetch failed ECONNREFUSED HTTP 401';
+  const denied = "remote: Permission to o/r.git denied to bot.\nfatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403";
+  for (const out of [hook, denied]) {
+    const { g } = gh([['git push', new Error(out)]]);
+    await assert.rejects(g.push({ branch: 'b' }), e => e.kind === 'refused', out);
+  }
+  const { g } = gh([['git push', new Error('fatal: unable to access: Could not resolve host: github.com')]]);
+  await assert.rejects(g.push({ branch: 'b' }), e => e.kind === 'transient');
+});
