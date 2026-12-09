@@ -362,6 +362,18 @@ test('CI minutes and spend go into the run record once the checks finish', async
   assert.equal(db.run('T-1#1').ci_cost, 0.032);
 });
 
+test('a second run on the same head counts its own CI minutes', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build' });
+  const hub = fakeHub({ pr: async () => view({ head: 'abc' }), ciUsage: async () => ({ head: 'abc', minutes: 4, cost: 0.032 }) });
+  for (const r of ['T-1#1', 'T-1#2']) {
+    db.startRun({ id: r, ticket: 'T-1', job: 'build' }); db.setPr(r, 9);
+    await builtins({ github: hub }).waits['github.pr.merged'](ctx({ db, run: r }));
+    db.moveRun(r, ['running'], 'done');
+  }
+  assert.equal(db.run('T-1#2').ci_minutes, 4);
+});
+
 test('a failed check whose annotations name a billing refusal is a billing error, not failed checks', async () => {
   const red = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/11/job/22' };
   const note = message => [{ annotation_level: 'failure', message }];
