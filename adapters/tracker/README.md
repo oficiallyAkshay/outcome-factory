@@ -106,5 +106,7 @@ The API key comes from `LINEAR_API_KEY`. The pull and push cursors are kept in t
 Defaults for `states.in` are `unstarted -> open`, `started -> open`, `completed -> done`, `canceled -> stopped`
 and `duplicate -> stopped`: backlog and triage states are held. `states.out` defaults to `ready -> Todo`,
 `running -> In Progress`, `done -> Done` and `stopped -> Canceled`; map `waiting` to a state your team has (such as
-`In Review`). A stopped issue sits in Canceled, so moving it back to an open state restarts it.
+`In Review`). A default name the team does not use falls back to the team's state of that type
+(unstarted, started, completed, canceled); with no match the engine records one finding for the team and state
+and sends no move. A stopped issue sits in Canceled, so moving it back to an open state restarts it.
 The first full pull skips canceled issues; later pulls carry them so a cancel reaches the engine.

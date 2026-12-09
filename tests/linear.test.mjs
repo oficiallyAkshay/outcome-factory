@@ -170,29 +170,36 @@ test('a scoped install reads every depth under its outcome', async () => {
   assert.deepEqual((await t.pull()).map(e => e.ticket), ['T-1', 'T-2', 'T-3']);
 });
 
+// Wraps a fake Linear so every state move the test names fails, as a rejected write does.
+const failMoves = (fetchImpl, bad = () => true) => async (url, init) => {
+  const b = JSON.parse(init.body);
+  if (/issueUpdate/.test(b.query) && bad(b)) return new Response(JSON.stringify({ errors: [{ message: 'boom' }] }), { status: 200, headers: new Headers() });
+  return fetchImpl(url, init);
+};
+
 test('a push entry that keeps failing is skipped with a finding, and the entries after it still reach Linear', async () => {
-  const f = fakeLinear({ states: [{ id: 's1', name: 'Done', type: 'completed' }] });
+  const f = fakeLinear({ states: [{ id: 's1', name: 'Done', type: 'completed' }, { id: 's2', name: 'In Progress', type: 'started' }] });
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
   db.upsertTicket({ id: 'T-2', source: 'linear', job: 'build' });
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
-  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1'); // the team has no "In Progress" state
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: failMoves(f.fetchImpl, b => b.variables.i === 'T-1'), pushFrom: 'start' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1'); // Linear refuses the move of T-1
   db.setStage('T-2', 'done');
   await assert.rejects(t.push(db)); await assert.rejects(t.push(db));
   assert.equal(await t.push(db), 2);
-  assert.match(db.entries('T-1', 'finding').at(-1).body.error, /no workflow state named In Progress/);
+  assert.match(db.entries('T-1', 'finding').at(-1).body.error, /boom/);
   assert.ok(f.calls.some(c => /issueUpdate/.test(c.query) && c.variables.i === 'T-2'));
 });
 
 test('the push failure count lives in entries, so a restart does not reset it', async () => {
-  const f = fakeLinear({ states: [{ id: 's1', name: 'Done', type: 'completed' }] });
+  const f = fakeLinear({ states: [{ id: 's1', name: 'In Progress', type: 'started' }] });
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
-  const engine = () => linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
-  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1'); // the team has no "In Progress" state
+  const engine = () => linear({ apiKey: 'k', team: 'T', fetchImpl: failMoves(f.fetchImpl), pushFrom: 'start' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1'); // Linear refuses the move
   await assert.rejects(engine().push(db)); await assert.rejects(engine().push(db));
   assert.equal(await engine().push(db), 1);
-  assert.match(db.entries('T-1', 'finding').at(-1).body.error, /no workflow state named In Progress/);
+  assert.match(db.entries('T-1', 'finding').at(-1).body.error, /boom/);
 });
 
 test('the push cursor lives in the work database, so a copied database keeps its place', async () => {
@@ -299,9 +306,10 @@ test('a Linear call and the update check carry an abort deadline, so a half-open
 });
 
 test('a stage entry given up after failed writes is made right later: the ticket is checked against its derived stage and moved only if Linear differs', async () => {
-  const states = [{ id: 's-done', name: 'Done', type: 'completed' }];
+  const states = [{ id: 's-prog', name: 'In Progress', type: 'started' }];
   const f = fakeLinear({ states });
-  const inner = f.fetchImpl;
+  let broken = true;
+  const inner = failMoves(f.fetchImpl, () => broken);
   const fetchImpl = async (url, init) => {
     const b = JSON.parse(init.body);
     if (/issue\(id:\$id\)\{state/.test(b.query)) { f.calls.push(b); return new Response(JSON.stringify({ data: { issue: { state: { name: 'Todo' } } } }), { status: 200, headers: new Headers() }); }
@@ -313,15 +321,15 @@ test('a stage entry given up after failed writes is made right later: the ticket
   const mk = () => linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { running: 'In Progress' } } });
   const t = mk();
   await assert.rejects(t.push(db)); await assert.rejects(t.push(db));
-  await t.push(db); // given up: the team lacks "In Progress"
-  states.push({ id: 's-prog', name: 'In Progress', type: 'started' }); // the state comes back
-  await mk().push(db); // a fresh adapter has no stored state-id cache
+  await t.push(db); // given up: Linear refused the move
+  broken = false; // Linear takes writes again
+  await mk().push(db);
   assert.ok(f.calls.some(c => /issueUpdate/.test(c.query) && c.variables.s === 's-prog'), 'the dropped move is made');
 });
 
 test('a ticket already in its derived state is not moved by the level check', async () => {
-  const f = fakeLinear({ states: [] });
-  const inner = f.fetchImpl;
+  const f = fakeLinear({ states: [{ id: 's-prog', name: 'In Progress', type: 'started' }] });
+  const inner = failMoves(f.fetchImpl);
   const fetchImpl = async (url, init) => {
     const b = JSON.parse(init.body);
     if (/issue\(id:\$id\)\{state/.test(b.query)) { f.calls.push(b); return new Response(JSON.stringify({ data: { issue: { state: { name: 'In Progress' } } } }), { status: 200, headers: new Headers() }); }
@@ -335,6 +343,29 @@ test('a ticket already in its derived state is not moved by the level check', as
   await t.push(db); // given up; the level check sees Linear already at In Progress
   assert.ok(!f.calls.some(c => /issueUpdate/.test(c.query)), 'no move when the states agree');
   assert.equal(db.raw.prepare(`SELECT count(*) c FROM intake WHERE name LIKE 'linear:owed:%'`).get().c, 0, 'the debt is cleared');
+});
+
+test('a team whose states are not named Todo or In Progress is moved by state type', async () => {
+  const f = fakeLinear({ states: [{ id: 's-todo', name: 'To Do', type: 'unstarted' }, { id: 's-doing', name: 'Doing', type: 'started' }, { id: 's-ok', name: 'Shipped', type: 'completed' }] });
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1');
+  assert.equal(await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' }).push(db), 1);
+  assert.equal(f.calls.find(c => /issueUpdate/.test(c.query)).variables.s, 's-doing');
+  assert.equal(db.entries('T-1', 'finding').length, 0);
+});
+
+test('a team with no state for a stage is recorded once, and no push fails or repeats it', async () => {
+  const f = fakeLinear({ states: [] });
+  const db = open();
+  for (const id of ['T-1', 'T-2']) { db.upsertTicket({ id, source: 'linear', job: 'build' }); db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); db.refreshStage(id); }
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
+  assert.equal(await t.push(db), 2);
+  assert.equal(await t.push(db), 0);
+  const found = ['T-1', 'T-2'].flatMap(id => db.entries(id, 'finding'));
+  assert.equal(found.length, 1, 'one reason for the team and state, not one per ticket or push');
+  assert.match(found[0].body.error, /no workflow state "In Progress"/);
+  assert.ok(!f.calls.some(c => /issueUpdate/.test(c.query)));
 });
 
 test('a ticket with two repo labels is refused: it is never built and the refusal is a finding', async () => {

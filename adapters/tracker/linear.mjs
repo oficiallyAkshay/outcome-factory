@@ -117,13 +117,12 @@ export function linear({
     return scope.get(id);
   }
 
-  const stateIds = {}, teamIds = {};
+  const teamStates = {}, teamIds = {};
+  // A state by its name; a default name (Todo, In Progress, Done, Canceled) the team does not use falls back to the team's state of that type.
+  const TYPE_OF = { Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Canceled: 'canceled' };
   async function stateId(name, key = teams[0]) {
-    if (!stateIds[key]) {
-      const { workflowStates } = await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type}}}`, { team: key });
-      stateIds[key] = Object.fromEntries(workflowStates.nodes.map(s => [s.name, s.id]));
-    }
-    return stateIds[key][name];
+    teamStates[key] ??= (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type}}}`, { team: key })).workflowStates.nodes;
+    return (teamStates[key].find(s => s.name === name) ?? teamStates[key].find(s => s.type === TYPE_OF[name]))?.id;
   }
 
   const api = {
@@ -238,10 +237,12 @@ export function linear({
         throw e;
       }
     },
+    // Moves the issue; false when the team has no such state (nothing a retry can fix).
     async moveTo(issueId, stateName) {
       const s = await stateId(stateName, teamOfId(issueId));
-      if (!s) throw new Error(`linear: no workflow state named ${stateName}`);
-      return gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}`, { i: issueId, s });
+      if (!s) return false;
+      await gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}`, { i: issueId, s });
+      return true;
     },
     // Write back what the engine did since the last push: stage changes on Linear tickets. A question is not
     // written here: raising it posts it once, as a comment.
@@ -253,6 +254,10 @@ export function linear({
       const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : rows('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m);
       const keep = n => db.kv('linear:pushed', n);
       if (stored === undefined) keep(pushed);
+      // A team with no such state (and none of its type) is recorded once per team and state, not retried on every push.
+      const move = async (id, name) => {
+        if (!await api.moveTo(id, name)) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${teamOfId(id)}:${name}`, body: { error: `linear: team ${teamOfId(id)} has no workflow state "${name}": map it in states.out` } });
+      };
       const owe = id => { if (db.kv(`linear:owed:${id}`) === null) db.kv(`linear:owed:${id}`, 1); };
       const list = rows(`SELECT e.rowid AS seq, e.key, e.ticket, e.kind, e.body FROM entries e JOIN tickets t ON t.id=e.ticket
         WHERE t.source='linear' AND e.kind='stage' AND e.rowid > ? ORDER BY e.rowid`).all(pushed);
@@ -261,11 +266,11 @@ export function linear({
         try {
         // The state move says it; only a stop, which no state shows, gets a comment with its reason: one alert per
         // ticket and stop kind, so a repeat stop of the same kind updates it.
-        if (map.out[body.stage]) await api.moveTo(e.ticket, map.out[body.stage]);
         if (body.stage === 'stopped') {
           const { error: why, kind = 'fatal', class: cls } = db.entries(e.ticket, 'finding').at(-1)?.body ?? {};
           await api.comment(e.ticket, `The engine stopped work on this ticket (${kind}${cls ? `, ${cls}` : ''})${why ? `: ${String(why).slice(0, 500)}` : '.'}`, `stop:${e.ticket}:${kind}`);
         }
+        if (map.out[body.stage]) await move(e.ticket, map.out[body.stage]);
         } catch (err) {
           // An entry that keeps failing (a state the team lacks, a deleted issue) must not block every later one:
           // each try is counted in entries, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
@@ -288,7 +293,7 @@ export function linear({
           const want = stage && map.out[stage];
           if (want) {
             const seen = (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name;
-            if (seen !== want) await api.moveTo(id, want);
+            if (seen !== want) await move(id, want);
           }
           db.kvDelete(name);
         } catch { /* still owed: the next push checks again */ }
