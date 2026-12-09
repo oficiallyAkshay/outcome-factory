@@ -110,7 +110,7 @@ test('two processes never both win the claim on one run', async () => {
     const [a, b] = await Promise.all([child('A'), child('B')]);
     assert.equal(a + b, N, `A won ${a}, B won ${b}`);
     const check = open(path);
-    const owners = check.runs('1=1').map(r => r.owner);
+    const owners = check.runs().map(r => r.owner);
     assert.equal(owners.filter(o => o === 'A').length, a);
     assert.equal(owners.filter(o => o === 'B').length, b);
     check.close();

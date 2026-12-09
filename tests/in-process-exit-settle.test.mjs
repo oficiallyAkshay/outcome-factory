@@ -18,9 +18,9 @@ test('an in-process job that dies before any step wrote fails its run after a bo
     await ctl.tick();
     await ctl.settle?.();
     db.raw.prepare(`UPDATE runs SET claim_until=0 WHERE state='running'`).run();
-    if (db.runs(`state='failed'`).length) break;
+    if (db.runsIn('failed').length) break;
   }
-  assert.equal(db.runs(`state='failed'`).length, 1);
+  assert.equal(db.runsIn('failed').length, 1);
   assert.ok(starts <= 2 * START_FAILS, `read ${starts} times`); // each start reads the runbook twice: the tick keeps it for the run, the job loads it
   assert.ok(db.entries('T-1', 'finding').some(e => /died \d+ times before any step/.test(e.body.error)));
 });

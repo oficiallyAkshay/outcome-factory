@@ -2,7 +2,8 @@
 // ticket, a round review): work holds the review, a gate never does and closes with its outcome.
 //   createOutcome  the one create verb: a typed goal, an outcome from the app and a tracker's parent all get the review job.
 //   tickMet        project a met Done-when line back to the tracker (the lines themselves are read in stage.mjs).
-//   addGoal        a typed goal: an outcome head G-<n> that runs the review.
+//   planGoal       a typed goal, checked, with the id it will take; the doors send it as a goal event.
+//   addGoal        the controller's step on that event: the outcome head G-<n> that runs the review.
 //   closeOutcome   the review said met: close the gates and release the blocks the outcome holds on other tickets.
 //   reviewRounds   the review rounds that wrote work since the owner last said go on (the round cap counts them).
 import { isGate, settled } from './router.mjs';
@@ -21,21 +22,26 @@ export function createOutcome(db, t, { job } = {}) {
   return db.upsertTicket({ ...(db.ticket(t.id) ? {} : { stage: 'ready' }), ...t, parent: null, kind: 'work', job });
 }
 
-// A typed goal: a parent ticket G-<n> that runs the outcome review. Its first line is the title; the whole text is the body.
+// What a typed goal states, checked: { id, title, body, repo }. Its first line is the title; the whole text is the body.
 // repos: the config's adapters.repos. With one repo the goal takes it; with several the goal must name one.
-export function addGoal(db, { text, repo = null } = {}, { repos = null, source = 'cli', key = null, job = undefined } = {}) {
+// The id is the next free G-<n>, counting goals whose event waits for the controller, so two doors never take one id.
+export function planGoal(db, { text, repo = null } = {}, { repos = null } = {}) {
   if (typeof text !== 'string' || !text.trim()) throw Object.assign(new Error('text is required: what the goal is and when it is done'), { status: 400 });
   const names = Object.keys(repos ?? {});
   if (repo && names.length && !names.includes(repo)) throw Object.assign(new Error(`no repo ${repo}; known: ${names.join(', ')}`), { status: 400 });
   if (!repo && names.length > 1) throw Object.assign(new Error(`name a repo with --repo: ${names.join(', ')}`), { status: 400 });
   const body = text.trim();
-  const title = body.split('\n')[0].trim().slice(0, 200);
-  // The id is read and written in one transaction (BEGIN IMMEDIATE takes the write lock first), so two processes on one database cannot pick the same G-n.
-  // The goal and its keyed event are one transaction: a retry finds both or neither. The payload keeps the request, so a reused key can be told from a replay.
+  const waiting = new Set(db.pendingEvents().filter(e => e.type === 'goal').map(e => e.ticket));
+  return { id: nextId(db, 'G', id => waiting.has(id)), title: body.split('\n')[0].trim().slice(0, 200), body, repo: repo ?? names[0] ?? null };
+}
+
+// A typed goal: a parent ticket G-<n> that runs the outcome review. The controller makes it when it reads the goal
+// event a door wrote (id: the id that event holds); the id is read and written in one transaction (BEGIN IMMEDIATE takes
+// the write lock first), so two processes on one database cannot pick the same G-n.
+export function addGoal(db, input, { repos = null, job = undefined, id = undefined } = {}) {
   return db.tx(() => {
-    const t = createOutcome(db, { id: nextId(db, 'G'), source: 'local', title, body, blockers: [], stage: 'ready', repo: repo ?? names[0] ?? null }, { job });
-    db.addEvent({ key: key ?? `goal:${t.id}`, source, type: 'goal', ticket: t.id, payload: { text: body, repo: repo ?? null } }); // wakes the controller
-    return t;
+    const g = planGoal(db, input, { repos });
+    return createOutcome(db, { id: id ?? g.id, source: 'local', title: g.title, body: g.body, blockers: [], stage: 'ready', repo: g.repo }, { job });
   });
 }
 
@@ -67,11 +73,11 @@ export async function tickMet(db, outcome, { tracker } = {}) {
 // Each release is recorded on the outcome, so a retry sends it once. The tracker's release is a projection:
 // one that fails is an alarm and is tried again on the next close, never fails the review.
 export async function closeOutcome(db, outcome, { tracker } = {}) {
-  const gates = db.tickets('parent=?', outcome.id).filter(isGate);
+  const gates = db.children(outcome.id).filter(isGate);
   for (const g of gates) if (!settled(g)) db.setIntent(g.id, 'closed');
   const held = new Set([outcome.id, ...gates.map(g => g.id)]);
   const released = [];
-  for (const t of db.tickets(`blockers != '[]'`)) {
+  for (const t of db.tickets().filter(t => t.blockers?.length)) {
     if (t.parent === outcome.id || settled(t)) continue;
     for (const b of t.blockers.filter(x => held.has(x))) {
       const key = `released:${b}:${t.id}`;
@@ -97,9 +103,8 @@ export function capDecision(db, outcomeId) {
 export function reviewRounds(db, outcomeId, run) {
   const cap = db.entries(outcomeId, 'question').filter(q => q.body?.cap).at(-1);
   const answered = cap && capDecision(db, outcomeId) === 'Go on';
-  const from = answered ? db.raw.prepare('SELECT rowid FROM entries WHERE key=?').get(cap.key)?.rowid ?? 0 : 0;
   const runs = new Set();
-  for (const { key } of db.raw.prepare(`SELECT key FROM entries WHERE ticket=? AND kind='made' AND rowid > ?`).all(outcomeId, from)) {
+  for (const { key } of db.entriesAfter(answered ? db.entrySeq(cap.key) : 0, { ticket: outcomeId, kind: 'made' })) {
     const r = key.match(/^made:(.*):\d+$/)?.[1];
     if (r && r !== run) runs.add(r);
   }

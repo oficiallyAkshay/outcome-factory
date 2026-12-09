@@ -43,7 +43,7 @@ export function fixture({ incumbentKinds = ['conflict'], minDone = 2 } = {}) {
   return dir;
 }
 
-const cli = (dir, ...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8' });
+const cli = (dir, ...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home') } }); // its own empty home: no engine serves, so no real engine on this Mac answers
 
 test('compare prints, per lane, owner stops per 100 done, median time to merge and failures by kind for the engine and the incumbent', () => {
   const dir = fixture();

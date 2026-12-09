@@ -17,8 +17,8 @@ test('a spawn error counts as a start failure and ends in a failed run with a fi
     await ctl.tick();
     await ctl.settle?.();
     db.raw.prepare(`UPDATE runs SET claim_until=0 WHERE state='running'`).run();
-    if (db.runs(`state='failed'`).length) break;
+    if (db.runsIn('failed').length) break;
   }
-  assert.equal(db.runs(`state='failed'`).length, 1);
+  assert.equal(db.runsIn('failed').length, 1);
   assert.ok(db.entries('T-1', 'finding').some(e => /died \d+ times before any step/.test(e.body.error)));
 });

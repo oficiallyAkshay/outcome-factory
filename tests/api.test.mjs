@@ -13,6 +13,8 @@ import { loadConfig } from '../src/config.mjs';
 import { createController } from '../src/controller.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+// The controller reads the events the doors wrote and applies them; paused, it reads nothing but these commands and starts no run.
+const apply = async db => { const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }], slots: 1, paused: true }); await c.tick(); await c.settle(); };
 
 async function serve(db, opts = {}) {
   const srv = createApi(db, opts).listen(0);
@@ -429,7 +431,10 @@ test('POST /api/tickets/:id/restart makes a stopped ticket ready; 409 when it is
   const post = id => fetch(`${base}/api/tickets/${id}/restart`, { method: 'POST' });
   const r = await post('S-1');
   assert.equal(r.status, 200);
-  assert.equal((await r.json()).stage, 'ready');
+  assert.equal((await r.json()).stage, 'stopped', 'the reply is the ticket as it stands: the controller reopens it when it reads the event');
+  assert.equal(db.pendingEvents().map(e => e.type).join(), 'restart');
+  await apply(db);
+  assert.equal(db.ticket('S-1').stage, 'ready');
   assert.equal((await post('S-1')).status, 200, 'a retried restart is the same success');
   db.setStage('S-1', 'done');
   assert.equal((await post('S-1')).status, 409, 'a done ticket is not restarted');
@@ -492,10 +497,15 @@ test('a typed answer is recorded through the answer route with no agent in betwe
   const r = await post('A-1', { round: 1, choice: 'Green', text: 'and a thin border' });
   assert.equal(r.status, 201);
   assert.deepEqual(await r.json(), { round: 1, added: true });
+  assert.equal(db.entries('A-1', 'answer').length, 0, 'the controller writes the answer when it reads the event');
+  assert.equal((await post('A-1', { round: 1, choice: 'Green', text: 'and a thin border' })).status, 200, 'a repeat before it is read is a replay');
+  assert.equal((await post('A-1', { round: 1, choice: 'Blue' })).status, 409, 'and another answer is a conflict');
+  assert.equal(db.pendingEvents().length, 1, 'one event for the round');
+  await apply(db);
   const a = db.entries('A-1', 'answer');
   assert.equal(a.length, 1);
   assert.deepEqual([a[0].round, a[0].body.choice, a[0].body.text], [1, 'Green', 'and a thin border']);
-  assert.equal(db.pendingEvents().length, 0, 'no note for an agent to read');
+  assert.equal(db.pendingEvents().length, 0, 'the event is handled, and no note is left for an agent to read');
   assert.equal(openQuestion(db, 'A-1'), null);
   const again = await post('A-1', { round: 1, choice: 'Green', text: 'and a thin border' });
   assert.equal(again.status, 200);
@@ -539,7 +549,8 @@ test('/api/next and /why follow the controller: a lane that is off, plan-only or
   writeFileSync(file, JSON.stringify(cfg));
   const db = open();
   db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', stage: 'ready' });
-  const { srv, base } = await serve(db, { ...JSON.parse(JSON.stringify(cfg)), configFile: file });
+  let paused = false; // the controller's pause
+  const { srv, base } = await serve(db, { ...JSON.parse(JSON.stringify(cfg)), configFile: file, paused: () => paused });
   const next = async () => (await (await fetch(`${base}/api/next`)).json()).map(x => x.ticket);
   const why = async () => (await (await fetch(`${base}/api/tickets/ABC-1/why`)).json()).why;
   // Going live from another mode needs the cutover gate; this config has no incumbent file, so the way back to live is forced.
@@ -553,7 +564,7 @@ test('/api/next and /why follow the controller: a lane that is off, plan-only or
       assert.match(await why(), new RegExp(`web is ${mode}`));
     }
     assert.equal((await setLane('live')).status, 200);
-    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), paused: true }));
+    paused = true;
     assert.deepEqual(await next(), []);
     assert.match(await why(), /paused/);
   } finally { srv.close(); }
@@ -738,12 +749,15 @@ test('the restart and goal replies read as the same ticket view: lane computed, 
   const { srv, base } = await serve(db, LANES);
   try {
     const r = await (await fetch(`${base}/api/tickets/S-9/restart`, { method: 'POST' })).json();
+    const before = await (await fetch(`${base}/api/tickets`)).json(); // the reply is the ticket as it stands, before the controller reads the event
     const g = await (await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text: 'Add a dark mode' }) })).json();
-    const list = await (await fetch(`${base}/api/tickets`)).json();
-    for (const [name, got] of [['restart', r], ['goal', g]]) {
+    await apply(db);
+    const after = await (await fetch(`${base}/api/tickets`)).json();
+    // A goal the controller has not read yet has no lane or place: its reply has the same fields, the lane and order still to come.
+    for (const [name, got, list, same] of [['restart', r, before, ['lane', 'run_lane', 'order', 'explain']], ['goal', g, after, ['run_lane']]]) {
       const ref = list.find(t => t.id === got.id);
-      for (const k of ['lane', 'run_lane', 'order', 'explain', 'lines']) assert.ok(k in got, `${name} has ${k}`);
-      for (const k of ['lane', 'run_lane', 'order', 'explain']) assert.deepEqual(got[k], ref[k], `${name} ${k}`);
+      for (const k of ['lane', 'run_lane', 'explain', 'lines']) assert.ok(k in got, `${name} has ${k}`);
+      for (const k of same) assert.deepEqual(got[k], ref[k], `${name} ${k}`);
     }
     assert.equal(r.run_lane, 'stamp');
   } finally { srv.close(); }
@@ -902,7 +916,8 @@ test('a goal posted twice with the same key makes one goal', async () => {
   assert.equal(c.status, 201);
   assert.equal(d.status, 200);
   assert.equal((await d.json()).id, (await c.json()).id);
-  assert.equal(db.raw.prepare("SELECT count(*) n FROM tickets WHERE id GLOB 'G-*'").get().n, 2);
+  await apply(db);
+  assert.equal(db.tickets().filter(t => t.id.startsWith('G-')).length, 2);
   srv.close();
 });
 
@@ -1064,13 +1079,9 @@ test('the events door answers 404 for a note on a ticket that does not exist, li
 
 test('a stream read that fails keeps its marks: the rows it missed go out with the next change', async () => {
   const db = open();
-  const real = db.raw;
+  const real = db.changesAfter;
   let fail = false;
-  db.raw = new Proxy(real, { get: (t, p) => p !== 'prepare' ? (typeof t[p] === 'function' ? t[p].bind(t) : t[p]) : sql => {
-    const st = t.prepare(sql);
-    if (/FROM tickets WHERE change/.test(sql)) { const all = st.all.bind(st); st.all = (...a) => { if (fail) { fail = false; throw new Error('SQLITE_BUSY'); } return all(...a); }; }
-    return st;
-  } });
+  db.changesAfter = (table, after) => { if (fail && table === 'tickets') { fail = false; throw new Error('SQLITE_BUSY'); } return real(table, after); };
   const logged = [];
   const { srv, base } = await serve(db, { log: m => logged.push(m) });
   const text = await readStream(base, {}, t => t.includes('"id":"B"'), { act: () => {
@@ -1101,6 +1112,10 @@ test('POST /api/runs/:id/cancel is idempotent: a repeat on a cancelling or cance
   const { srv, base } = await serve(db);
   try {
     const post = () => fetch(`${base}/api/runs/C-1%231/cancel`, { method: 'POST' });
+    for (let i = 0; i < 2; i++) { const r = await post(); assert.equal(r.status, 200); assert.equal((await r.json()).state, 'running', 'the reply is the run as it stands; the controller moves it when it reads the event'); }
+    assert.equal(db.pendingEvents().length, 2);
+    await apply(db);
+    assert.equal(db.run('C-1#1').state, 'cancelling');
     for (let i = 0; i < 2; i++) { const r = await post(); assert.equal(r.status, 200); assert.equal((await r.json()).state, 'cancelling'); }
     db.moveRun('C-1#1', ['cancelling'], 'cancelled');
     const r = await post();

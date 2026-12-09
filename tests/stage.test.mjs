@@ -49,9 +49,9 @@ test('a ticket in a tracker state the config does not map is not buildable', asy
   db.addEvent({ key: 'a', source: 'linear', type: 'ticket.upsert', ticket: 'T-1', payload: held });
   db.addEvent({ key: 'b', source: 'linear', type: 'ticket.upsert', ticket: 'T-2', payload: open_ });
   await c.tick(); await c.settle();
-  assert.equal(db.runs(`ticket='T-1'`).length, 0, 'a backlog ticket never starts');
+  assert.equal(db.runsOf('T-1').length, 0, 'a backlog ticket never starts');
   assert.equal(db.ticket('T-1').stage, 'new');
-  assert.equal(db.runs(`ticket='T-2'`).length, 1, 'a ticket in a mapped open state starts');
+  assert.equal(db.runsOf('T-2').length, 1, 'a ticket in a mapped open state starts');
 });
 
 test('a resume of an interrupted run never moves a done ticket back to running', async () => {

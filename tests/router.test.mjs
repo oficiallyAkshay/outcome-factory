@@ -210,7 +210,7 @@ test('random boards keep the router invariants', () => {
     const B = board(db, lay);
     const picks = plan(db, lay);
     const used = {};
-    for (const x of db.runs(`state='running'`)) used[B.route(db.ticket(x.ticket))] = (used[B.route(db.ticket(x.ticket))] ?? 0) + 1;
+    for (const x of db.runsIn('running')) used[B.route(db.ticket(x.ticket))] = (used[B.route(db.ticket(x.ticket))] ?? 0) + 1;
     const runningBefore = { ...used };
     assert.equal(new Set(picks.map(p => p.ticket.id)).size, picks.length, ctx);
     for (const p of picks) {

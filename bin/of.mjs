@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node
 import { join, dirname, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { execFileSync } from 'node:child_process';
-import { addGoal } from '../src/outcomes.mjs';
+import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys } from '../src/config.mjs';
@@ -76,6 +76,17 @@ async function boot() {
   return b;
 }
 
+// A command that changes state goes to the serving engine's API, so the engine stays the one writer. With none serving it is
+// the same typed event, appended here and applied at the next start. Returns the API answer, or null when no engine serves.
+async function toEngine(path, body) {
+  const engine = await running();
+  if (!engine) return null;
+  const r = await fetch(`${engine.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, body: JSON.stringify(body ?? {}) });
+  const answer = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(answer.error ?? `the engine answered ${r.status}`), { details: answer.details });
+  return answer;
+}
+
 const commands = {
   help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> [--force] | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | webhooks register | compare [--lane <id>] [--since <date>] [--json] | screen history <repo> | update [--check] | version'); },
   async init([dir = '.']) {
@@ -107,13 +118,20 @@ const commands = {
     if (!Object.keys(repos).length) console.log('next: run init again with --repo <path to a GitHub clone>, or set adapters.repos by hand');
     console.log(`start it: cd ${target} && outcome-factory serve; then type a goal: outcome-factory goal "<what and when it is done>"`);
   },
-  goal([text]) {
+  async goal([text]) {
     const cfg = loadConfig(o.config);
-    const db = open(cfg.db);
     try {
-      const t = addGoal(db, { text, repo: o.repo?.[0] ?? null }, { repos: cfg.adapters.repos, job: cfg.adapters.tracker?.parentJob });
+      const sent = await toEngine('/api/goals', { text, repo: o.repo?.[0] ?? null });
+      let t = sent;
+      if (!sent) {
+        const db = open(cfg.db);
+        try {
+          t = planGoal(db, { text, repo: o.repo?.[0] ?? null }, { repos: cfg.adapters.repos });
+          db.addEvent({ key: `goal:${t.id}`, source: 'cli', type: 'goal', ticket: t.id, payload: { text: t.body, repo: t.repo } });
+        } finally { db.close(); }
+      }
       console.log(`goal ${t.id} added: ${t.title}${t.repo ? ` (repo ${t.repo})` : ''}. outcome-factory serve runs it.`);
-    } catch (e) { console.error(e.message); process.exitCode = 1; } finally { db.close(); }
+    } catch (e) { console.error(e.message); process.exitCode = 1; }
   },
   async install([src]) {
     if (!src) return console.log('usage: outcome-factory install <git url or folder> [--dir <where to clone>] [--no-service]');
@@ -158,7 +176,7 @@ const commands = {
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
-    const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: b.cfg.paused,
+    const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the pause button: the controller takes it even when the full reload then fails on an unrelated file
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, cutover: b.cfg.cutover, limits: b.cfg.apiLimits });
     b.gate = () => api.changed();
@@ -280,11 +298,15 @@ const commands = {
     console.log(o.json ? JSON.stringify(p, null, 2) : formatPlan(p));
   },
   // Restart a stopped ticket: it becomes ready, so a new run can start.
-  restart([id]) {
+  async restart([id]) {
     if (!id) return console.log('usage: restart <id>');
+    try { if (await toEngine(`/api/tickets/${encodeURIComponent(id)}/restart`)) return console.log(`${id} is ready`); } catch (e) { console.error(e.message); process.exit(1); }
     const db = open(loadConfig(o.config).db);
-    if (!db.ticket(id)) { console.error(`no ticket ${id}`); process.exit(1); }
-    if (!db.reopen(id)) { console.error(`${id} is ${db.ticket(id).stage}, not stopped`); process.exit(1); }
+    try {
+      if (!db.ticket(id)) { console.error(`no ticket ${id}`); process.exit(1); }
+      if (db.ticket(id).stage !== 'stopped') { console.error(`${id} is ${db.ticket(id).stage}, not stopped`); process.exit(1); }
+      db.addEvent({ key: `restart:${id}:${db.now()}`, source: 'cli', type: 'restart', ticket: id });
+    } finally { db.close(); }
     console.log(`${id} is ready`);
   },
   lanes() {
@@ -333,11 +355,13 @@ const commands = {
       console.log(o.json ? JSON.stringify(all) : all.map(formatCompare).join('\n\n'));
     } finally { db.close(); }
   },
-  lane([id, mode]) {
+  async lane([id, mode]) {
     if (!id || !mode) return console.log('usage: lane <id> <live|plan-only|off>');
     const cfg = loadConfig(o.config), lane = [...cfg.lanes, ...cfg.pools].find(l => l.id === id);
     if (!lane) throw new Error(`no lane or pool ${id}`);
-    // Going live goes through the same cutover gate as the API: a decision is recorded; --force overrides it.
+    // Going live goes through the same cutover gate as the API: a decision is recorded; --force overrides it. A serving engine decides it through its API.
+    try { if (await toEngine(`/api/lanes/${encodeURIComponent(id)}`, { mode, force: o.force === true })) return console.log(`lane ${id} is ${mode}`); }
+    catch (e) { if (e.details?.engine) console.log(formatCompare(e.details)); console.log(`lane ${id} stays ${lane.mode ?? 'live'}: ${e.message} (use --force to override)`); process.exitCode = 1; return; }
     const db = open(cfg.db);
     let d;
     try { d = decideLaneMode(db, lane, mode, { cutover: cfg.cutover, force: o.force === true, by: 'cli' }); } finally { db.close(); }

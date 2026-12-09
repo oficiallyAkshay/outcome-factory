@@ -256,7 +256,7 @@ test('a paused run ends as superseded when a new run starts for its ticket, and 
   const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await c.tick(); await c.settle();
   assert.equal(db.run('T-11#old').state, 'superseded');
-  assert.equal(db.runs(`ticket='T-11' AND state='done'`).length, 1);
+  assert.equal(db.runsOf('T-11').filter(r => r.state === 'done').length, 1);
   assert.ok(gone.some(([r]) => r === 'T-11#old'), 'the superseded run gives its worktree back');
   assert.ok(gone.some(([r]) => r === 'T-12#1'), 'the cancelled run gives its worktree back');
 });

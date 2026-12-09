@@ -44,7 +44,7 @@ test('pause-ends-running-sessions-and-disarms-armed-merges', async () => {
   assert.equal(db.ticket('T-1').stage, 'ready', 'a session the pause ended is not a stop');
   assert.deepEqual(disarmed, [7]);
   assert.equal(db.step('T-2#1', 'build/arm').output, MERGE_LATER, 'the merged wait arms it again after the pause');
-  assert.equal(db.runs(`ticket='T-3'`).length, 0);
+  assert.equal(db.runsOf('T-3').length, 0);
   // A second paused tick disarms nothing twice.
   await c.tick();
   assert.deepEqual(disarmed, [7]);

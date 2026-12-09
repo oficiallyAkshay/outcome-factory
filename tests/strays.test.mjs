@@ -29,6 +29,8 @@ test('a pull request with no live run is adopted when the config says adopt: an 
   await settleStrays(db, [g], { strays: 'adopt' });
   assert.deepEqual(g.closed.map(c => c.number), [4]); // no ticket here can adopt it
   assert.match(db.entries('T-2', 'finding').at(-1).body.error, /adopted pull request 2/);
+  assert.deepEqual(db.pendingEvents().map(e => [e.type, e.ticket]), [['restart', 'T-2']], 'the sweep asks for the restart as an event; the controller reopens the ticket');
+  assert.equal(db.ticket('T-2').stage, 'stopped');
 });
 
 test('the live-run test of a stray sweep reads OPEN_RUN, so a new open state keeps its pull request', async () => {

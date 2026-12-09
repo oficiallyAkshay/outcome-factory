@@ -574,11 +574,11 @@ test('a waiting run whose ticket the tracker closed on merge finishes done and r
   merged = true;
   db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'D-1', payload: { ...db.ticket('D-1'), stage: 'done' } });
   await c.tick(); await c.settle();
-  assert.equal(db.runs(`ticket='D-1'`)[0].state, 'waiting');
+  assert.equal(db.runsOf('D-1')[0].state, 'waiting');
   db.addEvent({ key: 'e2', source: 'github', type: 'pr.merged', ticket: 'D-1', payload: {} });
   for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
   assert.equal(reported, 1);
-  assert.equal(db.runs(`ticket='D-1'`)[0].state, 'done');
+  assert.equal(db.runsOf('D-1')[0].state, 'done');
   assert.equal(db.ticket('D-1').stage, 'done');
 });
 
@@ -592,7 +592,7 @@ test('a waiting run whose ticket the tracker stopped is cancelled', async () => 
   await c.tick(); await c.settle();
   db.setIntent('D-2', 'cancelled');
   await c.tick(); await c.settle();
-  assert.equal(db.runs(`ticket='D-2'`)[0].state, 'cancelled');
+  assert.equal(db.runsOf('D-2')[0].state, 'cancelled');
 });
 
 test('each step has its own redo limit: refused pushes do not use up the fix tries for failed checks', async () => {

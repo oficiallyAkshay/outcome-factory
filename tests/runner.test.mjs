@@ -108,7 +108,7 @@ test('POST /api/runs/:id/cancel stops a running job and ends a waiting run', asy
   await until(() => existsSync(join(dir, 'pid')));
   const res = await post(`/api/runs/${encodeURIComponent(runId)}/cancel`);
   assert.equal(res.status, 200);
-  assert.equal((await res.json()).state, 'cancelling');
+  assert.equal((await res.json()).state, 'running', 'the reply is the run as it stands: the controller moves it when it reads the cancel event');
   await c.tick();
   await c.settle();
   assert.equal(db.run(runId).state, 'cancelled');
@@ -126,7 +126,9 @@ test('POST /api/runs/:id/cancel stops a running job and ends a waiting run', asy
   db.upsertTicket(T('w', 'hang'));
   db.startRun({ id: 'w#1', ticket: 'w', job: 'hang' });
   db.moveRun('w#1', ['running','waiting'], 'waiting');
-  assert.equal((await (await post('/api/runs/w%231/cancel')).json()).state, 'cancelled');
+  assert.equal((await post('/api/runs/w%231/cancel')).status, 200);
+  await c.tick();
+  assert.equal(db.run('w#1').state, 'cancelled');
   assert.equal(db.ticket('w').stage, 'stopped');
 });
 

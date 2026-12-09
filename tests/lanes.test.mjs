@@ -90,7 +90,7 @@ test('the config reloads on change; a bad file keeps the old config and says why
 test('the CLI lists lanes with their mode and sets one', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   cpSync(join(root, 'template'), dir, { recursive: true });
-  const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8' });
+  const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home') } }); // its own empty home: no engine serves, so no real engine on this Mac answers
   assert.match(cli('lanes'), /main\s+lane live/);
   cli('lane', 'reviews', 'plan-only');
   assert.match(cli('lanes'), /reviews\s+pool plan-only/);
@@ -100,7 +100,7 @@ test('the CLI lists lanes with their mode and sets one', () => {
 test('status lists no next ticket for a lane that is off or plan-only', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   cpSync(join(root, 'template'), dir, { recursive: true });
-  const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8' });
+  const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home') } }); // its own empty home: no engine serves, so no real engine on this Mac answers
   mkdirSync(join(dir, 'state'), { recursive: true });
   const db = open(join(dir, 'state/work.db'));
   db.upsertTicket(T('X-1', 'r'));

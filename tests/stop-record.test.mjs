@@ -16,7 +16,7 @@ const failing = (err, rules = {}) => ({
 });
 async function stop(db, id, engine) {
   if (!db.ticket(id)) db.upsertTicket({ id, source: 'test', job: 'bad' });
-  const run = `${id}#${db.runs(`ticket='${id}'`).length + 1}`;
+  const run = `${id}#${db.runsOf(id).length + 1}`;
   db.startRun({ id: run, ticket: id, job: 'bad' });
   await executeRun(db, run, engine);
 }
