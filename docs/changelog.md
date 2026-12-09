@@ -2,6 +2,8 @@
 
 ## Next
 
+- Every answered audit pick is filed (owner, 2026-12-09): with no plan from the review, only the first pick got a ticket and the rest were marked filed. A pick recorded with no plan is filed again at start.
+- A review files no ticket when tickets were added while it ran, so the same work is not filed twice.
 - Every choice the owner reads states its impact (owner, 2026-12-09): each run is told to give every choice a `description` with a number or the felt effect, never an invented number; an audit `problem` begins `Impact:`; the engine's own questions describe each choice.
 - Every runbook says why it ended without a question (owner, 2026-12-09): a runbook with `asks: true` (any id), the audit, or a ticket with the role audit-pick fails a last agent step that has no readable findings and no plain "no findings"; a ticket with the role owner-review (a build for his look) goes on and records the note "Ended with no question for the owner ...", so the card shows it.
 - A question that asks the owner to run commands carries a `commands` list (owner, 2026-12-09: OSS-1941's npm line sat inside its title): one entry per command, stored as written and never joined with `&&` (`ask`, an agent's blocked `RESULT` and a review's `question` take `commands`; the older `command` string is split at line ends and at ` && ` into the same list, and `command` stays as the entries one to a line). The title is a plain sentence: a command it repeats, and any code fence, are taken out of it. `GET /api/questions` returns `commands`; `PUT /api/questions/:ticket` takes `commands` to rewrite an open question's list and plain title.
