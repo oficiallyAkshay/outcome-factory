@@ -1,7 +1,8 @@
 // The one place the engine starts a command. runTree runs it in its own process group, so a timeout kills the whole
 // tree: SIGTERM to the group, then SIGKILL after a grace period. A timeout or an abort always settles, even if an
 // orphan holds a pipe. silent (ms, 0 = off): a process alive with no output on stdout or stderr for that long is
-// stopped the same way, and its error is of kind 'silent' (a hung run, not a slow one).
+// stopped the same way, and its error is of kind 'silent' (a hung run, not a slow one). The child gets the engine's
+// environment plus `env`; with bare it gets `env` alone.
 // Each stream keeps at most its last KEEP characters, so a command that prints for ever cannot exhaust the job's memory.
 import { spawn } from 'node:child_process';
 import { trackGroup } from './group-track.mjs';
@@ -22,11 +23,11 @@ function digest(cmd, code, out, err) {
   return `${cmd} exited ${code}: ${head}${all.slice(-2000)}`;
 }
 
-export function runTree(cmd, args, { cwd, env, input, timeout = 30 * 60_000, silent = 0, grace = 5000, onStdout, signal, explain = stderrTail } = {}) {
+export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30 * 60_000, silent = 0, grace = 5000, onStdout, signal, explain = stderrTail } = {}) {
   timeout = Math.min(timeout, MAX_TIMER); silent = Math.min(silent, MAX_TIMER); grace = Math.min(grace, MAX_TIMER);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd} aborted`), { aborted: true }));
-    const p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    const p = spawn(cmd, args, { cwd, env: { ...(bare ? {} : process.env), ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     trackGroup(p); // a kill of the job group, or the job's death, must reach this group too
     let out = '', err = '', settled = false, fault, quiet, hard;
     const group = sig => { try { process.kill(-p.pid, sig); } catch {} };

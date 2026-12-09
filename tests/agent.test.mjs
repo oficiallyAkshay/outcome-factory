@@ -369,3 +369,15 @@ test('open makes the worktree again when a killed git worktree add left its admi
   assert.ok(existsSync(join(p2, '.git')));
   await wt.close('T-L3#1-1');
 });
+
+test('the agent child sees only the basics, its preset keys and the account variables of the engine environment', async () => {
+  const keep = { LINEAR_API_KEY: process.env.LINEAR_API_KEY, OF_TOKEN: process.env.OF_TOKEN, OPENAI_API_KEY: process.env.OPENAI_API_KEY, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY };
+  Object.assign(process.env, { LINEAR_API_KEY: 'lin', OF_TOKEN: 'tok', OPENAI_API_KEY: 'oa', ANTHROPIC_API_KEY: 'an' });
+  try {
+    const script = 'console.log("RESULT: " + JSON.stringify({status:"done",result:Object.keys(process.env).sort().join(",")}))';
+    const out = await cliAgent({ preset: 'codex', cmd: process.execPath, args: ['-e', script], env: go => go({ CODEX_HOME: '/acct' }) }).run({ index: 'i.md', ticket, outputs: {} });
+    const seen = out.result.split(',');
+    assert.ok(seen.includes('PATH') && seen.includes('OPENAI_API_KEY') && seen.includes('CODEX_HOME'));
+    for (const k of ['LINEAR_API_KEY', 'OF_TOKEN', 'ANTHROPIC_API_KEY']) assert.ok(!seen.includes(k), `${k} reached the agent`);
+  } finally { for (const [k, v] of Object.entries(keep)) v === undefined ? delete process.env[k] : (process.env[k] = v); }
+});
