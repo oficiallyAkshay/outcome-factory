@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 6626,
+ "lines": 6624,
  "files": 49,
  "dependencies": 0,
  "node": "22.13",
@@ -20,7 +20,7 @@
   },
   {
    "file": "bin/of.mjs",
-   "lines": 356
+   "lines": 354
   },
   {
    "file": "src/runner.mjs",
