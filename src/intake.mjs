@@ -34,8 +34,6 @@ export const readRaw = req => new Promise((ok, no) => {
   req.on('error', no); req.on('aborted', () => no(Object.assign(new Error('aborted'), { status: 400 })));
 });
 
-// The /hooks/<source> handler, one door per adapter (adapters/hooks.mjs). Secrets come from the options, by door name, or the
-// environment (OF_<NAME>_WEBHOOK_SECRET); a hook with no secret takes nothing.
 export function createHooks(db, { tracker, prefix, now = () => Date.now(), ...secrets } = {}) {
   const reply = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const sources = Object.fromEntries(hookSources({ tracker, prefix }).map(h => [h.name, { ...h, secret: secrets[h.name] ?? process.env[`OF_${h.name.toUpperCase()}_WEBHOOK_SECRET`] }]));
@@ -74,8 +72,6 @@ export function serial(onError = () => {}) {
 // success of the same thing clears it. A database too broken to take the alarm leaves the log line only.
 export function fault(db, what, e) { try { db.alarm({ key: `engine:${what}`, text: `${what}: ${e?.message ?? e}` }); } catch {} }
 export function healed(db, what) { try { db.clearAlarm(`engine:${what}`); } catch {} }
-// The time the last tick finished sits in meta, so status shows how long ago it was. A tick that has not finished for
-// `limit` ms (a hung call) raises the stalled alarm; the next finished tick clears it.
 export function tickFinished(db) { try { db.meta('tick', db.now()); } catch { return; } healed(db, 'tick'); healed(db, 'stalled'); }
 export function tickAge(db) { const at = Number(db.meta('tick') ?? 0); return at ? db.now() - at : null; }
 export function watchTick(db, limit) { const age = tickAge(db); if (age > limit) fault(db, 'stalled', `no tick finished for ${Math.round(age / 60_000)} minutes`); }

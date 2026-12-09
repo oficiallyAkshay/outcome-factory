@@ -14,7 +14,6 @@ export function createOutcome(db, t, { job } = {}) {
   return db.upsertTicket({ ...t, parent: null, kind: 'work', job });
 }
 
-// Returns { id, title, body, repo }; the first line is the title. With one repo the goal takes it; with several it must name one.
 // The id counts goals whose event waits for the controller, so two doors never take one id.
 export function planGoal(db, { text, repo = null } = {}, { repos = null } = {}) {
   if (typeof text !== 'string' || !text.trim()) throw httpError(400, 'text is required: what the goal is and when it is done');

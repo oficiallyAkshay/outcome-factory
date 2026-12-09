@@ -69,8 +69,6 @@ export async function plan(agent, input, { jobs = [], signal } = {}) {
   return out ? { status: 200, body: out } : { status: 502, body: { error: 'the planner sent an answer with no reply', code: 'bad_gateway' } };
 }
 
-// ---- Intake: the chat-led New outcome page, over the AI SDK UI message stream (protocol v1) ----------------------
-// One question at a time until the outcome is clear, then a proposal. Each answer is one agent call.
 
 const IMAX = { question: 300, choice: 80, choices: 4, history: 30, questions: 6 };
 

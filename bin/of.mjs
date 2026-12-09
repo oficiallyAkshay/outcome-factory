@@ -218,7 +218,6 @@ const commands = {
       if (r.state !== 'current') console.log(new Date().toISOString(), `update ${r.state}${r.version ? ` ${r.version}` : ''}${r.error ? `: ${r.error}` : ''}`);
     });
     // Update checks, the learning pass (off unless "learn": { "everyHours": n }) and the stray sweep run on one timer, never inside the tick.
-    // Each due-time reads the live config; while "paused" is on, none of it runs.
     const learnOne = serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent, b.cfg.learn));
     // Stray pull requests (an open one on the engine's branches with no live run): closed with a comment, or adopted
     // with "github": { "strays": "adopt" }; once an hour ("strays": { "everyHours": n } changes it), never inside the tick.
@@ -231,8 +230,6 @@ const commands = {
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     sched.interval(() => { try { b.db.snapshot(); healed(b.db, 'snapshot'); } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(b.db, 'snapshot', e); } }, 3_600_000).unref();
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
-    // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
-    // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
     sched.own(watchConfig(o.config, cfg => { cfg = bootView(b.pinned, cfg); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
       if (!restartKeys(b.pinned, cfg, ['boot']).length) { b.proc.config = pinConfig(o.config, cfg.text).path; b.pinned = cfg; } prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }), settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
   },

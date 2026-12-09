@@ -82,8 +82,6 @@ function items(rows) {
   return out;
 }
 
-// The text with Done-when line `line` ticked, when that line still reads `text` and has an open checkbox; else null.
-// Nothing else in the text changes.
 export function tickLine(body, line, text) {
   const rows = String(body ?? '').split('\n');
   const it = items(rows)[line - 1];

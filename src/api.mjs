@@ -54,8 +54,6 @@ function labeler(db) {
   return (run, id) => labelsOf(run).get(String(id).split('>').at(-1)) ?? null;
 }
 
-// Each ticket's current step: { run, step, label, state, at } for the newest running or waiting step of its open run
-// (running or waiting), in one query for every ticket; a ticket with none has no entry.
 function nowOf(db, label) {
   const out = new Map();
   for (const r of db.raw.prepare(`SELECT r.ticket, r.id run, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id

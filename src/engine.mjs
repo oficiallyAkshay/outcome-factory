@@ -18,8 +18,6 @@ import { chat } from '../adapters/chat.mjs';
 import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
 
 export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
-  // The companions chosen in the app fill what adapters leave unset: companions.agent names the agent preset and
-  // companions.logins says whether the cswap logins are the pool. An adapters key always wins.
   const co = cfg.companions ?? {};
   // Every lesson writer is held to the screen's word list, read at each check.
   db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen?.wordsFile) });

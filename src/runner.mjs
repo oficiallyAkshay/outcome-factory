@@ -118,7 +118,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       db.setStep(run, sid, 'failed', { error });
       return { state: 'failed', step: sid, error };
     }
-    // Real work starts (after a wait or a redo): the ticket shows running.
     // A ticket the tracker already closed stays done while the run finishes.
     if (step.kind !== 'workflow' && db.ticket(ticket.id)) db.refreshStage(ticket.id);
     if (prior?.state === 'waiting' && prior.output?.asked) {
@@ -176,8 +175,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       } catch (e) {
         if (isLocalFault(e)) throw e;
         noteProof(db, ticket, `${run}:${step.id}`, e?.proof);
-        // A blocked agent is not a failure: it asks its question the way a review does (tracker and chat) and the
-        // run waits for the answer.
         if (e?.blocked && e.question?.text) {
           const { files = [], ...q } = e.question;
           const attachments = files.map(f => ({ hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
@@ -208,7 +205,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
 }
 
 // The agent's proof of a session (its cost, usage and turns) is a record of the ticket, written once per session.
-// The adapter returns it, on the output of a step that finished and on the error of one that did not.
 function noteProof(db, ticket, at, proof) {
   if (proof) db.addEntry({ ticket: ticket.id, kind: 'proof', body: proof, key: `proof:${at}:${proof.sessionId}` });
 }

@@ -60,8 +60,6 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     } catch (e) { throw Object.assign(new Error(`the worktree ${path} was kept: its edits could not be saved (${e?.message ?? e})`), { kind: 'transient' }); }
   }
 
-  // Remove any other worktree that still holds the branch (a run that ended without its close): git checks a branch
-  // out in one worktree only.
   async function release(b, keep) {
     const blocks = String(await git('worktree', 'list', '--porcelain')).split('\n\n').map(x => x.split('\n'));
     // The first block is the repository's own checkout, which is never removed.

@@ -161,8 +161,6 @@ export function saveLanes(file, body) {
   return layoutOf(raw.lanes, 0, raw.pools);
 }
 
-// The schema marks each top-level key x-reload: live (takes effect on the next tick), job (only job processes, which
-// re-read the file, see it) or boot (needs a restart). restartKeys lists the changed keys that need more than a reload.
 export function restartKeys(before, after, levels = ['job', 'boot']) {
   const props = SCHEMAS.config.properties;
   const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -182,8 +180,6 @@ export function bootView(pinned, next) {
   return out;
 }
 
-// The stat of the config file and of every runbook and workflow file with the folder itself, so an edit to a
-// runbook alone is seen. The watcher polls by stat, so a file that an editor replaces is still seen.
 function signature(path) {
   const st = p => { try { const s = statSync(p); return `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { return '-'; } };
   const parts = [st(path)];

@@ -27,8 +27,6 @@ export const refusal = reason => Object.assign(new Error(`outbound screen refuse
 // Not path.matchesGlob: it does not match a dotfile with *, so a protected `*` would let .env through.
 const GLOB_PART = { '?': '[^/]', '*': '[^/]*', '**/': '(.*/)?' };
 const glob = g => new RegExp(`^${g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\/?|\*|\?/g, m => GLOB_PART[m] ?? '.*')}$`);
-// A host after a scheme (or a bare //) and a login, or in the scp form user@host:path. The login stops at ? # and a
-// backslash, where a browser starts the path.
 const HOST = /(?:(?:\b(?:https?|wss?|ftp|sftp|ssh|git):\/\/|(?<![\w:/.])\/\/)(?:[^/\s@?#\\]*@)?|\b[\w.-]+@(?=[^\s@]+:))([\p{L}\p{N}.-]+\.\p{L}{2,}|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\])/giu;
 const hostsOf = text => [...text.matchAll(HOST)].map(m => m[1].toLowerCase());
 

@@ -185,8 +185,6 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       }
       return { head, minutes: ms / 60_000, cost: Math.round(cost * 1e6) / 1e6 };
     },
-    // The deploy of a merged pull request's commit: null when the config names no deploy environment, else success,
-    // failure (any deployment failed or errored) or pending (none yet, or one still goes).
     async deploy(number) {
       if (!deploy) return null;
       const sha = (await json('pr', 'view', String(number), '--json', 'mergeCommit'))?.mergeCommit?.oid;

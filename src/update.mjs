@@ -28,8 +28,6 @@ export function compare(a, b) {
   return pa < pb ? -1 : 1;
 }
 
-// The latest release: { version, tarball, digest? } (digest: the SHA-256 GitHub states for the asset), or null when there
-// is none or it has no npm package.
 export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
   if (!repo) return null;
   const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
@@ -99,7 +97,6 @@ async function installManaged(home, { version, tarball, digest, fetchImpl = fetc
   return dir;
 }
 
-// Check, and install when newer. Returns { state: 'current' | 'available' | 'installed' | 'failed', version?, error? }.
 // Either way the new code passes `check` before it replaces the running copy: a failed check changes nothing.
 export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, exec = spawnSync, fetchImpl = fetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe } = {}) {
   let rel;

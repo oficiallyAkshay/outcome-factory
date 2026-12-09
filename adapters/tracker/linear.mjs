@@ -25,8 +25,6 @@ export function linear({
   states = {}, pushFrom = 'now', repos = null, // repos: the known repo names; a ticket outside them is not work here
   teamRepos = {}, // by team key: the repository a ticket with no repo: label lands in
   skipTitles = [], // title patterns never built
-  // A child is a gate (a closing ticket, a round review) when its title matches one of gateTitles (regular expressions)
-  // or it carries one of gateLabels. A gate never holds its outcome's review, never runs, and closes with the outcome.
   gateTitles = [], gateLabels = [],
   commenters = [], // account ids besides the API key's own whose comments may answer a question or instruct a run
   outcomes = null, // outcomes: the outcome ids this install works; set, only those and their child tickets are read
@@ -208,8 +206,6 @@ export function linear({
         await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue', 'Comment'] } });
       }
     },
-    // key: a stable key for the write; a retry with the same key makes no second issue and no second link.
-    // kind 'gate': the issue carries the first gate label, so a pull reads it back as a gate.
     async create({ title, body, parent, blockers = [], job = null, kind = 'work', key }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
       const teamId = await teamIdOf(teamOfId(parent));
@@ -255,8 +251,6 @@ export function linear({
       await gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}`, { i: issueId, s });
       return true;
     },
-    // Write back what the engine did since the last push: stage changes on Linear tickets. A question is not
-    // written here: raising it posts it once, as a comment.
     async push(db) {
       const stored = db.kv('linear:pushed') ?? undefined;
       const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : db.entrySeq());
