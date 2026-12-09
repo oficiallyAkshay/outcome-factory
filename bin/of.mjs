@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | event | restart <id> | service | schema check | runbook check | workflow plan <id> | lanes | lane | lessons import <folder> | learn | compare | screen history <repo>
+// outcome-factory: init | goal | install | doctor | serve | update | version | tick | status | restart <id> | service | schema check | runbook check | workflow plan <id> | lanes | lane | lessons import <folder> | learn | compare | screen history <repo>
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
@@ -21,7 +21,7 @@ import { buildEngine, allSteps } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
-import { running, lock, claim, release, readClaim, newToken } from '../src/claim.mjs';
+import { running, lock, claim, release, newToken } from '../src/claim.mjs';
 import { importLessons, learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
@@ -48,7 +48,7 @@ async function standDown({ except = [] } = {}) {
   return null;
 }
 
-// The read side of the commands that only look (status) or add one event: the config and the database, never a controller (its constructor writes).
+// The read side of the commands that only look (status): the config and the database, never a controller (its constructor writes).
 function openOnly() {
   const cfg = loadConfig(o.config);
   mkdirSync(dirname(cfg.db), { recursive: true });
@@ -77,7 +77,7 @@ async function boot() {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | event <json> | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> [--force] | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | webhooks register | compare [--lane <id>] [--since <date>] [--json] | screen history <repo> | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|plan-only|off> [--force] | lessons import <folder> [--scope all|repo:<name>|board:<name>] | learn | webhooks register | compare [--lane <id>] [--since <date>] [--json] | screen history <repo> | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -247,7 +247,6 @@ const commands = {
     const line = engine ? `engine ${engine.url} pid ${engine.pid} version ${engine.version} since ${engine.startedAt}` : 'engine not running';
     console.log(o.json ? JSON.stringify({ engine, stages: by, next, ...(tracker && { tracker }) }) : [line, `tickets ${t.length} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, ...failing].join('\n'));
   },
-  async event([text]) { const { db } = openOnly(); console.log(db.addEvent(JSON.parse(text)) ? 'added' : 'already there'); },
   schema([sub, ...files]) {
     if (sub !== 'check' || !files.length) return console.log('outcome-factory schema check <file...> [--schema config|runbook|workflow|lane|ticket|entry|event]');
     let bad = 0;

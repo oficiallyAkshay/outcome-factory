@@ -193,7 +193,7 @@ test('of tick stands down while engine.lock is held by a live process, and frees
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('of status and of event do not build a controller: they leave a stale cached stage alone', async () => {
+test('of status does not build a controller: it leaves a stale cached stage alone', async () => {
   const home = tmp(), work = tmp();
   const cli = (...a) => spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: work, env: { ...process.env, OF_HOME: home, OF_PORT: '0' }, encoding: 'utf8' });
   try {
@@ -205,7 +205,5 @@ test('of status and of event do not build a controller: they leave a stale cache
     const d = new DatabaseSync(file); d.prepare(`UPDATE tickets SET stage='running'`).run(); d.close();
     assert.equal(cli('status').status, 0);
     assert.equal(stage(), 'running', 'status is read only');
-    assert.equal(cli('event', JSON.stringify({ key: 'k1', source: 'cli', type: 'note', ticket: null, payload: {} })).status, 0);
-    assert.equal(stage(), 'running', 'event only adds the event');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
