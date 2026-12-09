@@ -1,7 +1,6 @@
-// Set up an install: `install` takes a config repository (a git url or a folder), links the dotfiles it lists,
+// Set up an install: `install` takes a config repository (a git url or a folder),
 // checks the tools it lists and writes the service; `doctor` checks that the machine can run the engine.
-// Every check returns a line: ok or not, what it saw, and the fix.
-import { existsSync, lstatSync, readlinkSync, renameSync, symlinkSync, readFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve, dirname, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createServer } from 'node:net';
@@ -11,12 +10,34 @@ import { PRESETS } from '../adapters/agent/cli.mjs';
 import * as platform from '../adapters/platform/index.mjs';
 import { loadConfig, DEFAULTS } from './config.mjs';
 import { checkConfig } from './workflows.mjs';
+import { screenState } from './screen.mjs';
+import { DatabaseSync } from 'node:sqlite';
+
+// The reason the last boot failed (a bad migration, a bad runbook, a port in use) sits in a file beside the database, where
+// the database itself may be what failed. A boot that works removes it. Doctor and status read it, with the engine's alarms.
+const bootFile = db => join(dirname(db), 'boot-failed.txt');
+export const bootFailed = (db, e) => { try { writeFileSync(bootFile(db), `${new Date().toISOString()} ${e?.message ?? e}\n`); } catch {} };
+export const bootWorked = db => rmSync(bootFile(db), { force: true });
+export function engineFaults(dbPath) {
+  const out = [];
+  try { out.push(`boot failed ${readFileSync(bootFile(dbPath), 'utf8').trim()}`); } catch {}
+  if (existsSync(dbPath)) {
+    let db;
+    // A reader never writes: open() would migrate the database of an engine that still runs the old version.
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      out.push(...db.prepare(`SELECT text, count FROM alarms WHERE key NOT LIKE 'tracker:%' AND count>0 AND text<>'' ORDER BY last DESC, key`).all().map(a => `${a.text} (x${a.count})`));
+      // The disk and load guard's reason is in the API only: nothing clears it when the engine stops.
+      const meta = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value;
+      if (Number(meta('capacity_until')) > Date.now()) out.push(`new runs wait until ${new Date(Number(meta('capacity_until'))).toISOString()}: every account is at its limit`);
+    } catch (e) { if (!/no such table/.test(e.message)) out.push(`the work database does not open: ${e.message}`); } // no such table: a v0.3.0 database the engine migrates at its next start finally { try { db?.close(); } catch {} }
+  }
+  return out;
+}
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isUrl = s => /^(\w+:\/\/|git@)/.test(s) || s.endsWith('.git');
-const expand = (p, home) => (p.startsWith('~/') ? join(home, p.slice(2)) : p);
 
-// Bring the config repository to `dir`: clone it the first time, pull it after. A folder is used where it is.
 async function fetchConfig(src, { dir, home, run }) {
   if (!isUrl(src)) return resolve(src);
   const target = dir ?? join(home, '.outcome-factory/config');
@@ -25,25 +46,6 @@ async function fetchConfig(src, { dir, home, run }) {
   return target;
 }
 
-// Link each dotfile: { "<file in the repo>": "<place in the home folder>" }. A file already there is kept as .bak.
-function linkDotfiles(dir, map, home) {
-  return Object.entries(map ?? {}).map(([from, to]) => {
-    const src = join(dir, from), dest = expand(to, home);
-    if (!existsSync(src)) return { from, to: dest, ok: false, state: 'missing in the config repository', fix: `add ${from} or remove it from "dotfiles"` };
-    let st = null;
-    try { st = lstatSync(dest); } catch {}
-    if (st?.isSymbolicLink() && readlinkSync(dest) === src) return { from, to: dest, ok: true, state: 'linked already' };
-    if (st) {
-      if (existsSync(`${dest}.bak`)) return { from, to: dest, ok: false, state: `${dest} and ${dest}.bak both exist`, fix: `move ${dest} away, then run install again` };
-      renameSync(dest, `${dest}.bak`);
-    }
-    mkdirSync(dirname(dest), { recursive: true });
-    symlinkSync(src, dest);
-    return { from, to: dest, ok: true, state: st ? `linked, old file kept as ${dest}.bak` : 'linked' };
-  });
-}
-
-// Check each tool: [{ "name": "gh", "check": ["gh", "--version"], "install": "how to get it" }].
 // "optional": true never fails the install; "os" keeps a tool to one platform.
 async function checkTools(list, run) {
   const out = [];
@@ -61,25 +63,23 @@ async function checkTools(list, run) {
 export async function install(src, { dir, home = homedir(), run = exec, os, service = true, bin = join(root, 'bin/of.mjs') } = {}) {
   const at = await fetchConfig(src, { dir, home, run });
   const configPath = join(at, 'outcome-factory.json');
-  const cfg = loadConfig(configPath); // throws on a config that does not load
-  const links = linkDotfiles(at, cfg.dotfiles, home);
+  const cfg = loadConfig(configPath);
   const toolsFile = cfg.tools && join(at, cfg.tools);
   const tools = toolsFile && existsSync(toolsFile) ? await checkTools(JSON.parse(readFileSync(toolsFile, 'utf8')), run) : [];
   const svc = service ? platform.writeService({ bin, config: configPath, home, ...(os ? { os } : {}) }) : null;
-  return { dir: at, config: configPath, links, tools, service: svc, ok: [...links, ...tools].every(x => x.ok) };
+  return { dir: at, config: configPath, tools, service: svc, ok: tools.every(x => x.ok) };
 }
 
 const portFree = port => new Promise(res => {
   const s = createServer().once('error', () => res(false)).listen(port, '127.0.0.1', () => s.close(() => res(true)));
 });
 
-// The agent steps of every runbook must name an index file that exists.
 function missingIndexFiles(cfg) {
   return Object.values(cfg.runbooks).flatMap(rb => rb.steps.filter(s => s.kind === 'agent' && s.index)
     .map(s => (isAbsolute(s.index) ? s.index : join(cfg.base, s.index))).filter(p => !existsSync(p)));
 }
 
-export async function doctor(configPath, { run = exec, env = process.env, node = process.versions.node, secret = platform.secret } = {}) {
+export async function doctor(configPath, { run = exec, env = process.env, node = process.versions.node } = {}) {
   const lines = [];
   const line = (name, ok, detail, fix) => lines.push({ name, ok, detail, ...(ok ? {} : { fix }) });
   const [maj, min] = node.split('.').map(Number);
@@ -101,9 +101,8 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   else {
     const name = `${tracker.kind.toUpperCase()}_API_KEY`;
     let key = tracker.apiKey;
-    if (!key && typeof secret === 'function') try { key = await secret(name); } catch {}
     key ||= env[name];
-    line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `store ${name} in the platform secret store, or export ${name}`);
+    line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `export ${name}`);
   }
 
   if (cfgError) line('config', false, cfgError, `fix ${configPath}; the README next to it explains each field`);
@@ -125,6 +124,8 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
     line('config', !problems.length, problems.length ? problems.join('; ') : `${cfg.lanes.length} lanes, ${Object.keys(cfg.runbooks).length} runbooks`,
       'add the index files and clone the repos, or fix the "index" of those agent steps and the paths in adapters.repos');
   }
+  if (cfg) { const st = screenState(cfg.screen); line('outbound screen', st.ok, st.detail, 'fix screen.wordsFile in the config: the list is a file of one pattern a line'); }
+  if (cfg) { const faults = engineFaults(cfg.db); line('engine faults', !faults.length, faults.join('; ') || 'none recorded', 'fix what the line says, then restart the engine'); }
   const port = cfg?.port ?? DEFAULTS.port;
   line('port', await portFree(port), `127.0.0.1:${port}`, `stop what holds port ${port}, or set "port" to a free one`);
   return { ok: lines.every(l => l.ok), lines };

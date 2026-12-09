@@ -17,7 +17,6 @@ export function scheduler() {
   };
 }
 
-// Seconds between tracker pulls: the --every flag if given, else the live "pullEverySeconds" config key, else 30.
 // A flag that is not a positive number is an error, never a 1 ms timer.
 export function pullSeconds(flag, cfg) {
   if (flag == null) return cfg?.pullEverySeconds ?? 30;

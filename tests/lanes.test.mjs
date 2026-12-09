@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { loadConfig } from '../src/config.mjs';
-import { setLaneMode, watchConfig, layoutOf } from '../src/lanes.mjs';
+import { loadConfig, setLaneMode, watchConfig } from '../src/config.mjs';
+import { layoutOf } from '../src/lanes.mjs';
+const echo = ({ updated, change, ...row }) => row; // a tracker's echo of a ticket carries no derived field
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const clock = () => { let t = 1000; return () => ++t; };
@@ -16,38 +17,23 @@ const T = (id, repo, o = {}) => ({ id, source: 'test', job: 'build', outcome: `o
 const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'ok' }] } };
 const code = { ok: async () => ({ ok: true }) };
 const lane = (id, mode, o = {}) => ({ id, key: 'repo', values: [id], slots: 5, ...(mode ? { mode } : {}), ...o });
-// The plan-only decisions, oldest first.
-const plans = db => db.raw.prepare(`SELECT ticket, json_extract(body,'$.lane') lane FROM entries WHERE kind='plan' ORDER BY at, rowid`).all();
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 25)); } return false; };
 
-test('a plan-only lane records what it would start and starts nothing', async () => {
-  const db = open(':memory:', { now: clock() });
-  db.upsertTicket(T('s1', 'sh')); db.upsertTicket(T('s2', 'sh'));
-  const ctl = createController(db, { lanes: [lane('sh', 'plan-only')], slots: 2, runbooks, code });
-  assert.equal(await ctl.tick(), 0);
-  assert.equal(db.runs().length, 0);
-  assert.equal(db.ticket('s1').stage, 'ready');
-  assert.deepEqual(plans(db).map(d => [d.ticket, d.lane]), [['s1', 'sh'], ['s2', 'sh']]);
-  await ctl.tick(); // a second tick records the same decision once
-  assert.equal(plans(db).length, 2);
-});
-
-test('a plan-only lane takes no slot from a live lane', async () => {
+test('an off lane takes no slot from a live lane', async () => {
   const db = open(':memory:', { now: clock() });
   db.upsertTicket(T('s1', 'sh')); db.upsertTicket(T('l1', 'li'));
-  const ctl = createController(db, { lanes: [lane('sh', 'plan-only'), lane('li', 'live', { slots: 1 })], slots: 1, runbooks, code });
+  const ctl = createController(db, { lanes: [lane('sh', 'off'), lane('li', 'live', { slots: 1 })], slots: 1, runbooks, code });
   assert.equal(await ctl.tick(), 1);
   await ctl.settle();
   assert.equal(db.ticket('l1').stage, 'done');
   assert.equal(db.ticket('s1').stage, 'ready');
 });
 
-test('an off lane neither starts nor records work; going back is one setting', async () => {
+test('an off lane starts nothing; going back is one setting', async () => {
   const db = open(':memory:', { now: clock() });
   db.upsertTicket(T('o1', 'x'));
   const ctl = createController(db, { lanes: [lane('x', 'off')], slots: 1, runbooks, code });
   assert.equal(await ctl.tick(), 0);
-  assert.equal(plans(db).length, 0);
   ctl.configure({ lanes: [lane('x', 'live')] });
   assert.equal(await ctl.tick(), 1);
   await ctl.settle();
@@ -64,8 +50,8 @@ test('setting a lane mode writes the config file and refuses a bad mode or lane'
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   const f = join(dir, 'c.json');
   writeFileSync(f, JSON.stringify({ lanes: [lane('x')] }, null, 2));
-  setLaneMode(f, 'x', 'plan-only');
-  assert.equal(loadConfig(f).lanes[0].mode, 'plan-only');
+  setLaneMode(f, 'x', 'off');
+  assert.equal(loadConfig(f).lanes[0].mode, 'off');
   assert.throws(() => setLaneMode(f, 'x', 'maybe'), /mode/);
   assert.throws(() => setLaneMode(f, 'nope', 'live'), /no lane or pool/);
 });
@@ -73,7 +59,7 @@ test('setting a lane mode writes the config file and refuses a bad mode or lane'
 test('the config reloads on change; a bad file keeps the old config and says why', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   const f = join(dir, 'c.json');
-  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')] }));
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'off')] }));
   const seen = [], logs = [];
   const w = watchConfig(f, cfg => seen.push(cfg), m => logs.push(m), { interval: 30, debounce: 20 });
   try {
@@ -90,36 +76,33 @@ test('the config reloads on change; a bad file keeps the old config and says why
 test('the CLI lists lanes with their mode and sets one', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   cpSync(join(root, 'template'), dir, { recursive: true });
-  const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8' });
+  const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home') } }); // its own empty home: no engine serves, so no real engine on this Mac answers
   assert.match(cli('lanes'), /main\s+lane live/);
-  cli('lane', 'reviews', 'plan-only');
-  assert.match(cli('lanes'), /reviews\s+pool plan-only/);
-  assert.equal(JSON.parse(readFileSync(join(dir, 'outcome-factory.json'), 'utf8')).pools.find(l => l.id === 'reviews').mode, 'plan-only');
+  cli('lane', 'reviews', 'off');
+  assert.match(cli('lanes'), /reviews\s+pool off/);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'outcome-factory.json'), 'utf8')).pools.find(l => l.id === 'reviews').mode, 'off');
 });
 
-test('status lists no next ticket for a lane that is off or plan-only', () => {
+test('status lists no next ticket for a lane that is off', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   cpSync(join(root, 'template'), dir, { recursive: true });
-  const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8' });
+  const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8', env: { ...process.env, OF_HOME: join(dir, 'home') } }); // its own empty home: no engine serves, so no real engine on this Mac answers
   mkdirSync(join(dir, 'state'), { recursive: true });
   const db = open(join(dir, 'state/work.db'));
   db.upsertTicket(T('X-1', 'r'));
   db.raw.close();
   const next = () => JSON.parse(cli('status', '--json')).next;
   assert.deepEqual(next(), ['X-1@main']);
-  for (const mode of ['off', 'plan-only']) {
-    cli('lane', 'main', mode);
-    assert.deepEqual(next(), [], `a ${mode} lane starts nothing, so status lists nothing`);
-  }
+  cli('lane', 'main', 'off');
+  assert.deepEqual(next(), [], 'an off lane starts nothing, so status lists nothing');
 });
 
-test('a catch-all plan-only lane does not take tickets of another lane', async () => {
+test('a catch-all lane that is off does not take tickets of another lane', async () => {
   const db = open(':memory:', { now: clock() });
   db.upsertTicket(T('l1', 'li'));
-  const all = { id: 'all', catchAll: true, slots: 5, mode: 'plan-only' };
+  const all = { id: 'all', catchAll: true, slots: 5, mode: 'off' };
   const ctl = createController(db, { lanes: [all, lane('li', 'off')], slots: 1, runbooks, code });
-  await ctl.tick();
-  assert.equal(plans(db).length, 0);
+  assert.equal(await ctl.tick(), 0);
 });
 
 test('a running build whose lane goes off stops at once and is ready again when the lane is live', async () => {
@@ -161,12 +144,9 @@ test('a withdrawn build stays ready when the tracker still says it is in progres
   await ctl.settle();
   await ctl.tick();
   assert.equal(db.ticket('w3').stage, 'ready');
-  db.addEvent({ key: 'e-echo', source: 'linear', type: 'ticket.upsert', ticket: 'w3', payload: { ...db.ticket('w3'), stage: 'running' } });
+  db.addEvent({ key: 'e-echo', source: 'linear', type: 'ticket.upsert', ticket: 'w3', payload: { ...echo(db.ticket('w3')), stage: 'running' } });
   await ctl.tick();
   assert.equal(db.ticket('w3').stage, 'ready', 'the tracker echo does not mark it running');
-  db.setStage('w3', 'running'); // a stage an older engine left behind heals on the next tick
-  await ctl.tick();
-  assert.equal(db.ticket('w3').stage, 'ready');
   ctl.configure({ lanes: [lane('x', 'live')] });
   release = null;
   assert.equal(await ctl.tick(), 1, 'it starts again once its lane is live');
@@ -183,7 +163,7 @@ test('a running build whose ticket the tracker stops ends at once and stays stop
   const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code: slow });
   assert.equal(await ctl.tick(), 1);
   assert.ok(await until(() => release));
-  db.setStage('w2', 'stopped');
+  db.setIntent('w2', 'cancelled');
   await ctl.tick();
   assert.equal(db.runs()[0].state, 'cancelling');
   release();
@@ -192,8 +172,8 @@ test('a running build whose ticket the tracker stops ends at once and stays stop
   assert.equal(db.ticket('w2').stage, 'stopped');
 });
 
-test('work that moves ahead takes the slot at once: the build behind it stops and is ready again; equal work never swaps', async () => {
-  // Owner, 2026-12-08: any ticket or ordering change at once leaves running only what should run.
+test('work that moves ahead never stops a build that has begun: it takes the slot when the build ends; equal work never swaps', async () => {
+  // Only the owner stops a ticket's work: the tracker, or a lane switched off. Other work ranking ahead waits for the slot.
   const db = open(':memory:', { now: clock() });
   // Ported to lanes as rows: work moves ahead when its outcome is placed ahead in the same lane (it was a higher-ranked lane).
   db.upsertTicket(T('low', 'x', { outcome: 'b' }));
@@ -207,22 +187,49 @@ test('work that moves ahead takes the slot at once: the build behind it stops an
   await ctl.tick();
   assert.equal(db.runs()[0].state, 'running', 'equal work arriving never stops a running build');
   db.upsertTicket(T('high', 'x', { outcome: 'a' }));
-  await ctl.tick();
-  assert.equal(db.runs()[0].state, 'running', 'new work behind the running build waits');
   db.placeOutcome('a', { order: 0 });
   await ctl.tick();
-  assert.equal(db.run(db.runs().find(r => r.ticket === 'low').id).state, 'cancelling', 'the build behind the new work stops on the same tick');
+  assert.equal(db.run(db.runs().find(r => r.ticket === 'low').id).state, 'running', 'work ranked ahead does not stop a build that has begun');
   for (const f of Object.values(rel)) f();
   await ctl.settle();
+  assert.equal(db.ticket('low').stage, 'done');
   for (let i = 0; i < 20 && db.ticket('high').stage !== 'done'; i++) { await ctl.tick(); await new Promise(r => setTimeout(r, 10)); for (const f of Object.values(rel)) f(); await ctl.settle(); }
   assert.equal(db.ticket('high').stage, 'done');
-  await ctl.tick(); // the next tick puts the stopped build back in line
-  assert.ok(['ready', 'running', 'done'].includes(db.ticket('low').stage), `the stopped build is not left stopped: ${db.ticket('low').stage}`);
+});
+
+test('a claim that has begun no step is released when other work ranks ahead of it', async () => {
+  const db = open(':memory:', { now: clock() });
+  db.upsertTicket(T('low', 'x', { outcome: 'b' }));
+  db.upsertTicket(T('high', 'x', { outcome: 'a' }));
+  db.placeOutcome('a', { order: 0 });
+  db.startRun({ id: 'low#1', ticket: 'low', job: 'build', lane: 'x', ttl: 60_000, owner: 'other' }); // claimed, no step written yet
+  const ctl = createController(db, { lanes: [lane('x', 'live', { slots: 1 })], slots: 1, runbooks, code });
+  await ctl.tick();
+  assert.equal(db.run('low#1').state, 'cancelling');
+});
+
+test('a waiting run does not resume while its lane is off, or its ticket is held', async () => {
+  for (const [name, change] of [['lane off', c => c.configure({ lanes: [lane('x', 'off')] })], ['held', (c, db) => db.setIntent('w', 'held')]]) {
+    const db = open(':memory:', { now: clock() });
+    db.upsertTicket(T('w', 'x'));
+    db.startRun({ id: 'w#1', ticket: 'w', job: 'build', lane: 'x', ttl: 60_000, owner: 'o' });
+    db.setStep('w#1', 's', 'waiting', { retryAt: db.now() - 1 }); // its wait is due
+    assert.ok(db.moveRun('w#1', ['running'], 'waiting'));
+    const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code });
+    change(ctl, db);
+    await ctl.tick(); await ctl.settle();
+    assert.equal(db.run('w#1').state, 'waiting', `${name}: it stays waiting`);
+    assert.equal(ctl.nextDue(), null, `${name}: no timer is armed for it`);
+    ctl.configure({ lanes: [lane('x', 'live')] });
+    db.setIntent('w', 'open');
+    await ctl.tick(); await ctl.settle();
+    assert.notEqual(db.run('w#1').state, 'waiting', `${name}: it resumes once the ticket may move`);
+  }
 });
 
 // The lanes block of a live install, written before lanes were rows: lanes by outcomes, all off, sharing 6 slots.
 // Its tracker ids are kept one to one with each team key swapped for a neutral one.
-const LIVE = {"slots": 6, "lanes": [{"id": "column-1", "outcomes": ["TA-2036", "TA-2004", "TB-1046"], "jobs": ["build"], "min": 0, "max": 6, "rank": 99, "mode": "off"}, {"id": "column-3", "outcomes": ["TB-1710"], "jobs": ["build"], "min": 0, "max": 6, "rank": 97, "mode": "off"}, {"id": "column-4", "outcomes": ["TB-1577", "TB-1782", "TB-1754", "TB-1749", "TC-2932", "TB-1745", "TB-1742", "TB-1738", "TB-1735", "TB-1731", "TB-1728", "TB-1725", "TB-1722", "TA-1920", "TC-2911", "TB-1378", "TC-2833", "TB-356", "TB-1648", "TB-1625", "TC-2878", "TC-2857", "TC-2074", "TC-2073", "TC-2098"], "jobs": ["build"], "min": 0, "max": 6, "rank": 96, "mode": "off"}, {"id": "column-5", "outcomes": ["TB-678", "TB-522", "TB-519", "TB-518", "TB-405", "TB-126", "TB-56"], "jobs": ["build"], "min": 0, "max": 6, "rank": 95, "mode": "off"}, {"id": "column-6", "outcomes": ["TB-1698", "TB-464", "TB-57"], "jobs": ["build"], "min": 0, "max": 6, "rank": 94, "mode": "off"}, {"id": "column-7", "outcomes": ["TB-876", "TC-2279", "TB-406", "TC-2067", "TC-2063"], "jobs": ["build"], "min": 0, "max": 6, "rank": 93, "mode": "off"}, {"id": "column-8", "outcomes": ["TC-2068"], "jobs": ["build"], "min": 0, "max": 6, "rank": 92, "mode": "off"}, {"id": "column-9", "outcomes": ["TB-1396", "TB-1388"], "jobs": ["build"], "min": 0, "max": 6, "rank": 91, "mode": "off"}, {"id": "column-10", "outcomes": ["TD-200", "TD-199", "TD-198", "TD-147"], "jobs": ["build"], "min": 0, "max": 6, "rank": 90, "mode": "off"}, {"id": "column-11", "outcomes": ["TA-290"], "jobs": ["build"], "min": 0, "max": 6, "rank": 89, "mode": "off"}, {"id": "unplaced", "outcomes": ["TF-440", "TD-362", "TE-39", "TB-768", "TA-725", "TC-2485"], "jobs": ["build"], "min": 0, "max": 6, "rank": 1, "mode": "off"}]};
+const LIVE = {"slots": 6, "lanes": [{"id": "column-1", "outcomes": ["TA-2036", "TA-2004", "TB-1046"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 99, "mode": "off"}, {"id": "column-3", "outcomes": ["TB-1710"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 97, "mode": "off"}, {"id": "column-4", "outcomes": ["TB-1577", "TB-1782", "TB-1754", "TB-1749", "TC-2932", "TB-1745", "TB-1742", "TB-1738", "TB-1735", "TB-1731", "TB-1728", "TB-1725", "TB-1722", "TA-1920", "TC-2911", "TB-1378", "TC-2833", "TB-356", "TB-1648", "TB-1625", "TC-2878", "TC-2857", "TC-2074", "TC-2073", "TC-2098"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 96, "mode": "off"}, {"id": "column-5", "outcomes": ["TB-678", "TB-522", "TB-519", "TB-518", "TB-405", "TB-126", "TB-56"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 95, "mode": "off"}, {"id": "column-6", "outcomes": ["TB-1698", "TB-464", "TB-57"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 94, "mode": "off"}, {"id": "column-7", "outcomes": ["TB-876", "TC-2279", "TB-406", "TC-2067", "TC-2063"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 93, "mode": "off"}, {"id": "column-8", "outcomes": ["TC-2068"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 92, "mode": "off"}, {"id": "column-9", "outcomes": ["TB-1396", "TB-1388"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 91, "mode": "off"}, {"id": "column-10", "outcomes": ["TD-200", "TD-199", "TD-198", "TD-147"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 90, "mode": "off"}, {"id": "column-11", "outcomes": ["TA-290"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 89, "mode": "off"}, {"id": "unplaced", "outcomes": ["TF-440", "TD-362", "TE-39", "TB-768", "TA-725", "TC-2485"], "jobs": ["build"], "min": 0, "slots": 6, "rank": 1, "mode": "off"}]};
 
 test('a live install with lanes by outcomes still loads and keeps each lane, its outcomes and its mode', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
@@ -238,9 +245,7 @@ test('a live install with lanes by outcomes still loads and keeps each lane, its
   O('c1-0', 'TA-2036'); O('c5-0', 'TB-678'); O('x-0', 'XYZ-1');
   const ctl = () => createController(db, { ...loadConfig(f), runbooks, code });
   assert.equal(await ctl().tick(), 0, 'every lane is off: nothing starts');
-  assert.equal(plans(db).length, 0);
-  // Going live is one lane at a time; a plan-only lane records its picks in its own lane.
-  setLaneMode(f, 'column-5', 'plan-only');
+  // Going live is one lane at a time.
   setLaneMode(f, 'column-4', 'live');
   setLaneMode(f, 'column-1', 'live');
   const picks = [];
@@ -249,7 +254,7 @@ test('a live install with lanes by outcomes still loads and keeps each lane, its
   for (const r of db.runs()) picks.push([r.ticket, r.lane]);
   assert.deepEqual(picks[0], ['c1-0', 'column-1'], 'the higher-ranked lane goes first');
   assert.ok(picks.slice(1).every(([t, l]) => t.startsWith('c4-') && l === 'column-4'), JSON.stringify(picks));
-  assert.deepEqual(plans(db).map(d => [d.ticket, d.lane]), [['c5-0', 'column-5']]);
+  assert.equal(db.ticket('c5-0').stage, 'ready', 'a lane that stays off starts nothing');
   assert.equal(db.ticket('x-0').stage, 'ready', 'an outcome no lane lists gets no lane');
   await c.settle();
 });
@@ -257,14 +262,13 @@ test('a live install with lanes by outcomes still loads and keeps each lane, its
 test('a reload logs "restart needed" for a changed key that is not live, and not for a live one', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   const f = join(dir, 'c.json');
-  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')], guard: { maxLoad: 4 } }));
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'off')], guard: { maxLoad: 4 } }));
   const logs = [];
   const w = watchConfig(f, () => {}, m => logs.push(m), { interval: 30, debounce: 20 });
   try {
     await new Promise(r => setTimeout(r, 100));
-    writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'live')], guard: { maxLoad: 4 }, cutover: { minDone: 5 }, port: 7500 }));
+    writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'live')], guard: { maxLoad: 4 }, port: 7500 }));
     assert.ok(await until(() => logs.some(m => /restart needed: port/.test(m))), 'port is named');
-    assert.ok(logs.some(m => /restart needed: cutover/.test(m)), 'cutover is named');
     assert.ok(!logs.some(m => /restart needed: (lanes|guard)/.test(m)), 'live keys are not named');
   } finally { w.close(); }
 });
@@ -275,20 +279,20 @@ test('a limits edit logs "restart needed: limits", and a runbook file edit does 
   mkdirSync(join(dir, 'runbooks'));
   const rb = n => writeFileSync(join(dir, 'runbooks', 'a.json'), JSON.stringify({ id: 'a', steps: [{ id: 's', kind: 'code', run: 'x', with: { n } }] }));
   rb(1);
-  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')], limits: { resumes: 3 } }));
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'off')], limits: { resumes: 3 } }));
   const logs = [];
   const w = watchConfig(f, () => {}, m => logs.push(m), { interval: 30, debounce: 20 });
   try {
     await new Promise(r => setTimeout(r, 100));
     rb(2);
-    writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')], limits: { resumes: 9 } }));
+    writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'off')], limits: { resumes: 9 } }));
     assert.ok(await until(() => logs.some(m => /restart needed: limits/.test(m))), 'limits is named');
     assert.ok(!logs.some(m => /restart needed: runbooks/.test(m)), 'a runbook file edit is live');
   } finally { w.close(); }
 });
 
 test('periodic settings are live: update, learn, strays and the pull backoff need no restart', async () => {
-  const { restartKeys } = await import('../src/lanes.mjs');
+  const { restartKeys } = await import('../src/config.mjs');
   const keys = restartKeys({}, { update: { everyHours: 1 }, learn: { everyHours: 1 }, strays: { everyHours: 1 }, pullBackoffSeconds: 5, pullBackoffMaxMinutes: 2 });
   assert.deepEqual(keys, []);
 });
@@ -302,13 +306,24 @@ test('the stray sweep interval and the pull backoff cap load from the config', (
   assert.equal(cfg.pullBackoffMaxMinutes, 2);
 });
 
+test('snapshots.copyTo loads against the config folder, is a boot key, and has no default', async () => {
+  const { restartKeys } = await import('../src/config.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'of-snap-'));
+  const f = join(dir, 'c.json');
+  writeFileSync(f, '{}');
+  assert.equal(loadConfig(f).snapshotCopyTo, null);
+  writeFileSync(f, JSON.stringify({ snapshots: { copyTo: '../away' } }));
+  assert.equal(loadConfig(f).snapshotCopyTo, join(dir, '..', 'away').replace(/\/$/, ''));
+  assert.deepEqual(restartKeys({}, { snapshots: { copyTo: 'x' } }), ['snapshots']);
+});
+
 test('an edit to a runbook file alone reloads the config', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   const f = join(dir, 'c.json');
   mkdirSync(join(dir, 'runbooks'));
   const rb = n => writeFileSync(join(dir, 'runbooks', 'a.json'), JSON.stringify({ id: 'a', steps: [{ id: 's', kind: 'code', run: 'x', with: { n } }] }));
   rb(1);
-  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')] }));
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'off')] }));
   const seen = [];
   const w = watchConfig(f, cfg => seen.push(cfg), () => {}, { interval: 30, debounce: 20 });
   try {
@@ -321,39 +336,24 @@ test('an edit to a runbook file alone reloads the config', async () => {
 });
 
 test('changing the workflows folder key is live, not a restart', async () => {
-  const { restartKeys } = await import('../src/lanes.mjs');
+  const { restartKeys } = await import('../src/config.mjs');
   assert.deepEqual(restartKeys({ workflows: 'a' }, { workflows: 'b' }), []);
 });
 
 test('restartKeys can list only the boot keys', async () => {
-  const { restartKeys } = await import('../src/lanes.mjs');
+  const { restartKeys } = await import('../src/config.mjs');
   const a = { limits: { resumes: 1 }, companions: { agent: 'x' } }, b = { limits: { resumes: 2 }, companions: { agent: 'y' } };
   assert.deepEqual(restartKeys(a, b, ['boot']), ['limits']);
 });
 
-test('a reload names each lane key that no longer applies (outcomeMax, aging) instead of dropping it silently', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'of-'));
-  const f = join(dir, 'c.json');
-  writeFileSync(f, JSON.stringify({ lanes: [lane('x', 'plan-only')] }));
-  const logs = [];
-  const w = watchConfig(f, () => {}, m => logs.push(m), { interval: 30, debounce: 20 });
-  try {
-    await new Promise(r => setTimeout(r, 100));
-    writeFileSync(f, JSON.stringify({ lanes: [{ ...lane('x', 'live'), outcomeMax: 2, aging: { after: 5, boost: 1 } }] }));
-    assert.ok(await until(() => logs.some(m => /lane x: outcomeMax/.test(m))), 'outcomeMax is named');
-    assert.ok(logs.some(m => /lane x: aging/.test(m)), 'aging is named');
-  } finally { w.close(); }
-});
-
 test('a reload keeps the boot-key fields at their boot values and takes the live ones', async () => {
-  const { bootView } = await import('../src/lanes.mjs');
-  const pinned = { adapters: { agent: { branchPrefix: 'of/' }, github: { strays: 'close' } }, webhooks: { fallbackMinutes: 10 }, cutover: { minDone: 5 }, paused: false, slots: 2 };
-  const next = { adapters: { agent: { branchPrefix: 'bot/' }, github: { strays: 'adopt' } }, webhooks: { fallbackMinutes: 1 }, cutover: { minDone: 0 }, paused: true, slots: 4 };
+  const { bootView } = await import('../src/config.mjs');
+  const pinned = { adapters: { agent: { branchPrefix: 'of/' }, github: { strays: 'close' } }, webhooks: { fallbackMinutes: 10 }, paused: false, slots: 2 };
+  const next = { adapters: { agent: { branchPrefix: 'bot/' }, github: { strays: 'adopt' } }, webhooks: { fallbackMinutes: 1 }, paused: true, slots: 4 };
   const v = bootView(pinned, next);
   assert.equal(v.adapters.agent.branchPrefix, 'of/');
   assert.equal(v.adapters.github.strays, 'close');
   assert.equal(v.webhooks.fallbackMinutes, 10);
-  assert.equal(v.cutover.minDone, 5);
   assert.equal(v.paused, true);
   assert.equal(v.slots, 4);
 });
@@ -406,25 +406,10 @@ test('a build whose ticket the tracker closed keeps running once it has a pull r
   assert.equal(await ctl.tick(), 1);
   assert.ok(await until(() => release));
   db.setStep(db.runs()[0].id, 'pr', 'done', 'https://example.invalid/o/r/pull/5');
+  db.setPr(db.runs()[0].id, 5);
   db.setIntent('c2', 'closed');
   await ctl.tick();
   assert.equal(db.runs()[0].state, 'running', 'a closed ticket whose build has a pull request finishes');
   release();
   await ctl.settle();
-});
-
-test('saveLanes refuses a save that drops a plan-only lane or pool into a live fallback', async () => {
-  const { saveLanes } = await import('../src/lanes.mjs');
-  const dir = mkdtempSync(join(tmpdir(), 'of-leave-'));
-  const f = join(dir, 'c.json');
-  const base = { lanes: [{ id: 'web', key: 'repo', values: ['web'], slots: 1, mode: 'plan-only' }, { id: 'rest', catchAll: true, slots: 1 }],
-    pools: [{ id: 'reviews', jobs: ['review'], slots: 1, mode: 'plan-only' }] };
-  writeFileSync(f, JSON.stringify(base));
-  const cat = { id: 'rest', catchAll: true, slots: 1 };
-  assert.throws(() => saveLanes(f, { key: 'repo', lanes: [cat], pools: base.pools }), e => e.status === 409 && e.code === 'cutover_gate');
-  assert.throws(() => saveLanes(f, { key: 'repo', lanes: base.lanes, pools: [] }), e => e.status === 409 && e.code === 'cutover_gate');
-  assert.equal(JSON.parse(readFileSync(f, 'utf8')).lanes.length, 2, 'file unchanged');
-  // a lane that was live and is removed into a live catch-all still saves
-  writeFileSync(f, JSON.stringify({ ...base, lanes: [{ ...base.lanes[0], mode: undefined }, cat] }));
-  saveLanes(f, { key: 'repo', lanes: [cat], pools: base.pools });
 });

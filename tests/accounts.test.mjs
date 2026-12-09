@@ -12,14 +12,14 @@ const ACCOUNTS = [
 ];
 
 test('the pool refuses an account without a name, kind or limit', () => {
-  assert.throws(() => accountPool({ accounts: [{ name: 'x', kind: 'other', limit: 1 }] }), /kind/);
-  assert.throws(() => accountPool({ accounts: [{ kind: 'api-key', keyEnv: 'K', limit: 1 }] }), /name/);
-  assert.throws(() => accountPool({ accounts: [{ name: 'x', kind: 'api-key', keyEnv: 'K' }] }), /limit/);
+  assert.throws(() => accountPool({ accounts: [{ name: 'x', kind: 'other', limit: 1 }], db: open(':memory:') }), /kind/);
+  assert.throws(() => accountPool({ accounts: [{ kind: 'api-key', keyEnv: 'K', limit: 1 }], db: open(':memory:') }), /name/);
+  assert.throws(() => accountPool({ accounts: [{ name: 'x', kind: 'api-key', keyEnv: 'K' }], db: open(':memory:') }), /limit/);
 });
 
 test('the pool picks the account with the most headroom', () => {
   const now = clock();
-  const pool = accountPool({ accounts: ACCOUNTS, now });
+  const pool = accountPool({ accounts: ACCOUNTS, now, db: open(':memory:', { now }) });
   assert.equal(pool.pick().name, 'a'); // equal headroom: by name
   pool.record('a', 3);
   assert.equal(pool.pick().name, 'b');
@@ -31,13 +31,13 @@ test('the pool picks the account with the most headroom', () => {
 });
 
 test('an account selects itself by config dir or by key env', () => {
-  const pool = accountPool({ accounts: ACCOUNTS, environ: { KEY_B: 'secret-b' } });
+  const pool = accountPool({ accounts: ACCOUNTS, db: open(':memory:'), environ: { KEY_B: 'secret-b' } });
   assert.deepEqual(pool.envFor('a'), { CLAUDE_CONFIG_DIR: '/cfg/a' });
   assert.deepEqual(pool.envFor('b'), { ANTHROPIC_API_KEY: 'secret-b' });
 });
 
 test('a run records usage from the proof entry, else one run', async () => {
-  const pool = accountPool({ accounts: [{ name: 'a', kind: 'subscription', configDir: '/a', limit: 1000, unit: 'tokens' }, { name: 'r', kind: 'subscription', configDir: '/r', limit: 5 }] });
+  const pool = accountPool({ accounts: [{ name: 'a', kind: 'subscription', configDir: '/a', limit: 1000, unit: 'tokens' }, { name: 'r', kind: 'subscription', configDir: '/r', limit: 5 }], db: open(':memory:') });
   await pool.env(async env => { assert.equal(env.CLAUDE_CONFIG_DIR, '/a'); return { result: 'x', proof: { usage: { tokens: 400 } } }; });
   assert.equal(pool.status().find(s => s.name === 'a').used, 400);
   // a has 600 tokens left of 1000 (60%), r has 5 of 5 runs (100%): r goes next, and a run counts one.
@@ -46,7 +46,7 @@ test('a run records usage from the proof entry, else one run', async () => {
 });
 
 test('a limit error marks the account exhausted and the call retries on another', async () => {
-  const pool = accountPool({ accounts: ACCOUNTS, environ: { KEY_B: 'k' } });
+  const pool = accountPool({ accounts: ACCOUNTS, db: open(':memory:'), environ: { KEY_B: 'k' } });
   const seen = [];
   const out = await pool.env(async env => {
     seen.push(env.CLAUDE_CONFIG_DIR ?? env.ANTHROPIC_API_KEY);
@@ -66,18 +66,15 @@ test('the limit error check knows the usual words', () => {
   assert.ok(!isLimitError(new Error('file not found')));
 });
 
-test('every account exhausted: a capacity event, and back to ok after the reset', async () => {
+test('every account exhausted: the pool writes the pause and the error carries its end, and the pause lifts after the reset', async () => {
   const now = clock();
   const db = open(':memory:', { now });
   const pool = accountPool({ accounts: ACCOUNTS, db, now, environ: { KEY_B: 'k' }, resetMs: 60_000 });
-  await assert.rejects(pool.env(async () => { throw new Error('rate limit'); }), /capacity/);
-  const ev = db.pendingEvents().find(e => e.type === 'capacity');
-  assert.equal(ev.payload.state, 'exhausted');
-  assert.equal(ev.payload.until, now() + 60_000);
-  db.markHandled(ev.key);
+  await assert.rejects(pool.env(async () => { throw new Error('rate limit'); }), e => /capacity/.test(e.message) && e.retryAt === now() + 60_000);
+  assert.equal(db.capacityUntil(), now() + 60_000);
   now.add(61_000);
   assert.equal(pool.pick().name, 'a');
-  assert.equal(db.pendingEvents().find(e => e.type === 'capacity').payload.state, 'ok');
+  assert.equal(db.capacityUntil(), null, 'an account with room again lifts the pause');
 });
 
 test('the pool keeps usage in the work database across restarts', () => {
@@ -96,12 +93,12 @@ test('the agent adapter runs the CLI with the env the hook gives', async () => {
   assert.equal(out.result, 'done');
 });
 
-test('a capacity event pauses every slot until the accounts reset', async () => {
+test('a capacity pause starts no slot until the accounts reset', async () => {
   const now = clock();
   const db = open(':memory:', { now });
   const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'noop' }] } };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 2, rank: 1 }], slots: 2, runbooks, code: { noop: () => 1 } });
-  db.addEvent({ key: 'cap1', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: now() + 60_000 } });
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 2 }], slots: 2, runbooks, code: { noop: () => 1 } });
+  db.setCapacityUntil(now() + 60_000);
   db.addEvent({ key: 't1', source: 't', type: 'ticket.upsert', payload: { id: 'A', job: 'build' } });
   assert.equal(await ctl.tick(), 0);
   now.add(61_000);
@@ -110,26 +107,27 @@ test('a capacity event pauses every slot until the accounts reset', async () => 
   assert.equal(db.ticket('A').stage, 'done');
 });
 
-test('a step that finds no account left goes back to ready, not stopped', async () => {
-  const db = open();
+test('a step that finds no account left waits for the reset, and is not failed', async () => {
+  const now = clock();
+  const db = open(':memory:', { now });
   const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'agent', index: 'i.md' }] } };
-  const agent = { run: async () => { throw new Error('capacity: every account is exhausted'); } };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, adapters: { agent } });
+  const agent = { run: async () => { throw Object.assign(new Error('capacity: every account is exhausted'), { retryAt: now() + 60_000 }); } };
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   db.addEvent({ key: 't1', source: 't', type: 'ticket.upsert', payload: { id: 'A', job: 'build' } });
   await ctl.tick(); await ctl.settle();
-  assert.equal(db.ticket('A').stage, 'ready');
+  assert.equal(db.runsOf('A')[0].state, 'waiting');
+  assert.equal(db.runsOf('A').filter(r => r.state === 'failed').length, 0);
 });
 
-test('a capacity pause survives an engine restart, and an event with no time does not pause for ever', async () => {
+test('a capacity pause survives an engine restart', async () => {
   const now = clock();
   const dir = (await import('node:fs')).mkdtempSync((await import('node:os')).tmpdir() + '/cap-');
   const file = dir + '/w.db';
   const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'noop' }] } };
-  const cfg = { lanes: [{ id: 'm', min: 0, max: 2, rank: 1 }], slots: 2, runbooks, code: { noop: () => 1 }, recheck: 5_000 };
+  const cfg = { lanes: [{ id: 'm', catchAll: true, slots: 2 }], slots: 2, runbooks, code: { noop: () => 1 } };
   const db1 = open(file, { now });
-  const ctl1 = createController(db1, cfg);
-  db1.addEvent({ key: 'cap1', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: now() + 60_000 } });
-  await ctl1.tick();
+  createController(db1, cfg);
+  db1.setCapacityUntil(now() + 60_000);
   const db2 = open(file, { now });
   const ctl2 = createController(db2, cfg);
   db2.addEvent({ key: 't1', source: 't', type: 'ticket.upsert', payload: { id: 'A', job: 'build' } });
@@ -137,23 +135,44 @@ test('a capacity pause survives an engine restart, and an event with no time doe
   now.add(61_000);
   assert.equal(await ctl2.tick(), 1);
   await ctl2.settle();
-  db2.addEvent({ key: 'cap2', source: 'accounts', type: 'capacity', payload: { state: 'exhausted', until: null } });
-  db2.addEvent({ key: 't2', source: 't', type: 'ticket.upsert', payload: { id: 'B', job: 'build' } });
-  assert.equal(await ctl2.tick(), 0);
-  now.add(5_001);
-  assert.equal(await ctl2.tick(), 1, 'a pause with no time ends after one recheck');
-  await ctl2.settle();
 });
 
-test('accounts out by measured usage give a pause with no time, and the controller floors it at one recheck', async () => {
+test('accounts out by measured usage pause for one recheck, not for 1 ms', async () => {
   const now = clock();
   const db = open(':memory:', { now });
-  const pool = accountPool({ accounts: ACCOUNTS, db, now, environ: { KEY_B: 'k' } });
+  const pool = accountPool({ accounts: ACCOUNTS, db, now, environ: { KEY_B: 'k' }, recheckMs: 60_000 });
   pool.record('a', 10); pool.record('b', 10);
   assert.equal(pool.pick(), null);
-  const ev = db.pendingEvents().find(e => e.type === 'capacity');
-  assert.equal(ev.payload.until, null, 'no account has a reset time in the future');
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {}, recheck: 60_000 });
+  assert.equal(db.capacityUntil(), now() + 60_000, 'no account has a reset time in the future');
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: {} });
   await ctl.tick();
-  assert.equal(ctl.nextDue(), 60_000, 'the pause lasts one recheck, not 1 ms');
+  assert.equal(ctl.nextDue(), 60_000);
+});
+
+test('a pause the pool writes tells the app once, and an unchanged write tells nothing', () => {
+  const db = open(':memory:');
+  let told = 0;
+  createController(db, { lanes: [], slots: 0, onGate: () => told++ });
+  db.setCapacityUntil(5_000); db.setCapacityUntil(5_000);
+  db.setGuardReason('busy: cpu'); db.setGuardReason('busy: cpu');
+  assert.equal(told, 2);
+  assert.equal(db.capacityUntil(), 5_000);
+  db.setCapacityUntil(null);
+  assert.equal(db.capacityUntil(), null);
+});
+
+test("the pool's recheck wait is the policy's recheck, not a default of its own", async () => {
+  const { buildEngine } = await import('../src/engine.mjs');
+  const { resolvePolicy } = await import('../src/policy.mjs');
+  const db = open(':memory:');
+  const cfg = { adapters: { agent: {}, accounts: [{ name: 'a', kind: 'subscription', configDir: '/a', limit: 1, usedNow: 1 }] }, runbooks: {}, workflows: {}, base: process.cwd(), policy: resolvePolicy({ recheckMinutes: 1 }) };
+  const { adapters } = await buildEngine(cfg, { db });
+  await assert.rejects(adapters.agent.run({ db, run: 'r', step: {}, index: 'i.md', ticket: { id: 'T-1' }, outputs: {} }), e => /capacity/.test(e.message));
+  assert.ok(db.capacityUntil() - db.now() <= 60_000, 'the pause lasts the policy recheck of one minute');
+});
+
+test('a limit is read from the status an error carries first; an error tagged fatal carries the agent\'s words and is never read', () => {
+  assert.ok(isLimitError(Object.assign(new Error('agent stopped'), { status: 429 })));
+  assert.ok(!isLimitError(Object.assign(new Error('rate limit'), { status: 503 })));
+  assert.ok(!isLimitError(Object.assign(new Error('agent stopped: the quota service test fails with 429'), { kind: 'fatal' })));
 });

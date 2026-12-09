@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
-import { fromGithub } from '../src/intake.mjs';
+import { githubHook } from '../adapters/github.mjs';
+const fromGithub = (event, body, opts) => githubHook(opts).event(body, { headers: { 'x-github-event': event } });
 import { createApi } from '../src/api.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,7 +19,7 @@ function waitingBoard({ recheck } = {}) {
   let merged = false, checks = 0;
   const waits = { merged: Object.assign(() => { checks++; return merged; }, { wake: ['pr.merged'] }) };
   const runbooks = { ship: { id: 'ship', steps: [{ id: 'merge', kind: 'wait', until: 'merged' }] } };
-  const c = createController(db, { lanes: [{ id: 'main' }], slots: 2, runbooks, waits, ...(recheck !== undefined && { recheck }) });
+  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2, runbooks, waits, ...(recheck !== undefined && { recheck }) });
   db.upsertTicket(T('A-1'));
   db.upsertTicket(T('B-1'));
   return { db, c, now, checks: () => checks, merge: () => { merged = true; } };
@@ -29,7 +30,7 @@ test('a waiting run wakes only on the event its wait names', async () => {
   const { db, c, checks, merge } = waitingBoard();
   await turn(c);
   assert.equal(checks(), 2, 'each run checks its wait once');
-  assert.deepEqual(db.runs(`state='waiting'`).map(r => r.ticket).sort(), ['A-1', 'B-1']);
+  assert.deepEqual(db.runsIn('waiting').map(r => r.ticket).sort(), ['A-1', 'B-1']);
   await turn(c); await turn(c);
   assert.equal(checks(), 2, 'a tick with no event relaunches no waiting run');
   db.addEvent({ key: 'c1', source: 'github', type: 'check.finished', ticket: 'A-1', payload: {} });
@@ -39,8 +40,8 @@ test('a waiting run wakes only on the event its wait names', async () => {
   db.addEvent({ key: 'm1', source: 'github', type: 'pr.merged', ticket: 'A-1', payload: {} });
   await turn(c);
   assert.equal(checks(), 3, 'only the run whose event arrived is checked');
-  assert.equal(db.runs(`ticket='A-1'`)[0].state, 'done');
-  assert.equal(db.runs(`ticket='B-1'`)[0].state, 'waiting');
+  assert.equal(db.runsOf('A-1')[0].state, 'done');
+  assert.equal(db.runsOf('B-1')[0].state, 'waiting');
 });
 
 test('a wait no event woke is checked again after the slow fallback', async () => {
@@ -56,7 +57,6 @@ test('a wait no event woke is checked again after the slow fallback', async () =
 test('the GitHub waits name the events that wake them', () => {
   const { waits } = builtins({});
   assert.deepEqual(waits['github.pr.merged'].wake, ['pr.merged', 'check.finished']);
-  assert.deepEqual(waits['github.checks.green'].wake, ['check.finished']);
 });
 
 test('a GitHub event finds its ticket in a branch named by ticket', () => {
@@ -110,6 +110,19 @@ test('the stream pushes each committed change, entries included, and nothing tha
   await new Promise(r => setTimeout(r, 1200));
   assert.equal(reads, before, 'an idle stream reads nothing');
   srv.close();
+});
+
+test('a heartbeat that only renews the claim is no change for the stream; a takeover is one', () => {
+  const now = clock(), db = open(':memory:', { now });
+  db.upsertTicket(T('A-1'));
+  db.startRun({ id: 'r1', ticket: 'A-1', job: 'ship', ttl: 1, owner: 'o' });
+  const epoch = db.run('r1').epoch, top = () => db.topChange('runs');
+  const before = top();
+  assert.equal(db.renewClaim('r1', epoch, 1), true);
+  assert.equal(top(), before);
+  now.jump(100);
+  assert.equal(db.claim('r1', { owner: 'p', ttl: 60_000 }), true);
+  assert.ok(top() > before);
 });
 
 test('a write from another process wakes the engine at once', async () => {
@@ -210,7 +223,7 @@ test('a stream that reconnects with Last-Event-ID gets every change it missed, s
 
 test('an event that fails once is tried again after a back-off, and recorded and parked only after five tries', async () => {
   const db = open();
-  const c = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {} });
+  const c = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: {} });
   db.upsertTicket({ id: 'A', source: 't', job: 'build' });
   const real = db.upsertTicket.bind(db);
   let busy = true;
@@ -265,7 +278,7 @@ test('an outcome stream message names its stored sort key sort_key, never the la
 
 test('an event that fails for good with no stored ticket leaves an alarm', async () => {
   const db = open();
-  const c = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks: {} });
+  const c = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: {} });
   const real = db.upsertTicket.bind(db);
   db.upsertTicket = t => { if (t.id === 'NOPE') throw new Error('SQLITE_BUSY'); return real(t); };
   db.addEvent({ key: 'ui:dead', source: 't', type: 'ticket.upsert', payload: { id: 'NOPE', job: 'build', title: 'x' } });

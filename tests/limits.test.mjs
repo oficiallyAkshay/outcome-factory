@@ -33,7 +33,7 @@ test('an unknown limit is refused', () => {
 
 test('a shell step stops at its own timeout, and otherwise at the policy step timeout', async () => {
   const slow = { id: 's', kind: 'code', run: 'shell', command: 'sleep 5' };
-  const run = (adapters, step) => builtins(adapters).code.shell({ step, ticket: { id: 'T-1' } });
+  const run = (adapters, step) => builtins({}, adapters).code.shell({ step, ticket: { id: 'T-1' } });
   assertValid('runbook', { id: 'r', steps: [{ ...slow, timeout: 1 }] });
   await assert.rejects(run({}, { ...slow, timeout: 1 }), /timed out after 1000 ms/);
   await assert.rejects(run({ policy: resolvePolicy({ stepTimeoutMinutes: 0.01 }) }, slow), /timed out after 600 ms/);

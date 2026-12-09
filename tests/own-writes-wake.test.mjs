@@ -8,7 +8,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'job-engine.mjs');
-const LANES = [{ id: 'all', min: 0, max: 2, rank: 1 }];
+const LANES = [{ id: 'all', catchAll: true, slots: 2 }];
 const T = (id, job) => ({ id, source: 'test', job, outcome: 'a' });
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 async function until(fn, ms = 10_000) {
@@ -44,7 +44,7 @@ test('a cancel settled by the controller wakes the tick', async () => {
   const c = createController(db, { lanes: LANES, slots: 1, runbooks, waits: { never: () => false } });
   db.upsertTicket(T('x', 'build'));
   await c.tick(); await c.settle();
-  const run = db.runs(`ticket='x'`)[0];
+  const run = db.runsOf('x')[0];
   db.moveRun(run.id, [run.state], 'cancelling', { claimUntil: 0 });
   const woke = [];
   db.on('event', () => woke.push(1));

@@ -1,0 +1,139 @@
+// An engine fault leaves one visible reason: an alarm row (a tick that throws, a config reload that fails, a snapshot that
+// fails, a tick that never finishes) or a boot-failed file (a boot that fails), read by status and doctor.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { open } from '../src/db.mjs';
+import { serial, fault, healed, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
+import { watchConfig } from '../src/config.mjs';
+import { bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
+
+const reasons = db => db.alarms().filter(a => a.key.startsWith('engine:')).map(a => a.key);
+
+test('a tick that throws leaves one alarm that counts up, and the next finished tick clears it', () => {
+  const db = open(':memory:');
+  for (let i = 0; i < 3; i++) fault(db, 'tick', new Error('database is locked'));
+  const [a] = db.alarms();
+  assert.deepEqual([a.key, a.count, a.text], ['engine:tick', 3, 'tick: database is locked']);
+  tickFinished(db);
+  assert.deepEqual(reasons(db), []);
+});
+
+test('the serial wrapper hands a throwing tick to the fault record', async () => {
+  const db = open(':memory:');
+  await serial(e => fault(db, 'tick', e))(async () => { throw new Error('boom'); })();
+  assert.deepEqual(reasons(db), ['engine:tick']);
+});
+
+test('the age of the last finished tick is kept, and a tick that has not finished for the limit raises the stalled alarm', () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  assert.equal(tickAge(db), null);
+  tickFinished(db);
+  t += 5 * 60_000;
+  assert.equal(tickAge(db), 5 * 60_000);
+  watchTick(db, 10 * 60_000);
+  assert.deepEqual(reasons(db), []);
+  t += 6 * 60_000;
+  watchTick(db, 10 * 60_000);
+  assert.deepEqual(reasons(db), ['engine:stalled']);
+  tickFinished(db);
+  assert.deepEqual(reasons(db), []);
+});
+
+test('a config reload that fails is an alarm until a reload works', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-faults-'));
+  try {
+    const f = join(dir, 'outcome-factory.json');
+    writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1, mode: 'live' }] }));
+    const db = open(':memory:');
+    const w = watchConfig(f, () => {}, () => {}, { interval: 30, debounce: 20, settled: e => (e ? fault(db, 'config', e) : healed(db, 'config')) });
+    const until = async ok => { for (let i = 0; i < 100 && !ok(); i++) await new Promise(r => setTimeout(r, 30)); return ok(); };
+    writeFileSync(f, '{ not json');
+    assert.ok(await until(() => reasons(db).includes('engine:config')), 'the failed reload left its reason');
+    writeFileSync(f, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 2, mode: 'live' }] }));
+    assert.ok(await until(() => !reasons(db).length), 'a good reload cleared it');
+    w.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('status and doctor read a failed boot from the file beside the database, with the alarms; a boot that works removes it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-faults-'));
+  try {
+    mkdirSync(join(dir, 'state'));
+    const path = join(dir, 'state', 'work.db');
+    const db = open(path);
+    fault(db, 'snapshot', new Error('disk full'));
+    db.close();
+    bootFailed(path, new Error('runbooks refused: build/x names no step'));
+    const faults = engineFaults(path);
+    assert.equal(faults.length, 2);
+    assert.match(faults[0], /boot failed .* runbooks refused/);
+    assert.match(faults[1], /snapshot: disk full/);
+    bootWorked(path);
+    assert.equal(engineFaults(path).length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('status and doctor list every live alarm, a tracker one once (tracker health shows it), and status says when the engine is paused', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-faults-'));
+  try {
+    const cfg = join(dir, 'outcome-factory.json');
+    const db = open(join(dir, 'work.db'));
+    db.alarm({ key: 'event:e1', text: 'event note failed 5 times and was dropped' });
+    db.alarm({ key: 'disarm:r1:a', text: 'gave up disarming the merge' });
+    db.alarm({ key: 'tracker:pull', text: 'the tracker pull failed 5 times in a row' });
+    db.close();
+    const listed = engineFaults(join(dir, 'work.db'));
+    assert.deepEqual(listed.map(f => f.replace(/ \(x\d+\)$/, '')).sort(), ['event note failed 5 times and was dropped', 'gave up disarming the merge']);
+    writeFileSync(cfg, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1, mode: 'live' }], port: 47312, paused: true, db: 'work.db' }));
+    const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'of.mjs');
+    const out = spawnSync(process.execPath, ['--no-warnings', bin, 'status', '--config', cfg], { encoding: 'utf8', env: { ...process.env, OF_HOME: dir } }).stdout;
+    assert.match(out, /paused/);
+    assert.match(out, /fault: gave up disarming the merge/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an engine that fails to boot exits with its reason in the file, and status prints it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-faults-'));
+  try {
+    mkdirSync(join(dir, 'runbooks'));
+    const cfg = join(dir, 'outcome-factory.json');
+    writeFileSync(cfg, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1, mode: 'live' }], port: 47311 }));
+    writeFileSync(join(dir, 'runbooks', 'a.json'), JSON.stringify({ id: 'a', steps: [{ id: 'x', kind: 'code', run: 'nope' }] }));
+    const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'of.mjs');
+    const run = cmd => spawnSync(process.execPath, ['--no-warnings', bin, cmd, '--config', cfg], { encoding: 'utf8', env: { ...process.env, OF_HOME: dir } });
+    assert.notEqual(run('serve').status, 0);
+    const status = run('status');
+    assert.match(status.stdout, /fault: boot failed .*runbooks refused[\s\S]*no code step: nope/);
+    assert.match(status.stdout, /last tick finished never/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('reading the engine faults never migrates or snapshots the database', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-faults-'));
+  try {
+    const path = join(dir, 'work.db');
+    const db = open(path);
+    fault(db, 'tick', new Error('late'));
+    db.raw.exec(`UPDATE meta SET value='6' WHERE key='version'`);
+    db.close();
+    assert.match(engineFaults(path)[0], /tick: late/);
+    const raw = new DatabaseSync(path, { readOnly: true });
+    assert.equal(raw.prepare(`SELECT value FROM meta WHERE key='version'`).get().value, '6');
+    raw.close();
+    assert.equal(existsSync(`${path}.snapshots`), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a database still at the v0.3.0 schema is no fault: the engine migrates it at its next start', async () => {
+  const { v030 } = await import('./fixtures/v030-db.mjs');
+  const path = join(mkdtempSync(join(tmpdir(), 'of-old-')), 'work.db');
+  v030(path);
+  assert.deepEqual(engineFaults(path), []);
+});

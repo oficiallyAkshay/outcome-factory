@@ -4,7 +4,7 @@ This folder is a config repository for Outcome Factory. Keep it in git. The engi
 it reads them from here.
 
 ```
-outcome-factory install <git url or folder>   # clone, link dotfiles, check tools, write the service
+outcome-factory install <git url or folder>   # clone, check tools, write the service
 outcome-factory doctor                         # check this machine; each line says PASS or FAIL and the fix
 ```
 
@@ -15,11 +15,10 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 
 | Path | What it holds |
 | --- | --- |
-| `outcome-factory.json` | The settings. Every field is below, and a test keeps the list whole. |
+| `outcome-factory.json` | The settings. Every top-level field is below, with the main `adapters` fields; a test keeps the top-level list whole. The schema (`schemas/config.json`) names the rest, such as `agent.timeout`, `agent.model`, `agent.permissionMode` and `agent.silent`. |
 | `runbooks/*.json` | One runbook per job kind: the steps that make a ticket's goal true. |
 | `workflows/*.json` | A workflow: a runbook made of other runbooks, run in order. |
 | `index/*.md` | The index file an agent step starts from: what to read and what to do. |
-| `dotfiles/` | Files that `install` links into the home folder. |
 | `tools.json` | The tools this config needs. `install` checks each one. |
 
 ## `outcome-factory.json`
@@ -31,13 +30,13 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `classes` | the built-in list | The owner's classes a stop or a question may carry; a class outside the list becomes `other`. |
 | `port` | `7420` | The port of the API and the web view, on 127.0.0.1 only. |
 | `db` | `state/work.db` | The SQLite file, relative to this folder. Keep `state/` out of git. |
+| `snapshots` | none | `{ "copyTo": "<folder>" }`: a folder on another disk or volume that also receives each hourly copy of the SQLite file. The copies beside the file are `state/work.db.snapshots/`. |
 | `web` | `null` | A folder of web files to serve, or `null` for none. |
 | `runbooks` | `runbooks` | The folder of runbooks. |
 | `workflows` | `workflows` | The folder of workflows. |
 | `lanes` | | The lanes. Each outcome lives in one lane and its tickets run there. See below. |
 | `pools` | `[]` | Pools of slots for some jobs (triage, review) over every lane. See below. |
 | `adapters` | | How the engine reaches the outside. See below. |
-| `dotfiles` | `{}` | `{ "<file here>": "<place in the home folder>" }`. `~/` means the home folder. A file already at the place is kept as `<place>.bak`. |
 | `tools` | none | The file that lists the tools, usually `tools.json`. |
 | `$schema` | none | The schema file, for editor checks. |
 | `version` | none | The config format version. |
@@ -50,7 +49,6 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
 | `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |
 | `screen` | `{}` | The outbound screen: `protected` paths, `maxDeletions`, known `hosts`, and `wordsFile`, the private word list. |
-| `cutover` | `{}` | `incumbent`: the results file of the worker this engine replaces; `minDone`: how many done tickets each side needs. A lane goes live from another mode only when its gate is met. With no `incumbent` file the gate is never met, so going live needs `force` (recorded as an override). |
 | `cors` | `[]` | Origins that may call the API from a browser. |
 | `webhooks` | `{}` | `publicUrl`: the public address of this engine; `fallbackMinutes` (default 10): the tracker pull interval once webhooks exist. See `outcome-factory webhooks register`. |
 | `pullEverySeconds` | `30` | Seconds between tracker pulls. A live key: a change applies at the next pull. The `serve --every` flag overrides it. |
@@ -70,7 +68,7 @@ the slots of every lane and pool.
 | `values` | The repositories or teams of this lane. A value is in one lane only. |
 | `catchAll` | `true` for the one lane that takes every outcome no other lane names. It has no `key` or `values`. |
 | `slots` | How many of this lane's tickets run at the same time. |
-| `mode` | `live` (the default), `plan-only` or `off`. See `outcome-factory lane`. |
+| `mode` | `live` (the default) or `off`. See `outcome-factory lane`. |
 
 An outcome lives in one lane, chosen by its home: the outcome's own `repo` (or `team`), else the most common one
 among its tickets. All its build tickets run in that lane. Inside a lane, free slots go to outcomes by their
@@ -87,16 +85,6 @@ between their tickets. A ticket that waits on a blocker or on your answer holds 
 
 The template has one catch-all lane `main` and a `reviews` pool for the review and triage jobs.
 
-### Moving from lanes by jobs
-
-A config written before lanes were rows (lanes with `min`, `max`, `rank`, `jobs`, `outcomes`, `outcomeMax` or
-`aging`) still loads. A lane whose jobs are all `review` or `triage` becomes a pool with its `max` as slots.
-A lane that lists `outcomes` stays a lane by outcomes: it keeps its id, outcomes, jobs and mode, its `rank`
-(a higher lane goes first) and `min`, and its `max` (at most the old `slots`) as slots; these lanes share the old
-`slots` total. Every other lane folds into one catch-all lane, which keeps the first such lane's id and gets the
-old `slots` total less the pool slots (at least 1). Outcome caps and aging are dropped. Saving lanes from the web
-page writes the new form, except over a lane by outcomes: the page refuses that, so edit the file by hand.
-
 An outcome is a parent ticket. On the local board (`"tracker": { "kind": "local" }`, the default) a typed goal
 (`outcome-factory goal "..."`) is one, and so is a head made in the app. With Linear, a parent gets the review job too
 (`parentJob`, `"review"` by default). A parent runs the `review` runbook: its open work children hold it, and once
@@ -109,7 +97,6 @@ A child is work or a gate. A gate (a closing ticket, a round review) never runs 
 closed when its outcome closes. When the outcome closes, the blocks it holds on other tickets are released too.
 A child is a gate when the tracker's gate rule matches it (`tracker.gateTitles`, `tracker.gateLabels`) or when it
 says `kind: "gate"`.
-A child ticket can itself be an outcome: a goal of goals is the same review, one level up.
 
 ### `adapters`
 
@@ -121,11 +108,13 @@ A child ticket can itself be an outcome: a goal of goals is the same review, one
 | `tracker.skipTitles` | Linear only: title patterns (regular expressions) never built. A skipped child still holds its outcome's review; a closing ticket is a gate instead. |
 | `tracker.gateTitles` | Title patterns (regular expressions) that make a child a gate: it never runs and never holds its outcome's review, and it closes with the outcome. None by default. |
 | `tracker.gateLabels` | Linear only: labels that make a child a gate. A gate the review files gets the first one. None by default. |
+| `tracker.commenters` | Linear only: account ids, besides the account that owns the API key, whose comments may answer a question or instruct a run. A comment from any other account is kept as a note. None by default. |
 | `tracker.parentJob` | Linear only: the job a parent ticket runs. `review` by default, so every outcome is reviewed. |
 | `tracker.outcomes` | Linear only: the outcome ids this install works. When set, only those outcomes and their child tickets are read. |
-| `tracker.apiKey` | Linear only. Leave it out. The key comes from the platform secret store, else from `LINEAR_API_KEY` in the environment. |
+| `tracker.apiKey` | Linear only. Leave it out. The key comes from `LINEAR_API_KEY` in the environment. |
 | `github.repo` | `owner/name` of the repository the pull requests go to. |
 | `github.requiredCheck` | The one check that decides a merge, such as `gate`. Other checks on the pull request are not read, and no merge is made or armed while its newest run on the base branch failed. Empty: every check counts. |
+| `github.deploy` | The deploy environment to wait for after a merge, such as `production` (also a key of each `repos` entry). The `deployed` step of the build runbook then holds the run until every deployment of the merged commit in that environment reports success, and fails it when one fails or errors. Empty: no wait. |
 | `repos` | `{ "<name>": { "path": "<local clone>", "github": "owner/name", "requiredCheck": "<check>" } }`. `init --repo <path>` writes it. A goal's `--repo` names one. |
 | `agent.preset` | The agent CLI: `claude-code` (the default), `codex` or `gemini-cli`. |
 | `agent.cmd` | Any other agent CLI: the command to run. A custom `cmd` also needs `agent.args` and `agent.output`; without them it keeps the preset's arguments. |

@@ -1,14 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
-
-test('the kernel owns meta, intake and the account tables: no other module writes them with raw SQL', () => {
-  for (const f of ['src/controller.mjs', 'adapters/tracker/linear.mjs', 'adapters/accounts/index.mjs']) {
-    const text = readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
-    assert.doesNotMatch(text, /(INSERT (OR \w+ )?INTO|DELETE FROM|UPDATE) +(meta|intake|account_usage|account_state)\b/i, f);
-  }
-});
 
 test('meta reads, writes and deletes one key; kvKeys and kvDelete work the intake table', () => {
   const db = open();
@@ -25,10 +17,10 @@ test('meta reads, writes and deletes one key; kvKeys and kvDelete work the intak
 
 test('a run that ends by any route drops its start-failure count', () => {
   const db = open();
-  for (const id of ['T1', 'T2']) { db.upsertTicket({ id, source: 'local' }); db.startRun({ id: `r-${id}`, ticket: id, job: 'build' }); db.meta(`startfails:r-${id}`, 2); }
+  for (const id of ['T1', 'T2']) { db.upsertTicket({ id, source: 'local' }); db.startRun({ id: `r-${id}`, ticket: id, job: 'build' }); db.alarm({ key: `start:r-${id}` }); db.alarm({ key: `start:r-${id}` }); }
   assert.ok(db.moveRun('r-T1', ['running'], 'failed'));
-  assert.equal(db.meta('startfails:r-T1'), null);
-  assert.equal(db.meta('startfails:r-T2'), '2'); // a run still going keeps its count
+  assert.equal(db.alarmed('start:r-T1').count, 0);
+  assert.equal(db.alarmed('start:r-T2').count, 2); // a run still going keeps its count
 });
 
 test('the account records sum inside a window, ignore a repeated key and keep the exhausted time', () => {

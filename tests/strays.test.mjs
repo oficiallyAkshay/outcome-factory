@@ -29,12 +29,23 @@ test('a pull request with no live run is adopted when the config says adopt: an 
   await settleStrays(db, [g], { strays: 'adopt' });
   assert.deepEqual(g.closed.map(c => c.number), [4]); // no ticket here can adopt it
   assert.match(db.entries('T-2', 'finding').at(-1).body.error, /adopted pull request 2/);
+  assert.deepEqual(db.pendingEvents().map(e => [e.type, e.ticket]), [['restart', 'T-2']], 'the sweep asks for the restart as an event; the controller reopens the ticket');
+  assert.equal(db.ticket('T-2').stage, 'stopped');
+});
+
+test('a ticket whose last runs all failed is adopted no more: its pull request is closed, with the reason on the ticket', async () => {
+  const db = board(), g = hub([{ number: 2, head: 'of/T-2' }]);
+  await settleStrays(db, [g], { strays: 'adopt', limit: 2 });
+  assert.deepEqual(g.closed, [], 'one failed run: adopted');
+  db.reopen('T-2');
+  db.startRun({ id: 'r2b', ticket: 'T-2', job: 'build' }); db.moveRun('r2b', ['running'], 'failed');
+  await settleStrays(db, [g], { strays: 'adopt', limit: 2 });
+  assert.deepEqual(g.closed.map(c => c.number), [2]);
+  assert.match(db.entries('T-2', 'finding').at(-1).body.error, /last 2 runs of its ticket failed/);
 });
 
 test('the live-run test of a stray sweep reads OPEN_RUN, so a new open state keeps its pull request', async () => {
   const { OPEN_RUN } = await import('../src/stage.mjs');
-  const { readFileSync } = await import('node:fs');
-  assert.doesNotMatch(readFileSync(new URL('../src/strays.mjs', import.meta.url), 'utf8'), /'waiting'/, 'strays.mjs must not list run states again');
   for (const state of OPEN_RUN) {
     const db = open(':memory:'), g = hub([{ number: 1, head: 'of/T-1' }]);
     db.upsertTicket({ id: 'T-1', source: 'tracker', job: 'build', intent: 'open' });

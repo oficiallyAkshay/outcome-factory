@@ -17,7 +17,7 @@ test('a job process writing entries does not wake the controller, a ticket chang
     engine.on('change', k => changes.push(k));
     await pause(100); // the watcher arms
     engine.upsertTicket({ id: 'W-1', source: 'test', outcome: 'W-1' });
-    for (let i = 0; i < 5; i++) job.addEntry({ ticket: 'W-1', kind: 'note', round: i + 1, body: { i } });
+    for (let i = 0; i < 5; i++) job.addEntry({ ticket: 'W-1', kind: 'note', round: i + 1, body: { text: `note ${i}` } });
     await pause(300);
     assert.equal(events, 0, 'entries from another process wake no tick');
     assert.ok(changes.includes('entry'), 'the stream still hears the entry kind');

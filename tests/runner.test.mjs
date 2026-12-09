@@ -6,13 +6,13 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { runJob, cancelRun } from '../src/runner.mjs';
+import { runJob, cancelRun, finishRun } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'job-engine.mjs');
 const HANDOFF = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'handoff-engine.mjs');
-const LANES = [{ id: 'all', min: 0, max: 2, rank: 1 }];
+const LANES = [{ id: 'all', catchAll: true, slots: 2 }];
 const T = (id, job) => ({ id, source: 'test', job, outcome: 'a' });
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 async function until(fn, ms = 10_000) {
@@ -108,7 +108,7 @@ test('POST /api/runs/:id/cancel stops a running job and ends a waiting run', asy
   await until(() => existsSync(join(dir, 'pid')));
   const res = await post(`/api/runs/${encodeURIComponent(runId)}/cancel`);
   assert.equal(res.status, 200);
-  assert.equal((await res.json()).state, 'cancelling');
+  assert.equal((await res.json()).state, 'running', 'the reply is the run as it stands: the controller moves it when it reads the cancel event');
   await c.tick();
   await c.settle();
   assert.equal(db.run(runId).state, 'cancelled');
@@ -126,7 +126,9 @@ test('POST /api/runs/:id/cancel stops a running job and ends a waiting run', asy
   db.upsertTicket(T('w', 'hang'));
   db.startRun({ id: 'w#1', ticket: 'w', job: 'hang' });
   db.moveRun('w#1', ['running','waiting'], 'waiting');
-  assert.equal((await (await post('/api/runs/w%231/cancel')).json()).state, 'cancelled');
+  assert.equal((await post('/api/runs/w%231/cancel')).status, 200);
+  await c.tick();
+  assert.equal(db.run('w#1').state, 'cancelled');
   assert.equal(db.ticket('w').stage, 'stopped');
 });
 
@@ -466,6 +468,15 @@ test('a redo is all or nothing: a cut part-way leaves no instruction and no rese
   assert.notEqual(db.step('r4', 'build/make')?.state, 'redo', 'the agent step was not reset alone');
 });
 
+test('a redo instruction tells the agent to run only the test files of the files it changed, by path, as its runbook does', async () => {
+  const { runJob } = await import('../src/runner.mjs');
+  const db = open(':memory:');
+  db.upsertTicket(T('R-2', 'build'));
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'push', onFail: 'make' }] };
+  await runJob(db, { run: 'r5', runbook, ticket: db.ticket('R-2'), code: { push: async () => { throw new Error('refused'); } }, adapters: { agent: { run: async () => ({ status: 'done' }) } } });
+  assert.match(db.entries('R-2', 'instruction')[0].body.text, /run only the test files of the files you changed, by path/);
+});
+
 test('every write a job makes through its handle is refused once its run was taken over', () => {
   const db = open(':memory:');
   db.upsertTicket(T('z', 'build'));
@@ -480,13 +491,22 @@ test('every write a job makes through its handle is refused once its run was tak
     recordInputs: () => h.recordInputs('rz', 's', { command: 'x' }),
     alarm: () => h.alarm({ key: 'k', ticket: 'z', text: 'late' }),
     setIntent: () => h.setIntent('z', 'closed'),
-    upsertTicket: () => h.upsertTicket({ ...db.ticket('z'), title: 'late' }),
+    upsertTicket: () => h.upsertTicket({ id: 'z', source: db.ticket('z').source, title: 'late' }),
     addEntry: () => h.addEntry({ ticket: 'z', kind: 'finding', body: { late: 1 } }),
     tx: () => h.tx(() => db.noteRun('rz', { cost: 7 })),
   })) assert.throws(f, e => e.lost === true, name);
   assert.equal(db.run('rz').cost, 1, 'no late write landed');
   assert.equal(db.alarms('z').length, 0);
   assert.notEqual(db.ticket('z').title, 'late');
+});
+
+test('a code step that never answers ends at the step timeout and fails, with no wait to try again', async () => {
+  const db = open(':memory:');
+  const runbook = { id: 'b', steps: [{ id: 'c', kind: 'code', run: 'hang' }] };
+  const res = await runJob(db, { run: 'r', runbook, ticket: T('a', 'b'), code: { hang: () => new Promise(() => {}) }, policy: { stepTimeout: 50 } });
+  assert.equal(res.state, 'failed');
+  assert.match(db.step('r', 'b/c').output.error, /step c did not finish within/);
+  db.close();
 });
 
 test('a wait check that never answers ends at the step timeout and the step waits to try again', async () => {
@@ -511,18 +531,69 @@ test('an owner cancel on a run being withdrawn makes the stop stick', () => {
   assert.equal(db.ticket('wd').stage, 'stopped');
 });
 
-test('a blocked agent that gives no recommendation or evidence still asks its question', async () => {
+test('a cancel that lands after the last check ends the run as cancelled, never waiting, done or failed', () => {
   const db = open(':memory:');
-  try {
-    db.upsertTicket({ id: 'T-1', source: 'test', title: 'Logo', body: 'x', job: 'build' });
-    db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
-    const agent = { run: async () => { throw Object.assign(new Error('agent blocked: Which logo?'), { blocked: true, question: { text: 'Which logo?', choices: [], suggestion: null, evidence: null } }); } };
-    const runbook = { id: 'build', steps: [{ id: 'code', kind: 'agent', index: 'build.md' }] };
-    const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent } });
-    assert.equal(res.state, 'waiting');
-    const q = db.entries('T-1', 'question');
-    assert.equal(q.length, 1);
-    assert.equal(q[0].body.text, 'Which logo?');
-    assert.ok(q[0].body.suggestion && q[0].body.evidence);
-  } finally { db.close(); }
+  for (const state of ['waiting', 'done', 'failed']) {
+    db.upsertTicket({ id: `c-${state}`, source: 'test', title: 't', job: 'build', intent: 'open' });
+    db.startRun({ id: `c-${state}#1`, ticket: `c-${state}`, job: 'build', lane: 'm', ttl: 60_000, owner: 'x' });
+    assert.ok(db.moveRun(`c-${state}#1`, ['running'], 'cancelling')); // the cancel lands between the check and the end write
+    finishRun(db, `c-${state}#1`, state);
+    assert.equal(db.run(`c-${state}#1`).state, 'cancelled', state);
+  }
+});
+
+test('a blocked agent that gives no recommendation or evidence is told what is missing once, then its step fails', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'B-1', source: 'test', title: 't', job: 'build', intent: 'open' });
+  db.startRun({ id: 'B-1#1', ticket: 'B-1', job: 'build' });
+  const seen = [];
+  const bare = () => Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Which one?' } });
+  const agent = { run: async ({ instructions }) => { seen.push(instructions ?? []); throw bare(); } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  const res = await runJob(db, { run: 'B-1#1', runbook, ticket: db.ticket('B-1'), adapters: { agent } });
+  assert.equal(res.state, 'failed');
+  assert.match(res.error, /without a recommendation and its evidence/);
+  assert.equal(seen.length, 2, 'one retry');
+  assert.match(seen[1].join('\n'), /left out a recommendation and its evidence/);
+  assert.match(seen[1].join('\n'), /Which one\?/, 'the retry keeps the first question');
+  assert.match(res.error, /: Which one\?$/, 'the failure carries the question');
+  assert.equal(db.entries('B-1', 'question').length, 0, 'nothing was asked on a default');
+});
+
+test('a blocked agent that answers the retry with its recommendation and evidence asks its question', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'B-2', source: 'test', title: 't', job: 'build', intent: 'open' });
+  db.startRun({ id: 'B-2#1', ticket: 'B-2', job: 'build' });
+  let n = 0;
+  const agent = { run: async () => { throw Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Which one?', ...(++n > 1 ? { suggestion: 'A', evidence: 'it is smaller' } : {}) } }); } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  const res = await runJob(db, { run: 'B-2#1', runbook, ticket: db.ticket('B-2'), adapters: { agent } });
+  assert.equal(res.state, 'waiting');
+  assert.equal(db.entries('B-2', 'question')[0].body.suggestion, 'A');
+});
+
+test('a fault of the whole machine (a credential refused) holds the step with no try charged and never goes back to the agent', async () => {
+  const faults = [
+    Object.assign(new Error('agent stopped: success: Invalid API key · Please run /login'), { status: 401 }),
+    new Error("git push exited 128: fatal: Authentication failed for 'https://github.com/o/r.git/'"),
+    new Error("git push exited 128: fatal: could not read Username for 'https://github.com': terminal prompts disabled"),
+  ];
+  for (const fault of faults) {
+    const db = open(':memory:');
+    db.upsertTicket(T('N-1', 'x')); db.startRun({ id: 'r', ticket: 'N-1', job: 'x' });
+    let agent = 0, passing = false;
+    const runbook = { id: 'x', steps: [{ id: 'make', kind: 'code', run: 'make' }, { id: 'push', kind: 'code', run: 'push', retries: 1, onFail: 'make', maxRedo: 2 }] };
+    const code = { make: () => { agent++; return 'ok'; }, push: () => { if (!passing) throw fault; return 'pushed'; } };
+    let res;
+    for (let i = 0; i < 14; i++) {
+      res = await runJob(db, { run: 'r', runbook, ticket: db.ticket('N-1'), code });
+      assert.equal(res.state, 'waiting', String(fault.message));
+      assert.equal(res.kind, 'transient');
+    }
+    assert.equal(agent, 1, 'the agent is never sent back for a fault of the machine');
+    assert.equal(db.step('r', 'x/push').output.tries, 0);
+    assert.equal(db.step('r', 'x/push').output.faults, 14);
+    passing = true;
+    assert.equal((await runJob(db, { run: 'r', runbook, ticket: db.ticket('N-1'), code })).state, 'done');
+  }
 });

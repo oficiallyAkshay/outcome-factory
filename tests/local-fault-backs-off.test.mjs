@@ -10,7 +10,7 @@ const setup = (disk, extra = {}) => {
   db.upsertTicket({ id: 'T-1', source: 'test', title: 't', job: 'build', intent: 'open' });
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'code', run: 'ok' }, { id: 'b', kind: 'code', run: 'full' }] } };
   const calls = { full: 0 };
-  const ctl = createController(db, { lanes: [{ id: 'm', min: 0, max: 1, rank: 1 }], slots: 1, runbooks, disk, minFreeGb: 5,
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks, disk, minFreeGb: 5,
     code: { ok: async () => 1, full: async () => { calls.full++; throw enospc(); } }, ...extra });
   return { db, ctl, calls };
 };
@@ -18,9 +18,9 @@ const setup = (disk, extra = {}) => {
 test('a local fault after a written step backs off and counts, and the step is not cut off', async () => {
   const { db, ctl, calls } = setup(() => 50 * 2 ** 30);
   await ctl.tick(); await ctl.settle();
-  const run = db.runs(`state='running'`)[0];
+  const run = db.runsIn('running')[0];
   assert.ok(run, 'the run stays running');
-  assert.equal(db.meta(`startfails:${run.id}`), '1', 'the fault is counted though step a wrote');
+  assert.equal(db.alarmed(`start:${run.id}`).count, 1, 'the fault is counted though step a wrote');
   assert.ok(run.claim_until > db.now() + 5000, 'the claim holds a back-off wait');
   assert.notEqual(db.step(run.id, 'build/b')?.state, 'running', 'the cut-off step is not left running');
   await ctl.tick(); await ctl.settle();

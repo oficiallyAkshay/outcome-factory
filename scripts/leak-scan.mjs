@@ -5,13 +5,14 @@ import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { KEY_SHAPES } from '../src/screen.mjs';
 
 const listFile = join(homedir(), '.outcome-factory/leak-words.txt');
 const words = [
   ...(process.env.OF_LEAK_WORDS ?? '').split(','),
   ...(existsSync(listFile) ? readFileSync(listFile, 'utf8').split('\n') : []),
 ].map(w => w.trim().toLowerCase()).filter(Boolean);
-const patterns = [/[\w.+-]+@[\w-]+\.[\w.]+/, /\b(sk|ghp|gho|lin_api|xox[bp])[_-][A-Za-z0-9]{16,}/];
+const patterns = [/[\w.+-]+@[\w-]+\.[\w.]+/, ...KEY_SHAPES];
 const allow = [/noreply@/];
 // A pinned GitHub Action reference is a public address, not a private word.
 const pinnedAction = /^\s*-?\s*uses:\s*[\w.-]+\/[\w.-]+@[0-9a-f]{40}\b/;

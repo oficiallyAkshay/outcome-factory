@@ -20,9 +20,9 @@ test('the Linear adapter turns issues and comments into events', async () => {
     inverseRelations: { nodes: [{ type: 'blocks', issue: { identifier: 'T-2' } }] }, comments: { nodes: [{ id: 'c1', body: 'go', createdAt: 'u2' }] } };
   const fetchImpl = async () => ({ json: async () => ({ data: { issues: { pageInfo: { hasNextPage: false }, nodes: [issue] } } }) });
   // A cursor from an earlier pull ('u0'): the comment after it becomes a note.
-  const cursorFile = join(mkdtempSync(join(tmpdir(), 'of-wire-')), 'c.json');
-  writeFileSync(cursorFile, JSON.stringify({ since: 'u0' }));
-  const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl, cursorFile }).pull();
+  const db = open();
+  db.kv('linear:since', 'u0');
+  const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl }).pull(db);
   assert.equal(evs.length, 2);
   assert.deepEqual(evs[0].payload.blockers, ['T-2']);
   assert.equal(evs[0].payload.rank, 5);
@@ -73,12 +73,11 @@ test('the config template loads, and a workflow becomes a runbook', () => {
   assert.equal(cfg.runbooks.ship.steps[0].kind, 'workflow');
 });
 
-test('the CLI inits a config, takes an event, and shows status', () => {
+test('the CLI inits a config and shows status', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-'));
   const cli = (...a) => execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), ...a], { cwd: dir, encoding: 'utf8' });
   cli('init', '.');
   assert.ok(existsSync(join(dir, 'outcome-factory.json')));
-  cli('event', JSON.stringify({ key: 'e', source: 'cli', type: 'ticket.upsert', payload: { id: 'X-1', source: 'cli', job: 'build', outcome: 'o' } }));
   assert.match(cli('status'), /tickets 0/);
 });
 

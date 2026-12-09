@@ -1,7 +1,7 @@
 // A job engine for the runner tests. Each step writes to <dir>/log; 'hang' waits until <dir>/release exists.
 import { readFileSync, appendFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { runTree } from '../../adapters/agent/proc.mjs';
+import { runTree } from '../../adapters/exec.mjs';
 
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 

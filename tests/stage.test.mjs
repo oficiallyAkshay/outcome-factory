@@ -1,5 +1,5 @@
 // The derived stage: the tracker owns a ticket's intent (open, held, closed, cancelled); the kernel owns its runs and
-// questions. One function computes the stage from both; the stored stage is a cache it writes, healed when the controller starts.
+// questions. One function computes the stage from both; the stored stage is a cache it writes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -40,7 +40,7 @@ test('the stage is derived from intent and runs: running, waiting, stopped, done
 });
 
 test('a ticket in a tracker state the config does not map is not buildable', async () => {
-  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}), cursorFile: join(mkdtempSync(join(tmpdir(), 'of-')), 'c.json') });
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}) });
   const issue = (id, state) => ({ identifier: id, title: 'x', sortOrder: 1, state, project: null, parent: null, labels: { nodes: [] }, inverseRelations: { nodes: [] } });
   const db = open(':memory:');
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { build: { id: 'build', steps: [] } } });
@@ -49,18 +49,9 @@ test('a ticket in a tracker state the config does not map is not buildable', asy
   db.addEvent({ key: 'a', source: 'linear', type: 'ticket.upsert', ticket: 'T-1', payload: held });
   db.addEvent({ key: 'b', source: 'linear', type: 'ticket.upsert', ticket: 'T-2', payload: open_ });
   await c.tick(); await c.settle();
-  assert.equal(db.runs(`ticket='T-1'`).length, 0, 'a backlog ticket never starts');
+  assert.equal(db.runsOf('T-1').length, 0, 'a backlog ticket never starts');
   assert.equal(db.ticket('T-1').stage, 'new');
-  assert.equal(db.runs(`ticket='T-2'`).length, 1, 'a ticket in a mapped open state starts');
-});
-
-test('a stage an older engine stored heals when the controller starts', () => {
-  const db = open(':memory:');
-  db.upsertTicket(ticket('T-1'));
-  // A stage an older engine stored: running with no run.
-  db.raw.prepare(`UPDATE tickets SET stage='running' WHERE id='T-1'`).run();
-  createController(db, { lanes: [], slots: 0 });
-  assert.equal(db.ticket('T-1').stage, 'ready');
+  assert.equal(db.runsOf('T-2').length, 1, 'a ticket in a mapped open state starts');
 });
 
 test('a resume of an interrupted run never moves a done ticket back to running', async () => {
@@ -72,6 +63,7 @@ test('a resume of an interrupted run never moves a done ticket back to running',
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
   db.moveRun('T-1#1', ['running'], 'interrupted');
   db.setStep('T-1#1', 'pr', 'done', 'https://example.invalid/o/r/pull/1'); // the run opened its pull request
+  db.setPr('T-1#1', 1);
   // The tracker closes it (its pull request merged) while no job holds the run.
   db.addEvent({ key: 'close', source: 'tracker', type: 'ticket.upsert', ticket: 'T-1', payload: ticket('T-1', { stage: 'done' }) });
   const running = () => db.entries('T-1', 'stage').filter(e => e.body.stage === 'running').length;

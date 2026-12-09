@@ -5,10 +5,14 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { check, validate, SCHEMAS, KEYWORDS, ANNOTATIONS, guessSchema, formatErrors } from '../src/schema.mjs';
+import { check, validate, SCHEMAS, guessSchema, formatErrors } from '../src/schema.mjs';
 import { loadConfig } from '../src/config.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+// The keywords the walker implements, and the annotations it ignores on purpose.
+const KEYWORDS = new Set(['type', 'enum', 'const', 'required', 'properties', 'additionalProperties', 'items', 'minItems', 'maxItems',
+  'minimum', 'maximum', 'exclusiveMinimum', 'minLength', 'maxLength', 'pattern', 'oneOf', 'anyOf', '$ref', '$defs']);
+const ANNOTATIONS = new Set(['$id', 'version', 'default', 'x-reload']);
 const errs = (id, v) => validate(id, v);
 const has = (list, path, word) => list.some(e => e.path === path && e.message.includes(word));
 
@@ -21,21 +25,29 @@ test('schema: every schema carries an integer version and an $id', () => {
 
 test('schema: unknown fields are refused (additionalProperties false)', () => {
   assert.ok(has(errs('ticket', { id: 'a', source: 's', colour: 'red' }), '$.colour', 'unknown field'));
-  assert.ok(has(errs('lane', { id: 'main', min: 0, max: 1, rank: 1, extra: 1 }), '$.extra', 'unknown field'));
+  assert.ok(has(errs('lane', { id: 'main', slots: 1, extra: 1 }), '$.extra', 'unknown field'));
   assert.ok(has(errs('event', { key: 'k', source: 's', type: 't', extra: 1 }), '$.extra', 'unknown field'));
   assert.ok(has(errs('entry', { ticket: 'a', kind: 'note', body: {}, extra: 1 }), '$.extra', 'unknown field'));
   assert.ok(has(errs('workflow', { id: 'w', runbooks: [], extra: 1 }), '$.extra', 'unknown field'));
   assert.ok(has(errs('runbook', { id: 'r', steps: [{ id: 's', kind: 'code', run: 'x' }], extra: 1 }), '$.extra', 'unknown field'));
 });
 
-test('schema: a stored ticket row (with updated) still validates', () => {
-  assert.deepEqual(errs('ticket', { id: 'A-1', source: 's', blockers: [], rank: 0, stage: 'new', updated: 5, title: null }), []);
+test('schema: the derived ticket fields (stage, updated, change) are refused as input; the kernel sets them', async () => {
+  for (const k of ['stage', 'updated', 'change']) assert.ok(has(errs('ticket', { id: 'A-1', source: 's', [k]: k === 'stage' ? 'ready' : 5 }), `$.${k}`, 'unknown field'), k);
+  assert.deepEqual(errs('ticket', { id: 'A-1', source: 's', blockers: [], rank: 0, title: null }), []);
+  const { open } = await import('../src/db.mjs');
+  const db = open();
+  assert.throws(() => db.upsertTicket({ id: 'A-1', source: 's', stage: 'done' }), /stage/);
+  assert.ok(!db.ticket('A-1'));
+  db.upsertTicket({ id: 'A-1', source: 's' });
+  const t = db.ticket('A-1');
+  assert.ok(t.stage && t.updated > 0 && t.change > 0, 'the kernel sets them');
 });
 
 test('schema: pattern refuses ids with spaces', () => {
-  assert.ok(has(errs('lane', { id: 'two words', min: 0, max: 1, rank: 1 }), '$.id', 'pattern'));
+  assert.ok(has(errs('lane', { id: 'two words', slots: 1 }), '$.id', 'pattern'));
   assert.ok(has(errs('runbook', { id: 'r', steps: [{ id: 'a b', kind: 'code', run: 'x' }] }), '$.steps[0].id', 'pattern'));
-  assert.deepEqual(errs('lane', { id: 'main', min: 0, max: 1, rank: 1 }), []);
+  assert.deepEqual(errs('lane', { id: 'main', slots: 1 }), []);
 });
 
 test('schema: maxLength refuses an over-long string', () => {
@@ -43,7 +55,7 @@ test('schema: maxLength refuses an over-long string', () => {
 });
 
 test('schema: $ref resolves to another schema and to local $defs', () => {
-  const cfg = { lanes: [{ id: 'main', min: 'one', max: 1, rank: 1 }] };
+  const cfg = { lanes: [{ id: 'main', slots: 1, min: 'one' }] };
   assert.ok(has(errs('config', cfg), '$.lanes[0].min', 'expected integer'));
   const local = { $defs: { n: { type: 'integer' } }, type: 'object', properties: { a: { $ref: '#/$defs/n' } } };
   assert.deepEqual(check(local, { a: 1 }), []);
@@ -85,8 +97,11 @@ test('schema: the install config is checked by loadConfig', () => {
   const file = join(dir, 'outcome-factory.json');
   writeFileSync(file, JSON.stringify({ slots: 0, port: 99999, typo: true }));
   assert.throws(() => loadConfig(file), e => /config/.test(e.message) && has(e.errors, '$.slots', 'below 1') && has(e.errors, '$.port', 'above 65535') && has(e.errors, '$.typo', 'unknown field'));
-  writeFileSync(file, JSON.stringify({ slots: 2, lanes: [{ id: 'main', min: 1, max: 2, rank: 1 }] }));
+  writeFileSync(file, JSON.stringify({ slots: 2, lanes: [{ id: 'main', catchAll: true, slots: 2 }] }));
   assert.equal(loadConfig(file).slots, 2);
+  // A lane in the old form (min, max, rank, no slots) is refused at load, and the message names the missing slots.
+  writeFileSync(file, JSON.stringify({ lanes: [{ id: 'main', min: 1, max: 2, rank: 1 }] }));
+  assert.throws(() => loadConfig(file), e => has(e.errors, '$.lanes[0].slots', 'missing') && has(e.errors, '$.lanes[0].max', 'unknown field'));
 });
 
 test('schema: guessSchema picks a schema from the file', () => {
@@ -143,7 +158,7 @@ test('schema: config adapters accept every option their reader takes, and refuse
     assert.ok(m, `${file}: options not found`);
     return m[1].split(/,(?![^{}]*\})/).map(x => x.trim().split(/[\s=:]/)[0]).filter(k => /^[A-Za-z]+$/.test(k));
   };
-  const skip = new Set(['fetchImpl', 'jobFor', 'outcomeFor', 'now', 'run', 'git', 'env', 'guard', 'sleep', 'limits', 'policy', 'completeTimeout', 'db', 'repos', 'cwd', 'base', 'remote']);
+  const skip = new Set(['fetchImpl', 'now', 'run', 'git', 'env', 'guard', 'sleep', 'limits', 'policy', 'completeTimeout', 'db', 'repos', 'cwd', 'base', 'remote']);
   const check = (name, keys, extra = []) => {
     for (const k of [...keys.filter(k => !skip.has(k)), ...extra]) assert.ok(k in props[name].properties, `adapters.${name}.${k} is read but not in the schema`);
   };
@@ -219,7 +234,7 @@ test('agent timeout and silent above the timer ceiling are refused in config and
   const rb = silent => ({ id: 'r', steps: [{ id: 'a', kind: 'agent', index: 'x', silent }] });
   assert.ok(errs('runbook', rb(31_536_000)).length > 0, 'step silent was accepted');
   assert.equal(errs('runbook', rb(600)).length, 0);
-  const { runTree } = await import('../adapters/agent/proc.mjs');
+  const { runTree } = await import('../adapters/exec.mjs');
   const r = await runTree('node', ['-e', 'setTimeout(()=>console.log("ok"),300)'], { timeout: 31_536_000_000, silent: 31_536_000_000 });
   assert.match(r, /ok/, 'a huge limit must not fire at once');
 });
@@ -228,4 +243,9 @@ test('scheduler: --every above the timer ceiling is refused', async () => {
   const { pullSeconds } = await import('../src/scheduler.mjs');
   assert.throws(() => pullSeconds('3000000'), /at most/);
   assert.equal(pullSeconds('60'), 60);
+});
+
+test('schema: a tracker kind the engine cannot build is refused, and every default limit can be set', () => {
+  assert.ok(errs('config', { adapters: { tracker: { kind: 'jira' } } }).length > 0);
+  assert.deepEqual(errs('config', { adapters: { tracker: { kind: 'local' } }, limits: { sweepLookbackHours: 48 } }), []);
 });

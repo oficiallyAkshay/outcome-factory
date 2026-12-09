@@ -65,24 +65,13 @@ Outcome Factory takes the goals you rank and works each one to done, on your own
 - 🔁 **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts.
 - 🙋 **It asks, you decide.** A question comes with options and a recommendation. Only the branch that needs your answer waits.
 - 🧰 **Bring your own tools.** Your tracker, your code host, your coding agents, your chat, on your machine.
-- 📖 **Small enough to read.** About 7,500 lines in 50 files, no dependencies.
+- 📖 **Small enough to read.** About 7,400 lines in 49 files, no dependencies.
 
 ## Lanes
 
 A lane is a row: a filter (repositories or tracker teams) and a fixed number of slots. One catch-all lane takes the rest.
 Pools run triage and review for every lane. Inside a lane, goals go in your order; one goal waits on another only through a blocker.
 The fields are in the [config README](template/README.md#a-lane).
-
-A config with the old lanes by jobs (`min`, `max`, `rank`) still loads, mapped like this:
-
-| Old lane | New place |
-| --- | --- |
-| Jobs all `review` or `triage` | A pool with the old `max` as its slots. |
-| Any other lane | One catch-all lane: the first such lane's id, and the old `slots` less the pool slots (at least 1). |
-| A lane that lists `outcomes` | Stays a lane by outcomes: it keeps its id, outcomes, jobs, mode, `rank` and `min`. |
-| `outcomeMax`, `aging` | Dropped. |
-
-Save the lanes once from the web page, or by hand, to write the new form. The page refuses to save over a lane by outcomes (it would drop the outcomes): edit the file by hand.
 
 ## Fit
 
