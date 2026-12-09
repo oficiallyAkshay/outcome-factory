@@ -244,3 +244,34 @@ test('an audit-pick job never reaches the push and the pull request, so a privat
   assert.equal(res.state, 'done');
   assert.deepEqual(called, []);
 });
+
+// Every runbook, not only the audit (owner, 2026-12-09): a run whose ticket has a pick role, or whose runbook says `asks`, never ends with
+// nothing to ask and no word on why.
+const setupWith = (out, labels, runbook) => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'OSS-1', source: 'test', title: 'Conductor', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'OSS-2', source: 'test', title: 'Site look', parent: 'OSS-1', job: 'build', intent: 'open', labels });
+  db.startRun({ id: 'OSS-2#1', ticket: 'OSS-2', job: 'build' });
+  const adapters = { agent: { run: async () => out }, tracker: local({ db }) };
+  return { db, go: () => runJob(db, { run: 'OSS-2#1', runbook, ticket: db.ticket('OSS-2'), adapters, code: { report: () => 'r' } }) };
+};
+
+test('an owner-review job that ends with nothing to ask finishes and records why it asked nothing', async () => {
+  const { db, go } = setupWith({ status: 'done', result: 'Built the page; the look is yours to see.' }, ['role:owner-review'], AUDIT);
+  assert.equal((await go()).state, 'done');
+  assert.match(db.entries('OSS-2', 'note').find(e => /^Ended with no question/.test(e.body.text ?? ''))?.body.text ?? '', /owner-review/);
+});
+
+test('a runbook that says asks fails an unreadable result, whatever its id', async () => {
+  const { db, go } = setupWith({ status: 'done', result: 'Looked at it; all fine, nothing more to say.' }, [], { ...AUDIT, id: 'design', asks: true });
+  const res = await go();
+  assert.equal(res.state, 'failed');
+  assert.match(res.error, /no question for the owner/);
+  assert.notEqual(db.ticket('OSS-2').stage, 'done');
+});
+
+test('a runbook that says asks puts numbered findings to the owner', async () => {
+  const { db, go } = setupWith({ status: 'done', result: NUMBERED }, [], { ...AUDIT, id: 'design', asks: true });
+  assert.equal((await go()).state, 'waiting');
+  assert.equal(db.openQuestion('OSS-2').body.picks.length, 2);
+});
