@@ -4,6 +4,8 @@
 
 - A green, armed pull request that the host does not merge in 10 minutes is merged by the engine, and any merge held for an hour raises an alarm on its ticket. Before, the run waited for an event that never came.
 - A public repository's name is no private word, anywhere (owner, 2026-12-09): a listed word that is just the name of a configured public repository is not read. Listing one made every edit near the name stop, again and again.
+- A build that changed nothing and returned a findings list asks the owner to pick (an empty list ends it): no push, no pull request. Before, a ticket with no repository failed at the push, and its findings never reached the owner.
+- A run sent back to an earlier step whose ticket has no job raises an alarm, and `GET /api/tickets/:id/why` says what such a run waits for instead of `running now`.
 - The config accepts `filing.apart` (0.3.23 refused it as an unknown field, so an engine with the key did not start).
 - A question with a picture on a choice, and the merge guard's "Merge it" question, are stored: 0.3.21 to 0.3.23 refused both fields, so the run failed and the owner was never asked.
 - `filing.apart` (owner, 2026-12-09): `{ "<source ticket>": "<title>" }`. The picks of that source, or of any ticket under it, go to a fix outcome of their own with that title, never into `filing.compound`. Later picks extend it.
