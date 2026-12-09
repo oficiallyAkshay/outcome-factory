@@ -31,7 +31,7 @@ export const readRaw = req => new Promise((ok, no) => {
   const parts = []; let n = 0;
   // Over the limit: keep the socket and drain the rest unstored, so the 413 reaches the client. The reply does not close the connection:
   // a close while the client still writes resets the socket (ECONNRESET on Node 24) and the client never sees the 413.
-  req.on('data', d => { n += d.length; if (n > LIMIT) { parts.length = 0; no(Object.assign(new Error('too large'), { status: 413, code: 'payload_too_large' })); } else if (n <= LIMIT) parts.push(d); });
+  req.on('data', d => { n += d.length; if (n > LIMIT) { parts.length = 0; no(Object.assign(new Error('too large'), { status: 413, code: 'payload_too_large' })); } else parts.push(d); });
   req.on('end', () => ok(Buffer.concat(parts).toString('utf8')));
   req.on('error', no); req.on('aborted', () => no(Object.assign(new Error('aborted'), { status: 400 })));
 });
@@ -46,7 +46,7 @@ export function createHooks(db, { tracker, prefix, now = () => Date.now(), ...se
     if (!s) return reply(res, 404, { error: 'no hook', code: 'not_found' });
     if (!s.secret) return reply(res, 503, { error: 'hook has no secret', code: 'unavailable' });
     let raw;
-    try { raw = await readRaw(req); } catch (e) { return reply(res, e.status ?? 400, { error: e.message, code: e.code ?? 'bad_request' }, e.close ? { connection: 'close' } : {}); }
+    try { raw = await readRaw(req); } catch (e) { return reply(res, e.status ?? 400, { error: e.message, code: e.code ?? 'bad_request' }); }
     if (!verify(s.secret, raw, s.signature(req.headers))) return reply(res, 401, { error: 'signature', code: 'unauthorized' });
     let body;
     try { body = JSON.parse(raw); } catch { return reply(res, 400, { error: 'json', code: 'bad_request' }); }
