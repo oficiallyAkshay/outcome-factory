@@ -65,7 +65,7 @@ test('fileOutcome through Linear files the head and the children in Backlog, und
 test('a reused head gains the new Done-when lines in Linear and in the engine, and the new child serves the new line', async () => {
   const { f, db, adapters, rules } = world();
   const first = await fileOutcome(db, adapters, rules, SPEC);
-  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', children: [{ key: 'c', title: 'Close the open port', body: 'Port 22.', repo: 'ensemble' }] });
+  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', reuse: first.head, children: [{ key: 'c', title: 'Close the open port', body: 'Port 22.', repo: 'ensemble' }] });
   assert.equal(second.head, first.head);
   const want = ['Fixed: Rotate the key', 'Fixed: Scan in CI', 'Fixed: Close the open port'];
   assert.deepEqual(doneWhenDetail(db.ticket(first.head).body).map(l => l.text), want);
@@ -77,7 +77,7 @@ test('a reused head gains the new Done-when lines in Linear and in the engine, a
 
 test('a reused head is left alone when it already holds every line', async () => {
   const { f, db, adapters, rules } = world();
-  await fileOutcome(db, adapters, rules, SPEC);
-  await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2' });
+  const first = await fileOutcome(db, adapters, rules, SPEC);
+  await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', reuse: first.head });
   assert.equal(f.calls.filter(c => /issueUpdate/.test(c.query)).length, 0);
 });
