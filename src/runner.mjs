@@ -332,6 +332,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   if (lost) { log(`${runId} lost its claim`); return { state: 'lost' }; }
   if (db.run(runId)?.state === 'cancelling') cancelled = true;
   if (cancelled) {
+    raw.interruptSteps(runId); // the stopped job left its step running
     finishRun(db, runId, 'cancelled');
     res = { state: 'cancelled' };
   } else if (res.state === 'done') {

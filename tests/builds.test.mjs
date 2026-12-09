@@ -242,6 +242,18 @@ test("a run's worktree is removed whenever the run ends: done, failed or cancell
   assert.deepEqual(gone, [['T-ok#1', true], ['T-bad#1', false], ['T-stop#1', false]], 'a waiting run keeps its worktree');
 });
 
+test('a cancelled run leaves no step in state running', async () => {
+  const db = open(':memory:');
+  const engine = { runbooks: { ok: { id: 'ok', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } }, adapters: { agent: recorder().agent } };
+  db.upsertTicket({ id: 'T-c', source: 'test', job: 'ok' });
+  db.startRun({ id: 'T-c#1', ticket: 'T-c', job: 'ok' });
+  db.setStep('T-c#1', 'ok/a', 'running'); // the job was stopped in the middle of the step
+  db.moveRun('T-c#1', ['running'], 'cancelling');
+  await executeRun(db, 'T-c#1', engine);
+  assert.equal(db.run('T-c#1').state, 'cancelled');
+  assert.equal(db.step('T-c#1', 'ok/a').state, 'interrupted');
+});
+
 test('a run ended outside its job loses its worktree', async () => {
   const db = open(':memory:');
   const { gone, agent } = recorder();
