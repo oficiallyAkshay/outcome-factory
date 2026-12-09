@@ -114,7 +114,7 @@ export function cliAgent(cfg = {}) {
       if (db && runId) db.recordInputs(runId, step.id ?? '', { runbook: runbook && JSON.stringify(runbook), rules: text, brief: `${ticket.title ?? ''}\n${ticket.body ?? ''}`, lessons: lessons.length ? lessons.join('\n') : null, merges: merged || null, labels: ticket.labels?.join('\n') || null, prompt, lockfile: lockfile(dir) });
       return env(async (vars, account) => {
         const { text, stream, raw } = await call(prompt, { dir, step, vars, account, signal });
-        if (db && runId) db.recordInputs(runId, step.id ?? '', { transcript: raw });
+        if (db && runId) db.recordInputs(runId, step.id ?? '', { transcript: String(raw).slice(-256 * 1024) }); // the end holds the result; the proof entry holds cost and usage
         let proof;
         if (stream) {
           const { result, isError, apiStatus, ...rest } = stream;

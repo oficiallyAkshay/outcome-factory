@@ -14,13 +14,13 @@ const sample = readFileSync(new URL('./fixtures/claude-stream.jsonl', import.met
 const sha = s => createHash('sha256').update(s).digest('hex');
 const runbook = { id: 'build', steps: [{ id: 'code', kind: 'agent', index: 'build.md' }] };
 
-function setup() {
+function setup(out = sample) {
   const db = open();
   const home = mkdtempSync(join(tmpdir(), 'of-runrec-'));
   writeFileSync(join(home, 'build.md'), 'Build the change.');
   db.upsertTicket({ id: 'T-1', source: 't', title: 'Do it', body: 'The ask.', job: 'build' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
-  const agent = cliAgent({ home, run: async () => sample });
+  const agent = cliAgent({ home, run: async () => out });
   const go = () => agent.run({ db, run: 'T-1#1', runbook, step: runbook.steps[0], index: 'build.md', ticket: db.ticket('T-1'), outputs: {} });
   return { db, home, go };
 }
@@ -36,6 +36,14 @@ test('run-inputs-fingerprinted: a run records the content hash of each input, th
   assert.equal(db.raw.prepare('SELECT count(*) n FROM blobs').get().n, 5);
   assert.match(String(db.blob(inputs.find(i => i.role === 'prompt').hash).data), /Build the change\.[\s\S]*RESULT:/);
   assert.equal(String(db.blob(inputs.find(i => i.role === 'transcript').hash).data), sample);
+});
+
+test('a long transcript is kept by its last 256 KB, which hold the result', async () => {
+  const { db, go } = setup(`${'{"type":"x"}\n'.repeat(40_000)}${sample}`);
+  await go();
+  const kept = String(db.blob(db.runInputs('T-1#1').find(i => i.role === 'transcript').hash).data);
+  assert.equal(kept.length, 256 * 1024);
+  assert.ok(kept.endsWith(sample));
 });
 
 test('run-records-model-account-cost-tokens-commit: an agent run records what it used and the commit it started from', async () => {
