@@ -345,7 +345,7 @@ test('outbound-screen-wraps-every-outbound-method-once', async () => {
   // A public release or pull request is written again with a generic phrase instead of stopping.
   await out.github.release({ tag: 'v1', notes: 'the secret project', ticket: 'T-1' });
   assert.deepEqual(sent.splice(0), [['release', 'the a private repository']]);
-  assert.equal((await stopOf(out.github.openPr({ branch: 'of/secret-project', title: 'x', body: 'y', ticket: 'T-1' }))).blocked, true);
+  assert.equal((await stopOf(out.github.openPr({ branch: 'of/secret project', title: 'x', body: 'y', ticket: 'T-1' }))).blocked, true);
   assert.equal((await stopOf(out.chat.post('the secret project'))).kind, 'refused');
   const reply = await stopOf(replyJob(db, 'T-1', { id: 'n1', text: 'why?' }, { agent: { reply: async () => 'it is the Secret Project' }, tracker: out.tracker }));
   assert.equal(reply.blocked, true);
