@@ -199,6 +199,16 @@ test('a branch that falls behind again and again is updated at most transientTri
   assert.deepEqual(seen, [9, 9], 'no third update');
 });
 
+test('updating a branch that is behind leaves no finding, so the last finding stays the reason of a stop', async () => {
+  const hub = fakeHub({ pr: async () => view({ behind: true }), updateBranch: async () => {} });
+  const w = builtins({ github: hub }).waits['github.pr.merged'];
+  const c = ctx();
+  c.db.upsertTicket({ id: 'T-1', source: 't', intent: 'open' });
+  c.db.addEntry({ ticket: 'T-1', kind: 'finding', key: 'why', body: { error: 'the reason' } });
+  await w(c);
+  assert.deepEqual(c.db.entries('T-1', 'finding').map(f => f.key), ['why']);
+});
+
 test('the adapter hands the steps a pull request with no host words in it', async () => {
   const raw = { state: 'OPEN', mergeable: 'CONFLICTING', mergeStateStatus: 'BEHIND', headRefName: 'of/T-1', headRefOid: 'abc',
     statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: 'https://x/runs/1' },

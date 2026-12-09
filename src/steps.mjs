@@ -93,9 +93,9 @@ export function builtins(adapters, rules = {}) {
       // One that falls behind again and again (other pull requests merge first, each update starts the checks again) is
       // updated at most limits.transientTries times in a run: the policy count of short faults a step waits out.
       if (behind) {
-        const done = db.keyed(`behind:${run}:`).length;
+        const done = Number(db.meta(`behind:${run}`) ?? 0);
         if (done >= (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) throw Object.assign(new Error(`pull request ${n} fell behind its base ${done} times: it is not updated again`), { kind: 'fatal' });
-        db.addEntry({ ticket: ticket.id, kind: 'finding', body: { updated: n }, key: `behind:${run}:${done + 1}` });
+        db.meta(`behind:${run}`, done + 1);
         await hub(ticket).updateBranch?.(n);
         return false;
       }
