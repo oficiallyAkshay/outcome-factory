@@ -1379,3 +1379,20 @@ test('the events door edits and cancels a local goal and a local child, and refu
     assert.equal(db.ticket(g.id).stage, 'stopped');
   } finally { srv.close(); }
 });
+
+test('the update routes report, install and switch updates through the engine updater', async () => {
+  let auto = true, ran = 0;
+  const updates = { status: async () => ({ version: '0.3.0', latest: '0.3.1', available: true, auto }), run: async () => (ran++, { state: 'installed', version: '0.3.1' }), setAuto: on => (auto = on) };
+  const { srv, base } = await serve(open(), { updates });
+  assert.deepEqual(await (await fetch(`${base}/api/update`)).json(), { version: '0.3.0', latest: '0.3.1', available: true, auto: true });
+  assert.deepEqual(await (await fetch(`${base}/api/update`, { method: 'POST' })).json(), { state: 'installed', version: '0.3.1' });
+  assert.equal(ran, 1);
+  const put = body => fetch(`${base}/api/update/auto`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.deepEqual(await (await put({ auto: false })).json(), { auto: false });
+  assert.equal((await (await fetch(`${base}/api/update`)).json()).auto, false);
+  assert.equal((await put({ auto: 'no' })).status, 400);
+  srv.close();
+  const bare = await serve(open());
+  assert.equal((await fetch(`${bare.base}/api/update`)).status, 409);
+  bare.srv.close();
+});
