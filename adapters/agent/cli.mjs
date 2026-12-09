@@ -82,6 +82,7 @@ export function cliAgent(cfg = {}) {
 
   return {
     name: preset,
+    branchPrefix,
     limitMs,
     async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], lessons = [], merges = [], signal }) {
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;

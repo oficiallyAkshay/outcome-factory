@@ -502,6 +502,14 @@ test('the pull request body closes the ticket, so the tracker closes it on merge
   assert.match(body, /^Closes T-7\b/m);
 });
 
+test('a pull request with no branch named opens on the ticket branch of the agent adapter prefix', async () => {
+  const { builtins } = await import('../src/steps.mjs');
+  let branch;
+  const { code } = builtins({ agent: { branchPrefix: 'bots/' }, github: { openPr: async o => { branch = o.branch; return 'https://github.com/o/r/pull/1'; } } });
+  await code['github.pr.open']({ ticket: { id: 'T-7', title: 't' }, outputs: {}, step: {} });
+  assert.equal(branch, 'bots/T-7');
+});
+
 test('a tracker reopen of a ticket the engine finished makes it ready for a new build', async () => {
   const { createController } = await import('../src/controller.mjs');
   const db = open();
