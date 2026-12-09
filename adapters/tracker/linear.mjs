@@ -86,11 +86,10 @@ export function linear({
 
   // With a cursor the pull asks only for issues updated at or after it (the overlap is harmless:
   // event keys carry updatedAt, so a repeat is ignored). Canceled issues come too, to map their stage.
-  const FIELDS = `id identifier title description sortOrder priority updatedAt state{name type} parent{identifier} project{name}
+  const FIELDS = `id identifier title description sortOrder priority updatedAt archivedAt state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}}`;
   const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter,includeArchived:true){
-    pageInfo{hasNextPage endCursor} nodes{id identifier title description sortOrder priority updatedAt archivedAt state{name type} parent{identifier} project{name}
-    labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}} comments(last:20){nodes{id body createdAt user{id}}}}}}`;
+    pageInfo{hasNextPage endCursor} nodes{${FIELDS} comments(last:20){nodes{id body createdAt user{id}}}}}}`;
 
   function pickJob(i) {
     const names = i.labels?.nodes?.map(l => l.name) ?? [];
@@ -121,6 +120,11 @@ export function linear({
   const teamStates = {}, teamIds = {};
   // A state by its name; a default name (Todo, In Progress, Done, Canceled) the team does not use falls back to the team's state of that type.
   const TYPE_OF = { Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Canceled: 'canceled' };
+  async function teamIdOf(key) {
+    const id = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;
+    if (!id) throw new Error(`linear: no team ${key}`);
+    return id;
+  }
   async function stateId(name, key = teams[0]) {
     teamStates[key] ??= (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type}}}`, { team: key })).workflowStates.nodes;
     return (teamStates[key].find(s => s.name === name) ?? teamStates[key].find(s => s.type === TYPE_OF[name]))?.id;
@@ -128,8 +132,6 @@ export function linear({
 
   const api = {
     name: 'linear', parentJob, defaultJob,
-    marker: MARKER,
-    rateLimit: () => ({ ...limit }),
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
       // An archived or removed issue is gone for the tracker: its intent is cancelled, whatever its state says.
@@ -216,19 +218,16 @@ export function linear({
     // A webhook on each team for issues and comments, signed with secret (webhooks register).
     async webhook(url, secret) {
       for (const key of teams) {
-        const teamId = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;
-        if (!teamId) throw new Error(`linear: no team ${key}`);
+        const teamId = await teamIdOf(key);
         await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue', 'Comment'] } });
       }
     },
     // Make an issue under a parent, with its blockers; returns it as a ticket. The outcome review calls it.
     // key: a stable key for the write; a retry with the same key makes no second issue and no second link.
     // kind 'gate': the issue carries the first gate label, so a pull reads it back as a gate.
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work', key = null }) {
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work', key }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
-      const team = teamOfId(parent);
-      const teamId = teamIds[team] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: team })).teams.nodes[0]?.id;
-      if (!teamId) throw new Error(`linear: no team ${team}`);
+      const teamId = await teamIdOf(teamOfId(parent));
       const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
         ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
       // The runbook is a `job:` label (what a pull reads it back from); a default job needs none. A gate has no job.
@@ -236,15 +235,12 @@ export function linear({
       if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }
       else if (job && job !== defaultJob) labelIds = [await label(`job:${job}`)];
       const input = { teamId, title, ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
-      const id = key ? idOf(key) : undefined;
-      const made = key ? await once(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input: { ...input, id } }, 'issue', id)
-        : await gql(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input });
+      const id = idOf(key);
+      const made = await once(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input: { ...input, id } }, 'issue', id);
       const issueId = made?.issueCreate.issue.id ?? id;
       for (const b of blockers) {
-        const rel = key ? idOf(`${key}:blocks:${b}`) : undefined;
-        const vars = { a: await uuid(b), b: issueId, ...(rel && { id: rel }) };
-        if (rel) await once(`mutation($id:String!,$a:String!,$b:String!){issueRelationCreate(input:{id:$id,issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, vars, 'issueRelation', rel);
-        else await gql(`mutation($a:String!,$b:String!){issueRelationCreate(input:{issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, vars);
+        const rel = idOf(`${key}:blocks:${b}`);
+        await once(`mutation($id:String!,$a:String!,$b:String!){issueRelationCreate(input:{id:$id,issueId:$a,relatedIssueId:$b,type:blocks}){success}}`, { id: rel, a: await uuid(b), b: issueId }, 'issueRelation', rel);
       }
       const { issue } = await gql(`query($id:String!){issue(id:$id){${FIELDS}}}`, { id: made?.issueCreate.issue.identifier ?? id });
       return { ...api.toTicket(issue), ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) };
@@ -262,9 +258,8 @@ export function linear({
       if (body !== null) await gql(`mutation($i:String!,$d:String!){issueUpdate(id:$i,input:{description:$d}){success}}`, { i: issueId, d: body });
     },
     // key: a stable key for the write; a write with the same key is the same comment, updated to the newest text.
-    async comment(issueId, body, key = null) {
+    async comment(issueId, body, key) {
       const text = body.startsWith(MARKER) ? body : `${MARKER} ${body}`;
-      if (!key) return gql(`mutation($i:String!,$b:String!){commentCreate(input:{issueId:$i,body:$b}){success}}`, { i: issueId, b: text });
       const id = idOf(key);
       try { return await gql(`mutation($id:String!,$i:String!,$b:String!){commentCreate(input:{id:$id,issueId:$i,body:$b}){success}}`, { id, i: issueId, b: text }); }
       catch (e) {

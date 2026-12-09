@@ -57,19 +57,17 @@ test('a Linear rate limit never sleeps the loop: it records a retry time and ret
   const e = await t.pull().catch(x => x);
   assert.match(e.message, /rate limit/);
   assert.equal(e.retryAt, 6_000); // the reset Linear named
-  assert.equal(t.rateLimit().retryAt, 6_000);
-  await assert.rejects(t.comment('T-1', 'hi'), /rate limit/); // before the retry time: no call at all
+  await assert.rejects(t.comment('T-1', 'hi', 'k:hi'), /rate limit/); // before the retry time: no call at all
   assert.equal(f.calls.length, 1);
   t0 = 6_000;
   assert.equal((await t.pull()).length, 1); // at the retry time the call goes out again
-  assert.equal(t.rateLimit().remaining, 50);
 });
 
 test('a nearly spent Linear budget defers the call to its reset instead of waiting', async () => {
   const f = fakeLinear({ issues: [issue('T-1')], limits: [{ remaining: 1, reset: 9_000 }] });
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, now: () => 1_000 });
   await t.pull();
-  const e = await t.comment('T-1', 'hi').catch(x => x);
+  const e = await t.comment('T-1', 'hi', 'k:hi').catch(x => x);
   assert.equal(e.retryAt, 9_000);
   assert.equal(f.calls.length, 1);
 });
@@ -112,7 +110,7 @@ test('the engine never reads its own comments back as notes', async () => {
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
   const notes = (await t.pull(db)).filter(e => e.type === 'note');
   assert.deepEqual(notes.map(n => n.payload), [{ text: 'please also fix the docs', author: 'u7' }]);
-  await t.comment('T-1', 'hello');
+  await t.comment('T-1', 'hello', 'k:hello');
   assert.ok(f.calls.at(-1).variables.b.startsWith(MARKER));
 });
 

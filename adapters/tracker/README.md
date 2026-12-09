@@ -20,9 +20,8 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 |---|---|---|
 | `name` | yes (a non-empty string; checked at boot) | The event source, for example `'linear'`. Tickets it makes carry `source: name`. |
 | `pull()` | yes | Returns new events since the last pull (see below). Must be safe to call again: every event has a stable `key`, and the engine ignores a key it has seen. |
-| `comment(ticketId, text, key)` | yes | Posts a comment. `key` is a stable id: a repeat with the same key posts once. Every comment it posts carries the adapter's `marker`, if it has one. |
+| `comment(ticketId, text, key)` | yes | Posts a comment. `key` is a stable id: a repeat with the same key posts once. |
 | `push(db)` | no | Sends what the engine did since the last push (stage changes, questions) back to the tracker. Returns how many entries it sent. |
-| `marker` | no | The text that marks a comment as the engine's own. An adapter whose `pull()` reads comments needs it: `pull()` skips any comment that holds it, so the engine never reads its own words back as a note. |
 | `webhook(url, secret)` | no | Registers a webhook with the tracker. `serve` calls it when webhooks are set up. |
 | `hook` | no | The webhook door at `/hooks/<name>`: `{ name, signature(headers), event(body, { db, headers, now }) }`. `signature` names the header that carries the body's HMAC; `event` turns one signed body into one event, `null` (ignored) or `{ refuse }` (a replay). |
 | `owners()` | no | The author ids whose comments may answer a question or instruct a run (the account of the API key, and the configured commenters). A comment event carries `payload.author`; the intake marks a comment from any other author `untrusted`, and the engine keeps it as a note. An adapter with no `owners` (the local board) is trusted. |
