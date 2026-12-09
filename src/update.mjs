@@ -1,14 +1,15 @@
 // Updates: find a newer release on GitHub, install it with npm, and restart the engine without stopping work.
 // The restart hands running jobs over (controller.handoff): they keep running, and the new engine leaves them
 // alone while they hold their claim. Nothing waits for work to finish, and no finished step runs again.
-import { spawnSync, spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, renameSync, symlinkSync, existsSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const NPM_TIMEOUT = 5 * 60_000; // a hung npm must not freeze the serving process (spawnSync blocks the loop)
+const NPM_TIMEOUT = 5 * 60_000; // the one runner below is async: the API and the tick keep running while npm, tar or init works
+const run = (c, a, o) => new Promise(ok => execFile(c, a, o, (error, stdout, stderr) => ok({ status: error ? (error.code ?? 1) : 0, error, stdout, stderr })));
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 export const VERSION = pkg.version;
@@ -38,8 +39,8 @@ export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
   return asset ? { version: String(rel.tag_name).replace(/^v/, ''), tarball: asset.browser_download_url, ...(/^sha256:[0-9a-f]{64}$/.test(asset.digest) && { digest: asset.digest.slice(7) }) } : null;
 }
 
-function globalInstall({ root = ROOT, exec = spawnSync } = {}) {
-  const r = exec('npm', ['root', '-g'], { encoding: 'utf8', timeout: NPM_TIMEOUT });
+async function globalInstall({ root = ROOT, exec = run } = {}) {
+  const r = await exec('npm', ['root', '-g'], { encoding: 'utf8', timeout: NPM_TIMEOUT });
   if (r.status !== 0) return false;
   try { return realpathSync(root).startsWith(realpathSync(r.stdout.trim()) + sep); } catch { return false; }
 }
@@ -55,7 +56,7 @@ async function probe(dir, version, { timeout = 30_000 } = {}) {
   for (const k of ['OF_PORT', 'OF_SUPERVISED', 'OF_REPLACES_PID', 'OF_ENGINE_HOME', 'LINEAR_API_KEY']) delete env[k];
   const config = join(tmp, 'cfg', 'outcome-factory.json');
   try {
-    const init = spawnSync(process.execPath, [bin, 'init', dirname(config)], { env, encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+    const init = await run(process.execPath, [bin, 'init', dirname(config)], { env, encoding: 'utf8', timeout });
     if (init.status !== 0) return `init exited ${init.status ?? init.error?.message}: ${why(init.stderr)}`;
     const child = spawn(process.execPath, [bin, 'serve', '--port', '0', '--config', config], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     try {
@@ -75,7 +76,7 @@ async function probe(dir, version, { timeout = 30_000 } = {}) {
 
 // An app-managed engine (the Mac app sets OF_ENGINE_HOME): each version unpacks into <home>/<version>, and the <home>/current link
 // points at the one to run. The new version must pass `check` (the probe) before the link moves; if not, it is removed.
-async function installManaged(home, { version, tarball, digest, fetchImpl = fetch, exec = spawnSync, check = probe } = {}) {
+async function installManaged(home, { version, tarball, digest, fetchImpl = fetch, exec = run, check = probe } = {}) {
   const dir = join(home, version), tmp = join(home, `.${version}.part`), file = join(tmpdir(), `outcome-factory-${version}-${process.pid}.tgz`);
   if (!existsSync(join(dir, 'package.json'))) {
     const res = await fetchImpl(tarball, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(120_000) });
@@ -84,7 +85,7 @@ async function installManaged(home, { version, tarball, digest, fetchImpl = fetc
     if (digest && createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('the download does not match the SHA-256 the release states');
     writeFileSync(file, bytes);
     rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp, { recursive: true });
-    const r = exec('tar', ['-xzf', file, '-C', tmp, '--strip-components', '1'], { encoding: 'utf8', timeout: NPM_TIMEOUT });
+    const r = await exec('tar', ['-xzf', file, '-C', tmp, '--strip-components', '1'], { encoding: 'utf8', timeout: NPM_TIMEOUT });
     rmSync(file, { force: true });
     if (r.status !== 0) throw new Error(`unpack: ${String(r.stderr ?? '').trim()}`);
     if (JSON.parse(readFileSync(join(tmp, 'package.json'), 'utf8')).version !== version) throw new Error('the package is not the version it claims');
@@ -92,13 +93,12 @@ async function installManaged(home, { version, tarball, digest, fetchImpl = fetc
   }
   const bad = await check(dir, version);
   if (bad) { rmSync(dir, { recursive: true, force: true }); throw Object.assign(new Error(bad), { check: true }); }
-  const link = join(home, 'current'), next = join(home, '.current.next');
-  rmSync(next, { force: true }); symlinkSync(version, next); renameSync(next, link);
+  const link = join(home, 'current'), next = join(home, '.current.next'); rmSync(next, { force: true }); symlinkSync(version, next); renameSync(next, link);
   return dir;
 }
 
 // Either way the new code passes `check` before it replaces the running copy: a failed check changes nothing.
-export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, exec = spawnSync, fetchImpl = fetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe } = {}) {
+export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, exec = run, fetchImpl = fetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe } = {}) {
   let rel;
   try { rel = await latest({ repo, fetchImpl }); } catch (e) { return { state: 'failed', error: `check: ${e.message ?? e}` }; }
   if (!rel || compare(rel.version, current) <= 0) return { state: 'current', version: current };
@@ -106,14 +106,14 @@ export async function update({ current = VERSION, install = true, managed = proc
     try { await installManaged(managed, { ...rel, fetchImpl, exec, check }); return { state: 'installed', version: rel.version }; }
     catch (e) { return { state: 'failed', version: rel.version, error: `${e.check ? 'check' : 'install'}: ${e.message ?? e}` }; }
   }
-  if (!install || !isGlobal()) return { state: 'available', version: rel.version };
-  const npm = args => { const r = exec('npm', ['install', ...args, '--no-fund', '--no-audit', rel.tarball], { encoding: 'utf8', timeout: NPM_TIMEOUT });
+  if (!install || !await isGlobal()) return { state: 'available', version: rel.version };
+  const npm = async args => { const r = await exec('npm', ['install', ...args, '--no-fund', '--no-audit', rel.tarball], { encoding: 'utf8', timeout: NPM_TIMEOUT });
     return r.status === 0 ? null : r.error?.message ?? String(r.stderr ?? '').trim().split('\n').slice(-3).join(' '); };
   const stage = mkdtempSync(join(tmpdir(), 'of-stage-'));
   try {
-    const bad = npm(['--prefix', stage]) ?? await check(join(stage, 'node_modules', 'outcome-factory'), rel.version).then(e => e && `check: ${e}`);
+    const bad = await npm(['--prefix', stage]) ?? await check(join(stage, 'node_modules', 'outcome-factory'), rel.version).then(e => e && `check: ${e}`);
     if (bad) return { state: 'failed', version: rel.version, error: bad };
   } finally { rmSync(stage, { recursive: true, force: true }); }
-  const err = npm(['--global']);
+  const err = await npm(['--global']);
   return err ? { state: 'failed', version: rel.version, error: err } : { state: 'installed', version: rel.version };
 }
