@@ -24,7 +24,7 @@ export function integrations({ run = exec, os = process.platform } = {}) {
   const has = (t, { signal } = {}) => run(t.cmd, t.args ?? ['--version'], { timeout: 15_000, signal }).then(() => true, () => false);
   const shape = async (t, o) => {
     const installed = await has(t, o);
-    return { id: t.id, name: t.name, role: t.role, description: t.description, repo: t.repo, installed, on: installed, installable: !!t.install,
+    return { id: t.id, name: t.name, role: t.role, description: t.description, repo: t.repo, installed, installable: !!t.install,
       command: t.install ? t.install.map(([c, a]) => [c, ...a].join(' ')).join(' && ') : null };
   };
   return {
@@ -65,7 +65,6 @@ export async function roles(tools, configFile, o) {
   return COMPANIONS.map(role => ({ role, ...ROLES[role], tools: all.filter(t => t.role === role).map(({ role, ...t }) => t), chosen: companions[role] }));
 }
 
-// Record the tool chosen for a role (null clears it). The tool must be one the role offers.
 export async function choose(tools, configFile, role, tool, o) {
   const view = (await roles(tools, configFile, o)).find(r => r.role === role);
   if (!view) throw httpError(404, 'no such role');

@@ -319,26 +319,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       changed('outcome');
       return api.outcome(id);
     },
-    // Put these outcomes in this order in one write: they take their own order keys again, sorted, so other lanes keep theirs.
-    reorderOutcomes(ids) {
-      return api.tx(() => {
-        const keys = ids.map(id => api.outcome(id)?.order);
-        if (keys.some(k => k === undefined)) return false;
-        keys.sort((a, b) => a - b);
-        let prev = -Infinity;
-        ids.forEach((id, i) => { prev = Math.max(keys[i], prev + 1); st('UPDATE outcomes SET ord=? WHERE id=?').run(prev, id); });
-        changed('outcome');
-        return true;
-      });
-    },
     tickets: () => st('SELECT * FROM tickets ORDER BY rank DESC, id').all().map(row),
     children: id => st('SELECT * FROM tickets WHERE parent=? ORDER BY rank DESC, id').all(id).map(row),
     parentIds: () => new Set(st('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent)),
-    page(table, { after = null, limit, offset }) {
-      const order = after !== null ? 'change' : table === 'runs' ? 'started DESC, id' : 'rank DESC, id';
-      const where = after !== null ? 'WHERE change > ?' : '', args = after !== null ? [after] : [];
-      const rows = st(`SELECT * FROM ${table} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset);
-      return { rows: table === 'tickets' ? rows.map(row) : rows, total: st(`SELECT count(*) n FROM ${table} ${where}`).get(...args).n };
+    page(table, { limit, offset }) {
+      const order = table === 'runs' ? 'started DESC, id' : 'rank DESC, id';
+      const rows = st(`SELECT * FROM ${table} ORDER BY ${order} LIMIT ? OFFSET ?`).all(limit, offset);
+      return { rows: table === 'tickets' ? rows.map(row) : rows, total: st(`SELECT count(*) n FROM ${table}`).get().n };
     },
     // Table names are interpolated: callers pass the engine's own literals.
     changesAfter: (table, after) => st(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`).all(after),
@@ -418,9 +405,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
     alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
-    entries: (ticket, kind, page) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid${page ? ' LIMIT ? OFFSET ?' : ''}`)
-      .all(...(kind ? [ticket, kind] : [ticket]), ...(page ? [page.limit, page.offset] : [])).map(r => ({ ...r, body: JSON.parse(r.body) })),
-    entryCount: ticket => st('SELECT count(*) n FROM entries WHERE ticket=?').get(ticket).n,
+    entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
+      .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: JSON.parse(r.body) })),
     entrySeq: key => (key === undefined ? st('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m : st('SELECT rowid FROM entries WHERE key=?').get(key)?.rowid ?? 0),
     entriesAfter: (seq, { ticket = null, kind = null, source = null } = {}) => st(`SELECT e.rowid seq, e.key, e.ticket, e.kind, e.body FROM entries e WHERE e.rowid > ?1 AND (?2 IS NULL OR e.ticket=?2) AND (?3 IS NULL OR e.kind=?3)
       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t WHERE t.id=e.ticket AND t.source=?4)) ORDER BY e.rowid`).all(seq, ticket, kind, source).map(r => ({ ...r, body: JSON.parse(r.body) })),
@@ -512,7 +498,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
     // One query, so a long history of cancelled runs costs the tick nothing.
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),
-    runsOf: (ticket, page) => st(`SELECT * FROM runs WHERE ticket=? ORDER BY started, id${page ? ' LIMIT ? OFFSET ?' : ''}`).all(ticket, ...(page ? [page.limit, page.offset] : [])),
+    runsOf: ticket => st('SELECT * FROM runs WHERE ticket=? ORDER BY started, id').all(ticket),
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
     laneRuns: (lane, since) => st('SELECT id, ticket, state, started, ended FROM runs WHERE lane=? AND started >= ? ORDER BY started, rowid').all(lane, since),
@@ -567,7 +553,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'startFails', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'laneRuns', 'runsEndedAfter', 'placedIn', 'entryCount', 'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
+        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'laneRuns', 'runsEndedAfter', 'placedIn',
+        'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {

@@ -48,17 +48,10 @@ async function standDown({ except = [] } = {}) {
   return null;
 }
 
-// The read side of the commands that only look (status): the config and the database, never a controller (its constructor writes).
-function openOnly() {
-  const cfg = loadConfig(o.config);
-  mkdirSync(dirname(cfg.db), { recursive: true });
-  return { cfg, db: open(cfg.db) };
-}
-
 async function boot() {
   const cfg0 = loadConfig(o.config);
   mkdirSync(dirname(cfg0.db), { recursive: true });
-  try { const b = await bootOne(cfg0); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; } // the reason stays where doctor and status read it
+  try { const b = await bootOne(cfg0); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; }
 }
 async function bootOne(cfg0) {
   const db = open(cfg0.db, { copyTo: cfg0.snapshotCopyTo });
@@ -68,7 +61,6 @@ async function bootOne(cfg0) {
   // A runbook that names a missing step, a wait check or a fix target is refused at boot, not found by a run halfway.
   const problems = checkConfig(cfg, { code, waits });
   if (problems.length) throw new Error(`runbooks refused:\n${problems.join('\n')}`);
-  // Each job runs in its own process, built from the same config.
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
   const ctl = createController(db, { lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, rules, policy: cfg.policy, process: proc,
     onGate: () => b?.gate?.(), // the pause or a guard reason changed: the API tells its stream
@@ -104,7 +96,6 @@ const commands = {
       if (!github) throw new Error(`${path} has no GitHub origin; clone the repository from GitHub first`);
       return [basename(path).replace(/[^A-Za-z0-9_.-]/g, '-'), { path, github }];
     }));
-    // The local board unless Linear is asked for: only with LINEAR_API_KEY set, and a team (--team, or asked here).
     let team = o.team ?? '';
     if (process.env.LINEAR_API_KEY && !team && process.stdin.isTTY) {
       const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -180,7 +171,7 @@ const commands = {
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
-      onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the pause button: the controller takes it even when the full reload then fails on an unrelated file
+      onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, cutover: b.cfg.cutover, limits: b.cfg.apiLimits });
     b.gate = () => api.changed();
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
@@ -209,13 +200,12 @@ const commands = {
       if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(Math.max(ms + 5, 1000), 2 ** 31 - 1)); dueTimer.unref?.(); }
     };
     const loop = one(async () => { try { platform.rotateLog(); await pullAndTick(b); tickFinished(b.db); } finally { arm(); } });
-    const wake = one(async () => { try { await pullAndTick(b, { pull: false }); tickFinished(b.db); } finally { arm(); } }); // tick, then push at once; a paused tick is cheap and holds the sessions at once
-    sched.listen(b.db, 'event', wake); // a new event wakes the controller at once
+    const wake = one(async () => { try { await pullAndTick(b, { pull: false }); tickFinished(b.db); } finally { arm(); } });
+    sched.listen(b.db, 'event', wake);
     loop();
     // The pull beat re-reads the live config each time, so a changed pullEverySeconds applies at the next beat.
     const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg) * 1000);
     beat();
-    // Shut down gracefully: running steps finish (or are recorded for resume), then the process exits.
     const stop = () => stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) });
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
@@ -232,8 +222,8 @@ const commands = {
       if (r.state === 'installed') return restart(r.version);
       if (r.state !== 'current') console.log(new Date().toISOString(), `update ${r.state}${r.version ? ` ${r.version}` : ''}${r.error ? `: ${r.error}` : ''}`);
     });
-    // Update checks, the learning pass (off unless "learn": { "everyHours": n }) and the stray pull request sweep are named periodic work on one timer, never inside the tick.
-    // Each due-time reads the live config, so a changed interval takes effect at once; while "paused" is on, none of it runs.
+    // Update checks, the learning pass (off unless "learn": { "everyHours": n }) and the stray sweep run on one timer, never inside the tick.
+    // Each due-time reads the live config; while "paused" is on, none of it runs.
     const learnOne = serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent, b.cfg.learn));
     // Stray pull requests (an open one on the engine's branches with no live run): closed with a comment, or adopted
     // with "github": { "strays": "adopt" }; once an hour ("strays": { "everyHours": n } changes it), never inside the tick.
@@ -244,8 +234,9 @@ const commands = {
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
     }, { paused: () => b.cfg.paused });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
+    // An hourly copy of the work database.
     sched.interval(() => { try { b.db.snapshot(); healed(b.db, 'snapshot'); } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(b.db, 'snapshot', e); } }, 3_600_000).unref();
-    sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own // an hourly copy of the work database
+    sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     // Hot reload: the keys the schema marks x-reload live (paused, slots, lanes, pools, guard) and the runbook files take effect on the next tick;
     // watchConfig logs "restart needed: <key>" for a changed key that needs a restart.
     sched.own(watchConfig(o.config, cfg => { cfg = bootView(b.pinned, guardReload(b.db, b.cfg, cfg, b.pinned.cutover)); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
@@ -260,7 +251,10 @@ const commands = {
   version() { console.log(VERSION); },
   async status() {
     const engine = await running();
-    const { cfg, db } = openOnly();
+    // The config and the database, never a controller: its constructor writes.
+    const cfg = loadConfig(o.config);
+    mkdirSync(dirname(cfg.db), { recursive: true });
+    const db = open(cfg.db);
     const by = db.stageCounts(), total = Object.values(by).reduce((a, b) => a + b, 0);
     const next = schedule(db, layoutOf(cfg.lanes, cfg.slots, cfg.pools)).live.map(p => `${p.ticket.id}@${p.lane}`);
     const tracker = trackerHealth(db);
@@ -302,7 +296,6 @@ const commands = {
     const p = planWorkflow(id, { runbooks: cfg.runbooks, workflows: cfg.workflows, params });
     console.log(o.json ? JSON.stringify(p, null, 2) : formatPlan(p));
   },
-  // Restart a stopped ticket: it becomes ready, so a new run can start.
   async restart([id]) {
     if (!id) return console.log('usage: restart <id>');
     try { if (await toEngine(`/api/tickets/${encodeURIComponent(id)}/restart`)) return console.log(`${id} is ready`); } catch (e) { console.error(e.message); process.exit(1); }
@@ -321,7 +314,6 @@ const commands = {
     console.log(o.json ? JSON.stringify(rows.map(({ id, kind, mode }) => ({ id, kind, mode })))
       : rows.map(r => `${r.id.padEnd(16)} ${r.kind} ${r.mode.padEnd(9)} ${r.slots} slots  ${r.of}`).join('\n'));
   },
-  // Fill the lesson store from a folder of markdown lesson files; a lesson already there is not added again.
   lessons([sub, dir]) {
     if (sub !== 'import' || !dir) return console.log('usage: lessons import <folder> [--scope all|repo:<name>|board:<name>]');
     const cfg = loadConfig(o.config);
@@ -332,7 +324,6 @@ const commands = {
       console.log(`${r.found} lessons found, ${r.added} new`);
     } finally { db.close(); }
   },
-  // One learning pass now: read the runs finished since the last pass and propose lessons through the agent.
   async learn() {
     const { cfg, db, adapters } = await boot();
     if (!adapters.agent?.complete) { console.error('no agent configured'); process.exitCode = 1; return; }

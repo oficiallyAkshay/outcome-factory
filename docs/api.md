@@ -32,7 +32,7 @@ a closed or cancelled ticket to an open state, or a restart lifts a stop, the ru
 makes the ticket `done` or `stopped`.
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
-Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `cutover_gate`, `idempotency_conflict`, `answer_conflict`, `ticket_owned`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret, or a full stream); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
+Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `cutover_gate`, `answer_conflict`, `ticket_owned`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
 
 ## Token
 
@@ -45,13 +45,6 @@ The engine adds the token to `index.html` as `<meta name="of-token">`. `EventSou
 
 Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a plain array;
 the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 100 and runs 200.
-
-Tickets and runs also take `?since=<change>` (or `?after=<change>`, the same). Every ticket and run carries `change`, a number from one counter that
-grows on each write of a row. With `since`, a list returns only the rows changed after that number, oldest change
-first, so a client that polls keeps the highest `change` it has seen and asks for what is newer. Rows written before
-the counter existed carry `change: 0`.
-To read a long list without skipping or repeating a row, page with the cursor: send `?after=<change>&limit=<n>`, then send the
-highest `change` you read as the next `after`. Do not page with `offset` while rows change: the order shifts.
 
 ## Runs
 
@@ -215,7 +208,7 @@ that number, then goes live. Without either, it starts at the newest change. A n
 the database, so it survives a restart. A row changed twice while the client was away is sent once, as it is now.
 
 The explain, lane and order that the ticket list adds depend on other tickets, so a ticket, run, outcome or line message is
-followed by a `board` signal: reload the ticket list on it. So is an `entry` message of kind `question` or `answer`, or one whose key starts with `alarm:billing:` (they set a ticket's explain and the hold of every ticket of a repository), an `alarm` message and a `lesson` message (a lesson row as `GET /api/lessons` shows it, without `history`; it sends no `board` signal: reload the lessons list). A line that a re-read removed sends no message; the `board`
+followed by a `board` signal: reload the ticket list on it. So is an `entry` message of kind `question`, `answer` or `finding` (they set a ticket's explain and the hold of every ticket of a repository). A line that a re-read removed sends no message; the `board`
 signal covers it.
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
@@ -224,8 +217,7 @@ Each committed change is pushed as it happens: the engine publishes every write 
 entries, and a write from another process (a job, the command line) reaches it through the wake file
 (a file the writing process touches after each commit; the server watches it and reads the rows changed since its last change number). A write that rolled back is never sent. The server sends a `: beat` comment every 15 seconds. In a browser, `new EventSource('/api/stream')` reconnects by itself.
 
-A client whose send buffer passes 1 MiB is closed (it reconnects with `Last-Event-ID` and gets what it missed). The server serves at most 100
-stream clients at once; the next gets 503. A `: beat` comment and a read of the stored marks every 10 seconds keep a dropped
+A `: beat` comment and a read of the stored marks every 10 seconds keep a dropped
 notification from stalling the stream.
 
 ## CORS

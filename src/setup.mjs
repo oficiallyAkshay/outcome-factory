@@ -1,6 +1,5 @@
 // Set up an install: `install` takes a config repository (a git url or a folder),
 // checks the tools it lists and writes the service; `doctor` checks that the machine can run the engine.
-// Every check returns a line: ok or not, what it saw, and the fix.
 import { existsSync, readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve, dirname, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
@@ -28,7 +27,7 @@ export function engineFaults(dbPath) {
     try {
       db = new DatabaseSync(dbPath, { readOnly: true });
       out.push(...db.prepare(`SELECT text, count FROM alarms WHERE key NOT LIKE 'tracker:%' AND count>0 ORDER BY last DESC, key`).all().map(a => `${a.text} (x${a.count})`));
-      // Why new runs wait while every account is at its limit; it ends by its own time. The disk and load guard's reason is in the API only: nothing clears it when the engine stops.
+      // The disk and load guard's reason is in the API only: nothing clears it when the engine stops.
       const meta = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value;
       if (Number(meta('capacity_until')) > Date.now()) out.push(`new runs wait until ${new Date(Number(meta('capacity_until'))).toISOString()}: every account is at its limit`);
     } catch (e) { out.push(`the work database does not open: ${e.message}`); } finally { try { db?.close(); } catch {} }
@@ -39,7 +38,6 @@ export function engineFaults(dbPath) {
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isUrl = s => /^(\w+:\/\/|git@)/.test(s) || s.endsWith('.git');
 
-// Bring the config repository to `dir`: clone it the first time, pull it after. A folder is used where it is.
 async function fetchConfig(src, { dir, home, run }) {
   if (!isUrl(src)) return resolve(src);
   const target = dir ?? join(home, '.outcome-factory/config');
@@ -66,7 +64,7 @@ async function checkTools(list, run) {
 export async function install(src, { dir, home = homedir(), run = exec, os, service = true, bin = join(root, 'bin/of.mjs') } = {}) {
   const at = await fetchConfig(src, { dir, home, run });
   const configPath = join(at, 'outcome-factory.json');
-  const cfg = loadConfig(configPath); // throws on a config that does not load
+  const cfg = loadConfig(configPath);
   const toolsFile = cfg.tools && join(at, cfg.tools);
   const tools = toolsFile && existsSync(toolsFile) ? await checkTools(JSON.parse(readFileSync(toolsFile, 'utf8')), run) : [];
   const svc = service ? platform.writeService({ bin, config: configPath, home, ...(os ? { os } : {}) }) : null;
@@ -77,7 +75,6 @@ const portFree = port => new Promise(res => {
   const s = createServer().once('error', () => res(false)).listen(port, '127.0.0.1', () => s.close(() => res(true)));
 });
 
-// The agent steps of every runbook must name an index file that exists.
 function missingIndexFiles(cfg) {
   return Object.values(cfg.runbooks).flatMap(rb => rb.steps.filter(s => s.kind === 'agent' && s.index)
     .map(s => (isAbsolute(s.index) ? s.index : join(cfg.base, s.index))).filter(p => !existsSync(p)));
