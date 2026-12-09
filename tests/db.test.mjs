@@ -458,3 +458,18 @@ test('opening a database again reads no ticket text and writes nothing, even for
     assert.equal(existsSync(`${path}.wake`), false, 'the second open made a write');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('an alarm row with no text is a failure counter: it counts, holds a deadline, is never listed, and clears away', () => {
+  const db = open(':memory:');
+  assert.equal(db.alarm({ key: 'k', until: 50 }), 1);
+  assert.equal(db.alarm({ key: 'k', until: 90 }), 2);
+  assert.deepEqual(db.alarmed('k'), { count: 2, until: 90 });
+  assert.deepEqual(db.alarms(), []);
+  assert.equal(db.alarm({ key: 'k', text: 'gave up' }), 3);
+  assert.equal(db.alarms()[0].text, 'gave up');
+  db.clearAlarm('k');
+  assert.deepEqual(db.alarmed('k'), { count: 0, until: null });
+  db.alarm({ key: 'q' }); db.clearAlarm('q');
+  assert.equal(db.raw.prepare(`SELECT count(*) n FROM alarms WHERE key='q'`).get().n, 0);
+  db.close();
+});

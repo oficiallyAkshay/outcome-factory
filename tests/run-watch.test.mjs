@@ -272,11 +272,11 @@ test('a-disarm-that-succeeds-clears-its-transient-fault-count', async () => {
   const github = { disarmMerge: async () => { if (fail) { const e = new Error('rate limit low'); e.rateLimited = true; throw e; } } };
   const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent: { run: async () => 'ok' }, github }, paused: true, log: () => {} });
   for (let i = 0; i < 4; i++) { await c.tick(); t += 24 * 3600_000; }
-  assert.ok(Number(db.meta('disarmtransient:T-1#1')) >= 1);
+  assert.ok(db.alarmed('disarmwait:T-1#1').count >= 1);
   fail = false;
   await c.tick();
   assert.equal(Number(db.meta('disarmed:T-1#1')), 1);
-  assert.equal(db.meta('disarmtransient:T-1#1'), null, 'the fault count does not outlive the disarm');
+  assert.equal(db.alarmed('disarmwait:T-1#1').count, 0, 'the fault count does not outlive the disarm');
 });
 
 test('a-live-run-disarmed-in-a-pause-is-disarmed-again-when-it-ends-cancelled', async () => {

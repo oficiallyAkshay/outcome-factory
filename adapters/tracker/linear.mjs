@@ -298,12 +298,8 @@ export function linear({
         if (map.out[body.stage]) await move(e.ticket, map.out[body.stage]);
         } catch (err) {
           // An entry that keeps failing (a state the team lacks, a deleted issue) must not block every later one:
-          // each try is counted in entries, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
-          const tries = db.keyed(`pf:${e.seq}:`).length + 1;
-          if (tries < PUSH_TRIES) {
-            db.addEntry({ ticket: e.ticket, kind: 'note', body: { unpushed: e.kind, error: String(err.message ?? err) }, key: `pf:${e.seq}:${tries}` });
-            throw err;
-          }
+          // each try is counted on an alarm row, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
+          if (db.alarm({ key: `pf:${e.seq}` }) < PUSH_TRIES) throw err;
           db.addEntry({ ticket: e.ticket, kind: 'finding', key: `push:${e.seq}`, body: { error: `linear: could not write ${e.kind} back: ${err.message ?? err}` } });
           owe(e.ticket); // the entry leaves the log, but the ticket is owed a level check against its derived stage
         }

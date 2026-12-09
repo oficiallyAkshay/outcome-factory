@@ -38,7 +38,7 @@ const FROM_V030 = `${Object.entries(ADDED).flatMap(([t, cols]) => cols.map(c => 
     status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','kept','retired')), runs TEXT NOT NULL DEFAULT '[]', at INTEGER NOT NULL, ${COUNT});
   CREATE TABLE lesson_status (lesson TEXT NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE TABLE alarms (key TEXT PRIMARY KEY, ticket TEXT, text TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1,
-    first INTEGER NOT NULL, last INTEGER NOT NULL, ${COUNT});
+    first INTEGER NOT NULL, last INTEGER NOT NULL, until INTEGER, ${COUNT});
   CREATE TABLE blobs (hash TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL, at INTEGER NOT NULL);
   CREATE TABLE run_inputs (run TEXT NOT NULL, step TEXT NOT NULL, role TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE TABLE account_usage (key TEXT PRIMARY KEY, account TEXT NOT NULL, amount REAL NOT NULL, at INTEGER NOT NULL);
@@ -430,17 +430,23 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (r.changes === 1) changed('entry');
       return r.changes === 1;
     },
-    alarm({ key, ticket = null, text }) {
-      st(`INSERT INTO alarms (key,ticket,text,count,first,last) VALUES (?,?,?,1,?,?) ON CONFLICT(key) DO UPDATE
-        SET text=excluded.text, count=CASE WHEN alarms.count=0 THEN 1 ELSE alarms.count+1 END, last=excluded.last`).run(key, ticket, String(text), now(), now());
-      changed('alarm');
+    // The one failure counter: a fault count and the time (until) before which the next try waits. A row with no text is only a
+    // counter, never listed; text makes it an alarm. Returns the count, which a repeat raises from 1 again after a clear.
+    alarm({ key, ticket = null, text = '', until = null }) {
+      const n = st(`INSERT INTO alarms (key,ticket,text,count,first,last,until) VALUES (?,?,?,1,?,?,?) ON CONFLICT(key) DO UPDATE
+        SET text=excluded.text, count=CASE WHEN alarms.count=0 THEN 1 ELSE alarms.count+1 END, last=excluded.last, until=excluded.until RETURNING count`)
+        .get(key, ticket, String(text), now(), now(), until).count;
+      if (text) changed('alarm');
+      return n;
     },
-    // A cleared alarm keeps its row with count 0, a change the stream sends; a repeat counts up from 1 again.
+    alarmed: key => ({ count: 0, until: null, ...st('SELECT count, until FROM alarms WHERE key=? AND count>0').get(key) }),
+    // A cleared alarm keeps its row with count 0, a change the stream sends; a counter row is dropped.
     clearAlarm(key) {
+      st(`DELETE FROM alarms WHERE key=? AND text=''`).run(key);
       const r = st(`UPDATE alarms SET count=0, text='recovered', last=? WHERE key=? AND count>0`).run(now(), key);
       if (r.changes) changed('alarm');
     },
-    alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
+    alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 AND text<>'' ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
     entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
@@ -562,7 +568,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
-      if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) st('DELETE FROM meta WHERE key=?').run(`startfails:${id}`);
+      if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) api.clearAlarm(`start:${id}`);
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;
       });
@@ -587,7 +593,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'startFails', 'pr', 'openQuestion', 'openQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'alarmed', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter', 'placedIn',
         'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
@@ -681,8 +687,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     setCapacityUntil(t) { if ((t ?? null) !== api.capacityUntil()) { api.meta('capacity_until', t ?? null); changed('gate'); } },
     guardReason: () => api.meta('guard_reason'),
     setGuardReason(r) { if ((r ?? null) !== api.guardReason()) { api.meta('guard_reason', r ?? null); changed('gate'); } },
-    startFails: run => Number(api.meta(`startfails:${run}`) ?? 0),
-    setStartFails: (run, n) => api.meta(`startfails:${run}`, n || null),
     // The run's pull request number: one fact, written by the step that opens the pull request, never read from step outputs.
     pr: run => Number(api.meta(`pr:${run}`)) || null,
     setPr: (run, n) => api.meta(`pr:${run}`, n),

@@ -44,7 +44,7 @@ export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', 
 
 // The tracker post is owed while the question is open and no qt: entry records that it landed. A failed post, and a crash
 // before the post, leave no qt: entry, so repost posts it again; the stable key keeps a retry from posting twice.
-// After PUSH_TRIES failures (qf: entries), or at once for a stop of the outbound screen (a retry cannot change it), one
+// After PUSH_TRIES failures (a qf: counter), or at once for a stop of the outbound screen (a retry cannot change it), one
 // alarm says why the post is owed.
 async function toTracker(db, ticket, round, { tracker, base = '' }) {
   if (!tracker?.comment) return;
@@ -53,8 +53,7 @@ async function toTracker(db, ticket, round, { tracker, base = '' }) {
     db.addEntry({ ticket, kind: 'note', round, body: { posted: 'tracker' }, key: `qt:${ticket}:${round}` });
     db.clearAlarm(`question:${ticket}:${round}`);
   } catch (e) {
-    const tries = db.keyed(`qf:${ticket}:${round}:`).length + 1;
-    if (tries <= PUSH_TRIES) db.addEntry({ ticket, kind: 'note', round, body: { unpushed: 'question', error: String(e?.message ?? e) }, key: `qf:${ticket}:${round}:${tries}` });
+    const tries = db.alarm({ key: `qf:${ticket}:${round}` });
     if (tries >= PUSH_TRIES || e?.blocked || e?.kind === 'refused')
       db.alarm({ key: `question:${ticket}:${round}`, ticket, text: `question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}` });
   }
