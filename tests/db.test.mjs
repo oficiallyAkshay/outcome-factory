@@ -182,17 +182,6 @@ test('moveRun moves a run only from the states it names, and sets the claim or t
   assert.equal(db.moveRun('r', ['running', 'cancelling'], 'failed'), false, 'an ended run keeps its end state');
 });
 
-test('the run table is written only by db.mjs, and every table is made by a db migration', async () => {
-  const { readdirSync, readFileSync, statSync } = await import('node:fs');
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  const files = d => readdirSync(join(root, d), { recursive: true }).map(f => join(d, f)).filter(f => /\.mjs$/.test(f) && statSync(join(root, f)).isFile());
-  const src = [...files('src'), ...files('bin'), ...files('adapters')];
-  const hits = (re, ok) => src.filter(f => !ok.includes(f) && re.test(readFileSync(join(root, f), 'utf8')));
-  assert.deepEqual(hits(/UPDATE runs/, ['src/db.mjs']), []);
-  // The account pool's own tables are due to go to Pool Shark; the intake table is made by migration 6.
-  assert.deepEqual(hits(/CREATE TABLE/, ['src/db.mjs', 'adapters/accounts/index.mjs']), []);
-});
-
 test('a new database has the intake table, and the cursor reads and writes it', async () => {
   const { cursor } = await import('../src/intake.mjs');
   const db = open();

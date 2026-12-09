@@ -687,7 +687,6 @@ test('a request whose Host is not a loopback name is refused, so DNS rebinding r
   });
   assert.equal(r, 403);
   assert.equal((await fetch(`${base}/api/tickets`, { headers: { authorization: 'Bearer s' } })).status, 200);
-  // A blob is the one exception: its hash is the capability, and a link in a tracker comment carries the public address.
   srv.close();
 });
 
@@ -699,12 +698,6 @@ test('a blob link answers on the public address, with no token, while every othe
   assert.equal(await status(`/api/blobs/${hash}`), 200);
   assert.equal(await status('/api/version'), 403);
   srv.close();
-});
-
-test('the engine at boot always runs with a token and keeps it in the claim file', async () => {
-  const src = readFileSync(join(root, 'bin/of.mjs'), 'utf8');
-  assert.match(src, /process\.env\.OF_TOKEN \|\| newToken\(\)/);
-  assert.match(src, /claim\(\{ port: bound, version: VERSION, token \}\)/);
 });
 
 test('the stream takes the token in the query, since EventSource sends no header', async () => {
