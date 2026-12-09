@@ -72,8 +72,8 @@ test('a serving engine receives the command line request through its API; with n
 
 test('no GET route writes: every table reads the same after every route has answered', async () => {
   const db = open();
-  db.upsertTicket({ id: 'G-1', source: 'local', title: 'goal', body: 'Done when:\n- [ ] it works', job: 'review', repo: 'web', stage: 'ready' });
-  db.upsertTicket({ id: 'G-1-1', source: 'local', parent: 'G-1', job: 'build', repo: 'web', blockers: ['G-1'], stage: 'ready' });
+  db.upsertTicket({ id: 'G-1', source: 'local', title: 'goal', body: 'Done when:\n- [ ] it works', job: 'review', repo: 'web', intent: 'open' });
+  db.upsertTicket({ id: 'G-1-1', source: 'local', parent: 'G-1', job: 'build', repo: 'web', blockers: ['G-1'], intent: 'open' });
   db.startRun({ id: 'G-1-1#1', ticket: 'G-1-1', job: 'build', lane: 'main' });
   db.setStep('G-1-1#1', 's', 'waiting', { retryAt: 5 });
   db.addEntry({ ticket: 'G-1', kind: 'question', round: 1, key: 'q1', body: { text: 'Which?' } });

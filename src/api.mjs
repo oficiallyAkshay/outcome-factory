@@ -320,7 +320,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const run = db.run(params.id);
       if (!run) throw httpError(404, 'no run');
       if (!['running', 'waiting', 'interrupted', 'cancelling', 'cancelled'].includes(run.state)) throw httpError(409, `run is ${run.state}`, { details: { state: run.state } });
-      db.addEvent({ key: `cancel:${run.id}:${db.now()}`, source: 'ui', type: 'cancel', ticket: run.ticket, payload: { run: run.id } });
+      db.addEvent({ key: `cancel:${run.id}`, source: 'ui', type: 'cancel', ticket: run.ticket, payload: { run: run.id } });
       json(res, 200, db.runRecord(run.id)); // the same run a read of it gives
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },

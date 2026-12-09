@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 7290,
+ "lines": 7389,
  "files": 50,
  "dependencies": 0,
  "node": "22.13",
@@ -8,35 +8,35 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 768
+   "lines": 814
   },
   {
    "file": "src/api.mjs",
-   "lines": 641
+   "lines": 644
   },
   {
    "file": "src/controller.mjs",
-   "lines": 530
-  },
-  {
-   "file": "src/runner.mjs",
-   "lines": 355
-  },
-  {
-   "file": "adapters/github.mjs",
-   "lines": 351
+   "lines": 537
   },
   {
    "file": "bin/of.mjs",
-   "lines": 351
+   "lines": 375
+  },
+  {
+   "file": "adapters/github.mjs",
+   "lines": 362
+  },
+  {
+   "file": "src/runner.mjs",
+   "lines": 361
   },
   {
    "file": "adapters/tracker/linear.mjs",
-   "lines": 341
+   "lines": 339
   },
   {
    "file": "src/router.mjs",
-   "lines": 287
+   "lines": 286
   },
   {
    "file": "src/config.mjs",
@@ -47,12 +47,12 @@
    "lines": 219
   },
   {
-   "file": "src/workflows.mjs",
-   "lines": 199
+   "file": "src/steps.mjs",
+   "lines": 204
   },
   {
-   "file": "src/steps.mjs",
-   "lines": 197
+   "file": "src/workflows.mjs",
+   "lines": 199
   },
   {
    "file": "src/questions.mjs",
@@ -88,7 +88,7 @@
   },
   {
    "file": "src/compare.mjs",
-   "lines": 119
+   "lines": 115
   },
   {
    "file": "src/setup.mjs",
@@ -96,7 +96,7 @@
   },
   {
    "file": "src/outcomes.mjs",
-   "lines": 107
+   "lines": 111
   },
   {
    "file": "src/screen.mjs",
@@ -112,7 +112,7 @@
   },
   {
    "file": "src/lessons.mjs",
-   "lines": 87
+   "lines": 84
   },
   {
    "file": "src/job-process.mjs",
@@ -140,7 +140,7 @@
   },
   {
    "file": "adapters/tracker/local.mjs",
-   "lines": 49
+   "lines": 50
   },
   {
    "file": "src/error-kind.mjs",

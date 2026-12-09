@@ -1113,7 +1113,7 @@ test('POST /api/runs/:id/cancel is idempotent: a repeat on a cancelling or cance
   try {
     const post = () => fetch(`${base}/api/runs/C-1%231/cancel`, { method: 'POST' });
     for (let i = 0; i < 2; i++) { const r = await post(); assert.equal(r.status, 200); assert.equal((await r.json()).state, 'running', 'the reply is the run as it stands; the controller moves it when it reads the event'); }
-    assert.equal(db.pendingEvents().length, 2);
+    assert.equal(db.pendingEvents().length, 1, 'a run has one cancel event however often the door is asked');
     await apply(db);
     assert.equal(db.run('C-1#1').state, 'cancelling');
     for (let i = 0; i < 2; i++) { const r = await post(); assert.equal(r.status, 200); assert.equal((await r.json()).state, 'cancelling'); }

@@ -200,7 +200,7 @@ test('of status does not build a controller: it leaves a stale cached stage alon
     assert.equal(cli('init', '.').status, 0);
     const { DatabaseSync } = await import('node:sqlite');
     const file = join(work, 'state/work.db');
-    const made = (await import('../src/db.mjs')).open(file); made.upsertTicket({ id: 'G-1', source: 'local', job: 'review', stage: 'ready' }); made.close(); // a goal appends an event that the engine applies, so the ticket is made here
+    const made = (await import('../src/db.mjs')).open(file); made.upsertTicket({ id: 'G-1', source: 'local', job: 'review', intent: 'open' }); made.close(); // a goal appends an event that the engine applies, so the ticket is made here
     const stage = () => { const d = new DatabaseSync(file); try { return d.prepare('SELECT stage FROM tickets').get().stage; } finally { d.close(); } };
     const d = new DatabaseSync(file); d.prepare(`UPDATE tickets SET stage='running'`).run(); d.close();
     assert.equal(cli('status').status, 0);
