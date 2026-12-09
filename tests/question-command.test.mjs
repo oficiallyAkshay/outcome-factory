@@ -21,11 +21,15 @@ test('ask keeps a command verbatim in its own field, not tidied and not screened
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build', intent: 'open' });
   ask(db, 'T-1', { text: 'Please run the command below, then say so.', command: CMD, choices: ['I will run the command', 'Leave the tags'], suggestion: 'I will run the command', evidence: ['npm needs his login'] });
-  assert.equal(db.openQuestion('T-1').body.command, CMD);
+  // A command joined with && is stored as one entry each (owner, 2026-12-09: never joined with &&); `command` keeps them one to a line.
+  const ONE = CMD.split(' && ').join('\n');
+  assert.equal(db.openQuestion('T-1').body.command, ONE);
+  assert.deepEqual(db.openQuestion('T-1').body.commands, CMD.split(' && '));
   const srv = createApi(db).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   try {
     const rows = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/questions?state=open`)).json();
-    assert.equal(rows[0].command, CMD, 'GET /api/questions returns it');
+    assert.equal(rows[0].command, ONE, 'GET /api/questions returns it');
+    assert.deepEqual(rows[0].commands, CMD.split(' && '), 'and the list');
   } finally { srv.close(); }
 });

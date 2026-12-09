@@ -196,7 +196,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   }
   if (r.verdict === 'ask') {
     const q = r.question ?? {};
-    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, command: q.command }, adapters, rules);
+    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, command: q.command, commands: q.commands }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
   if (r.verdict !== 'more') throw reask('the review gave no verdict: met, more, ask or files', 'Your RESULT had no verdict. End with a verdict of met, more, ask or files.');
