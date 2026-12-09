@@ -2,6 +2,8 @@
 
 ## Next
 
+- Work for the owner's look merges only after his yes (owner, 2026-12-09): a ticket filed under one for his look is for his look too, and its merge waits for a "Merge it" answer.
+- A question about several things gives one choice for each, with its picture. An open question with no picks can be rewritten with another number of choices.
 - Every answered audit pick is filed (owner, 2026-12-09): with no plan from the review, only the first pick got a ticket and the rest were marked filed. A pick recorded with no plan is filed again at start.
 - A review files no ticket when tickets were added while it ran, so the same work is not filed twice.
 - Every choice the owner reads states its impact (owner, 2026-12-09): each run is told to give every choice a `description` with a number or the felt effect, never an invented number; an audit `problem` begins `Impact:`; the engine's own questions describe each choice.
