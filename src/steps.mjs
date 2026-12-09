@@ -219,11 +219,19 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters, rules);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
-  screenChildren(db, rules.screen, ticket.id, r.tickets);
-  const ids = [];
+  // A review never files a ticket that waits on an open pick question: the pick files its own tickets when the owner answers (owner, 2026-12-09:
+  // OSS-1950 waited on a Pierless pick and wired the outcome ahead of its column). Such a ticket is left out, and the review says so.
+  const waitsOnPick = t => (t.blockedBy ?? []).some(b => !/^#\d+$/.test(b) && db.openQuestion(b)?.body?.picks?.length);
+  const left = r.tickets.filter(waitsOnPick);
+  if (left.length) db.addEntry({ ticket: ticket.id, kind: 'note', key: `pickwait:${run}`, body: { text: `Not filed, because it waits on an owner pick that is still open: ${left.map(t => t.title).join('; ').slice(0, 400)}` } });
+  const kept = r.tickets.filter(t => !waitsOnPick(t));
+  screenChildren(db, rules.screen, ticket.id, kept);
+  const ids = [], at = new Map();
   for (const [i, t] of r.tickets.entries()) {
-    const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);
-    ids.push(await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), line: t.line ?? null, key: `made:${run}:${i}` }));
+    if (waitsOnPick(t)) continue;
+    const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? at.get(Number(b.slice(1)) - 1) : b)).filter(Boolean);
+    const id = await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), line: t.line ?? null, key: `made:${run}:${i}` });
+    at.set(i, id); ids.push(id);
   }
   return { verdict: 'more', made: ids, keepOpen: true };
 }
