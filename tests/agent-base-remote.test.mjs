@@ -20,7 +20,7 @@ test('agent.base and agent.remote reach the GitHub adapter: the diff, the named 
   await g.named('x');
   await g.push({ branch: 'of/T-1' });
   await g.openPr({ branch: 'of/T-1', title: 't', body: 'b' });
-  assert.ok(calls.some(c => c.includes('git diff') && c.includes('upstream/develop...refs/heads/of/T-1')), calls.join('\n'));
+  assert.ok(calls.some(c => c.startsWith('git log -p') && c.endsWith('upstream/develop..refs/heads/of/T-1')), calls.join('\n'));
   assert.ok(calls.some(c => c.startsWith('git grep') && c.endsWith('upstream/develop')));
   assert.ok(calls.some(c => c.startsWith('git ls-remote upstream')));
   assert.ok(calls.some(c => c.includes('pr create') && c.includes('--base develop')));
@@ -30,7 +30,7 @@ test('with no agent.base the adapter keeps the remote default branch (origin/HEA
   const { g, calls } = hub({});
   await g.diff({ branch: 'b' });
   await g.openPr({ branch: 'b', title: 't', body: 'b' });
-  assert.ok(calls.some(c => c.includes('origin/HEAD...refs/heads/b')));
+  assert.ok(calls.some(c => c.endsWith('origin/HEAD..refs/heads/b')));
   assert.ok(!calls.some(c => c.includes('--base')));
 });
 
