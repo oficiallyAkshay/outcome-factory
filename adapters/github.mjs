@@ -125,6 +125,14 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       await fetchBase(base, dir, remote);
       return String(await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), whole: true }));
     },
+    // Whether merging the branch would change the base: false when its tree adds nothing past the merge base (what the
+    // pull request's file list shows) or already equals the base's tip (main already holds the work).
+    async changed({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
+      await fetchBase(base, dir, remote);
+      const files = range => run('git', ['diff', '--name-only', range], dir ? { cwd: dir } : undefined).then(o => String(o).trim() !== '');
+      const head = commit ?? `refs/heads/${branch}`, tip = `refs/remotes/${remote}/${base}`;
+      return (await files(`${tip}...${head}`)) && (await files(`${tip}..${head}`));
+    },
     async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
       await fetchBase(base, dir, remote);
       return run('git', ['grep', '-q', '-F', '-e', text, `refs/remotes/${remote}/${base}`], dir ? { cwd: dir } : undefined).then(() => true, () => false);
@@ -210,11 +218,13 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // branch tip, and GitHub itself refuses the merge if the head moves after this read (--match-head-commit).
     async merge(number, { auto = false, method } = {}) {
       method ??= (await allowed())[0];
-      const p = await json('pr', 'view', String(number), '--json', 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository');
+      const p = await json('pr', 'view', String(number), '--json', 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository,changedFiles');
       const refuse = (why, more = { kind: 'refused' }) => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), more); };
       if (p?.state === 'MERGED') return 'merged';
       if (p?.state === 'CLOSED') refuse('it is closed');
       if (p?.isCrossRepository) refuse('it comes from a fork');
+      // A pull request with no changed file merges nothing: it repeats work main already holds.
+      if (p?.changedFiles === 0) refuse('it changes no files');
       const ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`);
       // Held while the required check's newest run on the base branch failed: a merge would land on a red main.

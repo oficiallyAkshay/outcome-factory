@@ -266,6 +266,52 @@ test('a merge is pinned to the head the engine pushed and refuses a fork or a mo
   await assert.rejects(gh([head({ headRefOid: 'zzz' }), ours]).g.merge(4), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
 });
 
+test('the merge step refuses a pull request with zero changed files', async () => {
+  const head = ['pr view', { title: 't', headRefName: 'of/T-1', headRefOid: 'abc', isCrossRepository: false, changedFiles: 0 }];
+  const { g, calls } = gh([head, ['rev-parse', 'abc\n']]);
+  await assert.rejects(g.merge(4), e => e.kind === 'refused' && /changes no files/.test(e.message));
+  await assert.rejects(g.armMerge(4), /changes no files/);
+  assert.ok(!calls.some(c => c.startsWith('gh pr merge')), 'nothing was merged');
+});
+
+test('a build whose branch changes nothing against main pushes nothing and opens no pull request', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const d = mkdtempSync(join(tmpdir(), 'empty-'));
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  g(d, 'init', '-q', '--bare', '-b', 'main', 'remote.git'); g(d, 'clone', '-q', 'remote.git', 'repo');
+  const repo = join(d, 'repo');
+  g(repo, 'config', 'user.name', 'a'); g(repo, 'config', 'user.email', 'noreply@example.invalid');
+  writeFileSync(join(repo, 'a.txt'), 'hi\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'base'); g(repo, 'push', '-q', 'origin', 'HEAD:main');
+  // The branch repeats a fix that main merged after the branch started.
+  g(repo, 'checkout', '-q', '-b', 'of/T-1'); writeFileSync(join(repo, 'fix.txt'), 'fix\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'fix again');
+  g(repo, 'checkout', '-q', 'main'); writeFileSync(join(repo, 'fix.txt'), 'fix\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'fix'); g(repo, 'push', '-q', 'origin', 'main');
+  // A branch with no commit past the base changes nothing either.
+  g(repo, 'branch', 'of/T-2', 'main');
+  const real = github({ cwd: repo, base: 'main' });
+  const opened = [];
+  const hub = { ...real, openPr: async a => { opened.push(a.branch); return 'https://github.com/o/r/pull/1'; } };
+  const { code } = builtins({ github: hub });
+  const db = open(':memory:');
+  for (const id of ['T-1', 'T-2']) {
+    const ticket = { id }, outputs = {};
+    outputs.push = await code['github.push']({ ticket, outputs, step: { base: 'main', cwd: repo } });
+    outputs.pr = await code['github.pr.open']({ db, run: `${id}#1`, ticket, outputs, step: {} });
+    assert.equal(outputs.push, 'no-change');
+    assert.equal(outputs.pr, 'no-change');
+  }
+  assert.deepEqual(opened, [], 'no pull request opened');
+  assert.equal(g(join(d, 'remote.git'), 'branch', '--list', 'of/*').trim(), '', 'no branch pushed');
+  // A branch with a real change still pushes and opens its pull request.
+  g(repo, 'checkout', '-q', '-b', 'of/T-3'); writeFileSync(join(repo, 'new.txt'), 'new\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'new');
+  const outputs = {};
+  outputs.push = await code['github.push']({ ticket: { id: 'T-3' }, outputs, step: { base: 'main', cwd: repo } });
+  await code['github.pr.open']({ db, run: 'T-3#1', ticket: { id: 'T-3' }, outputs, step: {} });
+  assert.deepEqual(opened, ['of/T-3']);
+});
+
 test('a merged pull request has its branch deleted', async () => {
   const { g, calls } = gh([['git/refs', new Error('gh: Reference does not exist (HTTP 422)')]]);
   await g.deleteBranch('of/T-1'); // already gone: not an error
