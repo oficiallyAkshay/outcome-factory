@@ -10,7 +10,7 @@ import { layoutOf, saveLanes, setLaneMode, modeOf, MODES } from './lanes.mjs';
 import { decideLaneMode } from './compare.mjs';
 import { cancelRun } from './runner.mjs';
 import { createHooks, trackerHealth, readRaw } from './intake.mjs';
-import { plan as planOutcome, intake } from './planner.mjs';
+import { plan as planOutcome } from './planner.mjs';
 import { addGoal } from '../adapters/tracker/local.mjs';
 import { answer } from './questions.mjs';
 import { reviewRounds } from './outcomes.mjs';
@@ -453,21 +453,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       for (const text of r.body.lessons ?? []) db.keepLesson({ text, source: 'planner' }); // proposed, for the owner to keep or retire
       json(res, r.status, r.body);
     } },
-    // The intake chat of the New outcome page, as an AI SDK UI message stream (protocol v1). Body: { outcome, messages }
-    // (UI messages). The planner asks one question at a time (an askQuestion tool part) until the outcome is clear,
-    // then sends a proposeOutcome tool part with the title, done-when lines and plan.
-    { method: 'POST', path: '/api/planner/stream', handler: async ({ req, res, signal }) => {
-      const b = await body(req);
-      const msgs = Array.isArray(b.messages) ? b.messages : [];
-      if (!msgs.some(m => m?.role === 'user')) throw httpError(400, 'a user message is required');
-      if (!agent?.complete) return fail(res, httpError(501, 'no agent configured'));
-      // The answer comes first, then the 200: a slow or failed model call is still a plain 504 or error part, never a cut-off stream.
-      const out = await intake(agent, { outcome: b.outcome && typeof b.outcome === 'object' ? b.outcome : {}, messages: msgs }, { jobs, signal });
-      signal.throwIfAborted(); // the deadline or the client's leaving decides the reply, not the error part the agent's abort became
-      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });
-      for (const c of out) res.write(`data: ${JSON.stringify(c)}\n\n`);
-      res.end('data: [DONE]\n\n');
-    } },
     // Lessons, newest first, in the app's shape: scope is all, repo or board, with the repo or board name beside it;
     // sources are the runs (or files) it came from. ?scope= takes a kind (repo) or a kind and name (repo:web); ?status= filters.
     { method: 'GET', path: '/api/lessons', handler: ({ url, res }) => {
@@ -555,7 +540,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // The routes that call a model or start a process: each has a deadline (504 when it passes), an abort signal that
   // fires when the client leaves or the deadline passes, and a share of a small in-flight limit per class, model or process (429 above it).
   const MODEL = limits.model ?? 200_000, PROC = limits.process ?? 30_000;
-  const guards = new Map([['POST /api/planner', ['model', MODEL]], ['POST /api/planner/stream', ['model', MODEL]], ['GET /api/integrations', ['process', PROC]],
+  const guards = new Map([['POST /api/planner', ['model', MODEL]], ['GET /api/integrations', ['process', PROC]],
     ['POST /api/integrations/:id/install', ['process', limits.install ?? 6 * 60_000]], ['GET /api/roles', ['process', PROC]], ['POST /api/roles/:role', ['process', PROC]]]);
   // Each class (model calls, process routes) has its own in-flight count, so slow planner calls cannot take every
   // slot and lock the cheap settings reads out.

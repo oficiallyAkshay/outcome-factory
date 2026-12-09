@@ -2350,66 +2350,6 @@
         }
       }
     },
-    "/api/planner/stream": {
-      "post": {
-        "summary": "The intake chat of the New outcome page, answered as an AI SDK UI message stream (protocol v1): a text part, then an askQuestion tool part ({ question, choices }) or a proposeOutcome tool part ({ title, lines, plan }).",
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "messages"
-                ],
-                "properties": {
-                  "outcome": {
-                    "type": "object",
-                    "description": "The outcome so far: title and lines."
-                  },
-                  "messages": {
-                    "type": "array",
-                    "description": "The chat so far as AI SDK UI messages ({ id, role, parts }). At least one user message.",
-                    "items": {
-                      "type": "object"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "A UI message stream: server-sent events of JSON chunks (start, text-start, text-delta, text-end, tool-input-available, finish, or error), then data: [DONE].",
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "No user message."
-          },
-          "501": {
-            "description": "No agent configured."
-          },
-          "504": {
-            "description": "The agent did not answer before the deadline."
-          },
-          "429": {
-            "description": "Too many model or process calls are running."
-          }
-        }
-      }
-    },
     "/api/lessons": {
       "get": {
         "summary": "Lessons, newest first, filtered by scope and status.",
