@@ -36,3 +36,13 @@ test('only a lost login holds a step as an outage: a 401 or its words; a 403 is 
     assert.ok(!isServerFault(e), e.message);
   assert.equal(classify(Object.assign(new Error('forbidden'), { status: 403 })), 'fatal');
 });
+
+test('a logged-out gh and a refused ssh key are a lost login: held, on a push too', async () => {
+  const { classify } = await import('../src/error-kind.mjs');
+  const { github } = await import('../adapters/github.mjs');
+  const keys = 'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.';
+  assert.equal(classify(new Error('To get started with GitHub CLI, please run:  gh auth login')), 'transient');
+  assert.equal(classify(new Error(keys)), 'transient');
+  const run = async (cmd, args) => { if (args[0] === 'rev-parse') return 'abc\n'; if (args[0] === 'ls-remote') throw new Error(keys); return ''; };
+  await assert.rejects(github({ run, guard: { before: async () => {}, exhausted() {} } }).push({ branch: 'b' }), e => e.kind === 'transient');
+});

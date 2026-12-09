@@ -55,7 +55,7 @@ const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, 
 function pushError(e, branch) {
   const msg = String(e?.message ?? e);
   const kind = /stale info|fetch first|non-fast-forward|cannot lock ref/i.test(msg) ? 'transient'
-    : /failed to push some refs|hook declined|denied|GH00\d/i.test(msg) ? 'refused' // the remote's own refusal, whatever else its output says
+    : /failed to push some refs|hook declined|denied(?! \(publickey)|GH00\d/i.test(msg) ? 'refused' // the remote's own refusal, whatever else its output says
     : isServerFault(e) ? 'transient'
     : /rejected|declined|protected branch|permission|refused/i.test(msg) ? 'refused' : 'fatal';
   return Object.assign(new Error(`push of ${branch} ${kind === 'refused' ? 'refused' : 'failed'}: ${msg}`), { kind, out: e?.out, err: e?.err });
