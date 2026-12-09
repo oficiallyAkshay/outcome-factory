@@ -1498,6 +1498,37 @@
         }
       }
     },
+    "/api/tickets/{id}/audit-reset": {
+      "post": {
+        "summary": "Reset an audit conductor. Every audit ticket directly under the named full-audit conductor is taken back for its pick (as POST /api/tickets/{id}/picks does, one question each), and the conductor waits for that full audit: when the full audit is a child of the conductor its Done-when line is linked (`line`); when it is not, the tracker blocks the conductor by it, so the conductor's review never starts before the full audit is done. A repeat changes nothing.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["audits"],
+                "properties": {
+                  "audits": { "description": "The id of the full-audit conductor, or a list of ids.", "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
+                  "line": { "type": "integer", "minimum": 1, "description": "The conductor's Done-when line the full audit serves, set when the full audit is a child of the conductor." }
+                }
+              }
+            }
+          }
+        },
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "{ taken: ids taken back, skipped: [[id, reason]], blocked: whether a block was written, linked: ids whose line was set, pending: steps the tracker still owes }.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "400": { "description": "audits is missing or not ids, or line is not a whole number.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/tickets/{id}/picks": {
       "post": {
         "summary": "Take back a finished ticket whose audit findings never went to the owner. It opens again, asks the pick question (one choice per finding, 'None of these', 'Something else') and waits; the owner's answer files the picked findings as Backlog tickets under the conductor, then the ticket finishes. The findings are read from the ticket's last run, or from `result` (the findings text) when given. A repeat changes nothing: 200 with `added: false` and a `reason`.",

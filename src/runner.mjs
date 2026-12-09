@@ -114,14 +114,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     }
     // A step that ended with findings waits for the owner's picks: the answer files them, then the step ends with its own output.
     if (prior?.state === 'waiting' && prior.output?.picks) {
-      const { round, out: made } = prior.output.picks;
+      const { round, out: made, finish } = prior.output.picks;
       const a = db.entries(ticket.id, 'answer').find(x => x.round === round);
       if (!a) return { state: 'waiting', step: sid, asked: round };
       const q = db.entries(ticket.id, 'question').find(x => x.round === round)?.body;
       let filed;
       try { filed = await filePicks(db, adapters, rules, db.ticket(ticket.id) ?? ticket, round, q, a.body ?? {}); }
       catch (e) { if (isLocalFault(e)) throw e; return failStep(db, run, sid, e, rules.classes); }
-      const out = { ...made, picked: filed };
+      const out = finish ?? { ...made, picked: filed };
       db.setStep(run, sid, 'done', out); outputs[step.id] = out; continue;
     }
     const limit = (step.retries ?? 0) + 1 + resumes;

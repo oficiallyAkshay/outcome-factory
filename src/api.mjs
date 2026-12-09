@@ -14,6 +14,7 @@ import { VERSION } from './update.mjs';
 import { settings, saveSettings, saveLanes, setLaneMode } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
+import { auditReset } from './audit-reset.mjs';
 import { MODEL_MS } from './policy.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
@@ -284,6 +285,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (b.findings !== undefined && !(Array.isArray(b.findings) && b.findings.every(f => f && typeof f.key === 'string' && typeof f.problem === 'string'))) throw httpError(400, 'findings is a list of { key, title, problem, evidence }');
       const r = reopenForPicks(db, params.id, { result: b.result ?? null, findings: b.findings ?? null });
       json(res, r.added ? 201 : 200, r);
+    } },
+    // Reset an audit conductor: every audit under the named full-audit conductor is taken back for its pick, and the conductor waits for that
+    // full audit (its line is linked when it is a child; otherwise the tracker blocks the conductor by it). A repeat changes nothing.
+    // 200 { taken, skipped: [[id, reason]], blocked, linked, pending }.
+    { method: 'POST', path: '/api/tickets/:id/audit-reset', handler: async ({ params, req, res }) => {
+      const b = await body(req);
+      const audits = [b.audits].flat();
+      if (!audits.length || !audits.every(x => typeof x === 'string' && x)) throw httpError(400, 'audits is the id of the full-audit conductor, or a list of ids');
+      if (b.line !== undefined && b.line !== null && !(Number.isInteger(b.line) && b.line >= 1)) throw httpError(400, 'line must be a whole number from 1');
+      json(res, 200, await auditReset(db, params.id, { audits, line: b.line ?? null, tracker }));
     } },
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
