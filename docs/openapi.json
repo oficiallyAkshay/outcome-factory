@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.7.0",
+    "version": "0.7.1",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -66,7 +66,8 @@
         "required": ["line", "text", "state"],
         "properties": {
           "line": { "type": "integer", "description": "Its place in the Done-when list, from 1." },
-          "text": { "type": "string" },
+          "text": { "type": "string", "description": "The line's short title: the list item's text." },
+          "detail": { "type": ["string", "null"], "description": "The line's longer description: the indented rows under the list item in the ticket text, joined with a space; null when it has none. Changing it alone does not reopen the line." },
           "state": { "type": "string", "enum": ["open", "met", "not met"] },
           "value": { "type": ["string", "null"] },
           "evidence": { "type": ["string", "null"] },

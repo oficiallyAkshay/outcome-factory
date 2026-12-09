@@ -8,7 +8,7 @@ import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSyn
 import { dirname, basename, join } from 'node:path';
 import { assertValid } from './schema.mjs';
 import { stageOf, stageFacts, openQuestionRows, intentOfStage, OPEN_RUN } from './stage.mjs';
-import { doneWhen } from './outcomes.mjs';
+import { doneWhenDetail } from './outcomes.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 
 
@@ -224,6 +224,8 @@ const MIGRATIONS = [
     BEGIN SELECT RAISE(ABORT, 'a question and an answer are never deleted'); END;`,
   // 32: the Done-when line (from 1) of its outcome that a ticket serves, or null; the review that files it says which.
   `ALTER TABLE tickets ADD COLUMN line INTEGER;`,
+  // 33: a Done-when line's description: the longer wording under its title in the ticket text, or null.
+  `ALTER TABLE lines ADD COLUMN detail TEXT;`,
 ];
 const PENDING_LINE_MS = 7 * 24 * 3600 * 1000;
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -379,7 +381,7 @@ export function open(path = ':memory:', { now = () => Date.now(), log = m => con
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated`)
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, (t.line === undefined ? cur.line : t.line) ?? null, now());
-      if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
+      if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body));
       // A line asked for before the ticket was known (see setLine) lands when the ticket first arrives, if its outcome has that line.
       if (!cur.id) {
         const pend = api.pendingLine(t.id);
@@ -466,8 +468,8 @@ export function open(path = ':memory:', { now = () => Date.now(), log = m => con
       const t = api.ticket(id);
       if (t) api.upsertTicket({ ...t, ...extra, intent: intentOfStage(stage) });
     },
-    // An outcome's Done-when lines in order: { line, text, state, value, evidence, run, at }. line counts from 1.
-    lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
+    // An outcome's Done-when lines in order: { line, text, detail, state, value, evidence, run, at }. line counts from 1.
+    lines: outcome => st('SELECT line, text, detail, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
     // The Done-when line a ticket serves (a whole number from 1, or null for none), whatever its source: the field is the engine's, and a tracker pull never clears it.
     setLine(id, line) {
       if (line !== null && !(Number.isInteger(line) && line >= 1)) throw new Error('line must be a whole number from 1, or null');
@@ -493,12 +495,19 @@ export function open(path = ':memory:', { now = () => Date.now(), log = m => con
     },
     dropPendingLine: id => api.kvDelete(`pendingLine:${id}`),
     prunePendingLines() { for (const k of api.kvKeys('pendingLine:')) api.pendingLine(k.slice('pendingLine:'.length)); },
-    // The line texts as the tracker has them: a new or changed text is an open line, a line past the end is gone.
-    readLines(outcome, texts) {
+    // The lines as the tracker has them ({ text, detail } or a bare text): a new or changed text is an open line, a line
+    // past the end is gone. A changed detail alone is stored and keeps the line's state.
+    readLines(outcome, lines) {
       api.tx(() => {
-        texts.forEach((text, i) => st(`INSERT INTO lines (outcome,line,text) VALUES (?,?,?) ON CONFLICT(outcome,line) DO UPDATE
-          SET text=excluded.text, state='open', value=NULL, evidence=NULL, run=NULL, at=NULL WHERE text IS NOT excluded.text`).run(outcome, i + 1, text));
-        st('DELETE FROM lines WHERE outcome=? AND line>?').run(outcome, texts.length);
+        lines.forEach((l, i) => {
+          const { text, detail = null } = typeof l === 'string' ? { text: l } : l;
+          st(`INSERT INTO lines (outcome,line,text,detail) VALUES (?,?,?,?) ON CONFLICT(outcome,line) DO UPDATE
+            SET text=excluded.text, detail=excluded.detail, state=CASE WHEN text IS excluded.text THEN state ELSE 'open' END,
+            value=CASE WHEN text IS excluded.text THEN value END, evidence=CASE WHEN text IS excluded.text THEN evidence END,
+            run=CASE WHEN text IS excluded.text THEN run END, at=CASE WHEN text IS excluded.text THEN at END
+            WHERE text IS NOT excluded.text OR detail IS NOT excluded.detail`).run(outcome, i + 1, text, detail);
+        });
+        st('DELETE FROM lines WHERE outcome=? AND line>?').run(outcome, lines.length);
         changed('line');
       });
     },
@@ -805,6 +814,6 @@ export function open(path = ':memory:', { now = () => Date.now(), log = m => con
   };
   // A ticket stored before the line records (or whose text no write has read since) gets its lines read now.
   for (const t of st(`SELECT id, body FROM tickets t WHERE (body LIKE '%done when%' OR body LIKE '%kept true when%')
-    AND NOT EXISTS (SELECT 1 FROM lines WHERE outcome=t.id)`).all()) api.readLines(t.id, doneWhen(t.body));
+    AND NOT EXISTS (SELECT 1 FROM lines WHERE outcome=t.id)`).all()) api.readLines(t.id, doneWhenDetail(t.body));
   return api;
 }
