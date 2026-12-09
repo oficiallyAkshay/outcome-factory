@@ -105,7 +105,7 @@ test('a compound per-repository audit tree: the review agent\'s plan is filed as
   assert.equal((await r.go()).state, 'done');
   const t = tree(w.db, 'C-1').filter(x => x.id !== 'C-2');
   assert.deepEqual(t.map(x => [x.depth, x.title, x.state, x.repo, x.line, x.job]), [
-    [0, 'Fix what the audit found: Full audit', 'held', 'ensemble', 1, 'review'],
+    [0, 'Fix what the audit found: Full audit', 'held', null, 1, 'review'],
     [1, 'Fix what the audit found in ensemble', 'held', 'ensemble', 1, 'review'],
     [2, 'A key leaked into the history', 'held', 'ensemble', 1, 'build'],
     [1, 'Fix what the audit found in astra', 'held', 'astra', 2, 'review'],
@@ -129,7 +129,7 @@ test('a review with no plan for waiting picks files them by the deterministic fa
   assert.equal((await r.go()).state, 'done');
   const t = tree(w.db, 'C-1').filter(x => x.id !== 'C-2');
   assert.deepEqual(t.map(x => [x.depth, x.title, x.repo]), [
-    [0, 'Fix what the audit found: Full audit', 'ensemble'],
+    [0, 'Fix what the audit found: Full audit', null],
     [1, 'Fix what the audit found in ensemble', 'ensemble'], [2, 'A key leaked into the history', 'ensemble'],
     [1, 'Fix what the audit found in astra', 'astra'], [2, 'CI runs no leak scan', 'astra'], [2, 'The repository has no SECURITY.md', 'astra']]);
   assert.equal(pendingPicks(w.db, 'C-1').length, 0);
@@ -270,4 +270,15 @@ test('updateBody: the local board replaces a ticket\'s text and its Done-when li
   await linear({ apiKey: 'k', team: 'OSS', fetchImpl }).updateBody('OSS-3', 'New text');
   assert.match(calls[0].query, /issueUpdate/);
   assert.deepEqual([calls[0].variables.i, calls[0].variables.d], ['OSS-3', 'New text']);
+});
+
+test('a head whose leaves span more than one repo has no repo label (not its parent\'s, not the first leaf\'s); one whose leaves share a repo gets it', async () => {
+  const w = world(); // the conductor C-1 is labelled ensemble
+  const leaf = (title, repo) => ({ title, body: 'b', ...(repo ? { repo } : {}) });
+  const many = await fileTree(w.db, { tracker: w.tracker }, {}, { key: 'm', parent: 'C-1', source: 'C-1', plan: { title: 'Spans two repos', children: [leaf('One', 'ensemble'), leaf('Two', 'astra')] } });
+  assert.equal(w.db.ticket(many.head).repo, null);
+  const nested = await fileTree(w.db, { tracker: w.tracker }, {}, { key: 'n', parent: 'C-1', source: 'C-1', plan: { title: 'Nested span', children: [{ title: 'Inner a', children: [leaf('A', 'astra')] }, { title: 'Inner b', children: [leaf('B', 'ensemble')] }] } });
+  assert.equal(w.db.ticket(nested.head).repo, null);
+  const one = await fileTree(w.db, { tracker: w.tracker }, {}, { key: 'o', parent: 'C-1', source: 'C-1', plan: { title: 'One repo', children: [leaf('A', 'astra'), leaf('B', 'astra')] } });
+  assert.equal(w.db.ticket(one.head).repo, 'astra');
 });
