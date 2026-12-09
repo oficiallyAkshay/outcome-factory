@@ -29,7 +29,7 @@ export function appendLines(body, lines) {
   const at = rows.findIndex(l => /^\s*(#+\s*)?(done when|kept true when)\b/i.test(l));
   if (at < 0) return `${String(body ?? '').trimEnd()}\n\n${doneSection(lines)}`;
   let end = at;
-  for (let i = at + 1; i < rows.length; i++) { if (/^\s*[-*]\s/.test(rows[i]) || (/^\s+\S/.test(rows[i]) && end > at)) end = i; else if (rows[i].trim() === '' || /^\s*#/.test(rows[i])) break; else end = i; }
+  for (let i = at + 1; i < rows.length; i++) { if (end === at && rows[i].trim() === '') continue; /* Linear keeps a blank line under the heading */ if (/^\s*[-*]\s/.test(rows[i]) || (/^\s+\S/.test(rows[i]) && end > at)) end = i; else if (rows[i].trim() === '' || /^\s*#/.test(rows[i])) break; else end = i; }
   rows.splice(end + 1, 0, ...lines.map(l => `- ${l}`));
   return rows.join('\n');
 }
