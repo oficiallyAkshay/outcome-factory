@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync } from 'node:fs';
 import { dirname, basename, join } from 'node:path';
-import { assertValid } from './schema.mjs';
+import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { stageOf, stageFacts, openQuestionRows, intentOfStage, doneWhen, OPEN_RUN } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 
@@ -191,7 +191,7 @@ const MIGRATIONS = [
   // 30: the job process that holds a run: its pid and its start time, so a takeover can stop the old job's group.
   `ALTER TABLE runs ADD COLUMN job_pid INTEGER;
   ALTER TABLE runs ADD COLUMN job_started TEXT;`,
-  // 31: the kernel refuses a state, an intent or an entry kind it does not know (a typo no longer escapes every list),
+  // 31: the kernel refuses a state, an intent or an entry kind it does not know (a typo no longer escapes every list; entry kinds are checked by the write verb, see 32),
   // and a question or an answer, the typed decision record, is never changed or deleted once written.
   `CREATE TRIGGER IF NOT EXISTS runs_state_known BEFORE INSERT ON runs
     WHEN NEW.state NOT IN ('running','waiting','interrupted','cancelling','done','failed','cancelled','superseded','paused')
@@ -211,9 +211,6 @@ const MIGRATIONS = [
   CREATE TRIGGER IF NOT EXISTS tickets_intent_known_update BEFORE UPDATE OF intent ON tickets
     WHEN NEW.intent NOT IN ('open','held','closed','cancelled')
     BEGIN SELECT RAISE(ABORT, 'a ticket intent is not known'); END;
-  CREATE TRIGGER IF NOT EXISTS entries_kind_known BEFORE INSERT ON entries
-    WHEN NEW.kind NOT IN ('question','answer','finding','proof','stage','note','instruction','reply','plan','made','withdrawn','released','ticked','cutover','ci')
-    BEGIN SELECT RAISE(ABORT, 'an entry kind is not known'); END;
   CREATE TRIGGER IF NOT EXISTS entries_decision_kept BEFORE UPDATE ON entries
     WHEN OLD.kind IN ('question','answer') AND (NEW.key IS NOT OLD.key OR NEW.ticket IS NOT OLD.ticket OR NEW.kind IS NOT OLD.kind
       OR NEW.round IS NOT OLD.round OR NEW.body IS NOT OLD.body OR NEW.at IS NOT OLD.at)
@@ -221,6 +218,9 @@ const MIGRATIONS = [
   CREATE TRIGGER IF NOT EXISTS entries_decision_never_deleted BEFORE DELETE ON entries
     WHEN OLD.kind IN ('question','answer')
     BEGIN SELECT RAISE(ABORT, 'a question and an answer are never deleted'); END;`,
+  // 32: the entry kinds have one list, the $defs of schemas/entry.json, checked with each body by the write verb; the
+  // trigger that held a second copy of the list is gone.
+  `DROP TRIGGER IF EXISTS entries_kind_known;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -467,7 +467,11 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     addEntry(e) {
       assertValid('entry', e);
-      if (e.kind === 'question') assertValid('question', e.body);
+      // The kinds are the names under schemas/entry.json $defs, each the schema of its body: the one list and the one check.
+      const shape = SCHEMAS.entry.$defs[e.kind];
+      if (!shape) throw new Error(`an entry kind is not known: ${e.kind}`);
+      const bad = validate(shape, e.body);
+      if (bad.length) throw Object.assign(new Error(`invalid ${e.kind} entry body: ${bad.map(x => `${x.path}: ${x.message}`).join('; ')}`), { errors: bad });
       const key = e.key ?? `${e.ticket}:${e.kind}:${e.round ?? 0}:${JSON.stringify(e.body)}`;
       const r = st('INSERT OR IGNORE INTO entries (key,ticket,kind,round,body,at) VALUES (?,?,?,?,?,?)')
         .run(key, e.ticket, e.kind, e.round ?? null, JSON.stringify(e.body), now());

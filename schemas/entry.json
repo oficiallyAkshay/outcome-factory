@@ -1,5 +1,22 @@
-{"$id":"entry","version":1,"type":"object","additionalProperties":false,"required":["ticket","kind","body"],"properties":{
+{"$id":"entry","version":1,"type":"object","additionalProperties":false,"required":["ticket","kind","body"],
+ "$defs":{
+  "question":{"$ref":"question"},
+  "answer":{"type":"object","additionalProperties":false,"properties":{"choice":{"type":["string","null"]},"text":{"type":["string","null"]},"note":{"type":"string"}}},
+  "instruction":{"type":"object","additionalProperties":false,"properties":{"text":{"type":"string"},"note":{"type":"string"},"head":{"type":"string"},"given":{"type":"string"},"run":{"type":"string"},"step":{"type":"string"}}},
+  "reply":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string"},"to":{"type":"string"},"where":{"type":"string"},"thread":{"type":["string","null"]}}},
+  "note":{"type":"object","additionalProperties":false,"properties":{"text":{"type":["string","null"]},"read":{},"posted":{"type":"string"},"unpushed":{"type":"string"},"error":{"type":"string"}}},
+  "finding":{"type":"object","properties":{"error":{"type":"string"},"text":{"type":"string"},"by":{"type":"string"},"kind":{"type":"string"},"class":{"type":"string"},"repo":{"type":["string","null"]}}},
+  "proof":{"type":"object"},
+  "stage":{"type":"object","additionalProperties":false,"required":["stage"],"properties":{"stage":{"$ref":"ticket#/properties/stage"}}},
+  "plan":{"type":"object","additionalProperties":false,"required":["lane"],"properties":{"lane":{"type":"string"},"job":{"type":["string","null"]},"rank":{"type":["number","null"]}}},
+  "made":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},
+  "withdrawn":{"type":"object","additionalProperties":false,"required":["run"],"properties":{"run":{"type":"string"},"paused":{"type":"boolean"}}},
+  "released":{"type":"object","additionalProperties":false,"required":["blocker","ticket"],"properties":{"blocker":{"type":"string"},"ticket":{"type":"string"}}},
+  "ticked":{"type":"object","additionalProperties":false,"required":["line"],"properties":{"line":{"type":"integer"}}},
+  "cutover":{"type":"object","required":["lane","decision"],"properties":{"lane":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"by":{"type":"string"},"decision":{"type":"string"},"ok":{"type":"boolean"},"why":{"type":"array","items":{"type":"string"}}}},
+  "ci":{"type":"object","additionalProperties":false,"required":["run","pr","head"],"properties":{"run":{"type":"string"},"pr":{"type":"integer"},"head":{"type":"string"},"minutes":{"type":["number","null"]},"cost":{"type":["number","null"]}}}},
+ "properties":{
  "ticket":{"$ref":"ticket#/$defs/id"},
- "kind":{"type":"string","enum":["question","answer","finding","proof","stage","note","instruction","reply","plan","made","withdrawn","released","ticked","cutover","ci"]},
+ "kind":{"type":"string","minLength":1},
  "body":{"type":"object"},"round":{"type":"integer","minimum":1},
  "key":{"type":"string","minLength":1,"maxLength":500}}}
