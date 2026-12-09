@@ -25,15 +25,17 @@ function setup() {
   return { db, home, go };
 }
 
-test('run-inputs-fingerprinted: a run records the content hash of each input, each stored once as a blob', async () => {
+test('run-inputs-fingerprinted: a run records the content hash of each input, the prompt as sent and the transcript, each stored once as a blob', async () => {
   const { db, go } = setup();
   await go();
   await go();
   const inputs = db.runInputs('T-1#1');
-  assert.deepEqual(inputs.map(i => [i.step, i.role]), [['code', 'runbook'], ['code', 'rules'], ['code', 'brief']]);
+  assert.deepEqual(inputs.map(i => [i.step, i.role]), [['code', 'runbook'], ['code', 'rules'], ['code', 'brief'], ['code', 'prompt'], ['code', 'transcript']]);
   assert.equal(inputs.find(i => i.role === 'rules').hash, sha('Build the change.'));
   for (const i of inputs) assert.ok(db.blob(i.hash), `${i.role} is stored`);
-  assert.equal(db.raw.prepare('SELECT count(*) n FROM blobs').get().n, 3);
+  assert.equal(db.raw.prepare('SELECT count(*) n FROM blobs').get().n, 5);
+  assert.match(String(db.blob(inputs.find(i => i.role === 'prompt').hash).data), /Build the change\.[\s\S]*RESULT:/);
+  assert.equal(String(db.blob(inputs.find(i => i.role === 'transcript').hash).data), sample);
 });
 
 test('run-records-model-account-cost-tokens-commit: an agent run records what it used and the commit it started from', async () => {
@@ -64,9 +66,10 @@ test('resume-records-changed-inputs: a resumed run whose inputs changed records 
   writeFileSync(join(home, 'build.md'), 'Build the change, with tests.');
   await go();
   const rec = db.runRecord('T-1#1');
-  assert.deepEqual(rec.changed.map(c => [c.step, c.role, c.from, c.to]), [['code', 'rules', sha('Build the change.'), sha('Build the change, with tests.')]]);
+  assert.deepEqual(rec.changed.map(c => [c.step, c.role]), [['code', 'rules'], ['code', 'prompt']], 'the prompt carries the rules, so it changed with them');
+  assert.deepEqual(rec.changed.filter(c => c.role === 'rules').map(c => [c.from, c.to]), [[sha('Build the change.'), sha('Build the change, with tests.')]]);
   assert.equal(rec.inputs.find(i => i.role === 'rules').hash, sha('Build the change, with tests.'));
-  assert.equal(rec.inputs.length, 3);
+  assert.equal(rec.inputs.length, 5);
 });
 
 test('run-package-carries-recent-merges: the prompt names the merges on the named files and the run records them as an input', async () => {
