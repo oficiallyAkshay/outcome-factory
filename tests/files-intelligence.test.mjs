@@ -357,3 +357,21 @@ test('the default filing preferences carry the consolidation rules, and the cont
   assert.match(rules, /open choice of the owner is a question/);
   assert.match(readFileSync(new URL('../template/index/review.md', import.meta.url), 'utf8'), /covers.*skipped.*ask|`covers`/s);
 });
+
+// ---- One compound fix outcome (owner ruling, 2026-12-09) -------------------------------------------------------------------
+test('the owner\'s picks are filed into the one compound fix outcome the config names: a repository that has its outcome gets the tickets and a Done-when line, a new repository gets a new child with its repository label, and no new top outcome is made', async () => {
+  const w = world({ rules: { filing: { compound: 'X-1' } } });
+  w.db.upsertTicket({ id: 'X-1', source: 'test', title: 'Every audit finding is fixed', job: 'review', intent: 'open', body: 'Goal.\n\n## Done when\n- Every picked finding in Ensemble is fixed' });
+  w.db.upsertTicket({ id: 'X-2', source: 'test', title: 'Fix Ensemble findings', parent: 'X-1', job: 'review', intent: 'open', repo: 'ensemble', body: 'Goal.\n\n## Done when\n- Fixed: An older fix' });
+  await audited(w);
+  await review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'x' }] }).go();
+  const tops = w.db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? ''));
+  assert.equal(tops.length, 0, 'no new top outcome');
+  assert.equal(w.db.children('C-1').filter(t => t.id !== 'C-2').length, 0, 'nothing under the source');
+  const kids = w.db.children('X-1');
+  assert.deepEqual(kids.map(k => [k.title, k.repo, k.intent]).sort(), [['Fix Astra findings', 'astra', 'open'], ['Fix Ensemble findings', 'ensemble', 'open']]);
+  assert.deepEqual(w.db.children('X-2').map(t => [t.title, t.intent]), [['A key leaked into the history', 'open']], 'the existing repository outcome got the ticket');
+  assert.ok(doneWhenDetail(w.db.ticket('X-2').body).map(l => l.text).includes('Fixed: A key leaked into the history'), 'and a Done-when line');
+  const astra = kids.find(k => k.id !== 'X-2');
+  assert.deepEqual(w.db.children(astra.id).map(t => t.title).sort(), ['CI runs no leak scan', 'The repository has no SECURITY.md']);
+});

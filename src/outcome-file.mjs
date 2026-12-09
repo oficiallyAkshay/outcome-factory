@@ -5,7 +5,7 @@
 //  - a head the plan says to reuse (`reuse`: an open outcome id the agent was shown) is extended, never twinned: its new Done-when
 //    lines are appended through the tracker's updateBody; a reuse that is closed, unknown, not a candidate or an ancestor is refused
 //    and the node is filed new;
-//  - the head and every child are filed in Backlog (a child of the owner's approved pick is To Do: his pick is his approval); the head runs the outcome review, the children run the default job;
+//  - the head and every child are filed in Backlog (a head or child of the owner's approved pick is To Do: his pick is his approval); the head runs the outcome review, the children run the default job;
 //  - a child names the line it serves (1 is the first line of the head) and carries its own checkable "## Done when";
 //  - a child has no blocker unless its spec lists `needs` (keys of earlier children): an unordered child is not held;
 //  - the owner's answer that asked for it is kept as a 'need' entry on the source ticket: { kind, title, why, source, answer, outcome }.
@@ -49,7 +49,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
   const allowed = new Set((candidates ?? candidatesFor(db, parent, hint, { parentJob: adapters.tracker?.parentJob ?? 'review' }).map(c => c.id)));
   // beside: the top head sits next to its source (parent = the source's parent, none when the source is top level), never under it, and
   // does not block it. into: the head an earlier filing from this source made; this filing extends it. approved: the owner's pick is
-  // his approval, so the tickets filed are To Do (they start); a head follows the tracker's own state for outcomes.
+  // his approval, so the heads and tickets filed are To Do (they start).
   const under = beside ? db.ticket(parent)?.parent ?? null : undefined;
   const skip = [parent, source, ...ancestorsOf(db, parent), ...(source ? ancestorsOf(db, source) : [])].filter(Boolean);
   const shape = (n, K) => ({ ...n, K, title: readable(n.title), children: n.children?.map((c, i) => shape(c, `${K}:${keyOf(c, i)}`)) });
@@ -71,7 +71,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     let head = made?.body.id ?? null;
     // A repo outcome under a head that is being extended is that repo's existing outcome: the same repository is never filed twice.
     const same = !n.reuse && !top && parentReused && n.repo && isHeadNode(n)
-      ? db.children(parentId).find(c => c.kind !== 'gate' && c.repo === n.repo && db.children(c.id).length && !reuseRefusal(db, c.id, {}))?.id : null;
+      ? db.children(parentId).find(c => c.kind !== 'gate' && c.repo === n.repo && (db.children(c.id).length || c.job === (adapters.tracker?.parentJob ?? 'review')) && !reuseRefusal(db, c.id, {}))?.id : null;
     const reuseId = n.reuse ?? (top ? into : null) ?? same;
     if (!head && reuseId) {
       const why = reuseRefusal(db, reuseId, { allowed: reuseId === n.reuse ? allowed : null, skip });
@@ -94,7 +94,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     if (!head) {
       const repos = [...new Set(planLeaves(n).map(c => c.repo).filter(Boolean))];
       head = await fileChild(db, adapters, parentId, { key: headKey, title: text(n.title), body: headBody(n.goal ?? n.why, lines), job: adapters.tracker?.parentJob ?? 'review',
-        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, backlog: true, ...(top && beside ? { under } : {}) });
+        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, ...(approved ? { start: true } : { backlog: true }), ...(top && beside ? { under } : {}) });
     }
     all.push(head);
     // The head's own Done-when lines are the ones a child can serve; a reused head may hold the same line at another number.

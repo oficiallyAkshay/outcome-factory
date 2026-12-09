@@ -23,7 +23,7 @@ function world(topParent = null) {
   const db = open(':memory:');
   // The review's agent gives no plan: the engine's own filing (the fallback) names and places the picks.
   const adapters = { tracker: local({ db }), agent: { run: async ({ ticket, step }) => step.id === 'make'
-    ? { status: 'done', result: 'x', findings: FINDINGS[ticket.id] } : { status: 'done', result: 'x', verdict: 'files', files: [] } } };
+    ? (FINDINGS[ticket.id] ? { status: 'done', result: 'x', findings: FINDINGS[ticket.id] } : { status: 'done', result: 'built' }) : ticket.id === 'TOP' ? { status: 'done', result: 'x', verdict: 'files', files: [] } : { status: 'done', result: 'x', verdict: 'ask', question: { text: 'q', choices: ['a'], suggestion: 'a', evidence: ['e'] } } } }; // a fixing outcome that reviews itself has nothing to file
   const { code, waits } = builtins(adapters);
   code.report = () => 'ok';
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW, build: BUILD, filing: FILING_RUNBOOK }, code, waits, adapters });
@@ -86,11 +86,12 @@ test('titles: the top outcome names the source in short, a repository outcome is
   assert.equal(named.children[0].title, 'Fix Trashpanda findings');
 });
 
-test('tickets filed from the owner\'s picks are To Do (they start): the pick is his approval; the outcome heads follow the tracker', async () => {
+test('tickets filed from the owner\'s picks are To Do, heads and tickets (they start): the pick is his approval', async () => {
   const { db, c } = world();
   await c.tick();
   await pick(db, c, 'A1', 'a-leak');
   const top = fixTop(db), repo = db.children(top.id)[0], leaf = db.children(repo.id)[0];
   assert.equal(leaf.intent, 'open', 'the fix ticket is open: it starts');
-  assert.equal(top.intent, 'held', 'the head is filed as the tracker files an outcome');
+  assert.equal(top.intent, 'open', 'the heads are To Do too');
+  assert.equal(repo.intent, 'open');
 });

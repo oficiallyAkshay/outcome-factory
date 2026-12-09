@@ -95,6 +95,18 @@ export function board(db, L, all = db.tickets()) {
   const poolOfJob = new Map();
   for (const p of L.pools) for (const j of p.jobs) poolOfJob.set(j, p.id);
   const place = new Map();
+  // An outcome with no lane of its own takes the lane of the nearest outcome above it that has one; an outcome filed from a ticket's
+  // answer (a `need` link: the owner's picks) takes the lane of the outcome of that ticket, which it sits beside.
+  const idOf = new Map(all.map(t => [t.id, t]));
+  const sourceOf = new Map();
+  for (const e of db.keyed('need:')) if (e.body?.outcome && e.ticket !== e.body.outcome && !sourceOf.has(e.body.outcome)) sourceOf.set(e.body.outcome, e.ticket);
+  const inherited = (k, seen = new Set()) => {
+    if (seen.has(k)) return null;
+    seen.add(k);
+    if (laneOfOutcome.has(k)) return laneOfOutcome.get(k);
+    const h = idOf.get(k), src = sourceOf.get(k) ? idOf.get(sourceOf.get(k)) : null;
+    return (h?.parent ? inherited(h.parent, seen) : null) ?? (src ? inherited(outcomeKey(src), seen) : null);
+  };
   for (const [k, ts] of byKey) {
     const head = ts.find(t => t.id === k);
     // Home: the head's repo (or team), else the most common one among its tickets.
@@ -107,7 +119,7 @@ export function board(db, L, all = db.tickets()) {
     const rest = ts.filter(t => t.id !== k);
     const done = head ? settled(head) || (rest.length > 0 && rest.every(settled)) : ts.every(settled);
     const row = rows.get(k) ?? { order: Infinity, created: 0 };
-    place.set(k, { id: k, lane: laneOfOutcome.get(k) ?? (home && laneOfValue.get(home)) ?? catchAll, order: row.order, created: row.created, home, done, tickets: ts });
+    place.set(k, { id: k, lane: inherited(k) ?? (home && laneOfValue.get(home)) ?? catchAll, order: row.order, created: row.created, home, done, tickets: ts });
   }
   const cells = new Map();
   for (const p of place.values()) { const c = p.lane ?? ''; if (!cells.has(c)) cells.set(c, []); cells.get(c).push(p); }

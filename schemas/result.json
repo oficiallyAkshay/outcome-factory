@@ -5,6 +5,7 @@
  "choices":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","required":["label"],"properties":{"label":{"type":"string"},"description":{"type":"string"}}}]}},
  "class":{"type":"string"},
  "suggestion":{"type":["string","null"]},
+ "command":{"type":"string","maxLength":8000},
  "evidence":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
  "attachments":{"type":"array","items":{"type":"string"}},
  "verdict":{"type":"string","enum":["met","more","ask","files"]},

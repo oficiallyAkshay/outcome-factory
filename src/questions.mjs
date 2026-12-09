@@ -7,25 +7,29 @@ import { PUSH_TRIES } from './policy.mjs';
 const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
 
-// A question is read by a person, so its text is kept readable (owner, 2026-12-09): lines of at most 160 characters,
-// at most 8 lines and 1200 characters, no run of spaces. Text that is mostly symbols (a pasted diff or markup)
-// is refused: the writer must say what it asks in plain words.
+// A question is read by a person, so its text is kept readable (owner, 2026-12-09): no run of spaces, at most 24 lines and 4000
+// characters. A line is never cut (the page wraps it, and a command in it must stay whole); the cap drops whole lines from the end.
+// Text that is mostly symbols (a pasted diff or markup) is refused: the writer must say what it asks in plain words. A command the
+// owner must run goes in the `command` field, stored as written.
+export const QUESTION_LINES = 24, QUESTION_CHARS = 4000;
 export function tidyQuestion(text) {
   const raw = String(text ?? '').replace(/\r/g, '').trim();
   const letters = (raw.match(/\p{L}/gu) ?? []).length;
   if (raw.length >= 20 && letters < raw.replace(/\s/g, '').length * 0.5)
     throw Object.assign(new Error('a question must be plain words that say what it asks, not pasted code or markup'), { kind: 'fatal' });
-  const lines = raw.split('\n').map(l => l.replace(/[ \t]+/g, ' ').trim()).filter(Boolean).map(l => (l.length > 160 ? `${l.slice(0, 157)}...` : l));
-  const kept = lines.slice(0, 8);
+  const lines = raw.split('\n').map(l => l.replace(/[ \t]+/g, ' ').trim()).filter(Boolean);
+  const kept = [];
+  let size = 0;
+  for (const l of lines) { if (kept.length >= QUESTION_LINES || size + l.length + 1 > QUESTION_CHARS) break; kept.push(l); size += l.length + 1; }
+  if (!kept.length && lines.length) kept.push(lines[0]); // one very long line is kept whole, never cut
   if (lines.length > kept.length) kept.push(`...and ${lines.length - kept.length} more`);
-  const out = kept.join('\n');
-  return out.length > 1200 ? `${out.slice(0, 1197)}...` : out;
+  return kept.join('\n');
 }
 
 // A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and returns the open round.
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
 // screen: the approval key of an outbound screen stop; its answer approves those lines only.
-export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, multi = false, picks = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, multi = false, picks = null, command = null, class: cls, classes }) {
   const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c));
   // The open-question check and the new question are one transaction: two asks at once make one question.
   return db.tx(() => {
@@ -34,7 +38,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
-    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(screen ? { screen } : {}) }, key: `q:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(typeof command === 'string' && command.trim() ? { command: command.replace(/\r/g, '').replace(/^\n+|\s+$/g, '') } : {}), ...(screen ? { screen } : {}) }, key: `q:${ticket}:${round}` });
     db.refreshStage(ticket);
     return round;
   });
@@ -76,9 +80,10 @@ export async function repost(db, adapters, { base = '' } = {}) {
   }
 }
 
-function questionText(ticket, round, { text, choices = [], suggestion = null, evidence = null, attachments = [], class: cls }, base = '') {
+function questionText(ticket, round, { text, choices = [], suggestion = null, evidence = null, attachments = [], command = null, class: cls }, base = '') {
   return [`Question ${round} on ${ticket}: ${text}`,
     choices.length ? `Choices: ${choices.map(c => (c.description ? `${c.label} (${c.description})` : c.label)).join(' / ')}` : '',
+    command ? `Command to run:\n\`\`\`\n${command}\n\`\`\`` : '',
     cls ? `Class: ${cls}` : '',
     suggestion ? `Suggested: ${suggestion}` : '',
     ...[evidence ?? []].flat().map(e => `Evidence: ${e}`),

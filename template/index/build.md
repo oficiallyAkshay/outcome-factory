@@ -8,3 +8,7 @@ You work in a git worktree of the repository, already on this run's branch.
 4. Commit on the current branch. Do not switch branches. Do not push and do not open a pull request: the engine does both.
 5. End with one line: RESULT: {"status":"done","result":"<what changed and the tests you ran>"}
    A ticket that asks for an audit, with findings to come back for the owner to pick, ends with `"findings":[{"key":"<one to eight lowercase hyphenated words>","title":"...","problem":"...","evidence":"..."}]` in that line, never a count or numbered text; the engine puts the list to the owner as a pick and files nothing before he answers.
+
+## Asking the owner
+
+When you must ask the owner, end with `RESULT: {"status":"blocked","result":"<the question in plain words>","choices":["..."],"suggestion":"...","evidence":["..."],"command":"<exact command>"}`. Write the question as short lines; the page wraps them, so never shorten a line. A step the owner must run on his own machine goes in `command`, written exactly as he pastes it, and nowhere else: the engine keeps it as written and shows it copyable. Each choice label is the owner's own reply, in his voice, as if he said it ("I will run the command", "Leave the tags", "Yes, go on"); never an instruction that reads as if he tells you what to do ("Run the commands yourself"). Give a suggestion and its evidence, or the question is refused.

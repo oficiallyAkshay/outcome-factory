@@ -26,7 +26,8 @@ function world() {
   const db = open(':memory:');
   const seen = [];
   const adapters = { tracker: local({ db }), agent: { run: async ({ ticket, step, outputs }) => {
-    if (step.id === 'make') return { status: 'done', result: 'x', findings: FINDINGS };
+    if (step.id === 'make') return /^A\d/.test(ticket.id) ? { status: 'done', result: 'x', findings: FINDINGS } : { status: 'done', result: 'built' };
+    if (ticket.id !== 'TOP') return { status: 'done', result: 'x', verdict: 'ask', question: { text: 'q', choices: ['a'], suggestion: 'a', evidence: ['e'] } }; // a fixing outcome that reviews itself has nothing to file
     seen.push({ ticket: ticket.id, only: outputs.filing?.only === true, picks: outputs.filing?.picks?.length });
     return { status: 'done', result: 'x', verdict: 'files', files: [{ title: 'Fix what the audit found: Audit one', goal: 'g', answer: 'a-leak; b-port', covers: ['a-leak', 'b-port'], children: [
       { title: 'Close the key leak and the open port', body: 'Both.', covers: ['a-leak', 'b-port'], repo: 'ensemble' }] }] };

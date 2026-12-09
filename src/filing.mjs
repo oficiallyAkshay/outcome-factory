@@ -15,7 +15,7 @@ import { doneWhenDetail } from './stage.mjs';
 
 export const AUDIT_PREFERENCE = {
   source: 'audit-pick', shape: 'per-repo',
-  rule: "Audit picks (the owner's pick is his approval: the tickets start): file one top outcome \"Fix the findings of <the source outcome in short>\" BESIDE the source outcome (the source's parent, none when the source is top level; never under the source, and the source is not blocked by it). Under it file one child outcome per repository named exactly \"Fix <Repo> findings\" (the repository's display name as its audit ticket names it, for example \"Fix Trashpanda findings\"), holding that repository's fix tickets. Later picks of the same source extend the same top outcome (set `reuse` to it, it is in `candidates`) and the same repository outcome: a repository already present gets new tickets under its existing outcome.",
+  rule: "Audit picks (the owner's pick is his approval: the heads and tickets start). When the config names a compound fix outcome (`filing.compound`), file into it: never a new top outcome. A repository that has a child outcome under it gets the tickets there and its Done-when lines extended; a new repository gets a new child \"Fix <Repo> findings\" with its repository label. Without a compound, file one top outcome \"Fix the findings of <the source outcome in short>\" BESIDE the source outcome (the source's parent, none when the source is top level; never under the source, and the source is not blocked by it). Under it file one child outcome per repository named exactly \"Fix <Repo> findings\" (the repository's display name as its audit ticket names it, for example \"Fix Trashpanda findings\"), holding that repository's fix tickets. Later picks of the same source extend the same top outcome (set `reuse` to it, it is in `candidates`) and the same repository outcome: a repository already present gets new tickets under its existing outcome.",
 };
 // The consolidation rules (owner, 2026-12-09), ported from the triage and audit runbooks: a picked finding is not always one ticket.
 export const CONSOLIDATION_PREFERENCES = [
@@ -196,6 +196,14 @@ export function namePicksPlan(plan, { sourceTitle, names = null }) {
   const top = FIX_TOP.test(text(plan.title)) ? plan.title : `Fix the findings of ${shortOf(sourceTitle)}`;
   const kids = (plan.children ?? []).map(c => (Array.isArray(c.children) && c.children.length && c.repo ? { ...c, title: `Fix ${display(c.repo, names)} findings` } : c));
   return { ...plan, title: top, children: kids };
+}
+
+// Where the owner's picks are filed (owner ruling, 2026-12-09): into the ONE compound fix outcome the config names (`filing.compound`),
+// never a new top outcome per audit. With none named, or it closed, the outcome an earlier filing from this source made beside it, else a new one beside it.
+export function picksTarget(rules, db, source) {
+  const id = rules?.filing?.compound, t = id ? db.ticket(id) : null;
+  if (t && open(t)) return { into: id, beside: false };
+  return { into: fixOutcomeFor(db, source), beside: true };
 }
 
 // The outcome an earlier filing from this source made beside it, still open: later picks extend it, found by the stored need link

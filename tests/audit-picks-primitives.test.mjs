@@ -89,7 +89,7 @@ test('the pick is filed once, as To Do tickets, in a fixing outcome beside the c
   assert.equal(head.parent ?? null, null, 'the top outcome sits beside the conductor, which is top level');
   // Two repositories: the audit-pick preference gives one outcome per repository under the one compound outcome.
   const groups = db.children(head.id);
-  assert.deepEqual(groups.map(g => [g.parent, g.job, g.intent, g.repo]).sort(), [[head.id, 'review', 'held', 'astra'], [head.id, 'review', 'held', 'ensemble']]);
+  assert.deepEqual(groups.map(g => [g.parent, g.job, g.intent, g.repo]).sort(), [[head.id, 'review', 'open', 'astra'], [head.id, 'review', 'open', 'ensemble']]);
   const kids = groups.flatMap(g => db.children(g.id));
   assert.deepEqual(kids.map(k => [k.intent, k.repo]).sort(), [['open', 'astra'], ['open', 'ensemble']], 'the owner\'s pick is approval: the fix tickets are To Do');
   assert.equal(db.entries('OSS-1', 'made').length, 1, 'the compound head is recorded by its key on the conductor');

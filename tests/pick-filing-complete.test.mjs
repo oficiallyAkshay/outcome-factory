@@ -56,7 +56,7 @@ test('picks are filed as a fixing outcome beside the conductor, one repository o
   const [h] = heads();
   assert.equal(h.parent ?? null, null, 'beside the conductor (a top-level one): no parent');
   assert.equal(h.job, 'review', 'the head runs the outcome review');
-  assert.equal(h.intent, 'held');
+  assert.equal(h.intent, 'open', 'the head is To Do too');
   assert.equal(h.line ?? null, null, 'it serves no line of the conductor');
   assert.deepEqual(repos().map(r => [r.title, r.parent, r.repo]), [['Fix Ensemble findings', h.id, 'ensemble']]);
   const [r] = repos();
