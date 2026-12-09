@@ -58,7 +58,7 @@ default 1200, 0 = off: its process tree is stopped as hung) or `fatal`. A `trans
 does not fail a wait step: the step stays `waiting` with `{ retryAt, tries, kind, error }` and is checked again after a backoff.
 `billing` is a failed check whose annotations say GitHub would not run it for the account's billing (payments failed, or the
 spending limit). The run stops with no fix round. The first one in a repository asks a question on its ticket (choice
-`Billing fixed`) and adds a `finding` entry keyed `alarm:billing:<repo>:<n>`; no ticket of that repository is claimed until
+`Billing fixed`) and adds a `finding` entry keyed `billing:<repo>:<n>`; no ticket of that repository is claimed until
 the question is answered.
 A fix round after failed checks that leaves the pull request's head commit unchanged takes no new agent round: the engine
 re-runs the failed jobs once (`gh run rerun --failed`) and adds a `finding` entry `{ rerun, before, after }` with the pull
@@ -143,8 +143,7 @@ show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`. The tr
 question link each attachment at `webhooks.publicUrl` when it is set, else at the engine's local address.
 An agent that ends blocked names its attachments as file paths in its worktree (`"attachments": ["shot.png"]` in
 its RESULT); the engine stores each as a blob. A path outside the worktree is dropped.
-A new question is recorded with a `note` entry on the ticket (`{ "unposted": "tracker", "pending": true }`), in the same commit, and a `{ "posted": "tracker" }` entry when the comment lands; a question with the first and not the second (a failed post, or an engine that stopped before the post) is posted again each
-tick under the key `q:<ticket>:<round>` while the question is open, so it lands once.
+A question is posted to the tracker each tick while it is open and no `{ "posted": "tracker" }` note (key `qt:<ticket>:<round>`, added when the comment lands) exists, so it lands once. A post that keeps failing, or that the outbound screen refuses, leaves one alarm on its ticket.
 
 Answer with a choice, free text, or both:
 
