@@ -13,9 +13,14 @@ export async function fileChild(db, adapters, parent, spec) {
   const had = key && db.entries(parent, 'made').find(e => e.key === key);
   if (had) return had.body.id;
   const made = await adapters.tracker.create({ ...t, parent, key });
+  // line: the parent's Done-when line the child serves. The tracker does not keep it, so it is stored here, also on a
+  // ticket the tracker's create (or a pull that came first) already wrote.
+  const line = Number.isInteger(t.line) && t.line >= 1 ? t.line : null;
   // The ticket row and the 'made' record go in together, so a retry finds the record or finds neither.
   db.tx(() => {
-    if (!db.ticket(made.id)) db.upsertTicket({ title: t.title, body: t.body ?? null, parent, blockers: t.blockers ?? [], job: t.job ?? null, ...made, source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
+    const stored = db.ticket(made.id);
+    if (!stored) db.upsertTicket({ title: t.title, body: t.body ?? null, parent, blockers: t.blockers ?? [], job: t.job ?? null, ...made, line, source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
+    else if (line !== null && stored.line == null) db.setLine(made.id, line);
     if (key && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
   });
   return made.id;

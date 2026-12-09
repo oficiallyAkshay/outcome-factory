@@ -24,10 +24,10 @@ const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !runs.length || runs.includes('planner') ? 'you' : 'review';
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
-const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent'];
+const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.8.0';
+const API_VERSION = '0.9.0';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -37,18 +37,47 @@ function page(url, max) {
   return { limit, offset };
 }
 
+// A step's label: the plain present-tense line its runbook gives it ("Writing the change"), or null. It is read from the
+// runbook the run started with (runbook_hash), so a runbook edit never relabels a run; a nested step (a workflow step's
+// runbook, "<sid>>review/apply") is found in that runbook's children. Each run's labels are read once and kept.
+function labeler(db) {
+  const cache = new Map();
+  const labelsOf = run => {
+    if (cache.has(run)) return cache.get(run);
+    const m = new Map();
+    let rb = null;
+    try { rb = db.runbookOf(run); } catch {}
+    for (const book of rb ? [rb, ...Object.values(rb.children ?? {})] : [])
+      for (const s of book.steps ?? []) if (typeof s.label === 'string' && !m.has(`${book.id}/${s.id}`)) m.set(`${book.id}/${s.id}`, s.label);
+    if (cache.size > 2000) cache.clear();
+    cache.set(run, m);
+    return m;
+  };
+  return (run, id) => labelsOf(run).get(String(id).split('>').at(-1)) ?? null;
+}
+
+// Each ticket's current step: { run, step, label, state, at } for the newest running or waiting step of its open run
+// (running or waiting), in one query for every ticket; a ticket with none has no entry.
+function nowOf(db, label) {
+  const out = new Map();
+  for (const r of db.raw.prepare(`SELECT r.ticket, r.id run, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id
+    WHERE r.state IN ('running','waiting') AND s.state IN ('running','waiting') ORDER BY s.at, s.rowid`).all())
+    out.set(r.ticket, { run: r.run, step: r.step, label: label(r.run, r.step), state: r.state, at: r.at });
+  return out;
+}
+
 // The stream: each committed change the bus publishes (from this process, or from another one through the wake file) is
 // read after the last change number read and pushed oldest first. A message's id: is its row's change number, from the one
 // counter those rows share, so a client that reconnects with Last-Event-ID (or ?since=) gets what it missed. A `board`
 // signal follows a change that moves other tickets' explain, lane or order. maxReplay: a reconnect further behind than that
 // gets a `reset`, so one client cannot make the engine read the whole database.
-function createWatcher(db, { view = rows => rows, maxReplay = 5000, log = () => {} } = {}) {
+function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {} } = {}) {
   // batch (optional) maps all the shaped rows of one read at once, so a view that builds shared state builds it once per batch.
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
     run: src('runs'),
-    step: src('steps', r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
+    step: src('steps', r => ({ ...r, output: r.output ? JSON.parse(r.output) : null, label: label(r.run, r.id) })),
     entry: src('entries', r => ({ ...r, body: JSON.parse(r.body) })),
     // The stored sort key is sent as sort_key: `order` elsewhere is the position from 0 inside the lane.
     outcome: src('outcomes', ({ ord, ...r }) => ({ ...r, sort_key: ord })),
@@ -153,7 +182,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
     return v;
   };
-  const watcher = createWatcher(db, { ...stream, log, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)) });
+  const labelOf = labeler(db); // a step's runbook label
+  const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
+  const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)) });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   let L = layoutOf(lanes, slots, pools);
     const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
@@ -172,11 +203,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // The one ticket read shape (list, detail, replies, stream): lane is the computed lane, explain the waiting reason, and an
   // outcome head (a goal, or a parent with no parent) also carries its order, its position from 0 inside its lane.
   // The shared state of a batch is built once and passed to every row.
-  const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }) });
-  const placed = (tickets, { B, isHead, why } = placeCtx()) => {
+  const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }), now: nowOf(db, labelOf) });
+  // line: the Done-when line of its outcome the ticket serves (null when none); now: its open run's current step, or null.
+  const placed = (tickets, { B, isHead, why, now } = placeCtx()) => {
     return tickets.map(t => {
       const p = B.place.get(outcomeKey(t));
-      const out = { ...t, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id) };
+      const out = { ...t, line: t.line ?? null, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null };
       if (!isHead(t)) return out;
       return p ? { ...out, order: p.pos } : out;
     });
@@ -212,6 +244,23 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const key = `ui:${typeof b.key === 'string' && b.key ? b.key : `note:${randomUUID()}`}`;
       const added = db.addEvent({ key, source: 'ui', type: 'note', ticket: params.id, payload: { text: b.text } });
       json(res, added ? 201 : 200, { key, added });
+    } },
+    // The Done-when line (from 1) of its outcome a ticket serves, or null for none. Any source's ticket: the field is the engine's.
+    { method: 'PUT', path: '/api/tickets/:id/line', handler: async ({ params, req, res }) => {
+      const b = await body(req);
+      const line = b.line;
+      if (line !== null && !(Number.isInteger(line) && line >= 1)) throw httpError(400, 'line must be a whole number from 1, or null');
+      const t = db.ticket(params.id);
+      // A ticket the engine has not pulled yet: keep the line and apply it when the ticket arrives.
+      if (!t) { db.setPendingLine(params.id, line); return json(res, 202, { pending: true }); }
+      if (line !== null) {
+        const outcome = t.outcome ?? t.parent;
+        if (!outcome) throw httpError(400, `${t.id} has no outcome to serve`, { code: 'no_outcome' });
+        if (!db.lines(outcome).some(l => l.line === line)) throw httpError(400, `${outcome} has no Done-when line ${line}`, { code: 'no_line' });
+      }
+      db.setLine(t.id, line);
+      db.wake();
+      json(res, 200, placed([db.ticket(t.id)])[0]);
     } },
     // The controller reopens the ticket when it reads the event; a ticket already open answers again (a double click).
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {
@@ -254,12 +303,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, rows, { 'x-total-count': total });
     } },
     // The controller moves the run when it reads the event; a run already going that way is the same success.
+    { method: 'GET', path: '/api/runs/:id', handler: ({ params, res }) => {
+      const r = record(params.id);
+      if (!r) throw httpError(404, 'no run');
+      json(res, 200, r);
+    } },
     { method: 'POST', path: '/api/runs/:id/cancel', handler: ({ params, res }) => {
       const run = db.run(params.id);
       if (!run) throw httpError(404, 'no run');
       if (!['running', 'waiting', 'interrupted', 'cancelling', 'cancelled'].includes(run.state)) throw httpError(409, `run is ${run.state}`, { details: { state: run.state } });
       db.addEvent({ key: `cancel:${run.id}`, source: 'ui', type: 'cancel', ticket: run.ticket, payload: { run: run.id } });
-      json(res, 200, db.runRecord(run.id));
+      json(res, 200, record(run.id));
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {

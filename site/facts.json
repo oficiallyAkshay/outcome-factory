@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 6878,
+ "lines": 6975,
  "files": 49,
  "dependencies": 0,
  "node": "22.13",
@@ -8,15 +8,15 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 669
+   "lines": 707
+  },
+  {
+   "file": "src/api.mjs",
+   "lines": 583
   },
   {
    "file": "src/controller.mjs",
    "lines": 554
-  },
-  {
-   "file": "src/api.mjs",
-   "lines": 529
   },
   {
    "file": "src/runner.mjs",
@@ -159,6 +159,10 @@
    "lines": 29
   },
   {
+   "file": "src/child.mjs",
+   "lines": 27
+  },
+  {
    "file": "src/scheduler.mjs",
    "lines": 27
   },
@@ -169,10 +173,6 @@
   {
    "file": "adapters/chat.mjs",
    "lines": 24
-  },
-  {
-   "file": "src/child.mjs",
-   "lines": 22
   },
   {
    "file": "adapters/agent/presets.mjs",

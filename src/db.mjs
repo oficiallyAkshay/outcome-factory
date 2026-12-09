@@ -14,7 +14,7 @@ const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
 const COUNTED = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
 const OPEN = `'running','waiting','interrupted','cancelling'`, ENDED = `'done','failed','cancelled','superseded'`;
 const ADDED = {
-  tickets: ['team TEXT', `kind TEXT NOT NULL DEFAULT 'work'`, `intent TEXT NOT NULL DEFAULT 'open'`, 'opened INTEGER', 'seen TEXT', COUNT,
+  tickets: ['team TEXT', `kind TEXT NOT NULL DEFAULT 'work'`, `intent TEXT NOT NULL DEFAULT 'open'`, 'opened INTEGER', 'seen TEXT', 'line INTEGER', COUNT,
     'priority INTEGER NOT NULL DEFAULT 0', `labels TEXT NOT NULL DEFAULT '[]'`],
   runs: [COUNT, 'model TEXT', 'account TEXT', 'cost REAL', 'tokens INTEGER', 'repo_commit TEXT', 'ci_minutes REAL', 'ci_cost REAL', 'end_reason TEXT',
     'epoch INTEGER NOT NULL DEFAULT 0', 'runbook_hash TEXT', 'job_pid INTEGER', 'job_started TEXT'],
@@ -126,6 +126,7 @@ const MIGRATIONS = [
       doneWhen(t.body).forEach((text, i) => db.prepare('INSERT INTO lines (outcome,line,text) VALUES (?,?,?)').run(t.id, i + 1, text));
   },
 ];
+const PENDING_LINE_MS = 7 * 24 * 3600 * 1000;
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
 // The database holds the only copy of the decision records, so VACUUM INTO copies are kept in <db>.snapshots/: one before a
@@ -179,7 +180,7 @@ function migrate(db, path) {
   if (at() > SCHEMA_VERSION) {
     // A database from the earlier 37-step chain has this shape already; only its number differs.
     const hand = at() === 37
-      ? `; this one has the shape already: stop every process that uses it, then run once: UPDATE meta SET value='7' WHERE key='version'` : '';
+      ? `; this one has the shape already: stop every process that uses it, then run once: ALTER TABLE tickets ADD COLUMN line INTEGER; UPDATE meta SET value='7' WHERE key='version'` : '';
     throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION})${hand}`);
   }
   if (at() === SCHEMA_VERSION) return;
@@ -199,7 +200,7 @@ function migrate(db, path) {
 
 const WAKES = new Set(['event', 'run', 'ticket']);
 
-export function open(path = ':memory:', { now = () => Date.now(), copyTo = null } = {}) {
+export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, log = m => console.error(m) } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
   let db;
@@ -295,12 +296,24 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
       const first = cur.stage ?? stageOf({ ...m, intent, opened }, stageFacts(db, [m.id]).get(m.id));
-      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,updated,labels)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
+      // line: a write that does not name it (a tracker pull, which never knows it) keeps the stored one.
+      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,line,updated,labels)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
-        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, updated=excluded.updated, labels=excluded.labels`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, now(), JSON.stringify(m.labels));
+        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels`)
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, (t.line === undefined ? cur.line : t.line) ?? null, now(), JSON.stringify(m.labels));
       if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
+      // A line asked for before the ticket was known (see setLine) lands when the ticket first arrives, if its outcome has that line.
+      if (!cur.id) {
+        const pend = api.pendingLine(t.id);
+        if (pend) {
+          api.dropPendingLine(t.id);
+          const o = m.outcome ?? m.parent;
+          if (t.line !== undefined) { /* the write names its own line */ }
+          else if (o && api.lines(o).some(l => l.line === pend.line)) st('UPDATE tickets SET line=? WHERE id=?').run(pend.line, t.id);
+          else log(`dropped the pending line ${pend.line} for ${t.id}: its outcome has no such Done-when line`);
+        }
+      }
       api.refreshStage(t.id);
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());
@@ -359,6 +372,31 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       });
     },
     lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
+    // The Done-when line a ticket serves (a whole number from 1, or null for none), whatever its source: the field is the engine's, and a tracker pull never clears it.
+    setLine(id, line) {
+      if (line !== null && !(Number.isInteger(line) && line >= 1)) throw new Error('line must be a whole number from 1, or null');
+      return api.tx(() => {
+        if (!api.ticket(id)) return null;
+        st('UPDATE tickets SET line=?, updated=? WHERE id=?').run(line, now(), id);
+        changed('ticket');
+        return api.ticket(id);
+      });
+    },
+    // A line asked for on a ticket the engine does not know yet (a filer made it in the tracker and calls before the next
+    // pull): kept 7 days under intake `pendingLine:<id>`, applied when the ticket first arrives. { line, at } or null.
+    setPendingLine(id, line) {
+      api.prunePendingLines();
+      if (line === null) api.dropPendingLine(id); else api.kv(`pendingLine:${id}`, JSON.stringify({ line, at: now() }));
+    },
+    pendingLine(id) {
+      const v = api.kv(`pendingLine:${id}`);
+      if (v === null) return null;
+      const p = JSON.parse(v);
+      if (now() - p.at > PENDING_LINE_MS) { api.dropPendingLine(id); return null; }
+      return p;
+    },
+    dropPendingLine: id => api.kvDelete(`pendingLine:${id}`),
+    prunePendingLines() { for (const k of api.kvKeys('pendingLine:')) api.pendingLine(k.slice('pendingLine:'.length)); },
     // The line texts as the tracker has them: a new or changed text is an open line, a line past the end is gone.
     readLines(outcome, texts) {
       api.tx(() => {

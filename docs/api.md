@@ -32,7 +32,7 @@ a closed or cancelled ticket to an open state, or a restart lifts a stop, the ru
 makes the ticket `done` or `stopped`.
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
-Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `answer_conflict`, `ticket_owned`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
+Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `answer_conflict`, `ticket_owned`, `no_outcome`, `no_line`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
 
 ## Token
 
@@ -85,6 +85,14 @@ Each Done-when line of an outcome's text is a record (`lines` on the ticket): `l
 changed line is open again, and a tick on the tracker is not a result. The review's RESULT gives one entry per line
 (`lines: [{ line, met, value, evidence }]`), written in one transaction. A `met` verdict is refused while any line is
 not met. Each met line's checkbox is then ticked on the tracker once (a `ticked` entry); nothing else in the text changes.
+
+Each ticket the review writes may give `line`: the outcome's Done-when line it serves (`tickets: [{ title, body, line, blockedBy }]`).
+The engine stores it on the child (`line` on the ticket, null when none); the tracker does not keep it, so a tracker pull or
+webhook never clears it. The `outcome.children` step gives the review each child's `line`.
+
+A runbook step may carry `label`: a short line in plain present tense (`Writing the change`, `Waiting for the merge`). A ticket's
+`now` and every step row (`GET /api/runs/:id`, the stream's `step` messages) carry the label from the runbook the run started
+with, or null.
 
 A run carries `epoch`, which a takeover (a claim, or a move to running from another state) adds one to; a job renews its claim only at the epoch
 it started under, so a job that lost its run stops. A run that ends carries `end_reason`: `keep_open` (a review that wrote more work or asked, so
@@ -180,7 +188,7 @@ event: run
 data: {"id":"r1","ticket":"T-1","state":"running",...}
 
 event: step
-data: {"run":"r1","id":"build","state":"done",...}
+data: {"run":"r1","id":"build/make","state":"done","label":"Writing the change",...}
 
 event: entry
 data: {"key":"...","ticket":"T-1","kind":"stage","body":{"stage":"running"},...}
@@ -209,7 +217,8 @@ the database, so it survives a restart. A row changed twice while the client was
 
 The explain, lane and order that the ticket list adds depend on other tickets, so a ticket, run, outcome or line message is
 followed by a `board` signal: reload the ticket list on it. So is an `entry` message of kind `question`, `answer` or `finding` (they set a ticket's explain and the hold of every ticket of a repository). A line that a re-read removed sends no message; the `board`
-signal covers it.
+signal covers it. A `step` message sends no `board` signal and no `ticket` message: a client that shows a ticket's `now`
+updates it from the `step` messages of `now.run` (each carries `label`), and reads `now` again on the next ticket list.
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
 `/api/config`, `/api/lanes` and `/api/stats` on `config`. It is not replayed after a gap; a client that reconnects reloads them.

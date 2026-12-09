@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.8.0",
+    "version": "0.9.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -31,7 +31,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, no_outcome, no_line, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them."
@@ -138,6 +138,27 @@
               "null"
             ],
             "description": "The lane its outcome lives in (the catch-all lane when no lane names its home), computed on every read: list, detail, place reply and stream. Null when no lane takes it."
+          },
+          "line": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "description": "The Done-when line (from 1) of its outcome (its parent head) that this ticket serves, or null. The review that files the ticket gives it; a ui or cli ticket.upsert may set it; a tracker pull never clears it."
+          },
+          "now": {
+            "description": "What the ticket's open run (running or waiting) is doing: its newest running or waiting step, or null when it has none. label is the step's runbook label, or null. The stream's step messages carry the same label; a ticket message is not sent for a step change.",
+            "type": ["object", "null"],
+            "required": ["run", "step", "label", "state", "at"],
+            "properties": {
+              "run": { "type": "string" },
+              "step": { "type": "string", "description": "The step row id, such as build/make." },
+              "label": { "type": ["string", "null"] },
+              "state": { "type": "string", "enum": ["running", "waiting"] },
+              "at": { "type": "integer", "description": "When the step row was last written (ms since epoch)." }
+            }
+          },
+          "run_lane": {
+            "type": ["string", "null"],
+            "description": "The lane or pool stamped by the ticket's last run start."
           },
           "job": {
             "type": [
@@ -391,6 +412,10 @@
           "at": {
             "type": "integer"
           },
+          "label": {
+            "type": ["string", "null"],
+            "description": "The step's label in the runbook the run started with (a short present-tense line, such as Writing the change), or null when it has none."
+          },
           "change": {
             "type": "integer",
             "description": "The change number of the last write of this row (0 for a row from before the counter)."
@@ -628,6 +653,7 @@
                     "attempts": { "type": "integer" },
                     "output": {},
                     "at": { "type": "integer" },
+                    "label": { "type": ["string", "null"], "description": "The step's label in the runbook the run started with, or null when it has none." },
             "change": { "type": "integer", "description": "The change number of the last write of this row (0 for a row from before the counter)." }
                   }
                 }
@@ -1099,6 +1125,37 @@
         }
       }
     },
+    "/api/tickets/{id}/line": {
+      "put": {
+        "summary": "Set the Done-when line (from 1) of its outcome that a ticket serves, or clear it with null. Any source's ticket: the field is the engine's, and a tracker pull never clears it.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The ticket id." }
+        ],
+        "security": [
+          { "bearer": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["line"],
+                "properties": {
+                  "line": { "type": ["integer", "null"], "minimum": 1, "description": "The Done-when line number of the ticket's outcome, counted from 1; null for none." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "The ticket, the same view GET /api/tickets/{id} gives (with line).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Ticket" } } } },
+          "202": { "description": "No such ticket yet: the line is kept pending for 7 days and applied when the ticket first arrives, if its outcome has that Done-when line.", "content": { "application/json": { "schema": { "type": "object", "required": ["pending"], "properties": { "pending": { "type": "boolean", "const": true } } } } } },
+          "400": { "description": "line is not a whole number from 1 or null; or code no_outcome (the ticket has no outcome or parent to serve); or code no_line (the outcome has no Done-when line with that number).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/tickets/{id}/restart": {
       "post": {
         "summary": "Restart a stopped ticket: it becomes 'ready', so a new run can start. A ticket the tracker cancelled is open again. A repeat on an open ticket answers 200 with it; 409 when it is done.",
@@ -1239,6 +1296,44 @@
           },
           "400": {
             "description": "Bad limit or offset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{id}": {
+      "get": {
+        "summary": "One run's record: model, account, cost, tokens, the commit it started from, the hash of each input, and the inputs that changed when it resumed.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The run id, URL-encoded (it holds a '#')."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such run.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2277,7 +2372,7 @@
     },
     "/api/events": {
       "post": {
-        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes). A note for a ticket that does not exist answers 404. A ticket.upsert for an id that a source other than ui, cli or local owns answers 409; a ticket.upsert may set intent (open, held, closed or cancelled), so an owner can hold or cancel a goal or a filed child (ticket_owned).",
+        "summary": "Add an event (idempotent by key). The source is set to ui; the type must be ticket.upsert or note, else 400 (restart, place and goal have their own routes). A note for a ticket that does not exist answers 404. A ticket.upsert for an id that a source other than ui, cli or local owns answers 409; a ticket.upsert may set intent (open, held, closed or cancelled), so an owner can hold or cancel a goal or a filed child (ticket_owned), and line (the Done-when line of its outcome it serves, from 1, or null).",
         "security": [
           {
             "bearer": []

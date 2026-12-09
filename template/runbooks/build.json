@@ -1,12 +1,12 @@
 { "id": "build", "description": "Build a ticket, push it, open or reuse a pull request, arm the merge, wait for it to merge and, when the config names a deploy, for the deploy.",
   "steps": [
-    { "id": "make", "kind": "agent", "index": "index/build.md", "retries": 1 },
-    { "id": "check", "kind": "code", "run": "repo.check", "command": "true", "onFail": "make", "maxRedo": 2,
+    { "id": "make", "label": "Writing the change", "kind": "agent", "index": "index/build.md", "retries": 1 },
+    { "id": "check", "label": "Running the checks", "kind": "code", "run": "repo.check", "command": "true", "onFail": "make", "maxRedo": 2,
       "description": "The repository's own quick check before a push (set command, such as npm test); a failure goes back to make." },
-    { "id": "push", "kind": "code", "run": "github.push", "retries": 1, "onFail": "make", "maxRedo": 2 },
-    { "id": "pr", "kind": "code", "run": "github.pr.open", "retries": 1 },
-    { "id": "arm", "kind": "code", "run": "github.pr.arm", "retries": 1 },
-    { "id": "merged", "kind": "wait", "until": "github.pr.merged", "onConflict": "make", "maxRedo": 2 },
-    { "id": "deployed", "kind": "wait", "until": "github.deploy.done", "description": "Held until the deploy of the merged commit is done; met at once when the repository config names no deploy." },
-    { "id": "report", "kind": "code", "run": "tracker.comment" }
+    { "id": "push", "label": "Pushing the branch", "kind": "code", "run": "github.push", "retries": 1, "onFail": "make", "maxRedo": 2 },
+    { "id": "pr", "label": "Opening the pull request", "kind": "code", "run": "github.pr.open", "retries": 1 },
+    { "id": "arm", "label": "Waiting for the checks", "kind": "code", "run": "github.pr.arm", "retries": 1 },
+    { "id": "merged", "label": "Waiting for the merge", "kind": "wait", "until": "github.pr.merged", "onConflict": "make", "maxRedo": 2 },
+    { "id": "deployed", "label": "Waiting for the deploy", "kind": "wait", "until": "github.deploy.done", "description": "Held until the deploy of the merged commit is done; met at once when the repository config names no deploy." },
+    { "id": "report", "label": "Writing the report", "kind": "code", "run": "tracker.comment" }
   ] }
