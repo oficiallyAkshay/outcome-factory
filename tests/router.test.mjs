@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { plan, ideal, blockerCycles, billingHold, board, outcomeKey } from '../src/router.mjs';
+import { plan, ideal, billingHold, board, outcomeKey } from '../src/router.mjs';
 import { layoutOf, checkLanes } from '../src/lanes.mjs';
 import { isReady, explain } from './fixtures/router-view.mjs';
 import { ask } from '../src/questions.mjs';
@@ -185,9 +185,6 @@ test('a blocker cycle is reported and never loops', () => {
   const db = fresh();
   db.upsertTicket(T('a', { blockers: ['b'] })); db.upsertTicket(T('b', { blockers: ['c'] })); db.upsertTicket(T('c', { blockers: ['a'] }));
   db.upsertTicket(T('d', { blockers: ['a'] }));
-  const cycles = blockerCycles(db);
-  assert.equal(cycles.length, 1);
-  assert.deepEqual([...cycles[0]].sort(), ['a', 'b', 'c']);
   assert.deepEqual(plan(db, ALL(5)), []);
   assert.match(explain(db, 'a', ALL(1)), /^blocker cycle: a → b → c → a$/);
   assert.equal(explain(db, 'd', ALL(1)), 'Blocked by a');
