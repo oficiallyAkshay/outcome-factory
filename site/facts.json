@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 7560,
+ "lines": 7573,
  "files": 51,
  "dependencies": 0,
  "node": "22.13",
@@ -8,7 +8,7 @@
  "rows": [
   {
    "file": "src/db.mjs",
-   "lines": 845
+   "lines": 856
   },
   {
    "file": "src/api.mjs",
@@ -24,7 +24,7 @@
   },
   {
    "file": "src/runner.mjs",
-   "lines": 371
+   "lines": 372
   },
   {
    "file": "adapters/github.mjs",
@@ -135,12 +135,12 @@
    "lines": 53
   },
   {
-   "file": "src/restart.mjs",
+   "file": "src/error-kind.mjs",
    "lines": 52
   },
   {
-   "file": "src/error-kind.mjs",
-   "lines": 51
+   "file": "src/restart.mjs",
+   "lines": 52
   },
   {
    "file": "adapters/tracker/local.mjs",

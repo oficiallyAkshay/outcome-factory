@@ -17,7 +17,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const apply = async db => { const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }], slots: 1, paused: true }); await c.tick(); await c.settle(); };
 
 async function serve(db, opts = {}) {
-  const srv = createApi(db, opts).listen(0);
+  const srv = createApi(db, opts).listen(0, '127.0.0.1'); // the address the test calls: a wildcard bind can share its port number with another test file's server
   await new Promise(r => srv.once('listening', r));
   return { srv, base: `http://127.0.0.1:${srv.address().port}` };
 }
