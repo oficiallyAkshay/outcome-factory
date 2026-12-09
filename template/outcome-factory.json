@@ -16,6 +16,5 @@
     "github": { "repo": "owner/repo" },
     "agent": { "preset": "claude-code", "permissionMode": "bypassPermissions", "timeout": 1800 }
   },
-  "dotfiles": { "dotfiles/gitconfig": "~/.outcome-factory/gitconfig" },
   "tools": "tools.json"
 }

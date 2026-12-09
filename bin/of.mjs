@@ -119,7 +119,6 @@ const commands = {
     if (!src) return console.log('usage: outcome-factory install <git url or folder> [--dir <where to clone>] [--no-service]');
     const r = await install(src, { dir: o.dir && resolve(o.dir), service: !o['no-service'] });
     console.log(`config ${r.config}`);
-    for (const l of r.links) console.log(`${l.ok ? 'PASS' : 'FAIL'} link ${l.to}: ${l.state}${l.fix ? ` (fix: ${l.fix})` : ''}`);
     for (const t of r.tools) console.log(`${t.missing ? 'SKIP' : t.ok ? 'PASS' : 'FAIL'} tool ${t.name}${t.fix ? ` (fix: ${t.fix})` : ''}`);
     if (r.service) console.log(`service file ${r.service.path}; start it with: ${r.service.start.join(' ')}`);
     const d = await doctor(r.config);

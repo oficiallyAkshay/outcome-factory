@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, lstatSync, readlinkSync, cpSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ import { loadConfig } from '../src/config.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const tmp = p => mkdtempSync(join(tmpdir(), p));
 
-// A config repository like the template, with one dotfile and one tool.
+// A config repository like the template, with one tool.
 function configRepo() {
   const dir = tmp('of-cfg-');
   cpSync(join(root, 'template'), dir, { recursive: true });
@@ -21,10 +21,8 @@ function configRepo() {
 }
 const okRun = async () => 'ok\n';
 
-test('install links the dotfiles it lists, checks its tools and writes the service', async () => {
+test('install checks its tools and writes the service', async () => {
   const src = configRepo(), home = tmp('of-home-');
-  mkdirSync(join(home, '.outcome-factory'));
-  writeFileSync(join(home, '.outcome-factory/gitconfig'), 'mine\n');
   const seen = [];
   const run = async (cmd, args) => { seen.push([cmd, ...args].join(' ')); if (cmd === 'missing-tool') throw new Error('not found'); return 'v1\n'; };
   const cfg = JSON.parse(readFileSync(join(src, 'outcome-factory.json'), 'utf8'));
@@ -32,17 +30,11 @@ test('install links the dotfiles it lists, checks its tools and writes the servi
   writeFileSync(join(src, 'outcome-factory.json'), JSON.stringify(cfg));
   writeFileSync(join(src, 'tools.json'), JSON.stringify([{ name: 'git', check: ['git', '--version'], install: 'get git' }, { name: 'missing-tool', install: 'get it' }]));
   const r = await install(src, { home, run, os: 'darwin' });
-  const link = join(home, '.outcome-factory/gitconfig');
-  assert.ok(lstatSync(link).isSymbolicLink());
-  assert.equal(readlinkSync(link), join(src, 'dotfiles/gitconfig'));
-  assert.equal(readFileSync(join(home, '.outcome-factory/gitconfig.bak'), 'utf8'), 'mine\n', 'an existing file is kept aside, never lost');
   assert.ok(seen.includes('git --version'));
   assert.deepEqual(r.tools.map(t => [t.name, t.ok]), [['git', true], ['missing-tool', false]]);
   assert.match(r.tools[1].fix, /get it/);
   assert.match(readFileSync(r.service.path, 'utf8'), new RegExp(join(src, 'outcome-factory.json')));
   assert.equal(r.ok, false, 'a missing tool fails the install');
-  const again = await install(src, { home, run: okRun, os: 'darwin' });
-  assert.equal(again.links[0].state, 'linked already');
 });
 
 test('install clones a config repository from a git url, and pulls it the next time', async () => {
@@ -106,7 +98,6 @@ test('the template runs every job in a lane or a pool and has a README that expl
   for (const k of Object.keys(JSON.parse(readFileSync(join(root, 'template/outcome-factory.json'), 'utf8')))) assert.match(readme, new RegExp('`' + k + '`'), `README misses ${k}`);
   for (const k of ['id', 'key', 'values', 'catchAll', 'slots', 'jobs', 'order']) assert.match(readme, new RegExp('`' + k + '`'));
   assert.ok(Array.isArray(JSON.parse(readFileSync(join(root, 'template/tools.json'), 'utf8'))));
-  for (const from of Object.keys(cfg.dotfiles)) assert.ok(existsSync(join(root, 'template', from)));
 });
 
 test('the CLI runs doctor and prints a pass or fail line per check', () => {

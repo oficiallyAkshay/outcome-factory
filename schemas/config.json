@@ -12,7 +12,6 @@
  "code":{"x-reload":"job","type":"string","minLength":1,"maxLength":1000},
  "lanes":{"x-reload":"live","type":"array","items":{"$ref":"lane"}},
  "pools":{"x-reload":"live","type":"array","items":{"$ref":"pool"}},
- "dotfiles":{"x-reload":"job","type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":1000}},
  "tools":{"x-reload":"job","type":"string","minLength":1,"maxLength":1000},
  "companions":{"x-reload":"job","type":"object","additionalProperties":false,"properties":{"agent":{"type":["string","null"],"minLength":1,"maxLength":100},"logins":{"type":["string","null"],"minLength":1,"maxLength":100},"cleanup":{"type":["string","null"],"minLength":1,"maxLength":100},"resources":{"type":["string","null"],"minLength":1,"maxLength":100}}},
  "update":{"x-reload":"live","type":"object","additionalProperties":false,"properties":{"auto":{"type":"boolean"},"everyHours":{"type":"number","exclusiveMinimum":0,"maximum":500}}},

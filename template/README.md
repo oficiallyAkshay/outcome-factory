@@ -4,7 +4,7 @@ This folder is a config repository for Outcome Factory. Keep it in git. The engi
 it reads them from here.
 
 ```
-outcome-factory install <git url or folder>   # clone, link dotfiles, check tools, write the service
+outcome-factory install <git url or folder>   # clone, check tools, write the service
 outcome-factory doctor                         # check this machine; each line says PASS or FAIL and the fix
 ```
 
@@ -19,7 +19,6 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `runbooks/*.json` | One runbook per job kind: the steps that make a ticket's goal true. |
 | `workflows/*.json` | A workflow: a runbook made of other runbooks, run in order. |
 | `index/*.md` | The index file an agent step starts from: what to read and what to do. |
-| `dotfiles/` | Files that `install` links into the home folder. |
 | `tools.json` | The tools this config needs. `install` checks each one. |
 
 ## `outcome-factory.json`
@@ -37,7 +36,6 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `lanes` | | The lanes. Each outcome lives in one lane and its tickets run there. See below. |
 | `pools` | `[]` | Pools of slots for some jobs (triage, review) over every lane. See below. |
 | `adapters` | | How the engine reaches the outside. See below. |
-| `dotfiles` | `{}` | `{ "<file here>": "<place in the home folder>" }`. `~/` means the home folder. A file already at the place is kept as `<place>.bak`. |
 | `tools` | none | The file that lists the tools, usually `tools.json`. |
 | `$schema` | none | The schema file, for editor checks. |
 | `version` | none | The config format version. |
