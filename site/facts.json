@@ -1,6 +1,6 @@
 {
  "date": "2026-12-09",
- "lines": 6881,
+ "lines": 6878,
  "files": 49,
  "dependencies": 0,
  "node": "22.13",
@@ -135,12 +135,12 @@
    "lines": 52
   },
   {
-   "file": "src/policy.mjs",
-   "lines": 49
-  },
-  {
    "file": "src/lanes.mjs",
    "lines": 48
+  },
+  {
+   "file": "src/policy.mjs",
+   "lines": 46
   },
   {
    "file": "adapters/tracker/local.mjs",

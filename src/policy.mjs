@@ -21,9 +21,6 @@ export const DEFAULT_LIMITS = {
   pushSeconds: 300,        // a git push, a worktree's other git calls, and an agent reply to a note, end after this long
   killGraceSeconds: 5,     // a timed-out command gets SIGTERM, then SIGKILL after this long
   clockJumpSeconds: 5,     // a wall clock that runs this far ahead of the monotonic one holds claim reclaim for a ttl
-  pullBackoffSeconds: 30,  // the base wait after a failed tracker pull; it doubles per failure in a row (config key pullBackoffSeconds wins)
-  pullBackoffMaxMinutes: 15, // the longest such wait (config key pullBackoffMaxMinutes wins)
-  webhookFallbackMinutes: 10, // with webhooks registered, the tracker pull runs once per this long (config key webhooks.fallbackMinutes wins)
 };
 
 // How many times a write to the tracker is tried before its failure is recorded on the ticket (the Linear push and the post of a question).
