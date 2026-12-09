@@ -110,7 +110,7 @@ export function saveSettings(file, change) {
   return settings(file);
 }
 
-export function writeConfig(file, raw) {
+function writeConfig(file, raw) {
   const tmp = `${resolve(file)}.tmp`;
   writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n');
   renameSync(tmp, resolve(file));
@@ -218,7 +218,7 @@ export function restartKeys(before, after, levels = ['job', 'boot']) {
 // The loaded-config fields that come from a boot key (x-reload boot). A reload keeps these at the values the engine
 // booted with, so the controller, the stray sweep, the pull cadence and the cutover gate agree with the running jobs
 // until a restart. (The runbooks folder name is a boot key too, but the runbook files in it are live, so it is not pinned.)
-export const BOOT_FIELDS = ['adapters', 'webhooks', 'cutover', 'cors', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
+const BOOT_FIELDS = ['adapters', 'webhooks', 'cutover', 'cors', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
 export function bootView(pinned, next) {
   const out = { ...next };
   for (const k of BOOT_FIELDS) if (k in pinned) out[k] = pinned[k]; else delete out[k];

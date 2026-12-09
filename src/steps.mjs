@@ -41,7 +41,7 @@ export function builtins(adapters, rules = {}) {
     'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
-      db.setPr(run, prNumber({ url })); // the run's one pull request fact: later steps and the controller read it, never an output
+      db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1])); // the run's one pull request fact: later steps and the controller read it, never an output
       return url;
     },
     'github.pr.arm': async ({ db, run, ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(pullOf(db, run))),
@@ -93,9 +93,9 @@ export function builtins(adapters, rules = {}) {
       // One that falls behind again and again (other pull requests merge first, each update starts the checks again) is
       // updated at most limits.transientTries times in a run: the policy count of short faults a step waits out.
       if (behind) {
-        const done = db.keyed(`behind:${run}:`).length;
+        const done = Number(db.meta(`behind:${run}`) ?? 0);
         if (done >= (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) throw Object.assign(new Error(`pull request ${n} fell behind its base ${done} times: it is not updated again`), { kind: 'fatal' });
-        db.addEntry({ ticket: ticket.id, kind: 'finding', body: { updated: n }, key: `behind:${run}:${done + 1}` });
+        db.meta(`behind:${run}`, done + 1);
         await hub(ticket).updateBranch?.(n);
         return false;
       }
@@ -183,19 +183,6 @@ function branchOf(ticket, outputs, step, prefix) {
   if (typeof outputs.branch === 'string') return outputs.branch;
   for (const v of Object.values(outputs)) if (v && typeof v.branch === 'string') return v.branch;
   return branchFor(ticket.id, prefix);
-}
-
-// The pull request number comes only from an output that IS a pull request URL: a string that is exactly the URL
-// (what github.pr.open returns), or an object whose url field is exactly one. Free text (an agent's result that
-// mentions another pull request) is never scanned.
-const PR_URL = /^\s*https?:\/\/[^\s]+\/pull\/(\d+)\/?\s*$/;
-export function prNumber(outputs) {
-  for (const v of Object.values(outputs)) {
-    const s = typeof v === 'string' ? v : (v && typeof v.url === 'string' ? v.url : null);
-    const m = s !== null && s.match(PR_URL);
-    if (m) return Number(m[1]);
-  }
-  throw new Error('no pull request in earlier outputs');
 }
 
 // The closing comment: what the agent says it did, and the pull request, in two plain lines.

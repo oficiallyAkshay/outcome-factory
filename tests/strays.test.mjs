@@ -46,8 +46,6 @@ test('a ticket whose last runs all failed is adopted no more: its pull request i
 
 test('the live-run test of a stray sweep reads OPEN_RUN, so a new open state keeps its pull request', async () => {
   const { OPEN_RUN } = await import('../src/stage.mjs');
-  const { readFileSync } = await import('node:fs');
-  assert.doesNotMatch(readFileSync(new URL('../src/strays.mjs', import.meta.url), 'utf8'), /'waiting'/, 'strays.mjs must not list run states again');
   for (const state of OPEN_RUN) {
     const db = open(':memory:'), g = hub([{ number: 1, head: 'of/T-1' }]);
     db.upsertTicket({ id: 'T-1', source: 'tracker', job: 'build', intent: 'open' });

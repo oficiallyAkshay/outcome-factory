@@ -2,7 +2,8 @@
 // fails, a tick that never finishes) or a boot-failed file (a boot that fails), read by status and doctor.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -92,5 +93,21 @@ test('an engine that fails to boot exits with its reason in the file, and status
     const status = run('status');
     assert.match(status.stdout, /fault: boot failed .*runbooks refused[\s\S]*no code step: nope/);
     assert.match(status.stdout, /last tick finished never/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('reading the engine faults never migrates or snapshots the database', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-faults-'));
+  try {
+    const path = join(dir, 'work.db');
+    const db = open(path);
+    fault(db, 'tick', new Error('late'));
+    db.raw.exec(`UPDATE meta SET value='34' WHERE key='version'`);
+    db.close();
+    assert.match(engineFaults(path)[0], /tick: late/);
+    const raw = new DatabaseSync(path, { readOnly: true });
+    assert.equal(raw.prepare(`SELECT value FROM meta WHERE key='version'`).get().value, '34');
+    raw.close();
+    assert.equal(existsSync(`${path}.snapshots`), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

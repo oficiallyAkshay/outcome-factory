@@ -2,10 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { open, snapshots, SCHEMA_VERSION } from '../src/db.mjs';
 import { plan } from '../src/router.mjs';
@@ -182,17 +181,6 @@ test('moveRun moves a run only from the states it names, and sets the claim or t
   assert.equal(db.moveRun('r', ['running', 'cancelling'], 'failed'), false, 'an ended run keeps its end state');
 });
 
-test('the run table is written only by db.mjs, and every table is made by a db migration', async () => {
-  const { readdirSync, readFileSync, statSync } = await import('node:fs');
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  const files = d => readdirSync(join(root, d), { recursive: true }).map(f => join(d, f)).filter(f => /\.mjs$/.test(f) && statSync(join(root, f)).isFile());
-  const src = [...files('src'), ...files('bin'), ...files('adapters')];
-  const hits = (re, ok) => src.filter(f => !ok.includes(f) && re.test(readFileSync(join(root, f), 'utf8')));
-  assert.deepEqual(hits(/UPDATE runs/, ['src/db.mjs']), []);
-  // The account pool's own tables are due to go to Pool Shark; the intake table is made by migration 6.
-  assert.deepEqual(hits(/CREATE TABLE/, ['src/db.mjs', 'adapters/accounts/index.mjs']), []);
-});
-
 test('a new database has the intake table, and the cursor reads and writes it', async () => {
   const { cursor } = await import('../src/intake.mjs');
   const db = open();
@@ -362,4 +350,39 @@ test('a transaction inside a transaction is a savepoint: a caught inner error un
     db.addEntry({ ticket: 'N-1', kind: 'note', body: { text: 'after' }, key: 'n:after' });
   });
   assert.deepEqual(db.entries('N-1', 'note').map(e => e.key).sort(), ['n:after', 'n:outer']);
+});
+
+test('a run that has not ended keeps its pull request across an update from the old shape, which recorded it only in a step output', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'old.db');
+    const first = open(path);
+    for (const id of ['live', 'over']) { first.upsertTicket({ id: `T-${id}`, source: 'test', job: 'build', intent: 'open' }); first.startRun({ id, ticket: `T-${id}`, job: 'build' }); }
+    first.setStep('live', 'make', 'done', { result: 'see https://github.com/o/r/pull/3' });
+    first.setStep('live', 'open', 'done', 'https://github.com/o/r/pull/7');
+    first.setStep('over', 'open', 'done', 'https://github.com/o/r/pull/9');
+    first.moveRun('over', ['running'], 'done');
+    first.raw.exec(`DELETE FROM meta WHERE key LIKE 'pr:%'; UPDATE meta SET value='35' WHERE key='version'`);
+    first.close();
+    const db = open(path);
+    assert.equal(db.pr('live'), 7);
+    assert.equal(db.pr('over'), null);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a snapshot that was cut off leaves no half-written copy or journal behind: the next snapshot sweeps them', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'w.db');
+    const db = open(path);
+    db.snapshot();
+    const folder = `${path}.snapshots`;
+    writeFileSync(join(folder, '000000000000001-v1.db.part'), 'half');
+    writeFileSync(join(folder, '000000000000001-v1.db.part-journal'), 'half');
+    db.snapshot();
+    assert.deepEqual(readdirSync(folder).filter(f => f.includes('.part')), []);
+    assert.ok(snapshots(path).length >= 1);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

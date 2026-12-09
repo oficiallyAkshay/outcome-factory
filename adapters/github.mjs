@@ -124,10 +124,10 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       catch (e) { throw pushError(e, branch); }
       return branch;
     },
-    // The branch's changed lines against the base (the remote's default branch unless named), for the outbound
-    // screen, and whether the base already names a text (a host the repository used before).
+    // Every commit the branch adds to the base (the remote's default branch unless named), message and patch, for the
+    // outbound screen (a push sends each commit, not only their net change), and whether the base already names a text (a host the repository used before).
     async diff({ branch, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
-      return String(await run('git', ['diff', '--no-color', '--no-ext-diff', '-M', '-U0', `${remote}/${base}...refs/heads/${branch}`], dir ? { cwd: dir } : undefined));
+      return String(await run('git', ['log', '-p', '--reverse', '--no-color', '--no-ext-diff', '-M', '-U0', '--format=%x00%B', `${remote}/${base}..refs/heads/${branch}`], dir ? { cwd: dir } : undefined));
     },
     async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
       return run('git', ['grep', '-q', '-F', '-e', text, `${remote}/${base}`], dir ? { cwd: dir } : undefined).then(() => true, () => false);
@@ -313,7 +313,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
 }
 
 // pass: all done and none failed; fail: any failed (named); pending: some still run; none: no checks yet.
-export function summarizeChecks(rollup = []) {
+function summarizeChecks(rollup = []) {
   const failing = [], pending = [];
   for (const c of rollup ?? []) {
     const s = classify(c);

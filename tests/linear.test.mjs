@@ -184,7 +184,7 @@ test('a push entry that keeps failing is skipped with a finding, and the entries
   db.upsertTicket({ id: 'T-2', source: 'linear', job: 'build' });
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: failMoves(f.fetchImpl, b => b.variables.i === 'T-1'), pushFrom: 'start' });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' }); db.refreshStage('T-1'); // Linear refuses the move of T-1
-  db.setStage('T-2', 'done');
+  db.setIntent('T-2', 'closed');
   await assert.rejects(t.push(db)); await assert.rejects(t.push(db));
   assert.equal(await t.push(db), 2);
   assert.match(db.entries('T-1', 'finding').at(-1).body.error, /boom/);

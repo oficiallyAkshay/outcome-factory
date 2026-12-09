@@ -302,7 +302,7 @@ export function linear({
         // ticket and stop kind, so a repeat stop of the same kind updates it.
         if (body.stage === 'stopped') {
           const { error: why, kind = 'fatal', class: cls } = db.entries(e.ticket, 'finding').at(-1)?.body ?? {};
-          await api.comment(e.ticket, `The engine stopped work on this ticket (${kind}${cls ? `, ${cls}` : ''})${why ? `: ${String(why).slice(0, 500)}` : '.'}`, `stop:${e.ticket}:${kind}`);
+          await this.comment(e.ticket, `The engine stopped work on this ticket (${kind}${cls ? `, ${cls}` : ''})${why ? `: ${String(why).slice(0, 500)}` : '.'}`, `stop:${e.ticket}:${kind}`);
         }
         if (map.out[body.stage]) await move(e.ticket, map.out[body.stage]);
         } catch (err) {

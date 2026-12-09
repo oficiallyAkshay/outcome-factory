@@ -1672,59 +1672,6 @@
         }
       }
     },
-      "/api/outcomes/{id}": {
-        "get": {
-          "summary": "One outcome.",
-          "security": [
-            {
-              "bearer": []
-            }
-          ],
-          "parameters": [
-            {
-              "name": "id",
-              "in": "path",
-              "required": true,
-              "schema": {
-                "type": "string"
-              },
-              "description": "The outcome id."
-            }
-          ],
-          "responses": {
-            "200": {
-              "description": "The outcome.",
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/OutcomeView"
-                  }
-                }
-              }
-            },
-            "401": {
-              "description": "No token or a wrong one.",
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/Error"
-                  }
-                }
-              }
-            },
-            "404": {
-              "description": "No such outcome.",
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/Error"
-                  }
-                }
-              }
-            }
-          }
-        }
-      },
     "/api/outcomes/{id}/place": {
       "put": {
         "summary": "Place an outcome in its lane: its order there.",
@@ -1780,7 +1727,7 @@
             }
           },
           "400": {
-            "description": "An order that is missing or not a whole number, or a body with a wave (waves are removed).",
+            "description": "An order that is missing or not a whole number.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1911,10 +1858,6 @@
                           "type": "integer"
                         }
                       }
-                    },
-                    "tick_age_ms": {
-                      "type": ["integer", "null"],
-                      "description": "How long ago the engine's last tick finished; null before the first. A loop that is stuck shows as a growing number, and an alarm with key engine:stalled follows."
                     },
                     "capacity_until": {
                       "type": [

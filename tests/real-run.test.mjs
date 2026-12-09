@@ -16,7 +16,7 @@ const asTicket = ({ stage, ...t }) => ({ ...t, source: 'linear' }); // the track
 test('a ticket keeps its body through the database, also across a stage change', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 's', title: 'Fix it', body: 'Current: x. Expected: y.' });
-  db.setStage('T-1', 'ready');
+  db.setIntent('T-1', 'open');
   assert.equal(db.ticket('T-1').body, 'Current: x. Expected: y.');
 });
 

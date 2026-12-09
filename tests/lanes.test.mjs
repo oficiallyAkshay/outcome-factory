@@ -181,7 +181,7 @@ test('a running build whose ticket the tracker stops ends at once and stays stop
   const ctl = createController(db, { lanes: [lane('x', 'live')], slots: 1, runbooks, code: slow });
   assert.equal(await ctl.tick(), 1);
   assert.ok(await until(() => release));
-  db.setStage('w2', 'stopped');
+  db.setIntent('w2', 'cancelled');
   await ctl.tick();
   assert.equal(db.runs()[0].state, 'cancelling');
   release();

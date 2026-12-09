@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync } from 'node:fs';
 import { dirname, basename, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
-import { stageOf, stageFacts, openQuestionRows, intentOfStage, doneWhen, OPEN_RUN } from './stage.mjs';
+import { stageOf, stageFacts, openQuestionRows, doneWhen, OPEN_RUN } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 
 
@@ -235,6 +235,10 @@ const MIGRATIONS = [
     BEGIN SELECT RAISE(ABORT, 'a run state is not known'); END;`,
   // 35: the wake question of a waiting run (an event of its ticket since a time) reads this index, not the whole events table.
   `CREATE INDEX IF NOT EXISTS events_ticket_at ON events(ticket, at, type);`,
+  // 36: the run's pull request is one recorded fact (meta pr:<run>); a run that has not ended gets it from the step output that held the URL.
+  `INSERT OR IGNORE INTO meta (key,value) SELECT 'pr:'||run, CAST(substr(u, instr(u,'/pull/')+6) AS INTEGER)
+    FROM (SELECT run, json_extract(output, CASE json_type(output) WHEN 'text' THEN '$' ELSE '$.url' END) u FROM steps WHERE run IN (SELECT id FROM runs WHERE ended IS NULL))
+    WHERE u LIKE 'http%/pull/%' GROUP BY run;`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -250,12 +254,18 @@ function snapshot(db, path, version, at = Date.now()) {
   mkdirSync(dir, { recursive: true });
   const name = `${String(at).padStart(15, '0')}-v${version}.db`;
   const tmp = join(dir, `${name}.part`);
-  rmSync(tmp, { force: true });
-  db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`);
+  const drop = () => { rmSync(tmp, { force: true }); rmSync(`${tmp}-journal`, { force: true }); };
+  drop();
+  // A copy that fails (a full disk) must not keep the last free space with its half file.
+  try { db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`); } catch (e) { drop(); throw e; }
   renameSync(tmp, join(dir, name));
   return join(dir, name);
 }
-const prune = path => { for (const old of snapshots(path).slice(KEEP)) rmSync(old, { force: true }); };
+// The newest KEEP copies stay; a half copy that a kill left behind goes too.
+const prune = path => {
+  for (const old of snapshots(path).slice(KEEP)) rmSync(old, { force: true });
+  try { for (const f of readdirSync(snapDir(path))) if (f.includes('.part')) rmSync(join(snapDir(path), f), { force: true }); } catch { /* no folder yet */ }
+};
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
 function refuse(path, why) {
   const newest = snapshots(path)[0];
@@ -289,9 +299,6 @@ function migrate(db, path) {
 }
 
 const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the controller across processes
-
-const CHANGE_TABLES = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
-const rowTable = t => { if (!CHANGE_TABLES.includes(t)) throw new Error(`no change-numbered table ${t}`); return t; };
 
 export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -442,13 +449,13 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     page(table, { after = null, limit, offset }) {
       const order = after !== null ? 'change' : table === 'runs' ? 'started DESC, id' : 'rank DESC, id';
       const where = after !== null ? 'WHERE change > ?' : '', args = after !== null ? [after] : [];
-      const rows = st(`SELECT * FROM ${rowTable(table)} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset);
+      const rows = st(`SELECT * FROM ${table} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset);
       return { rows: table === 'tickets' ? rows.map(row) : rows, total: st(`SELECT count(*) n FROM ${table} ${where}`).get(...args).n };
     },
-    // For the change stream: the rows of a change-numbered table changed after a change number, the newest change number, and how many changed after one.
-    changesAfter: (table, after) => st(`SELECT * FROM ${rowTable(table)} WHERE change > ? ORDER BY change`).all(after),
-    topChange: table => st(`SELECT max(change) m FROM ${rowTable(table)}`).get().m ?? 0,
-    countAfter: (table, after) => st(`SELECT count(*) n FROM ${rowTable(table)} WHERE change > ?`).get(after).n,
+    // For the change stream (the table names are the engine's own literals): the rows of a change-numbered table changed after a change number, the newest change number, and how many changed after one.
+    changesAfter: (table, after) => st(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`).all(after),
+    topChange: table => st(`SELECT max(change) m FROM ${table}`).get().m ?? 0,
+    countAfter: (table, after) => st(`SELECT count(*) n FROM ${table} WHERE change > ?`).get(after).n,
     stageCounts: () => Object.fromEntries(st('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n])),
     stoppedIds: () => st(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(r => r.id),
     // The one writer of the stage cache: derive the ticket's stage (stage.mjs) and store it when it differs, with a
@@ -478,11 +485,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
         st(`UPDATE tickets SET intent=CASE intent WHEN 'cancelled' THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(now(), id);
         return api.refreshStage(id);
       });
-    },
-    // A ticket stated by a stage name (done, stopped, or open), then its stage refreshed. lane: the lane it runs in.
-    setStage(id, stage, extra = {}) {
-      const t = api.ticket(id);
-      if (t) api.upsertTicket({ id, source: t.source, ...extra, intent: intentOfStage(stage) });
     },
     // An outcome's Done-when lines in order: { line, text, state, value, evidence, run, at }. line counts from 1.
     lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
@@ -636,7 +638,6 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
     },
     runs: () => st('SELECT * FROM runs').all(),
-    // The runs in any of these states.
     // The runs of these states that opened a pull request and are not yet marked disarmed: one query, so a long history of cancelled runs costs the tick nothing.
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),

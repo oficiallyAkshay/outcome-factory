@@ -11,6 +11,7 @@ import { answer, takeNote } from '../src/questions.mjs';
 import { open } from '../src/db.mjs';
 import { github } from '../adapters/github.mjs';
 import { exec } from '../adapters/exec.mjs';
+import { linear } from '../adapters/tracker/linear.mjs';
 import { screenDiff, screenState } from '../src/screen.mjs';
 import { replyJob } from '../src/questions.mjs';
 
@@ -286,4 +287,47 @@ test('outbound-screen-state-says-whether-private-words-are-screened', () => {
   const bad = screenState({ wordsFile: join(dir(), 'gone.txt') });
   assert.equal(bad.ok, false);
   assert.match(bad.detail, /cannot be read/);
+});
+
+test('outbound-screen-the-stop-comment-of-the-tracker-push-is-screened', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'linear', job: 'build', intent: 'cancelled' });
+  const sent = [];
+  const fetchImpl = async (u, init) => {
+    const b = JSON.parse(init.body);
+    if (/commentCreate/.test(b.query)) sent.push(b.variables.b);
+    const data = /commentCreate/.test(b.query) ? { commentCreate: { success: true } } : /workflowStates/.test(b.query) ? { workflowStates: { nodes: [] } } : {};
+    return new Response(JSON.stringify({ data }), { status: 200, headers: new Headers({ 'x-ratelimit-requests-remaining': '1000' }) });
+  };
+  const out = screened({ tracker: linear({ apiKey: 'k', team: 'T', fetchImpl, pushFrom: 'start', states: { out: { stopped: null } } }) }, { screen: { wordsFile: wordsFile('secret project') }, db });
+  db.addEntry({ ticket: 'T-1', kind: 'finding', body: { kind: 'fatal', error: 'ENOENT the Secret Project file' }, key: 'f1' });
+  db.addEntry({ ticket: 'T-1', kind: 'stage', body: { stage: 'stopped' }, key: 'stage:T-1:stopped:1' });
+  await assert.rejects(out.tracker.push(db), /outbound screen stopped/);
+  assert.deepEqual(sent, []);
+});
+
+test('outbound-screen-reads-every-commit-that-leaves-not-only-the-net-diff', async () => {
+  const root = dir(), remote = join(root, 'remote.git'), repo = join(root, 'repo');
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'init.defaultBranch=main', ...a], { stdio: 'pipe' });
+  g('init', '-q', '--bare', remote);
+  g('clone', '-q', remote, repo);
+  writeFileSync(join(repo, 'a.js'), 'x\n');
+  g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'base'); g('-C', repo, 'push', '-q', 'origin', 'HEAD:main');
+  g('-C', repo, 'remote', 'set-head', 'origin', 'main');
+  g('-C', repo, 'checkout', '-qb', 'of/T-1');
+  const hub = github({ cwd: repo, run: exec, guard: { before: async () => {}, exhausted() {} } });
+  const pushed = [];
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
+  const adapters = screened({ github: { ...hub, push: async a => pushed.push(a.branch) } }, { screen: { wordsFile: wordsFile('secret project') }, db });
+  // A line added and removed again: the net diff is empty, but the first commit leaves with the branch.
+  writeFileSync(join(repo, 'n.txt'), 'the secret project\n'); g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'add');
+  g('-C', repo, 'rm', '-q', 'n.txt'); g('-C', repo, 'commit', '-qm', 'tidy');
+  assert.equal((await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }))).blocked, true);
+  // A commit message leaves too.
+  g('-C', repo, 'reset', '-q', '--hard', 'origin/main');
+  writeFileSync(join(repo, 'm.txt'), 'ok\n'); g('-C', repo, 'add', '.'); g('-C', repo, 'commit', '-qm', 'for the Secret Project');
+  assert.equal((await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }))).blocked, true);
+  assert.deepEqual(pushed, []);
+  rmSync(root, { recursive: true, force: true });
 });

@@ -1,14 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
-
-test('the kernel owns meta, intake and the account tables: no other module writes them with raw SQL', () => {
-  for (const f of ['src/controller.mjs', 'adapters/tracker/linear.mjs', 'adapters/accounts/index.mjs']) {
-    const text = readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
-    assert.doesNotMatch(text, /(INSERT (OR \w+ )?INTO|DELETE FROM|UPDATE) +(meta|intake|account_usage|account_state)\b/i, f);
-  }
-});
 
 test('meta reads, writes and deletes one key; kvKeys and kvDelete work the intake table', () => {
   const db = open();

@@ -110,14 +110,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head,
             text: e.conflict
               ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run the tests again and commit. ${String(e.message ?? e)}`
-              : `The pull request's checks failed. Read each failing check's log (gh pr checks, gh run view --log-failed), fix the cause in this branch, run those tests again and commit. ${String(e.message ?? e)}` });
+              : `The pull request's checks failed. Read each failing check's log, fix the cause in this branch, run those tests again and commit. ${String(e.message ?? e)}` });
           if (r) return r;
         }
         return failStep(db, run, sid, e, rules.classes);
       }
       // The waiting step names the events that wake it (its check's `wake`); the controller checks it again only then.
       if (!met) { db.setStep(run, sid, 'waiting', check.wake ? { wake: check.wake } : null); return { state: 'waiting', step: sid }; }
-      db.setStep(run, sid, 'done', true); outputs[step.id] = true; continue;
+      db.setStep(run, sid, 'done', true); db.clearAlarm('engine:outage'); outputs[step.id] = true; continue;
     }
     // A step left 'running' was cut off by a crash or a kill. It runs again, but not forever.
     const limit = (step.retries ?? 0) + 1 + resumes;
@@ -180,7 +180,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         noteProof(db, ticket, `${run}:${step.id}`, out?.proof);
         out = capOutput(out, cap);
-        db.setStep(run, sid, 'done', out);
+        db.setStep(run, sid, 'done', out); db.clearAlarm('engine:outage');
         outputs[step.id] = out;
         break;
       } catch (e) {
@@ -239,11 +239,14 @@ function transientLeft(prior, policy = {}, e) {
 
 // The step waits out a short fault: the controller resumes the run once retryAt has passed. `faults` grows the back-off
 // with every fault in a row; `tries` counts only the faults that are no outage.
+const OUTAGE_HOLDS = 12;
 function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const was = prior?.state === 'waiting' ? prior.output ?? {} : {};
   const faults = (was.faults ?? was.tries ?? 0) + 1, tries = (was.tries ?? 0) + (isServerFault(e) ? 0 : 1);
   const retryAt = e?.retryAt ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
   db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e) });
+  // An outage that lasts is said once, for the engine (not each ticket); the next step that passes clears it.
+  if (isServerFault(e) && faults >= OUTAGE_HOLDS) db.alarm({ key: 'engine:outage', text: `steps wait on a fault of the machine (${String(e?.message ?? e).slice(0, 200)})` });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
 

@@ -8,7 +8,7 @@ import { join, extname, normalize, relative, isAbsolute, sep } from 'node:path';
 import { schedule, explain, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
 import { decideLaneMode } from './compare.mjs';
-import { createHooks, trackerHealth, readRaw, tickAge } from './intake.mjs';
+import { createHooks, trackerHealth, readRaw } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { reviewRounds, planGoal, REVIEW_JOB } from './outcomes.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
@@ -30,7 +30,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
-export const API_VERSION = '0.7.0';
+const API_VERSION = '0.7.0';
 
 
 // ?limit=&offset= on a list. The total goes in the x-total-count header; the body stays a plain array.
@@ -345,17 +345,10 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       watcher.config();
       json(res, 200, laneView());
     } },
-    // The id is the outcome key; a head ticket's id reads its outcome too.
-    { method: 'GET', path: '/api/outcomes/:id', handler: ({ params, res }) => {
-      const ctx = placeCtx(), key = outcomeKeyOf(params.id, ctx);
-      if (key === null) throw httpError(404, 'no outcome');
-      json(res, 200, outcomeView(key, ctx));
-    } },
     // Place an outcome in its lane. Body: { before: <id> } or { after: <id> } moves it next to that outcome of the same lane in one
-    // write (the page's drag); { order } sets the raw sort key (an older door). Waves are gone: a body with wave is refused.
+    // write (the page's drag); { order } sets the raw sort key (an older door).
     { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {
       const b = await body(req);
-      if (b.wave !== undefined) throw httpError(400, 'waves are removed; send { before } or { after }, or { order }');
       const rel = ['before', 'after'].filter(k => b[k] !== undefined);
       if (rel.length > 1 || (rel.length && b.order !== undefined)) throw httpError(400, 'send one of before, after or order');
       if (!rel.length) {
@@ -554,7 +547,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       stages,
       lanes: [...L.lanes, ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, slots: l.slots })),
       slots: { used: running.length, total: L.total },
-      tick_age_ms: tickAge(db), // how long ago the last tick finished (null before the first); a dead loop shows as a growing number
       capacity_until: capacityUntil(), // the time every account is exhausted until, or null
       guard: db.guardReason(), // why new runs wait: busy (CPU or memory) or low disk, or null
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
@@ -583,7 +575,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const url = parseUrl(req.url);
       p = url.pathname;
       if (p.startsWith('/hooks/') && req.method === 'POST') return await hooks(req, res, p.slice(7));
-      if (!LOOPBACK_HOST.test(req.headers.host ?? '')) return fail(res, httpError(403, 'host not allowed'));
+      const blob = req.method === 'GET' && /^\/api\/blobs\/[^/]+$/.test(p); // its SHA-256 is the capability: a link in a comment or an <img> works, on the public address too
+      if (!blob && !LOOPBACK_HOST.test(req.headers.host ?? '')) return fail(res, httpError(403, 'host not allowed'));
       if (p.startsWith('/api/')) {
         const origin = allowOrigin(req.headers.origin, req.headers.host);
         if (origin) {
@@ -605,8 +598,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (!hit) return fail(res, httpError(405, 'method not allowed'), { allow: matches.map(x => x.r.method).join(', ') });
         // A write from a page on another origin is refused, not only unanswered: CORS hides the reply, the request would still run.
         if (req.method !== 'GET' && req.headers.origin && !origin) return fail(res, httpError(403, 'origin not allowed'));
-        // With a token set, every /api/ route needs it, reads included; only the version probe and a blob (its SHA-256 is the capability, so a link in a comment or an <img> works) are open.
-        if (token && !(req.method === 'GET' && (p === '/api/version' || /^\/api\/blobs\/[^/]+$/.test(p))) && !tokenOk(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : ''))) return fail(res, httpError(401, 'token missing or wrong'));
+        // With a token set, every /api/ route needs it, reads included; only the version probe and a blob are open.
+        if (token && !(blob || (req.method === 'GET' && p === '/api/version')) && !tokenOk(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : ''))) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeParam(v)]));
         const guard = guards.get(`${hit.r.method} ${hit.r.path}`);
         return await (guard ? guarded(guard, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params }));
