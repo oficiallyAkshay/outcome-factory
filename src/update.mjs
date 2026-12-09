@@ -14,7 +14,7 @@ export const VERSION = pkg.version;
 // Where releases come from: OF_RELEASE_REPO, else release.json, which the release workflow writes into the package
 // (owner/name of the repository it ran in). A copy from git has neither and does not look for updates.
 const stamped = (() => { try { return JSON.parse(readFileSync(join(ROOT, 'release.json'), 'utf8')).repo ?? null; } catch { return null; } })();
-export const REPO = process.env.OF_RELEASE_REPO || stamped;
+const REPO = process.env.OF_RELEASE_REPO || stamped;
 
 // -1, 0 or 1. Plain x.y.z; a pre-release sorts before its release.
 export function compare(a, b) {
@@ -39,7 +39,7 @@ export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
 }
 
 // Whether this engine runs from npm's global folder, so npm can replace it. A git checkout updates with git.
-export function globalInstall({ root = ROOT, exec = spawnSync } = {}) {
+function globalInstall({ root = ROOT, exec = spawnSync } = {}) {
   const r = exec('npm', ['root', '-g'], { encoding: 'utf8', timeout: NPM_TIMEOUT });
   if (r.status !== 0) return false;
   try { return realpathSync(root).startsWith(realpathSync(r.stdout.trim()) + sep); } catch { return false; }
@@ -77,7 +77,7 @@ export async function probe(dir, version, { timeout = 30_000 } = {}) {
 // <home>/current link points at the one to run. The engine has no dependencies, so unpacking is the whole install.
 // The new version must pass `check` (the probe) before the link moves; when it does not, it is removed and the link
 // stays on the old version.
-export async function installManaged(home, { version, tarball, fetchImpl = fetch, exec = spawnSync, check = probe } = {}) {
+async function installManaged(home, { version, tarball, fetchImpl = fetch, exec = spawnSync, check = probe } = {}) {
   const dir = join(home, version), tmp = join(home, `.${version}.part`), file = join(tmpdir(), `outcome-factory-${version}-${process.pid}.tgz`);
   if (!existsSync(join(dir, 'package.json'))) {
     const res = await fetchImpl(tarball, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(120_000) });

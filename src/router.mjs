@@ -16,7 +16,7 @@ export function isReady(db, t, ctx) { return holdReason(db, t, ctx) === null; }
 
 // The first reason a ticket is not ready, as { code, text, n? }, or null when it is ready. isReady and the explainer
 // both ask this one function, so the rules and their reasons cannot drift.
-export function holdReason(db, t, ctx) {
+function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
   if ((t.intent ?? 'open') !== 'open') return { code: 'intent', text: `held: its intent is ${t.intent}` };
   if (!t.job) return { code: 'nojob', text: 'no job is set' };
@@ -101,7 +101,7 @@ export const settled = t => ['done', 'stopped'].includes(t.stage);
 // A ticket is work unless it says gate.
 export const isGate = t => t?.kind === 'gate';
 // Urgent: the tracker's priority 1. It goes before every other ready ticket, whatever its lane, outcome or rank.
-export const isUrgent = t => t.priority === 1;
+const isUrgent = t => t.priority === 1;
 
 // The layout from the config's lanes, slots and pools; a layout object passes through.
 const asLayout = (lanes, slots, pools) => (lanes && !Array.isArray(lanes) && lanes.lanes ? lanes : layoutOf(lanes ?? [], slots, pools ?? []));

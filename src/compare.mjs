@@ -8,12 +8,12 @@
 // Only tickets the engine placed in the lane (a plan-only pick or a run there) count, so both sides see the same tickets.
 import { readFileSync, existsSync } from 'node:fs';
 
-export const MIN_DONE = 20;
+const MIN_DONE = 20;
 
 const time = v => (typeof v === 'number' ? v : v ? Date.parse(v) : null);
 
 // One row per ticket with a run in the lane started at or after since. A ticket still running is not counted yet.
-export function engineResults(db, lane, since = 0) {
+function engineResults(db, lane, since = 0) {
   const runs = db.raw.prepare(`SELECT id, ticket, state, started, ended FROM runs WHERE lane=? AND started >= ? ORDER BY started, rowid`).all(lane, since);
   const by = Map.groupBy(runs, r => r.ticket);
   const stops = db.raw.prepare(`SELECT count(*) n FROM entries WHERE ticket=? AND kind='question' AND at >= ?`);
@@ -28,7 +28,7 @@ export function engineResults(db, lane, since = 0) {
 }
 
 // The incumbent's rows for the tickets the engine placed in the lane, opened at or after since.
-export function incumbentResults(db, lane, file, since = 0) {
+function incumbentResults(db, lane, file, since = 0) {
   if (!file || !existsSync(file)) return [];
   const placed = new Set(db.raw.prepare(`SELECT ticket FROM entries WHERE kind='plan' AND json_extract(body,'$.lane')=?
     UNION SELECT ticket FROM runs WHERE lane=?`).all(lane, lane).map(r => r.ticket));

@@ -59,7 +59,6 @@ export function builtins(adapters) {
     },
     'github.pr.arm': async ({ ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(prNumber(outputs))),
     'github.pr.merge': async ({ ticket, outputs, step }) => hub(ticket).merge(prNumber(outputs), { auto: !!step.auto }),
-    'github.pr.conflicts': async ({ ticket, outputs }) => ({ conflicting: await hub(ticket).conflicts(prNumber(outputs)) }),
     // The outcome review. children: what the review reads. apply: act on its verdict (met, more or ask).
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.

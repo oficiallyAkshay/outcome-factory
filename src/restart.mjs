@@ -2,7 +2,7 @@
 // A failure at any step must never leave a half-closed engine running (no timers, no API, a claim that blocks every new start):
 // the claim is released and the process exits, with 75 under a supervisor so it starts again.
 // Close the API server, never waiting on an open connection past `ms`: the stragglers are cut.
-export function closeApi(api, ms = 5000) {
+function closeApi(api, ms = 5000) {
   return new Promise(ok => {
     const t = setTimeout(() => { try { api.closeAllConnections?.(); } catch {} ok(); }, ms);
     api.close(() => { clearTimeout(t); ok(); });

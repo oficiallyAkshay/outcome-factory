@@ -6,7 +6,7 @@ import { exec } from '../adapters/exec.mjs';
 import { COMPANIONS, settings, saveSettings } from './config.mjs';
 
 const GH = 'https://github.com/';
-export const TOOLS = [
+const TOOLS = [
   { id: 'trash-panda', name: 'trash-panda', role: 'cleanup', os: ['darwin'], cmd: 'trash-panda', repo: null,
     description: 'Clears what coding agents leave behind, so long runs do not fill the disk. Its install adds a background job that starts in preview and deletes nothing until you say so.',
     install: null },

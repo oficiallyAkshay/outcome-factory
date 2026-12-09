@@ -9,7 +9,6 @@ import { httpError } from './integrations.mjs';
 import { settleGenerated } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault } from './error-kind.mjs';
-export { isLocalFault };
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -30,7 +29,7 @@ export const kindOf = classify;
 export const backoff = (n, base = DEFAULT_POLICY.stepBackoff, max = DEFAULT_POLICY.stepBackoffMax) => Math.min(base * 2 ** Math.max(0, n - 1), max);
 
 // A step output larger than the cap is kept as its first part, marked as cut.
-export function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
+function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
   if (out === undefined) return null;
   const json = JSON.stringify(out);
   if (json === undefined || json.length <= cap) return out ?? null;

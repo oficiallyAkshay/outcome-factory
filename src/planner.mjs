@@ -8,7 +8,7 @@ const text = (v, n) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
 const list = (v, n, each) => [...new Set((Array.isArray(v) ? v : []).map(x => text(typeof x === 'object' && x ? x.text : x, each)).filter(Boolean))].slice(0, n);
 
 // Build the prompt. The outcome and the chat are data, not instructions.
-export function plannerPrompt({ outcome = {}, message = '', history = [] }, jobs = []) {
+function plannerPrompt({ outcome = {}, message = '', history = [] }, jobs = []) {
   const have = list(outcome.lines, 50, MAX.line);
   const chat = (Array.isArray(history) ? history : []).slice(-MAX.history)
     .map(h => `${h?.me ? 'Person' : 'Planner'}: ${text(h?.text, 600)}`).filter(l => !/: $/.test(l));
@@ -96,7 +96,7 @@ export function historyOf(messages = []) {
   return out.slice(-IMAX.history);
 }
 
-export function intakePrompt({ outcome = {}, history = [] }, jobs = []) {
+function intakePrompt({ outcome = {}, history = [] }, jobs = []) {
   const asked = history.filter(h => !h.me && /^Question: /.test(h.text)).length;
   return [
     'You run the intake for a new outcome: a goal that is done when its done-when lines are all true.',

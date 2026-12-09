@@ -13,14 +13,14 @@ import { assertValid, SCHEMAS } from './schema.mjs';
 
 export const MODES = ['live', 'plan-only', 'off'];
 export const modeOf = l => l.mode ?? 'live';
-export const KEYS = ['repo', 'team'];
+const KEYS = ['repo', 'team'];
 // The jobs a lane by jobs became a pool for, in the migration from lanes by jobs.
-export const POOL_JOBS = ['review', 'triage'];
+const POOL_JOBS = ['review', 'triage'];
 
 // A lane written before lanes were rows: it has min, max or rank and no slots.
 // A row lane (key or values) with no slots is not legacy: it is a mistake, and checkLanes refuses it.
 const LEGACY_MARKS = ['min', 'max', 'rank', 'outcomes', 'outcomeMax', 'aging', 'jobs'];
-export const isLegacy = l => !('slots' in l) && !l.catchAll && (LEGACY_MARKS.some(k => l[k] !== undefined) || (l.key === undefined && l.values === undefined));
+const isLegacy = l => !('slots' in l) && !l.catchAll && (LEGACY_MARKS.some(k => l[k] !== undefined) || (l.key === undefined && l.values === undefined));
 
 // Map lanes by jobs and outcomes (min, max, rank, outcome caps, aging) to rows and pools.
 // A lane whose jobs are all review or triage becomes a pool with its max as slots. A lane that lists outcomes
@@ -43,7 +43,7 @@ export function migrateLanes(lanes = [], slots = 2) {
 }
 
 // The keys a lane carries that no longer apply (outcome caps and aging), as `lane <id>: <key>`.
-export const droppedKeys = (lanes = []) => lanes.flatMap(l => ['outcomeMax', 'aging'].filter(k => l[k] !== undefined).map(k => `lane ${l.id}: ${k}`));
+const droppedKeys = (lanes = []) => lanes.flatMap(l => ['outcomeMax', 'aging'].filter(k => l[k] !== undefined).map(k => `lane ${l.id}: ${k}`));
 
 // The problems with a set of lanes and pools; an empty list means it is good.
 export function checkLanes(lanes = [], pools = []) {
@@ -179,7 +179,7 @@ export function restartKeys(before, after, levels = ['job', 'boot']) {
 // The loaded-config fields that come from a boot key (x-reload boot). A reload keeps these at the values the engine
 // booted with, so the controller, the stray sweep, the pull cadence and the cutover gate agree with the running jobs
 // until a restart. (The runbooks folder name is a boot key too, but the runbook files in it are live, so it is not pinned.)
-export const BOOT_FIELDS = ['adapters', 'webhooks', 'cutover', 'cors', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
+const BOOT_FIELDS = ['adapters', 'webhooks', 'cutover', 'cors', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
 export function bootView(pinned, next) {
   const out = { ...next };
   for (const k of BOOT_FIELDS) if (k in pinned) out[k] = pinned[k]; else delete out[k];

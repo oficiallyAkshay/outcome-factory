@@ -51,7 +51,7 @@ export function writeService(opts) {
 }
 
 // The env names a secret may live under: the name as given, then OF_NAME, then NAME ("linear-key" -> LINEAR_KEY).
-export const envNames = name => {
+const envNames = name => {
   const up = name.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
   return [...new Set([name, `OF_${up}`, up])];
 };
