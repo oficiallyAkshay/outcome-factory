@@ -12,7 +12,7 @@ import * as platform from '../adapters/platform/index.mjs';
 import { loadConfig, DEFAULTS } from './config.mjs';
 import { checkConfig } from './workflows.mjs';
 import { screenState } from './screen.mjs';
-import { open } from './db.mjs';
+import { DatabaseSync } from 'node:sqlite';
 
 // The reason the last boot failed (a bad migration, a bad runbook, a port in use) sits in a file beside the database, where
 // the database itself may be what failed. A boot that works removes it. Doctor and status read it, with the engine's alarms.
@@ -24,7 +24,8 @@ export function engineFaults(dbPath) {
   try { out.push(`boot failed ${readFileSync(bootFile(dbPath), 'utf8').trim()}`); } catch {}
   if (existsSync(dbPath)) {
     let db;
-    try { db = open(dbPath); out.push(...db.alarms().filter(a => a.key.startsWith('engine:')).map(a => `${a.text} (x${a.count})`)); } catch (e) { out.push(`the work database does not open: ${e.message}`); } finally { try { db?.close(); } catch {} }
+    // A reader never writes: open() would migrate the database of an engine that still runs the old version.
+    try { db = new DatabaseSync(dbPath, { readOnly: true }); out.push(...db.prepare(`SELECT text, count FROM alarms WHERE key LIKE 'engine:%' AND count>0 ORDER BY last DESC, key`).all().map(a => `${a.text} (x${a.count})`)); } catch (e) { out.push(`the work database does not open: ${e.message}`); } finally { try { db?.close(); } catch {} }
   }
   return out;
 }
