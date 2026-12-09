@@ -106,15 +106,22 @@ test('a review that asks puts the question on the outcome; the answer starts the
   assert.equal(reviews, 2);
 });
 
-test('a review that wants more but writes no ticket stops, so it never loops on nothing', async () => {
+// Changed on purpose (owner, 2026-12-09): the review no longer fails and stops the outcome. With a Done-when line not met it files one ticket
+// for that line (tests/review-trigger.test.mjs); with no line open it asks the owner. Either way it never loops on nothing: the review
+// runs once, and the owner's answer is what starts the next one.
+test('a review that wants more but writes no ticket and has no open line asks the owner once, so it never loops on nothing', async () => {
   const db = open(':memory:');
-  const agent = { run: async () => ({ status: 'done', result: 'hmm', verdict: 'more', tickets: [] }) };
+  let reviews = 0;
+  const agent = { run: async () => { reviews++; return { status: 'done', result: 'hmm', verdict: 'more', tickets: [] }; } };
   const adapters = { agent, tracker: fakeTracker() };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 1, runbooks: { review: REVIEW }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open' });
   await c.tick(); await c.settle();
-  assert.equal(db.ticket('G').stage, 'stopped');
+  await c.tick(); await c.settle();
+  assert.equal(reviews, 1);
+  assert.ok(db.openQuestion('G'));
+  assert.equal(db.ticket('G').stage, 'waiting');
 });
 
 test('outcome.apply run twice for one run makes each ticket once', async () => {

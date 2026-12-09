@@ -2,7 +2,7 @@
 // config names none (or names kind "local"). A child is filed as <parent>-<n> with the parent's repo, and is a gate when it
 // says so (kind 'gate') or its title matches one of gateTitles. pull brings nothing in: a person adds work with addGoal
 // (src/outcomes.mjs: the goal command or POST /api/goals).
-import { tickLine } from '../../src/stage.mjs';
+import { tickLine, doneWhenDetail } from '../../src/stage.mjs';
 
 export function nextId(db, prefix, taken = () => false) {
   const mine = t => t.id.startsWith(`${prefix}-`) && /^\d[^-]*$/.test(t.id.slice(prefix.length + 1));
@@ -11,10 +11,11 @@ export function nextId(db, prefix, taken = () => false) {
   return `${prefix}-${n}`;
 }
 
-function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work' }) {
+function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work', backlog = false, repo = null, noRepo = false, teamFrom = null }) {
   const p = parent ? db.ticket(parent) : null;
-  return { id: nextId(db, parent ?? 'T'), source: 'local', title, body: body ?? null, parent: parent ?? null, blockers,
-    job: kind === 'gate' ? null : job, kind, outcome: p?.outcome ?? parent ?? null, repo: p?.repo ?? null };
+  return { id: nextId(db, parent ?? teamFrom ?? 'T'), source: 'local', title, body: body ?? null, parent: parent ?? null, blockers,
+    job: kind === 'gate' ? null : job, kind, outcome: p?.parent && doneWhenDetail(p.body).length ? parent : p?.outcome ?? parent ?? null, // a child of a nested outcome head belongs to that head, whose lines it serves
+    repo: noRepo ? null : repo ?? p?.repo ?? null, ...(backlog ? { intent: 'held' } : {}) }; // backlog: filed, not started
 }
 
 export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 'build' }) {
@@ -31,6 +32,8 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
       const kind = t.kind === 'gate' || gates.some(r => r.test(t.title ?? '')) ? 'gate' : 'work';
       return db.upsertTicket(childTicket(db, { job: defaultJob, ...t, kind })); // fileChild keeps the key's 'made' record
     },
+    // The roles of a ticket: the `role:` labels it carries (a tracker with role records reads them from the tracker).
+    async roles(id) { return (db.ticket(id)?.labels ?? []).filter(l => String(l).startsWith('role:')).map(l => String(l).slice(5)); },
     async block(blocker, id) {
       const t = db.ticket(id);
       if (t && !t.blockers.includes(blocker)) db.upsertTicket({ ...t, blockers: [...t.blockers, blocker] });
@@ -38,6 +41,11 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
     async unblock(blocker, id) {
       const t = db.ticket(id);
       if (t?.blockers.includes(blocker)) db.upsertTicket({ id, source: t.source, blockers: t.blockers.filter(b => b !== blocker) });
+    },
+    // The ticket's text replaced (a reused outcome gains new Done-when lines).
+    async updateBody(id, body) {
+      const t = db.ticket(id);
+      if (t) db.upsertTicket({ id, source: t.source, body });
     },
     async tick(id, line, text) {
       const t = db.ticket(id);

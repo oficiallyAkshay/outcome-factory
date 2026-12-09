@@ -90,6 +90,42 @@ Each ticket the review writes may give `line`: the outcome's Done-when line it s
 The engine stores it on the child (`line` on the ticket, null when none); the tracker does not keep it, so a tracker pull or
 webhook never clears it. The `outcome.children` step gives the review each child's `line`.
 
+An outcome can file new work, and the shape is decided by the outcome review's own agent session, not by the engine. The review
+runbook's `filing` step (`outcome.filing`) gives that session its context in the step output `filing`: `preferences` (the rules
+from the config's `filing.preferences` that apply, in order), `candidates` (the open outcome heads of the workstream it may extend:
+the reviewed outcome's subtree first, then the rest of its tree, then its lane; ranked by word overlap and repo; at most 10; each
+with `id`, `title`, `goal`, `lines`, `repo`), `repos` (the configured repositories) and `picks` (the owner's approved audit findings
+that wait for a shape, with the owner's `answer`). The review's verdict `files` (beside `met`, `more` and `ask`) carries
+`files: [<plan node>]`, a recursive tree (`schemas/plan.json`): `{ title, goal, lines, line, repo, reuse, answer, children: [node] }`
+for an outcome head (a node with children) and `{ title, body, done, repo, line, needs, key, job }` for a ticket (a node without).
+Heads nest as deep as fits (at most 4 levels and 60 nodes). The engine only validates and executes it (`fileTree` in
+`src/outcome-file.mjs`; `fileOutcome` is its one-level form): heads get job `review` and a `## Done when` list, tickets their own
+`## Done when` and `repo` label, every node the `line` of its parent it serves, Backlog state and an idempotency key (the head is
+recorded as `made` on its parent, a ticket on its head), so a repeat files nothing. Every filed title is sentence case, never a
+key or a slug. `reuse` names an open outcome id from `candidates`: its new `lines` are added to its text through the tracker's
+`updateBody` and the children join it. A reuse that is closed, unknown, not a candidate or an ancestor of the source is refused and
+the node is filed new (the verdict output lists `refused`). There is no title match. A plan the schema or the rules refuse (depth,
+size, sibling keys, `needs` that name no earlier sibling) goes back to the same review step once, with the reason, as an
+instruction; the second refusal is filed by the deterministic fallback: one outcome holding the leaves of the plan, or, for the
+owner's picks, the shape the audit-pick preference names (`shape: per-repo`: one outcome per repository under one compound outcome
+named for the audit, or one outcome for one repository). A `files` item with no children is a request (`request`, `why`): the
+fallback files it as one outcome. The owner's words that asked for it are kept as a `need` entry on the source ticket:
+`{ kind: 'new-outcome', title, why, source, answer, outcome, plan }`.
+
+Consolidation: a picked finding is not always one ticket. A node may list `covers` (picked finding keys it settles; stored as a `covers`
+entry on the filed ticket), the root may list `skipped: [{ key, why, ticket }]` (findings an open ticket already names) and one
+`ask: { text, choices, suggestion, evidence, covers }` (an owner choice, raised as a question on the outcome, never filed). The `filing`
+context also lists `open`, the open tickets of the outcome's tree. The fallback merges picks of one repository that name the same file.
+
+An approved audit pick no longer files at once. The answer is recorded as a `pick` entry on the audit ticket (`{ ticket, round,
+title, answer, repo, line, findings: [{ key, title, body, done, repo }] }`) and the audit ends; the outcome review of the outcome
+that holds the audit then runs with the answer and the findings in its `filing` context and the `audit-pick` preferences, and its
+`files` plan files them. A `need` entry on the audit ticket (`need:pick:<audit>:<round>`) marks the pick filed. A review that gives
+no plan for waiting picks (or only another verdict, other than `ask`) still files them, by the fallback: picks are never dropped.
+An audit with no outcome head above it files its picks at once by the same fallback. `filing.preferences` in the config is an
+ordered list of short rules, each a string or `{ rule, source, workstream, lane, shape }` (`source`: `review` or `audit-pick`;
+`shape`: `single` or `per-repo`, read by the fallback); with none, the audit-pick rule is the default.
+
 A runbook step may carry `label`: a short line in plain present tense (`Writing the change`, `Waiting for the merge`). A ticket's
 `now` and every step row (`GET /api/runs/:id`, the stream's `step` messages) carry the label from the runbook the run started
 with, or null.

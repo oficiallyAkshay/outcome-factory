@@ -46,8 +46,9 @@ test('lanes by team route on the tracker team', () => {
 test('an outcome no lane names runs in the catch-all lane; with no catch-all, no lane accepts it', () => {
   const db = fresh();
   goal(db, 'ABC-1', { repo: 'docs' }); kid(db, 'ABC-2', 'ABC-1'); kid(db, 'ABC-3', 'ABC-1');
-  assert.deepEqual(ids(plan(db, L())), ['ABC-2@rest']);
-  assert.equal(explain(db, 'ABC-3', L()), '2nd in rest, 1 slot');
+  // Owner ruling 2026-12-09 (old rule: it ran in the catch-all lane): where lanes place work, the catch-all lane holds unplaced work, which never starts.
+  assert.deepEqual(ids(plan(db, L())), []);
+  assert.equal(explain(db, 'ABC-3', L()), 'Unplaced: place it under an outcome to run');
   const noCatch = layoutOf([{ id: 'web', key: 'repo', values: ['web-app'], slots: 2 }], 0, []);
   assert.deepEqual(plan(db, noCatch), []);
   assert.equal(explain(db, 'ABC-2', noCatch), 'no lane accepts it');
@@ -264,7 +265,8 @@ test('random boards keep the router invariants', () => {
       const t = db.ticket(id);
       const why = explain(db, id, lay);
       assert.ok(typeof why === 'string' && why.length > 0, ctx);
-      if (picked.has(id)) assert.match(why, /^starts next in /, ctx);
+      if (B.unplaced(t) && !['done', 'stopped'].includes(t.stage) && !picked.has(id)) { if (isReady(db, t) && B.route(t)) assert.match(why, /^Unplaced/, ctx); }
+      else if (picked.has(id)) assert.match(why, /^starts next in /, ctx);
       else if (isReady(db, t) && B.route(t)) {
         assert.ok((used[B.route(t)] ?? 0) >= lay[lay.lanes.some(l => l.id === B.route(t)) ? 'lanes' : 'pools'].find(x => x.id === B.route(t)).slots, `${ctx}: ${id} left out of a free slot`);
         assert.match(why, /^\d+(st|nd|rd|th) in \w+, \d+ slots?$/, `${ctx}: ${id} ${why}`);

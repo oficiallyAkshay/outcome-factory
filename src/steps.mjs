@@ -4,6 +4,8 @@ import { raise } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
+import { fileTree } from './outcome-file.mjs';
+import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, preferencesFor, filingContext, accountedKeys, usesCovers } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 
@@ -48,6 +50,9 @@ export function builtins(adapters, rules = {}) {
       return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, blockers: t.blockers })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : [])];
     },
+    // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
+    // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
+    'outcome.filing': ({ db, ticket, step }) => ({ ...filingContext(db, rules, ticket, { parentJob: adapters.tracker?.parentJob ?? 'review' }), ...(step.only ? { only: true } : {}) }),
     'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
@@ -99,27 +104,112 @@ export function builtins(adapters, rules = {}) {
   return { code, waits };
 }
 
+// An error the review step is sent back for once: `reask` is the instruction its agent reads on the second try.
+const reask = (message, text) => Object.assign(new Error(message), { reask: text });
+
 // met: the outcome closes, with its gates, and the blocks it holds are released. ask: the question goes on the outcome. more: each ticket
 // is made once per run, under the outcome, with its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner.
 async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds = REVIEW_ROUNDS } = {}) {
-  const r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
+  let r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
+  // A filing-only run (the job `filing`, started when an audit's picks wait) files the picks and never judges lines or closes the outcome.
+  const only = outputs.filing?.only === true;
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
-  db.tx(() => {
-    const open = (r.lines?.length ? db.judgeLines(ticket.id, run, r.lines) : db.lines(ticket.id)).filter(l => l.state !== 'met').map(l => l.line);
-    if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
-  });
-  await tickMet(db, ticket, adapters);
+  let judged = [];
+  if (!only) {
+    db.tx(() => {
+      judged = r.lines?.length ? db.judgeLines(ticket.id, run, r.lines) : db.lines(ticket.id);
+      const open = judged.filter(l => l.state !== 'met').map(l => l.line);
+      if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
+    });
+    await tickMet(db, ticket, adapters);
+  }
+  // files: the review's own agent session decided a shape (src/filing.mjs): `files` holds plan trees, each filed under this outcome
+  // through fileTree. An item with no children is a request: the deterministic fallback files it as one outcome. A plan the schema
+  // or the rules refuse goes back to the review step once (a re-ask); after that the fallback files it. The owner's picked findings
+  // that wait (a `pick` entry on an audit under this outcome) are filed by the plan, or by the fallback when the review gave none.
+  let pending = pendingPicks(db, ticket.id);
+  // A filing-only run files the batch its context listed: a pick answered while it runs waits for the next run.
+  if (only) { const batch = new Set((outputs.filing.picks ?? []).map(p => `${p.ticket}:${p.round}`)); pending = pending.filter(p => batch.has(`${p.ticket}:${p.round}`)); }
+  if (only || r.verdict === 'files' || (pending.length && r.verdict !== 'ask')) {
+    const seen = outputs.filing?.candidates?.map(c => c.id);
+    const asked = db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`));
+    const items = r.verdict === 'files' ? r.files ?? [] : [];
+    if (r.verdict === 'files' && !items.length && !pending.length && !only) throw reask('the review gave verdict files with no files', 'Your verdict was files, but `files` was empty. Give at least one plan (a title, a goal, Done-when lines and children), or another verdict.');
+    const plans = [];
+    for (const [i, f] of items.entries()) {
+      const errors = f?.children?.length ? planErrors(f) : [];
+      if (errors.length && !asked) throw reask(`the filing plan is invalid: ${errors.join('; ')}`, `The engine refused your filing plan: ${errors.join('; ')}. Send the whole RESULT line again with a valid plan (schemas/plan.json: title, goal, lines, line, repo, reuse, children; a leaf has title, body, done, repo, line, needs).`);
+      plans.push({ plan: f?.children?.length && !errors.length ? f : itemPlan(f), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
+    }
+    // Every picked finding must be accounted for: covered by a ticket (`covers`), left out (`skipped`) or asked about (`ask`). A plan
+    // that uses `covers` and leaves a pick out is sent back once; after that the fallback files the missing ones.
+    const owed = pending.flatMap(p => p.findings.map(f => f.key));
+    const accounted = new Set(plans.filter(x => x.ok).flatMap(x => [...accountedKeys(x.plan)]));
+    const missing = plans.some(x => x.ok && usesCovers(x.plan)) ? owed.filter(k => !accounted.has(k)) : [];
+    if (missing.length && !asked) throw reask(`the plan leaves out picked findings: ${missing.join(', ')}`, `Your plan does not account for these picked findings: ${missing.join(', ')}. Cover each in a ticket's \`covers\`, list it in \`skipped\` (with why), or ask about it in \`ask\`. Send the whole RESULT line again.`);
+    const filed = [], refused = [];
+    // A plan for the owner's picks (a filing-only run, or a plan that accounts for a pick) is the fixing goal: it sits BESIDE this
+    // outcome, extends the fix outcome an earlier filing made, and files approved work (owner, 2026-12-09).
+    const owedSet = new Set(owed), names = namesOf(pending);
+    const target = picksTarget(rules, db, ticket.id);
+    const picksOpts = { beside: target.beside, approved: true };
+    for (const x of plans) x.picks = x.ok && (only || [...accountedKeys(x.plan)].some(k => owedSet.has(k)));
+    for (const x of plans) if (x.picks) x.plan = namePicksPlan(x.plan, { sourceTitle: ticket.title ?? ticket.id, names });
+    for (const { plan, line, answer, i, picks } of plans) {
+      const x = await fileTree(db, adapters, rules, { key: `outcome:${run}:${i}`, parent: ticket.id, source: ticket.id, plan, answer, line, candidates: seen, ...(picks ? { ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: null } : {}) });
+      filed.push(x); refused.push(...x.refused);
+    }
+    // An owner's choice inside a finding is a question on this outcome, never a ticket.
+    for (const { plan, i, ok } of plans) {
+      if (!ok || !plan.ask) continue;
+      const key = `asked:${run}:${i}`;
+      if (db.entries(ticket.id, 'note').some(e => e.key === key)) continue;
+      await raise(db, ticket.id, { text: plan.ask.text, choices: plan.ask.choices ?? [], suggestion: plan.ask.suggestion, evidence: plan.ask.evidence, class: 'other' }, adapters, rules);
+      db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text: `Asked the owner instead of filing: ${(plan.ask.covers ?? []).join(', ') || plan.ask.text.slice(0, 80)}` } });
+    }
+    // A pick the plan left out (after the re-ask) is filed by the fallback.
+    if (missing.length) {
+      const left = pending.flatMap(p => p.findings.filter(f => missing.includes(f.key)));
+      if (left.length) filed.push(await fileTree(db, adapters, rules, { key: `outcome:${run}:rest`, parent: ticket.id, source: ticket.id, plan: picksPlan({ auditTitle: ticket.title ?? ticket.id, sourceTitle: ticket.title ?? ticket.id, findings: left, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) }), candidates: seen, screened: true, ...picksOpts, into: picksTarget(rules, db, ticket.id).into }));
+    }
+    // The owner's picks: marked filed by the plan's first outcome, or filed by the fallback (per the audit-pick preference) when the review gave no plan. Never dropped.
+    for (const p of pending) {
+      const key = pickNeedKey(p.ticket, p.round);
+      if (db.entries(p.ticket, 'need').some(n => n.key === key)) continue;
+      let head = filed[0]?.head, plan = plans[0]?.plan;
+      if (!head) {
+        plan = picksPlan({ auditTitle: p.title ?? p.ticket, sourceTitle: ticket.title ?? ticket.id, findings: p.findings, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) });
+        const x = await fileTree(db, adapters, rules, { key: `pick:${p.ticket}:${p.round}`, parent: ticket.id, source: p.ticket, answer: p.answer, plan, candidates: seen, need: false, screened: true, ...picksOpts, into: picksTarget(rules, db, ticket.id).into });
+        filed.push(x); head = x.head;
+        // The link from this source to the outcome, so the next pick extends it.
+        db.addEntry({ ticket: ticket.id, kind: 'need', key: `need:fix:${ticket.id}:${head}`, body: { kind: 'new-outcome', title: db.ticket(head)?.title ?? '', source: ticket.id, answer: null, outcome: head, plan } });
+      }
+      db.addEntry({ ticket: p.ticket, kind: 'need', key, body: { kind: 'new-outcome', title: db.ticket(head)?.title ?? '', source: p.ticket, answer: p.answer ?? null, outcome: head, plan } });
+    }
+    return { verdict: 'files', filed: filed.map(x => x.head), made: filed.flatMap(x => x.all), keepOpen: true, ...(refused.length ? { refused } : {}) };
+  }
   if (r.verdict === 'met') {
     const { gates, released } = await closeOutcome(db, ticket);
     return { verdict: 'met', closed: gates, released };
   }
   if (r.verdict === 'ask') {
     const q = r.question ?? {};
-    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null }, adapters, rules);
+    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, command: q.command }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
-  if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more or ask');
-  if (!r.tickets?.length) throw new Error('the review wants more work but wrote no ticket');
+  if (r.verdict !== 'more') throw reask('the review gave no verdict: met, more, ask or files', 'Your RESULT had no verdict. End with a verdict of met, more, ask or files.');
+  // A review that wants more work and names no ticket does not fail: each line it found not met becomes one ticket, from the review's
+  // own value and evidence for it, and serves that line. With every line met and no ticket named, only the owner can say what is missing.
+  if (!r.tickets?.length) {
+    const unmet = judged.filter(l => l.state !== 'met');
+    if (!unmet.length) {
+      await raise(db, ticket.id, { text: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
+        choices: ['Review again'], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
+      return { verdict: 'ask', keepOpen: true };
+    }
+    r = { ...r, tickets: unmet.map(l => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line,
+      body: [`The outcome review found this Done-when line not met.`, l.value != null ? `Measured: ${l.value}` : null, l.evidence ? `Evidence: ${l.evidence}` : null, '', 'Done when', `- ${l.text}`].filter(x => x !== null).join('\n') })) };
+  }
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
   // The owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again.
   if (!made && capDecision(db, ticket.id) === 'Stop') return { verdict: 'stopped' };
@@ -129,11 +219,19 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters, rules);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
-  screenChildren(db, rules.screen, ticket.id, r.tickets);
-  const ids = [];
+  // A review never files a ticket that waits on an open pick question: the pick files its own tickets when the owner answers (owner, 2026-12-09:
+  // OSS-1950 waited on a Pierless pick and wired the outcome ahead of its column). Such a ticket is left out, and the review says so.
+  const waitsOnPick = t => (t.blockedBy ?? []).some(b => !/^#\d+$/.test(b) && db.openQuestion(b)?.body?.picks?.length);
+  const left = r.tickets.filter(waitsOnPick);
+  if (left.length) db.addEntry({ ticket: ticket.id, kind: 'note', key: `pickwait:${run}`, body: { text: `Not filed, because it waits on an owner pick that is still open: ${left.map(t => t.title).join('; ').slice(0, 400)}` } });
+  const kept = r.tickets.filter(t => !waitsOnPick(t));
+  screenChildren(db, rules.screen, ticket.id, kept);
+  const ids = [], at = new Map();
   for (const [i, t] of r.tickets.entries()) {
-    const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? ids[Number(b.slice(1)) - 1] : b)).filter(Boolean);
-    ids.push(await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), line: t.line ?? null, key: `made:${run}:${i}` }));
+    if (waitsOnPick(t)) continue;
+    const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? at.get(Number(b.slice(1)) - 1) : b)).filter(Boolean);
+    const id = await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), line: t.line ?? null, key: `made:${run}:${i}` });
+    at.set(i, id); ids.push(id);
   }
   return { verdict: 'more', made: ids, keepOpen: true };
 }
