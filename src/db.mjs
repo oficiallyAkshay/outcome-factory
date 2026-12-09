@@ -223,6 +223,8 @@ const MIGRATIONS = [
   `DROP TRIGGER IF EXISTS entries_kind_known;`,
   // 33: the tracker's label names, stored with the ticket for the run package.
   `ALTER TABLE tickets ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';`,
+  // 34: the wake question of a waiting run (an event of its ticket since a time) reads this index, not the whole events table.
+  `CREATE INDEX IF NOT EXISTS events_ticket_at ON events(ticket, at, type);`,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -618,6 +620,8 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
     },
     runs: () => st('SELECT * FROM runs').all(),
     // The runs in any of these states.
+    // The runs of these states that opened a pull request and are not yet marked disarmed: one query, so a long history of cancelled runs costs the tick nothing.
+    armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),
     // A ticket's runs, oldest first; page ({ limit, offset }) is optional.
     runsOf: (ticket, page) => st(`SELECT * FROM runs WHERE ticket=? ORDER BY started, id${page ? ' LIMIT ? OFFSET ?' : ''}`).all(ticket, ...(page ? [page.limit, page.offset] : [])),
@@ -686,7 +690,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'startFails', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'doneRuns', 'laneRuns', 'runsEndedAfter', 'placedIn', 'entryCount', 'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
+        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'laneRuns', 'runsEndedAfter', 'placedIn', 'entryCount', 'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {

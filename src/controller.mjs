@@ -264,12 +264,12 @@ export function createController(db, cfg) {
   // A live run's arm step then reads MERGE_LATER.
   const disarmedHold = new Set();
   async function disarmArmed(states, why) {
-    for (const { id: run, state } of db.runsIn(...states).filter(r => db.pr(r.id) !== null)) {
+    for (const { id: run, state } of db.armedRuns(...states)) {
       const live = OPEN_RUN.includes(state);
       // The once-per-pause memory is keyed by run and state: a run that moves to 'cancelled' in the pause (its in-flight
       // arm landed after the first disarm) is disarmed again, under the ended-run record.
       const holdKey = `${run}:${state}`;
-      if (disarmedHold.has(holdKey) || (!live && db.meta(`disarmed:${run}`))) continue;
+      if (disarmedHold.has(holdKey)) continue;
       // A short fault waits out its retry time; it never counts toward the give-up.
       if (Number(db.meta(`disarmwait:${run}`) ?? 0) > db.now()) continue;
       const ticket = db.ticket(db.run(run).ticket);

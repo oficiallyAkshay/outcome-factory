@@ -277,6 +277,15 @@ test('a snapshot is kept before a migration climb and the newest few are kept', 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('the tick reads only the cancelled runs that opened a pull request and are not yet disarmed, and a waiting run reads its ticket events through an index', () => {
+  const db = open(':memory:');
+  for (const id of ['a', 'b', 'c']) { db.upsertTicket({ id: `T-${id}`, source: 'test', job: 'build', intent: 'open' }); db.startRun({ id, ticket: `T-${id}`, job: 'build' }); db.moveRun(id, ['running'], 'cancelled'); }
+  db.meta('pr:a', 5); db.meta('pr:b', 6); db.meta('disarmed:b', 1);
+  assert.deepEqual(db.armedRuns('cancelled').map(r => r.id), ['a']);
+  const plan = db.raw.prepare(`EXPLAIN QUERY PLAN SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).all('T-a', 0, '[]').map(r => r.detail).join(' ');
+  assert.match(plan, /events_ticket_at/);
+});
+
 test('a boot whose migration fails again and again leaves the good snapshots as they were', () => {
   const dir = tmp();
   try {
