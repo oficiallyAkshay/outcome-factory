@@ -194,8 +194,7 @@ export function createController(db, cfg) {
   // Each such run's worktree is removed here; the runner removes the worktree of a run it ends itself.
   async function sweep() {
     if (!adapters.agent?.finish) return;
-    const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback'));
-    db.meta('swept_at', db.now());
+    const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')), mark = db.now();
     // A done run is here too: its job may have died between the end of the run and the removal.
     const runs = new Map(db.runsEndedSince(since).map(r => [r.id, r]));
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
@@ -205,6 +204,7 @@ export function createController(db, cfg) {
       catch (e) { unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`); }
     }
     keepUnswept();
+    db.meta('swept_at', mark); // after the runs are handled and the failed ones kept: a crash before this repeats the sweep, it never forgets a run
   }
 
   // Runs that a job from an earlier engine process still holds (an update handed them over): the machine stays

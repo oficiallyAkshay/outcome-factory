@@ -405,6 +405,19 @@ test('a capacity pause lists no claim or wait deadline that its early return can
   assert.equal(ctl.nextDue(), 3 * 3600_000, 'the only timer in a pause is its end');
 });
 
+test('the sweep moves its watermark only after it has handled the runs, so a crash in the middle forgets none', async () => {
+  const db = open(':memory:');
+  const seen = [];
+  const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async () => { seen.push(db.meta('swept_at')); } };
+  db.upsertTicket({ id: 'T-32', source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
+  db.startRun({ id: 'T-32#1', ticket: 'T-32', job: 'build' });
+  db.moveRun('T-32#1', ['running'], 'cancelled');
+  db.meta('swept_at', 1);
+  await createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, adapters: { agent } }).tick();
+  assert.deepEqual(seen, ['1'], 'while the removal ran the watermark still held its old value');
+  assert.ok(Number(db.meta('swept_at')) > 1);
+});
+
 test('a failed worktree removal, and the sweep watermark, survive an engine restart', async () => {
   const db = open(':memory:');
   const calls = [];
