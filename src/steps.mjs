@@ -82,9 +82,16 @@ export function builtins(adapters, rules = {}) {
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
       // The adapter's check read names a billing refusal in the failed checks' annotations (a billing error).
       // A cancelled check (a lost runner, a newer push) runs again once per run before it counts as failed.
-      const again = checks.cancelled.filter(url => db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: url }, key: `rerun:${run}:${url}` }));
-      for (const url of again) await hub(ticket).rerun(url);
-      if (again.length) return false;
+      // The rerun is recorded after the call succeeds, so a failed call leaves the one rerun unspent.
+      let again = false;
+      for (const url of checks.cancelled) {
+        const key = `rerun:${run}:${url}`;
+        if (db.entrySeq(key)) continue;
+        await hub(ticket).rerun(url);
+        db.addEntry({ ticket: ticket.id, kind: 'finding', body: { rerun: url }, key });
+        again = true;
+      }
+      if (again) return false;
       if (checks.failing.length && !checks.pending.length) {
         await hub(ticket).checks(n); // not discarded: the adapter's check read throws a billing error when the failure is a billing refusal
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head });

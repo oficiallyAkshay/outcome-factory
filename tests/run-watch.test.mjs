@@ -114,6 +114,20 @@ test('a-cancelled-required-check-runs-again-once', async () => {
   assert.deepEqual(reruns, [url]);
 });
 
+test('a-failed-rerun-call-does-not-spend-the-rerun', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
+  const url = 'https://example.invalid/o/r/actions/runs/42/job/9';
+  let calls = 0;
+  const hub = { pr: async () => ({ state: 'open', checks: { failing: ['test'], pending: [], cancelled: [url] } }), rerun: async () => { if (++calls === 1) throw new Error('transient'); }, checks: async () => ({ state: 'fail', failing: ['test'], pending: [] }) };
+  const { waits } = builtins({ github: hub });
+  db.setPr('T-1#1', 7);
+  const ctx = { db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { open: 'https://example.invalid/o/r/pull/7' }, step: {} };
+  await assert.rejects(waits['github.pr.merged'](ctx), /transient/);
+  assert.equal(await waits['github.pr.merged'](ctx), false);
+  assert.equal(calls, 2);
+});
+
 const diskCase = async disk => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
