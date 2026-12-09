@@ -94,6 +94,18 @@ const FROM_V030 = `${Object.entries(ADDED).flatMap(([t, cols]) => cols.map(c => 
   CREATE INDEX lesson_status_lesson ON lesson_status(lesson);
   CREATE UNIQUE INDEX runs_one_open ON runs(ticket) WHERE state IN (${OPEN});
   ${TRIGGERS}`;
+// What a ticket, a run and a question carry beyond the release: a paused ticket (nothing under it starts until it starts again; a
+// tracker pull never clears it), what an agent step does now (its newest tool call, in a few plain words, kept on the run), and the
+// wording a reader sees for a question (question_views: the entry is the decision record and never changes; its plain text, choices
+// and suggestion are one row per ticket and round, laid over the entry by every reader). Each part is added only when missing, so a
+// fresh climb and a database that an earlier build already extended both come out the same.
+function addExtras(db) {
+  const has = (t, c) => db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c);
+  if (!has('tickets', 'paused')) db.exec('ALTER TABLE tickets ADD COLUMN paused INTEGER NOT NULL DEFAULT 0');
+  if (!has('runs', 'act')) db.exec('ALTER TABLE runs ADD COLUMN act TEXT');
+  if (!has('runs', 'act_at')) db.exec('ALTER TABLE runs ADD COLUMN act_at INTEGER');
+  db.exec('CREATE TABLE IF NOT EXISTS question_views (ticket TEXT NOT NULL, round INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (ticket, round))');
+}
 const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
     parent TEXT, blockers TEXT NOT NULL DEFAULT '[]', rank REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT 'new',
@@ -121,6 +133,7 @@ const MIGRATIONS = [
     for (const t of db.prepare('SELECT id, body FROM tickets').all())
       doneWhenDetail(t.body).forEach((l, i) => db.prepare('INSERT INTO lines (outcome,line,text,detail) VALUES (?,?,?,?)').run(t.id, i + 1, l.text, l.detail));
   },
+  addExtras,
 ];
 const PENDING_LINE_MS = 7 * 24 * 3600 * 1000;
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -171,10 +184,15 @@ function checkWhole(db, path, existed) {
 
 // The step-by-step chain that v0.3.1 to v0.3.5 shipped ended at 33. Such a database has the tables already: it takes the
 // columns that chain lacked and this build's triggers in place of its own, and then carries this build's number.
-const RELEASED = 33;
+const RELEASED = 33, RELEASED_LAST = 36; // a database an older build took on to 36 (paused, act, question_views) is released too
+const isReleased = v => v >= RELEASED && v <= RELEASED_LAST;
 function fromReleased(db) {
   for (const { name } of db.prepare(`SELECT name FROM sqlite_master WHERE type='trigger'`).all()) db.exec(`DROP TRIGGER "${name}"`);
-  db.exec(`ALTER TABLE tickets ADD COLUMN labels TEXT NOT NULL DEFAULT '[]'; ALTER TABLE alarms ADD COLUMN until INTEGER;
+  addExtras(db);
+  const has = (t, c) => db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c); // a build that went on to 36 may hold some of them already
+  if (!has('tickets', 'labels')) db.exec(`ALTER TABLE tickets ADD COLUMN labels TEXT NOT NULL DEFAULT '[]'`);
+  if (!has('alarms', 'until')) db.exec('ALTER TABLE alarms ADD COLUMN until INTEGER');
+  db.exec(`
     UPDATE runs SET state='superseded' WHERE state='paused';
     ${PR_KEYS}
     CREATE INDEX IF NOT EXISTS events_ticket_at ON events(ticket, at, type);
@@ -184,7 +202,7 @@ function fromReleased(db) {
 function migrate(db, path) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const at = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0);
-  if (at() > SCHEMA_VERSION && at() !== RELEASED)
+  if (at() > SCHEMA_VERSION && !isReleased(at()))
     throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION}) or from another build of it: restore a snapshot or start a new database`);
   if (at() === SCHEMA_VERSION) return;
   // A copy before the climb, so a bad step can be undone by a restore. A climb that fails drops its copy and prunes nothing,
@@ -193,7 +211,7 @@ function migrate(db, path) {
   // One write lock for the whole climb, so two processes opening at once never apply a step twice.
   db.exec('BEGIN IMMEDIATE');
   try {
-    if (at() === RELEASED) fromReleased(db);
+    if (isReleased(at())) fromReleased(db);
     else for (let v = at(); v < SCHEMA_VERSION; v++) typeof MIGRATIONS[v] === 'string' ? db.exec(MIGRATIONS[v]) : MIGRATIONS[v](db);
     db.prepare(`INSERT INTO meta (key,value) VALUES ('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
       .run(String(SCHEMA_VERSION));
@@ -224,6 +242,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // Rows are fresh objects from SQLite, so they are filled in place; most tickets have no blockers.
   const row = r => {
     if (r) { r.blockers = r.blockers === '[]' ? [] : r.blockers ? JSON.parse(r.blockers) : undefined; if (r.labels) r.labels = JSON.parse(r.labels); }
+    if (r && typeof r.line === 'string') r.line = r.line.split(',').map(Number).filter(n => Number.isInteger(n) && n >= 1); // a ticket may serve several lines
+    if (r && 'paused' in r) { if (r.paused) r.paused = true; else delete r.paused; } // only a paused ticket carries the field
     return r;
   };
 
@@ -260,6 +280,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
   let held = [];
   const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch(kind)));
+  // An entry's body, parsed; a question's has its view (question_views) laid over text, choices and suggestion.
+  const viewed = r => { const b = JSON.parse(r.body); if (r.kind !== 'question') return b; const v = st('SELECT body FROM question_views WHERE ticket=? AND round=?').get(r.ticket, r.round); return v ? { ...b, ...JSON.parse(v.body) } : b; };
+  // line: one whole number, or a list of them (a ticket may serve several Done-when lines), stored as the number or 'a,b,c'.
+  const lineList = l => (Array.isArray(l) ? [...new Set(l)].sort((a, b) => a - b) : l === null || l === undefined ? [] : [l]);
+  const lineStore = l => { const a = lineList(l); return a.length === 0 ? null : a.length === 1 ? a[0] : a.join(','); };
   const api = {
     snapshot: () => { if (path === ':memory:') return null; const copy = snapshot(db, path, SCHEMA_VERSION); prune(snapDir(path)); if (copyTo) mirror(path, copyTo); return copy; },
     on: (name, fn) => { listen(); return bus.on(name, fn); },
@@ -301,12 +326,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (pend) api.dropPendingLine(t.id);
       let line = (t.line === undefined ? pend?.line ?? cur.line : t.line) ?? null;
       const o = m.outcome ?? m.parent, have = o ? api.lines(o) : [];
-      if (line !== null && have.length && !have.some(l => l.line === line)) { log(`dropped line ${line} for ${t.id}: its outcome has no such Done-when line`); line = null; }
+      if (line !== null && have.length) { const keep = lineList(line).filter(n => have.some(l => l.line === n)); if (keep.length !== lineList(line).length) log(`dropped line ${lineList(line).filter(n => !keep.includes(n)).join(',')} for ${t.id}: its outcome has no such Done-when line`); line = keep.length ? keep : null; }
       st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,line,updated,labels)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, line, now(), JSON.stringify(m.labels));
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels));
       if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body));
       api.refreshStage(t.id);
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
@@ -363,15 +388,24 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
     },
     lines: outcome => st('SELECT line, text, detail, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
+    // Pause or start a ticket (an outcome pauses everything under it). True when the ticket exists.
+    setPaused(id, paused) {
+      if (!api.ticket(id)) return false;
+      st('UPDATE tickets SET paused=?, updated=? WHERE id=?').run(paused ? 1 : 0, now(), id);
+      changed('ticket');
+      return true;
+    },
+    // line: one whole number from 1, a list of them (a ticket may serve several Done-when lines), or null.
     setLine(id, line) {
-      if (line !== null && !(Number.isInteger(line) && line >= 1)) throw new Error('line must be a whole number from 1, or null');
+      const list = lineList(line);
+      if (line !== null && !(list.length > 0 && list.every(n => Number.isInteger(n) && n >= 1))) throw new Error('line must be a whole number from 1, a list of them, or null');
       return api.tx(() => {
         const t = api.ticket(id);
         if (!t) return null;
         const o = t.outcome ?? t.parent;
         if (line !== null && !o) throw httpError(400, `${id} has no outcome to serve`, { code: 'no_outcome' });
-        if (line !== null && !api.lines(o).some(l => l.line === line)) throw httpError(400, `${o} has no Done-when line ${line}`, { code: 'no_line' });
-        st('UPDATE tickets SET line=?, updated=? WHERE id=?').run(line, now(), id);
+        for (const n of line === null ? [] : list) if (!api.lines(o).some(l => l.line === n)) throw httpError(400, `${o} has no Done-when line ${n}`, { code: 'no_line' });
+        st('UPDATE tickets SET line=?, updated=? WHERE id=?').run(lineStore(line), now(), id);
         changed('ticket');
         return api.ticket(id);
       });
@@ -402,7 +436,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
             WHERE text IS NOT excluded.text OR detail IS NOT excluded.detail`).run(outcome, i + 1, text, detail);
         });
         st('DELETE FROM lines WHERE outcome=? AND line>?').run(outcome, lines.length);
-        st('UPDATE tickets SET line=NULL WHERE coalesce(outcome,parent)=? AND line>?').run(outcome, lines.length);
+        // A ticket's line that falls past the end goes (a list keeps the lines that remain).
+        for (const t of st('SELECT id, line FROM tickets WHERE coalesce(outcome,parent)=? AND line IS NOT NULL').all(outcome)) {
+          const all = lineList(typeof t.line === 'string' ? t.line.split(',').map(Number) : t.line), keep = all.filter(n => n <= lines.length);
+          if (keep.length !== all.length) st('UPDATE tickets SET line=? WHERE id=?').run(lineStore(keep), t.id);
+        }
         changed('line');
       });
     },
@@ -449,11 +487,20 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
     entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
-      .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: JSON.parse(r.body) })),
+      .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: viewed(r) })),
+    // The reader's wording of a question (see question_views): the view alone, or null.
+    questionView: (ticket, round) => { const v = st('SELECT body FROM question_views WHERE ticket=? AND round=?').get(ticket, round); return v ? JSON.parse(v.body) : null; },
+    setQuestionView(ticket, round, view) {
+      st('INSERT INTO question_views (ticket, round, body, at) VALUES (?,?,?,?) ON CONFLICT(ticket, round) DO UPDATE SET body=excluded.body, at=excluded.at').run(ticket, round, JSON.stringify(view), now());
+      changed('entry');
+    },
+    // Every question without a view, with its ticket's title: what a backfill reads.
+    questionsWithoutView: () => st(`SELECT e.ticket, e.round, e.body, t.title FROM entries e LEFT JOIN tickets t ON t.id=e.ticket
+      WHERE e.kind='question' AND NOT EXISTS (SELECT 1 FROM question_views v WHERE v.ticket=e.ticket AND v.round=e.round)`).all().map(r => ({ ...r, body: JSON.parse(r.body) })),
     entrySeq: key => (key === undefined ? st('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m : st('SELECT rowid FROM entries WHERE key=?').get(key)?.rowid ?? 0),
     entriesAfter: (seq, { ticket = null, kind = null, source = null } = {}) => st(`SELECT e.rowid seq, e.key, e.ticket, e.kind, e.body FROM entries e WHERE e.rowid > ?1 AND (?2 IS NULL OR e.ticket=?2) AND (?3 IS NULL OR e.kind=?3)
       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t WHERE t.id=e.ticket AND t.source=?4)) ORDER BY e.rowid`).all(seq, ticket, kind, source).map(r => ({ ...r, body: JSON.parse(r.body) })),
-    openQuestion: ticket => openQuestionRows(db, [ticket]).map(r => ({ ...r, body: JSON.parse(r.body) }))[0] ?? null,
+    openQuestion: ticket => openQuestionRows(db, [ticket]).map(r => ({ ...r, body: viewed(r) }))[0] ?? null,
     openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
     putBlob(data, type = 'application/octet-stream') {
       const hash = createHash('sha256').update(data).digest('hex');
@@ -536,7 +583,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
     },
     runs: () => st('SELECT * FROM runs').all(),
-    activeSteps: () => st("SELECT r.ticket, r.id run, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id WHERE r.state IN ('running','waiting') AND s.state IN ('running','waiting') ORDER BY s.at, s.rowid").all(),
+    activeSteps: () => st("SELECT r.ticket, r.id run, r.act, r.act_at, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id WHERE r.state IN ('running','waiting') AND s.state IN ('running','waiting') ORDER BY s.at, s.rowid").all(),
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),
     runsOf: ticket => st('SELECT * FROM runs WHERE ticket=? ORDER BY started, id').all(ticket),
@@ -572,6 +619,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         ci_cost=CASE WHEN ? IS NULL THEN ci_cost ELSE coalesce(ci_cost,0)+? END WHERE id=?`)
         .run(model ?? null, account ?? null, cost ?? 0, tokens ?? 0, commit ?? null, ciMinutes ?? null, ciMinutes ?? null, ciCost ?? null, ciCost ?? null, id);
     },
+    // What the agent is doing now: a short phrase, kept on the run. Throttled by the caller; a run that ended keeps none.
+    noteAct(id, text) {
+      if (st(`UPDATE runs SET act=?, act_at=? WHERE id=? AND state IN ('running','waiting')`).run(String(text).slice(0, 80), now(), id).changes) changed('run');
+    },
     step: (run, id) => {
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);
       return r && { ...r, output: r.output ? JSON.parse(r.output) : null };
@@ -584,7 +635,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'alarmed', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'pr', 'openQuestion', 'openQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'questionsWithoutView', 'capacityUntil', 'guardReason', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);

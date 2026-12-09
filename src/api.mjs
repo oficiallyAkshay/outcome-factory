@@ -26,7 +26,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.0';
+const API_VERSION = '0.9.1';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -56,7 +56,7 @@ function labeler(db) {
 function nowOf(db, label) {
   const out = new Map();
   for (const r of db.activeSteps())
-    out.set(r.ticket, { run: r.run, step: r.step, label: label(r.run, r.step), state: r.state, at: r.at });
+    out.set(r.ticket, { run: r.run, step: r.step, label: label(r.run, r.step), state: r.state, at: r.at, ...(r.act && r.state === 'running' && r.act_at >= r.at ? { act: r.act } : {}) });
   return out;
 }
 
@@ -156,7 +156,8 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, limits = {}, paused = () => false, onSettings = () => {}, updates = null } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null } = {}) {
+  const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
@@ -237,11 +238,39 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'PUT', path: '/api/tickets/:id/line', handler: async ({ params, req, res }) => {
       const b = await body(req);
-      const line = b.line;
-      if (line !== null && !(Number.isInteger(line) && line >= 1)) throw httpError(400, 'line must be a whole number from 1, or null');
+      const line = b.line, lineList = Array.isArray(line) ? line : line === null ? [] : [line];
+      if (line !== null && !(lineList.length > 0 && lineList.every(n => Number.isInteger(n) && n >= 1))) throw httpError(400, 'line must be a whole number from 1, a list of them, or null');
       const t = db.ticket(params.id);
       if (!t) { db.setPendingLine(params.id, line); return json(res, 202, { pending: true }); }
       db.setLine(t.id, line);
+      db.wake();
+      json(res, 200, placed([db.ticket(t.id)])[0]);
+    } },
+    // Pause or start a ticket or an outcome: a paused one holds everything under it. Runs already going finish.
+    { method: 'PUT', path: '/api/tickets/:id/pause', handler: async ({ params, req, res }) => {
+      const b = await body(req);
+      if (typeof b.paused !== 'boolean') throw httpError(400, 'paused must be true or false');
+      if (!db.setPaused(params.id, b.paused)) throw httpError(404, 'no ticket');
+      db.wake();
+      json(res, 200, placed([db.ticket(params.id)])[0]);
+    } },
+    // Put blockers on a ticket or take them off, from the graph: { add: [ids], remove: [ids] }. The tracker that owns the ticket writes
+    // the relation (a repeat changes nothing); a block that would make a cycle is refused.
+    { method: 'PUT', path: '/api/tickets/:id/blockers', handler: async ({ params, req, res }) => {
+      const b = await body(req), add = b.add ?? [], remove = b.remove ?? [];
+      if (![add, remove].every(l => Array.isArray(l) && l.every(x => typeof x === 'string'))) throw httpError(400, 'add and remove are lists of ticket ids');
+      const t = db.ticket(params.id);
+      if (!t) throw httpError(404, 'no ticket');
+      if (!tracker) throw httpError(501, 'this engine has no tracker to write blocks to');
+      const reaches = (from, to, seen = new Set()) => from === to || (!seen.has(from) && (seen.add(from), (db.ticket(from)?.blockers ?? []).some(x => reaches(x, to, seen))));
+      for (const x of add) {
+        if (!db.ticket(x)) throw httpError(400, `no ticket ${x}`, { code: 'no_blocker' });
+        if (x === t.id || reaches(x, t.id)) throw httpError(400, `${x} already waits on ${t.id}: that would make a loop`, { code: 'cycle' });
+      }
+      try { for (const x of add) await tracker.block?.(x, t.id); for (const x of remove) await tracker.unblock?.(x, t.id); }
+      catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
+      const cur = db.ticket(t.id);
+      db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...add])].filter(x => !remove.includes(x)) });
       db.wake();
       json(res, 200, placed([db.ticket(t.id)])[0]);
     } },
@@ -253,6 +282,41 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'ui', type: 'restart', ticket: t.id });
       }
       json(res, 200, placed([t])[0]);
+    } },
+    // The pull request a ticket made and its checks, read from GitHub now: { pr, url, state, checks: [{ name, status, conclusion, url }], ci }.
+    // ci: pass, fail, pending or none. A ticket with no pull request answers { pr: null }; no GitHub access answers 501.
+    { method: 'GET', path: '/api/tickets/:id/ci', handler: async ({ params, res }) => {
+      const t = db.ticket(params.id);
+      if (!t) throw httpError(404, 'no ticket');
+      if (!githubFor) throw httpError(501, 'this engine has no GitHub access');
+      let n = null;
+      for (const row of db.runsOf(t.id).slice(-5).reverse()) {
+        n = db.pr(row.id);
+        if (n) break;
+      }
+      if (!n) return json(res, 200, { pr: null });
+      let p;
+      try { p = await githubFor(t).view(n); } catch (e) { throw httpError(502, `GitHub did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
+      const roll = p?.statusCheckRollup ?? [];
+      const checks = roll.map(c => ({ name: c.name ?? c.context ?? 'check', status: String(c.status ?? (c.state ? 'COMPLETED' : '')).toLowerCase(), conclusion: String(c.conclusion ?? c.state ?? '').toLowerCase() || null, url: c.detailsUrl ?? c.targetUrl ?? null }));
+      const failed = checks.some(c => ['failure', 'cancelled', 'timed_out', 'error', 'action_required'].includes(c.conclusion));
+      const running = checks.some(c => c.status && c.status !== 'completed');
+      json(res, 200, { pr: n, url: p?.url ?? null, state: p?.state ? String(p.state).toLowerCase() : null, merge: p?.mergeStateStatus ?? null, checks, ci: !checks.length ? 'none' : failed ? 'fail' : running ? 'pending' : 'pass' });
+    } },
+    // The questions, each with its readable wording laid over the entry (question_views): state open, answered or all.
+    { method: 'GET', path: '/api/questions', handler: ({ url, res }) => {
+      const { limit, offset } = page(url, 100);
+      const state = url.searchParams.get('state') ?? 'all';
+      if (!['open', 'answered', 'all'].includes(state)) throw httpError(400, 'state must be open, answered or all');
+      const ticket = url.searchParams.get('ticket');
+      // 'open' is the kernel's definition (the current question of a ticket with no answer of its round); 'answered' has an answer of its round.
+      const openIds = db.openQuestionIds();
+      const from = `FROM entries q LEFT JOIN entries a ON a.ticket=q.ticket AND a.kind='answer' AND a.round=q.round
+        WHERE q.kind='question'${state === 'open' ? ` AND a.key IS NULL AND q.ticket IN (${openIds.map(() => '?').join(',') || "''"}) AND q.round = (SELECT max(round) FROM entries WHERE ticket=q.ticket AND kind='question')` : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
+      const args = [...(state === 'open' ? openIds : []), ...(ticket ? [ticket] : [])];
+      const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
+        .map(r => ({ ticket: r.ticket, round: r.round, ...JSON.parse(r.body), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
+      json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
