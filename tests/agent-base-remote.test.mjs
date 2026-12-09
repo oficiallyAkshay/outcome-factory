@@ -45,8 +45,8 @@ test('settling generated conflicts merges the configured base from the configure
   git(work, 'checkout', '-q', '-b', 'develop'); writeFileSync(join(work, 'a.txt'), 'one\ndev\n'); git(work, 'commit', '-q', '-am', 'dev'); git(work, 'push', '-q', 'origin', 'develop');
   git(work, 'remote', 'rename', 'origin', 'upstream');
   git(work, 'checkout', '-q', '-b', 'of/T-1', 'master');
-  assert.equal(await settleGenerated({ cwd: work, base: 'develop', remote: 'upstream', run }), true);
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', base: 'develop', remote: 'upstream', run }), true);
   assert.match(git(work, 'show', 'HEAD:a.txt'), /dev/);
   git(work, 'remote', 'set-head', 'upstream', 'master');
-  assert.equal(await settleGenerated({ cwd: work, remote: 'upstream', run }), true);
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', remote: 'upstream', run }), true);
 });

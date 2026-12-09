@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction } from './questions.mjs';
 import { httpError } from './integrations.mjs';
-import { settleGenerated } from '../adapters/agent/worktree.mjs';
+import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault } from './error-kind.mjs';
 
@@ -95,7 +95,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // Failed checks go back the same way, with the failing checks named.
         // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
         const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
-        if (cwd && transientLeft(prior, policy) && (await settleGenerated({ cwd, generated: adapters.generated, base: adapters.agentBase, remote: adapters.agentRemote }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
+        if (cwd && transientLeft(prior, policy) && (await settleGenerated({ cwd, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: adapters.generated, base: adapters.agentBase, remote: adapters.agentRemote }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
         // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
         // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
         if (e?.checksFailed && e.head) {

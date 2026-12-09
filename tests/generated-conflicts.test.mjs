@@ -28,7 +28,7 @@ const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? ['-c', 'us
 test('a conflict only in generated files is settled without a session: main\'s lock file, regenerated, and a union changelog', async () => {
   const { work, git } = conflicted(['package-lock.json', 'CHANGELOG.md']);
   const generated = [{ name: 'package-lock.json', take: 'main', run: 'echo regenerated >> package-lock.json' }, { name: 'CHANGELOG.md', take: 'union' }];
-  assert.equal(await settleGenerated({ cwd: work, generated, run }), true);
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', generated, run }), true);
   assert.equal(readFileSync(join(work, 'package-lock.json'), 'utf8'), 'base\nmain\nregenerated\n');
   assert.equal(readFileSync(join(work, 'CHANGELOG.md'), 'utf8'), 'base\nticket\nmain\n');
   assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1')); // pushed
@@ -37,7 +37,7 @@ test('a conflict only in generated files is settled without a session: main\'s l
 test('a conflict in any other file is left to the session: the merge is undone', async () => {
   const { work, git } = conflicted(['CHANGELOG.md', 'app.js']);
   const head = git(work, 'rev-parse', 'HEAD');
-  assert.equal(await settleGenerated({ cwd: work, run }), false);
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', run }), false);
   assert.equal(git(work, 'rev-parse', 'HEAD'), head);
   assert.equal(git(work, 'status', '--porcelain'), '');
 });
@@ -57,4 +57,13 @@ test('a run whose pull request conflicts only in generated files goes on waiting
   assert.equal(r.state, 'waiting');
   assert.equal(db.entries('T-1', 'instruction').length, 0);
   assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1'));
+});
+
+test('a worktree the agent moved to another branch is not settled or pushed', async () => {
+  const { work, git } = conflicted(['CHANGELOG.md']);
+  git(work, 'checkout', '-q', '-b', 'production');
+  const head = git(work, 'rev-parse', 'HEAD');
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', run }), false);
+  assert.equal(git(work, 'rev-parse', 'HEAD'), head);
+  assert.throws(() => git(work, 'rev-parse', '--verify', 'origin/production'));
 });

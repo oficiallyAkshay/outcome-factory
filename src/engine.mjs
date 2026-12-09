@@ -77,6 +77,7 @@ function routedAgent(repos, cfg) {
   };
   return {
     name: cfg.preset ?? 'claude-code',
+    branchPrefix: cfg.branchPrefix,
     run: async ctx => forRepo(ctx.ticket?.repo).run(ctx),
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).

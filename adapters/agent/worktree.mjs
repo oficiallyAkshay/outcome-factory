@@ -186,8 +186,10 @@ export const GENERATED = [
 
 // Merges the remote's main into the branch in cwd and pushes it when every conflict is in a generated file; true when
 // the branch now holds main. Any other conflict undoes the merge and gives false: the session resolves it.
-export async function settleGenerated({ cwd, generated = GENERATED, remote = 'origin', base, run = exec }) {
+// branch is the run's own branch: a worktree on any other branch (the agent moved it) is left alone, and only that branch is pushed.
+export async function settleGenerated({ cwd, branch, generated = GENERATED, remote = 'origin', base, run = exec }) {
   const git = (...a) => run('git', a, { cwd });
+  if (String(await git('rev-parse', '--abbrev-ref', 'HEAD')).trim() !== branch) return false;
   // The base the run started from (agent.base); not set: the remote's default branch, main only when git cannot say.
   base = String(base ?? await git('symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`).then(s => String(s).trim().replace(new RegExp(`^${remote}/`), ''), () => 'main')).replace(/^refs\/heads\//, '').replace(new RegExp(`^${remote}/`), '');
   await git('fetch', '--quiet', remote, base);
@@ -211,6 +213,6 @@ export async function settleGenerated({ cwd, generated = GENERATED, remote = 'or
     }
     await git('commit', '--no-edit');
   }
-  await git('push', remote, 'HEAD');
+  await git('push', remote, `refs/heads/${branch}`);
   return true;
 }
