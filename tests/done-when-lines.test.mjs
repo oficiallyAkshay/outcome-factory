@@ -158,3 +158,21 @@ test('the API returns detail on every line, null when none', async () => {
     assert.deepEqual((o.outcomes ?? o).flatMap(x => x.lines ?? []).map(l => [l.text, l.detail]), want);
   } finally { srv.close(); }
 });
+
+test('opening a database reads descriptions into existing lines once, and keeps their states', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const f = join(mkdtempSync(join(tmpdir(), 'of-detail-')), 'work.db');
+  const db = open(f);
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', body: '## Done when\n* Title\n  Longer words\n* Plain' });
+  db.judgeLines('G', 'r1', [{ line: 1, met: true, value: 'v' }]);
+  // As a database from 0.7.1 left it: no detail, and the backfill not yet done.
+  db.raw.exec(`UPDATE lines SET detail=NULL; DELETE FROM meta WHERE key='detailBackfill'`);
+  db.close();
+  const again = open(f);
+  assert.deepEqual(again.lines('G').map(l => [l.detail, l.state, l.value]), [['Longer words', 'met', 'v'], [null, 'open', null]]);
+  again.raw.exec(`UPDATE lines SET detail='kept'`);
+  again.close();
+  assert.equal(open(f).lines('G')[0].detail, 'kept', 'the backfill runs once');
+});
