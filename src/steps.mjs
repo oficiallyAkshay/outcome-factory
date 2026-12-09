@@ -212,7 +212,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const unmet = judged.filter(l => l.state !== 'met');
     if (!unmet.length) {
       await raise(db, ticket.id, { text: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
-        choices: ['Review again'], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
+        choices: [{ label: 'Review again', description: 'One more review run. No ticket is filed until it names one.' }], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
       return { verdict: 'ask', keepOpen: true };
     }
     r = { ...r, tickets: unmet.map(l => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line,
@@ -224,7 +224,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (!made && reviewRounds(db, ticket.id, run) >= rounds) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
     await raise(db, ticket.id, { text: `This outcome has had ${rounds} review rounds and is not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`,
-      choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters, rules);
+      choices: [{ label: 'Go on', description: 'The wanted work is filed and the review rounds count again from zero.' }, { label: 'Stop', description: 'No more tickets are filed. The review run ends.' }], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters, rules);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
   // A review never files a ticket that waits on an open pick question: the pick files its own tickets when the owner answers (owner, 2026-12-09:
