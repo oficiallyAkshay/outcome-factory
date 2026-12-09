@@ -624,29 +624,6 @@ test('an app-managed engine serves the pages installed beside it by default', ()
   } finally { if (was === undefined) delete process.env.OF_ENGINE_HOME; else process.env.OF_ENGINE_HOME = was; }
 });
 
-test('the ticket and run lists take since and return only the rows changed after it', async () => {
-  const db = open();
-  for (const id of ['T-1', 'T-2', 'T-3']) db.upsertTicket({ id, source: 't' });
-  db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
-  const { srv, base } = await serve(db);
-  try {
-    const get = async path => { const r = await fetch(`${base}${path}`); return { total: r.headers.get('x-total-count'), rows: await r.json() }; };
-    const all = await get('/api/tickets');
-    const last = Math.max(...all.rows.map(t => t.change), ...(await get('/api/runs')).rows.map(r => r.change));
-    assert.ok(Number.isInteger(last) && last > 0);
-    assert.deepEqual(await get(`/api/tickets?since=${last}`), { total: '0', rows: [] });
-    db.upsertTicket({ id: 'T-2', source: db.ticket('T-2').source, title: 'new title' });
-    db.moveRun('r1', ['running'], 'done');
-    const tickets = await get(`/api/tickets?since=${last}`);
-    // T-1 changed too: its run ended, and the move wrote its stage.
-    assert.deepEqual([tickets.total, tickets.rows.map(t => [t.id, t.title])], ['2', [['T-2', 'new title'], ['T-1', null]]]);
-    assert.ok(tickets.rows[0].change > last && 'explain' in tickets.rows[0]);
-    const runs = await get(`/api/runs?since=${last}`);
-    assert.deepEqual([runs.total, runs.rows.map(r => [r.id, r.state])], ['1', [['r1', 'done']]]);
-    assert.equal((await fetch(`${base}/api/runs?since=x`)).status, 400);
-  } finally { srv.close(); }
-});
-
 test('the API answers a request target that is not a valid URL with 400 and does not raise an unhandled rejection', async () => {
   const { connect } = await import('node:net');
   const seen = [];
@@ -853,24 +830,14 @@ test('a client that leaves aborts the work behind an integrations call', async (
   srv.closeAllConnections?.(); await new Promise(r => srv.close(r));
 });
 
-test('the ticket list pages by an after cursor that never skips a row while ranks change, and defaults to 100', async () => {
+test('the ticket list returns at most 100 tickets without a limit', async () => {
   const db = open();
   for (let i = 0; i < 150; i++) db.upsertTicket({ id: `P-${String(i).padStart(3, '0')}`, source: 't', rank: i });
   const { srv, base } = await serve(db);
   try {
-    const get = async path => { const r = await fetch(`${base}${path}`); return { total: r.headers.get('x-total-count'), rows: await r.json() }; };
-    assert.equal((await get('/api/tickets')).rows.length, 100);
-    const seen = [];
-    let after = 0;
-    for (let n = 0; n < 10; n++) {
-      const page = await get(`/api/tickets?after=${after}&limit=40`);
-      if (!page.rows.length) break;
-      seen.push(...page.rows.map(t => t.id));
-      after = page.rows.at(-1).change;
-      db.upsertTicket({ id: 'P-000', source: db.ticket('P-000').source, rank: 1000 + n });
-    }
-    assert.equal(new Set(seen).size, 150);
-    assert.equal((await fetch(`${base}/api/tickets?after=x`)).status, 400);
+    const r = await fetch(`${base}/api/tickets`);
+    assert.equal((await r.json()).length, 100);
+    assert.equal(r.headers.get('x-total-count'), '150');
   } finally { srv.close(); }
 });
 

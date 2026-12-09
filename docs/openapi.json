@@ -148,7 +148,7 @@
           },
           "change": {
             "type": "integer",
-            "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
+            "description": "The change number of the last write of this row; the stream sends it as the message id."
           },
           "opened": {
             "type": ["integer", "null"],
@@ -315,7 +315,7 @@
           },
           "change": {
             "type": "integer",
-            "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
+            "description": "The change number of the last write of this row; the stream sends it as the message id."
           },
           "epoch": {
             "type": "integer",
@@ -722,7 +722,7 @@
           },
           "change": {
             "type": "integer",
-            "description": "The change number of the last write of this row; a list with ?since= returns rows whose change is greater."
+            "description": "The change number of the last write of this row; the stream sends it as the message id."
           },
           "opened": {
             "type": [
@@ -1076,24 +1076,6 @@
               "default": 0
             },
             "description": "Items to skip."
-          },
-          {
-            "name": "since",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "description": "Only rows changed after this change number, oldest change first."
-          },
-          {
-            "name": "after",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "description": "The same as since: a stable cursor. Send the highest change read so far with a limit to page without skipping a row."
           }
         ],
         "responses": {
@@ -1470,24 +1452,6 @@
               "default": 0
             },
             "description": "Items to skip."
-          },
-          {
-            "name": "since",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "description": "Only rows changed after this change number, oldest change first."
-          },
-          {
-            "name": "after",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "description": "The same as since: a stable cursor. Send the highest change read so far with a limit to page without skipping a row."
           }
         ],
         "responses": {

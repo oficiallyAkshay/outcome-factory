@@ -43,17 +43,6 @@ function page(url, max) {
   return { limit, offset };
 }
 
-// ?since=<change> (or ?after=, the same): only the rows changed after that change number (each row carries its own as
-// change), oldest first. With a limit this is a stable cursor: a client keeps the last change it read and never skips a row.
-// Returns the change number, or null with no cursor (the list's own order).
-function since(url) {
-  const key = ['after', 'since'].find(k => url.searchParams.has(k));
-  if (!key) return null;
-  const n = Number(url.searchParams.get(key));
-  if (!Number.isInteger(n) || n < 0) throw httpError(400, `${key} must be a change number, 0 or more`);
-  return n;
-}
-
 // The stream: each committed change the bus publishes (a ticket, run, step, entry, outcome or Done-when line; from this
 // process, or from another one through the wake file) reads the rows changed after the last change number read and
 // pushes them, oldest change first. Every message's id: is its row's change number, from the one counter all those
@@ -247,7 +236,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100);
-      const { rows, total } = db.page('tickets', { after: since(url), limit, offset });
+      const { rows, total } = db.page('tickets', { limit, offset });
       json(res, 200, placed(rows), { 'x-total-count': total });
     } },
     // The entries and runs are paged like every list (?limit=&offset= apply to both; default 1000 each); their totals are in
@@ -313,7 +302,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
-      const { rows, total } = db.page('runs', { after: since(url), limit, offset });
+      const { rows, total } = db.page('runs', { limit, offset });
       json(res, 200, rows, { 'x-total-count': total });
     } },
     // Stop a run. The controller reads the cancel event and moves the run; a run that is already going or gone that way is the same success.

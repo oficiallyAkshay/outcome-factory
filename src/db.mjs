@@ -460,13 +460,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
     children: id => st('SELECT * FROM tickets WHERE parent=? ORDER BY rank DESC, id').all(id).map(row),
     // The ids that are some ticket's parent.
     parentIds: () => new Set(st('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent)),
-    // One page of the tickets or the runs and the total. With after (a change number): the rows changed since, oldest change first;
-    // without it, tickets by rank and runs newest first.
-    page(table, { after = null, limit, offset }) {
-      const order = after !== null ? 'change' : table === 'runs' ? 'started DESC, id' : 'rank DESC, id';
-      const where = after !== null ? 'WHERE change > ?' : '', args = after !== null ? [after] : [];
-      const rows = st(`SELECT * FROM ${table} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset);
-      return { rows: table === 'tickets' ? rows.map(row) : rows, total: st(`SELECT count(*) n FROM ${table} ${where}`).get(...args).n };
+    // One page of the tickets (by rank) or the runs (newest first) and the total.
+    page(table, { limit, offset }) {
+      const order = table === 'runs' ? 'started DESC, id' : 'rank DESC, id';
+      const rows = st(`SELECT * FROM ${table} ORDER BY ${order} LIMIT ? OFFSET ?`).all(limit, offset);
+      return { rows: table === 'tickets' ? rows.map(row) : rows, total: st(`SELECT count(*) n FROM ${table}`).get().n };
     },
     // For the change stream (the table names are the engine's own literals): the rows of a change-numbered table changed after a change number, the newest change number, and how many changed after one.
     changesAfter: (table, after) => st(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`).all(after),
