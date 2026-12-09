@@ -28,7 +28,7 @@ const same = (pid, started) => alive(pid) && (!started || startOf(pid) === start
 export async function running({ home = engineHome(), fetchImpl = fetch, except = [], timeout = 1500 } = {}) {
   const c = readClaim(home);
   if (!c || except.includes(c.pid) || !same(c.pid, c.procStart)) return null;
-  // /api/version needs no token and only the engine answers it with a version: another local service on the old port does not count
+  // Only the engine answers /api/version with a version: another local service on the old port does not count.
   try {
     const r = await fetchImpl(`${c.url ?? `http://127.0.0.1:${c.port}`}/api/version`, { signal: AbortSignal.timeout(timeout) });
     const body = r.ok ? await r.json() : null;
@@ -49,7 +49,8 @@ export function claim({ home = engineHome(), port, version, pid = process.pid, n
 }
 
 // The exclusive lock: one file made with O_EXCL before the engine boots, so two starts in the boot window cannot both pass.
-// It holds the pid; it is stale when that pid is dead or now runs a process with another start time (a reused pid) (or is in `except`, the engine a planned restart replaces).
+// It holds the pid; it is stale when that pid is dead, runs a process with another start time (a reused pid), or is in
+// `except` (the engine a planned restart replaces).
 // A stale lock is removed under a second exclusive file (the takeover guard), and only if it still reads as the stale
 // one: two starters that both judged it stale cannot each remove the other's fresh lock. The new lock is then made
 // with O_EXCL again, so whoever creates it first holds it. Returns true when this process now holds it.
@@ -66,10 +67,9 @@ export function lock({ home = engineHome(), pid = process.pid, except = [] } = {
       let text; try { text = readFileSync(lockFile(home), 'utf8'); } catch { continue; } // gone meanwhile: try again
       const [held, started] = holder(text);
       if (held === pid) return true;
-      // A file with no pid yet is a starter between its create and its write (a moment): it holds the lock. A file that stays so is a dead starter's.
+      // A file with no pid yet is a starter between its create and its write: it holds the lock. One that stays so is a dead starter's.
       if (!held && Date.now() - statSync(lockFile(home), { throwIfNoEntry: false })?.mtimeMs < 2000) return false;
       if (Number.isInteger(held) && held > 0 && same(held, started) && !except.includes(held)) return false;
-      // stale (or half-written by a dead process): take it over, alone
       try { create(guardFile, stamp); }
       catch (g) {
         if (g.code !== 'EEXIST') throw g;

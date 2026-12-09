@@ -7,7 +7,7 @@ import { backoff } from './runner.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
-// The intake key-value table (created by db migration 6): cursors and the tracker's own ids.
+// The intake key-value table: cursors and the tracker's own ids.
 export const cursor = (db, name, value) => db.kv(name, value);
 
 // HMAC SHA-256 of the exact body, hex; GitHub puts "sha256=" in front.
@@ -41,7 +41,6 @@ export const readRaw = req => new Promise((ok, no) => {
 export function createHooks(db, { tracker, prefix, now = () => Date.now(), ...secrets } = {}) {
   const reply = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const sources = Object.fromEntries(hookSources({ tracker, prefix }).map(h => [h.name, { ...h, secret: secrets[h.name] ?? process.env[`OF_${h.name.toUpperCase()}_WEBHOOK_SECRET`] }]));
-  // names: the sources served at /hooks/<name>.
   return Object.assign(async (req, res, name) => {
     const s = sources[name];
     if (!s) return reply(res, 404, { error: 'no hook', code: 'not_found' });
@@ -90,7 +89,6 @@ function record(db, call, err) {
   const prev = trackerHealth(db)?.[call] ?? {};
   const next = err ? { ...prev, error: err.message, failures: (prev.failures ?? 0) + 1, at: Date.now() } : { ok: Date.now(), error: null, failures: 0 };
   cursor(db, `tracker:${call}`, JSON.stringify(next));
-  // Five failures in a row raise an alarm the stream sends; the next success clears it.
   if (err && next.failures >= 5) db.alarm({ key: `tracker:${call}`, text: `the tracker ${call} failed ${next.failures} times in a row: ${err.message}` });
   else if (!err) db.clearAlarm?.(`tracker:${call}`);
 }
@@ -100,17 +98,15 @@ export function trackerHealth(db) {
   return Object.keys(out).length ? out : null;
 }
 
-// One loop turn: pull from the tracker, tick the controller, push back. A failing pull or push
-// (no LINEAR_API_KEY, Linear down) logs one line, is recorded for status and /api/stats, and never stops the tick, so events posted to
-// /api/events still become tickets and jobs.
-// After a failed pull the next pull waits, doubling per failure in a row (see backedOff), so a down or rate-limited tracker is not hit every tick.
-// With webhooks registered (hooked), the pull is a slow fallback: once per webhooks.fallbackMinutes (the defaults of these three keys are in schemas/config.json).
+// One loop turn: pull from the tracker, tick the controller, push back. A failing pull or push (no LINEAR_API_KEY, Linear
+// down) logs one line, is recorded for status and /api/stats, and never stops the tick, so events posted to /api/events
+// still become tickets and jobs. After a failed pull the next waits, doubling per failure in a row, so a down or
+// rate-limited tracker is not hit every tick. With webhooks registered (hooked), the pull is a slow fallback. The defaults of the three pull keys are in schemas/config.json.
 export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m), pull: pulls = true } = {}) {
   // { pull: false } is the event wake: tick, then push at once; the pull stays on the slow beat.
-  if (cfg.paused) return ctl.tick(); // paused: read and serve only; the tick ends running sessions and starts no job
+  if (cfg.paused) return ctl.tick(); // paused: read and serve only
   const pull = trackerHealth(db)?.pull;
   const D = SCHEMAS.config.properties, due = !hooked || Date.now() - (pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? D.webhooks.properties.fallbackMinutes.default) * 60_000;
-  // After failures in a row the pull waits base * 2^failures from the last failure, up to the longest wait.
   const wait = pull?.failures ? backoff(pull.failures + 1, (cfg.pullBackoffSeconds ?? D.pullBackoffSeconds.default) * 1000, (cfg.pullBackoffMaxMinutes ?? D.pullBackoffMaxMinutes.default) * 60_000) : 0;
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
   if (pulls && adapters.tracker && due && !backedOff) {
@@ -119,7 +115,7 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { 
   }
   const started = await ctl.tick();
   if (adapters.tracker?.push) {
-    try { await adapters.tracker.push(db); record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); record(db, 'push', e); } // stage changes and questions back to the tracker
+    try { await adapters.tracker.push(db); record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); record(db, 'push', e); }
   }
   return started;
 }

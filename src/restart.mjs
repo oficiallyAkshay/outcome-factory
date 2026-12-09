@@ -10,7 +10,7 @@ function closeApi(api, ms = 5000) {
   });
 }
 
-// SIGTERM / SIGINT: whatever fails or hangs, the claim is released and the process exits (75 under a supervisor, so it starts again).
+// SIGTERM / SIGINT: whatever fails or hangs, the claim is released and the process exits.
 export async function stopEngine({ sched, api, ctl, db, release, drain, supervised, err = console.error, exit, hardMs = 60_000 }) {
   const hard = setTimeout(() => { err('stop timed out; exiting'); try { release(); } catch {} exit(supervised ? 75 : 1); }, hardMs);
   hard.unref?.();
@@ -19,7 +19,7 @@ export async function stopEngine({ sched, api, ctl, db, release, drain, supervis
     sched.close();
     api.close();
     await ctl.shutdown();
-    await drain?.(); // periodic work ends or is cut at its bound before the database closes
+    await drain?.();
     db.close();
   } catch (e) {
     err(`stop failed: ${e.message}`);
@@ -35,7 +35,7 @@ export async function restartEngine({ sched, api, ctl, db, release, version, dra
   try {
     sched.close();
     await closeApi(api, apiCloseMs);
-    await drain?.(); // periodic work (a learning pass, a stray sweep) ends or is cut at its bound before the database closes
+    await drain?.(); // periodic work ends or is cut at its bound before the database closes
     const { handed } = await ctl.handoff();
     db.close();
     release(); // the new engine must not find this one's claim

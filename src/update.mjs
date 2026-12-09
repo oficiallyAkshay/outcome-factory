@@ -29,7 +29,8 @@ export function compare(a, b) {
   return pa < pb ? -1 : 1;
 }
 
-// The latest release: { version, tarball, digest? } (digest: the SHA-256 GitHub states for the asset) or null when there is none or it has no npm package.
+// The latest release: { version, tarball, digest? } (digest: the SHA-256 GitHub states for the asset), or null when there
+// is none or it has no npm package.
 export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
   if (!repo) return null;
   const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
@@ -52,7 +53,8 @@ function globalInstall({ root = ROOT, exec = spawnSync } = {}) {
 // `version`. Resolves to null when healthy, else the reason.
 async function probe(dir, version, { timeout = 30_000 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'of-probe-')), bin = join(dir, 'bin', 'of.mjs');
-  const why = t => { const ls = String(t ?? '').trim().split('\n'); return ls.find(l => /Error\b/.test(l)) ?? ls.pop(); }; // a crash's last line is node's version
+  // A crash's last line is node's version, so the reason is the first line that names an error.
+  const why = t => { const ls = String(t ?? '').trim().split('\n'); return ls.find(l => /Error\b/.test(l)) ?? ls.pop(); };
   const env = { ...process.env, HOME: tmp, OF_HOME: join(tmp, 'home') };
   for (const k of ['OF_PORT', 'OF_SUPERVISED', 'OF_REPLACES_PID', 'OF_ENGINE_HOME', 'LINEAR_API_KEY']) delete env[k];
   const config = join(tmp, 'cfg', 'outcome-factory.json');
@@ -97,7 +99,7 @@ async function installManaged(home, { version, tarball, digest, fetchImpl = fetc
   const bad = await check(dir, version);
   if (bad) { rmSync(dir, { recursive: true, force: true }); throw Object.assign(new Error(bad), { check: true }); }
   const link = join(home, 'current'), next = join(home, '.current.next');
-  rmSync(next, { force: true }); symlinkSync(version, next); renameSync(next, link); // the switch is one rename
+  rmSync(next, { force: true }); symlinkSync(version, next); renameSync(next, link);
   return dir;
 }
 

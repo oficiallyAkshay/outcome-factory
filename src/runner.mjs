@@ -17,17 +17,15 @@ const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
   .map(w => w.replace(/[.:]+$/, '')).filter(w => !w.includes('://') && /^[\w.-]+(\/[\w.-]*)*$/.test(w) && (w.includes('/') || /\w\.[a-z]{1,5}$/i.test(w))))];
 
 
-// The kind of a step's error, which decides retry or stop: transient (the step waits and tries again), conflict and
-// checks-failed (the run goes back to fix them), billing (the code host would not run the checks: the run stops and its
-// repository takes no new work until the owner answers), refused (a push the remote turned away), silent (a process
-// alive with no output past its limit: stopped as hung), or fatal. An adapter sets the kind on its error; an error
-// with none is fatal.
+// The kind of a step's error decides retry or stop: transient (the step waits and tries again), conflict and checks-failed
+// (the run goes back to fix them), billing (the run stops and its repository takes no new work until the owner answers),
+// refused (a push the remote turned away), silent (no output past its limit: stopped as hung), or fatal. An adapter sets
+// the kind on its error; an error with none is fatal.
 export const kindOf = classify;
 
 // The wait before try n+1 after n short faults in a row: base, doubled each time, at most max (the policy values by default).
 export const backoff = (n, base = DEFAULT_POLICY.stepBackoff, max = DEFAULT_POLICY.stepBackoffMax) => Math.min(base * 2 ** Math.max(0, n - 1), max);
 
-// A step output larger than the cap is kept as its first part, marked as cut.
 function capOutput(out, cap = DEFAULT_POLICY.outputCap) {
   if (out === undefined) return null;
   const json = JSON.stringify(out);
@@ -58,11 +56,10 @@ export async function withDeadline(call, limit, what, onLate, kind = 'transient'
     return await Promise.race([call(), new Promise((_, no) => { stuck = setTimeout(() => { onLate?.(); no(Object.assign(new Error(`${what} did not finish within ${Math.round(limit / 1000)} s`), { kind })); }, limit); })]);
   } finally { clearTimeout(stuck); }
 }
-// The runner's last bound on an agent step is the limit the adapter reports for it (agent.limitMs(step)) plus two kill
-// graces. An adapter that reports none gets the step's own time or the policy's.
 
 export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '' }) {
-  assertValid('runbook', (({ children, ...rb }) => rb)(runbook)); // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field
+  // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field.
+  assertValid('runbook', (({ children, ...rb }) => rb)(runbook));
   const outputs = {};
   for (const step of runbook.steps) {
     // A nested run of a runbook is scoped to the step that runs it, so a runbook twice in one run keeps two sets of rows.
@@ -70,7 +67,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const prior = db.step(run, sid);
     if (prior?.state === 'done') { outputs[step.id] = prior.output; continue; }
     if (shouldStop()) return { state: 'interrupted', step: sid };
-    // A code step's settings sit in its `with` block; the step's own fields win.
     const ctx = { db, run, ticket, outputs, key: `${run}/${sid}`, step: { ...step.with, ...step } };
     if (step.kind === 'wait') {
       const check = waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); });
@@ -82,7 +78,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // checks again after a backoff that grows with each fault in a row.
         // A run of them longer than limits.transientTries fails the step, as a code step does.
         if (kindOf(e) === 'transient') return transientLeft(prior, policy, e) ? holdTransient(db, { run, sid, prior, e, policy }) : failStep(db, run, sid, e, rules.classes);
-        // A billing refusal is no fault of the branch: no agent round. One question per repository tells the owner once; its finding entry is the hold.
+        // A billing refusal is no fault of the branch: no agent round. One question per repository tells the owner once;
+        // its finding entry is the hold.
         if (kindOf(e) === 'billing') {
           if (!billingHold(db, ticket.repo)) {
             const round = await raise(db, ticket.id, { text: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: ['Billing fixed'], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
@@ -90,8 +87,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           }
           return failStep(db, run, sid, e, rules.classes);
         }
-        // A conflict sends the run back to an earlier step (onConflict), with an instruction to rebase.
-        // Failed checks go back the same way, with the failing checks named.
         // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
         const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
         if (cwd && transientLeft(prior, policy, e) && (await settleGenerated({ cwd, timeout: policy.pushTimeout, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote, push: () => (adapters.githubFor?.(ticket) ?? adapters.github).push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id }) }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
@@ -99,7 +94,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
         if (e?.checksFailed && e.head) {
           const before = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).at(-1)?.body.head;
-          const key = `rerun:${run}:${sid}:${e.head}`; // recorded after the call succeeds, so a failed call leaves the one rerun unspent
+          // Recorded after the call succeeds, so a failed call leaves the one rerun unspent.
+          const key = `rerun:${run}:${sid}:${e.head}`;
           if (before === e.head && !db.entrySeq(key)) {
             await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
             db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
@@ -130,7 +126,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // Real work starts (after a wait or a redo): the ticket shows running.
     // A ticket the tracker already closed stays done while the run finishes.
     if (step.kind !== 'workflow' && db.ticket(ticket.id)) db.refreshStage(ticket.id);
-    // A step that asked the owner resumes with the answer as an instruction for its agent.
     if (prior?.state === 'waiting' && prior.output?.asked) {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === prior.output.asked);
       if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text) } });
@@ -185,17 +180,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         outputs[step.id] = out;
         break;
       } catch (e) {
-        if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
+        if (isLocalFault(e)) throw e;
         noteProof(db, ticket, `${run}:${step.id}`, e?.proof);
-        // A rate limit is not a failure: the step waits for the reset, then runs again; earlier steps stay done.
-        if (e?.rateLimited || e?.retryAt) {
-          db.setStep(run, sid, 'waiting', { retryAt: e.retryAt ?? null, error: String(e.message ?? e) });
-          return { state: 'waiting', step: sid, retryAt: e.retryAt ?? null };
-        }
         // A blocked agent is not a failure: it asks its question the way a review does (tracker and chat) and the
         // run waits for the answer.
         if (e?.blocked && e.question?.text) {
-          // Its files (paths in its worktree) are stored as blobs; the question links them.
           const { files = [], ...q } = e.question;
           const attachments = files.map(f => ({ hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
           // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
@@ -209,7 +198,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };
         }
-        // A short fault waits and tries again, a bounded number of times in a row; earlier steps stay done.
         if (kindOf(e) === 'transient' && transientLeft(prior, policy, e))
           return holdTransient(db, { run, sid, prior, e, policy });
         if (tries++ < (step.retries ?? 0)) continue;
@@ -232,17 +220,20 @@ function noteProof(db, ticket, at, proof) {
   if (proof) db.addEntry({ ticket: ticket.id, kind: 'proof', body: proof, key: `proof:${at}:${proof.sessionId}` });
 }
 
-// True while the step may wait out one more short fault in a row (limits.transientTries counts them). An outage (the
-// network or the service is down) is no count: the step keeps waiting, with the capped back-off, until it ends.
+// An outage (the network or the service is down) and a rate limit or a reset time the error names are no count: the step
+// keeps waiting, with the capped back-off, until it ends.
+const charged = e => !(isServerFault(e) || e?.rateLimited || e?.retryAt);
+
+// True while the step may wait out one more short fault in a row (limits.transientTries counts them).
 function transientLeft(prior, policy = {}, e) {
-  return isServerFault(e) || (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1;
+  return !charged(e) || (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1;
 }
 
 // The step waits out a short fault: the controller resumes the run once retryAt has passed. `faults` grows the back-off
 // with every fault in a row; `tries` counts only the faults that are no outage.
 function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const was = prior?.state === 'waiting' ? prior.output ?? {} : {};
-  const faults = (was.faults ?? was.tries ?? 0) + 1, tries = (was.tries ?? 0) + (isServerFault(e) ? 0 : 1);
+  const faults = (was.faults ?? was.tries ?? 0) + 1, tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
   const retryAt = e?.retryAt ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
   db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
@@ -290,7 +281,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   const run = db.run(runId);
   const ticket = run && db.ticket(run.ticket);
   if (!run || !ticket) return { state: 'failed', error: `no run ${runId}` };
-  const runbook = db.runbookOf(runId) ?? engine.runbooks?.[run.job]; // the run's own copy first; a run from before it stored one reads the live runbook
+  const runbook = db.runbookOf(runId) ?? engine.runbooks?.[run.job]; // the run's own copy first
   if (!runbook) {
     finishRun(db, runId, 'failed'); log(`no runbook ${run.job}`);
     return { state: 'failed', error: `no runbook ${run.job}` };
@@ -302,19 +293,11 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   db = raw.forRun(runId, epoch);
   const check = () => {
     if (raw.run(runId)?.state === 'cancelling') cancelled = true;
-    else if (!raw.renewClaim(runId, epoch, ttl)) { if (!lost) { lost = true; try { onLost(); } catch {} } } // another controller took this run: stop, write nothing more
+    // Another controller took this run: stop and write nothing more.
+    else if (!raw.renewClaim(runId, epoch, ttl)) { if (!lost) { lost = true; try { onLost(); } catch {} } }
   };
   check();
-  // A beat that cannot reach the database (busy, locked) is not a lost claim yet; one that stays failed for a whole ttl
-  // is: by then the claim has lapsed and another controller may hold the run.
-  let failedSince = null;
-  const timer = setInterval(() => {
-    try { check(); failedSince = null; }
-    catch {
-      failedSince ??= Date.now();
-      if (!lost && Date.now() - failedSince > ttl) { lost = true; try { onLost(); } catch {} }
-    }
-  }, beat);
+  const timer = setInterval(() => { try { check(); } catch {} }, beat); // a beat the database refuses (busy, locked) is tried again
   timer.unref?.();
   let res;
   try {
@@ -361,11 +344,12 @@ export function cancelRun(db, id) {
   const run = db.run(id);
   if (!run) throw httpError(404, 'no run');
   // A repeat of a cancel (a lost response, a retry) is the same success: the run is already going or gone that way.
-  // An owner's cancel is authoritative: a run the engine is withdrawing ends as a plain cancel (stopped), not as a withdrawal the planner restarts.
+  // An owner's cancel is authoritative: a run the engine is withdrawing ends as a plain cancel (stopped), not as a
+  // withdrawal the planner restarts.
   if (run.state === 'cancelling' && run.end_reason === 'withdrawn') db.moveRun(id, ['cancelling'], 'cancelling', { reason: null });
   if (['cancelling', 'cancelled'].includes(run.state)) return { ok: true, state: run.state };
   const to = run.state === 'running' ? 'cancelling' : ['waiting', 'interrupted'].includes(run.state) ? 'cancelled' : null;
-  if (to && db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to)) { db.wake(); return { ok: true, state: to }; } // the job gets its SIGTERM now
+  if (to && db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to)) { db.wake(); return { ok: true, state: to }; }
   // The run moved between the read and the write (the controller won the race): report where it is now.
   const now = db.run(id).state;
   if (['cancelling', 'cancelled'].includes(now)) return { ok: true, state: now };
