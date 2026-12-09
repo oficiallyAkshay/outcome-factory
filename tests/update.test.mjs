@@ -104,3 +104,24 @@ test('a global update stages the new version and installs nothing globally when 
   assert.equal(calls.length, 1);
   assert.match(calls[0], /^npm install --prefix \S+ --no-fund --no-audit https:\/\/x\/outcome-factory-0\.2\.0\.tgz$/);
 });
+
+test('a download that does not match the SHA-256 the release states is refused, and the link stays', async () => {
+  const { mkdtempSync, readlinkSync, mkdirSync, symlinkSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const home = mkdtempSync(join(tmpdir(), 'of-home-'));
+  mkdirSync(join(home, '0.1.0')); symlinkSync('0.1.0', join(home, 'current'));
+  const files = await tarball();
+  const fetchImpl = async url => {
+    if (!url.includes('api.github.com')) return files(url);
+    const rel = await release('v0.2.0')();
+    const body = await rel.json();
+    body.assets[0].digest = `sha256:${'0'.repeat(64)}`;
+    return { ok: true, json: async () => body };
+  };
+  const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, fetchImpl });
+  assert.equal(r.state, 'failed');
+  assert.match(r.error, /does not match the SHA-256/);
+  assert.equal(readlinkSync(join(home, 'current')), '0.1.0');
+  assert.equal(existsSync(join(home, '0.2.0')), false);
+});

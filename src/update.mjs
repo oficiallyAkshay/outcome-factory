@@ -3,6 +3,7 @@
 // alone while they hold their claim. Nothing waits for work to finish, and no finished step runs again.
 import { spawnSync, spawn } from 'node:child_process';
 import { readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, renameSync, symlinkSync, existsSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,14 +29,14 @@ export function compare(a, b) {
   return pa < pb ? -1 : 1;
 }
 
-// The latest release: { version, tarball } or null when there is none or it has no npm package.
+// The latest release: { version, tarball, digest? } (digest: the SHA-256 GitHub states for the asset) or null when there is none or it has no npm package.
 export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
   if (!repo) return null;
   const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
   if (!res.ok) return null;
   const rel = await res.json();
   const asset = (rel.assets ?? []).find(a => /^outcome-factory-.*\.tgz$/.test(a.name));
-  return asset ? { version: String(rel.tag_name).replace(/^v/, ''), tarball: asset.browser_download_url } : null;
+  return asset ? { version: String(rel.tag_name).replace(/^v/, ''), tarball: asset.browser_download_url, ...(/^sha256:[0-9a-f]{64}$/.test(asset.digest) && { digest: asset.digest.slice(7) }) } : null;
 }
 
 // Whether this engine runs from npm's global folder, so npm can replace it. A git checkout updates with git.
@@ -77,12 +78,14 @@ export async function probe(dir, version, { timeout = 30_000 } = {}) {
 // <home>/current link points at the one to run. The engine has no dependencies, so unpacking is the whole install.
 // The new version must pass `check` (the probe) before the link moves; when it does not, it is removed and the link
 // stays on the old version.
-async function installManaged(home, { version, tarball, fetchImpl = fetch, exec = spawnSync, check = probe } = {}) {
+async function installManaged(home, { version, tarball, digest, fetchImpl = fetch, exec = spawnSync, check = probe } = {}) {
   const dir = join(home, version), tmp = join(home, `.${version}.part`), file = join(tmpdir(), `outcome-factory-${version}-${process.pid}.tgz`);
   if (!existsSync(join(dir, 'package.json'))) {
     const res = await fetchImpl(tarball, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(120_000) });
     if (!res.ok) throw new Error(`download ${res.status}`);
-    writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (digest && createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('the download does not match the SHA-256 the release states');
+    writeFileSync(file, bytes);
     rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp, { recursive: true });
     const r = exec('tar', ['-xzf', file, '-C', tmp, '--strip-components', '1'], { encoding: 'utf8', timeout: NPM_TIMEOUT });
     rmSync(file, { force: true });

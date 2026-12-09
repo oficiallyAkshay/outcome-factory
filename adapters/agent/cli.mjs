@@ -20,6 +20,10 @@ import { resolve, sep } from 'node:path';
 
 export { PRESETS };
 
+// What the agent child sees of the engine's environment: the basics and the preset's own keys. The engine's tokens
+// (tracker key, API token, webhook secrets) never reach it; the account's variables come on top.
+const BASICS = ['PATH', 'HOME', 'USER', 'LANG', 'TMPDIR', 'TERM'];
+
 // The real paths of the files that are inside root; any other path (outside, missing) is dropped.
 function inside(root, paths) {
   const top = realpathSync(root);
@@ -73,7 +77,7 @@ export function cliAgent(cfg = {}) {
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
     // An account may run the CLI through its own launcher (cswap run <n> --), which starts `claude` itself.
     const [cmd, ...head] = account?.wrap && spec.cmd === 'claude' ? account.wrap : [spec.cmd];
-    try { raw = await run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: vars, input: prompt, signal }); }
+    try { raw = await run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...Object.fromEntries([...BASICS, ...(spec.env ?? [])].flatMap(k => (process.env[k] === undefined ? [] : [[k, process.env[k]]]))), ...vars }, bare: true, input: prompt, signal }); }
     catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) raw = e.out; else throw e; }
     if (spec.output !== 'stream-json') return { text: String(raw) };
     const s = parseStream(raw);
