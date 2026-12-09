@@ -254,12 +254,18 @@ function snapshot(db, path, version, at = Date.now()) {
   mkdirSync(dir, { recursive: true });
   const name = `${String(at).padStart(15, '0')}-v${version}.db`;
   const tmp = join(dir, `${name}.part`);
-  rmSync(tmp, { force: true });
-  db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`);
+  const drop = () => { rmSync(tmp, { force: true }); rmSync(`${tmp}-journal`, { force: true }); };
+  drop();
+  // A copy that fails (a full disk) must not keep the last free space with its half file.
+  try { db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`); } catch (e) { drop(); throw e; }
   renameSync(tmp, join(dir, name));
   return join(dir, name);
 }
-const prune = path => { for (const old of snapshots(path).slice(KEEP)) rmSync(old, { force: true }); };
+// The newest KEEP copies stay; a half copy that a kill left behind goes too.
+const prune = path => {
+  for (const old of snapshots(path).slice(KEEP)) rmSync(old, { force: true });
+  try { for (const f of readdirSync(snapDir(path))) if (f.includes('.part')) rmSync(join(snapDir(path), f), { force: true }); } catch { /* no folder yet */ }
+};
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
 function refuse(path, why) {
   const newest = snapshots(path)[0];

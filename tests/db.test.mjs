@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -379,6 +379,22 @@ test('a run that has not ended keeps its pull request across an update from the 
     const db = open(path);
     assert.equal(db.pr('live'), 7);
     assert.equal(db.pr('over'), null);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a snapshot that was cut off leaves no half-written copy or journal behind: the next snapshot sweeps them', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'w.db');
+    const db = open(path);
+    db.snapshot();
+    const folder = `${path}.snapshots`;
+    writeFileSync(join(folder, '000000000000001-v1.db.part'), 'half');
+    writeFileSync(join(folder, '000000000000001-v1.db.part-journal'), 'half');
+    db.snapshot();
+    assert.deepEqual(readdirSync(folder).filter(f => f.includes('.part')), []);
+    assert.ok(snapshots(path).length >= 1);
     db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
