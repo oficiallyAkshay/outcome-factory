@@ -1,0 +1,299 @@
+// FILING: how an outcome files new work (owner, 2026-12-09). The shape is decided by the outcome review's own agent session, never
+// by the engine: a single outcome, a compound outcome (an outcome whose children are outcomes), or plain children, nested as deep
+// as fits. The engine gives that session its context (the `outcome.filing` step: the filing preferences that apply, the open
+// outcomes it may extend, the configured repos, the owner's picked findings), and then only validates the plan the session returns
+// (schemas/plan.json, the reuse rules below) and executes it through fileOutcome (src/outcome-file.mjs).
+//  - Preferences are data: `filing.preferences` in the config (an ordered list of short rules, each optionally scoped by `source`,
+//    `workstream` or `lane`, and optionally carrying a `shape` hint the deterministic fallback reads).
+//  - Reuse is judgement, not a title match: the engine lists the open outcome heads of the workstream (the parent's subtree first,
+//    then the rest of its tree, then its lane), ranked by token overlap, the top few; the agent may name one to extend. A reuse that
+//    is not on that list, is closed or unknown, or is the source's own ancestor is refused and the node is filed new.
+//  - An invalid plan goes back to the same review step once (a re-ask); after that the deterministic fallback files the request.
+import { validate } from './schema.mjs';
+import { isGate, settled } from './router.mjs';
+import { doneWhenDetail } from './stage.mjs';
+
+export const AUDIT_PREFERENCE = {
+  source: 'audit-pick', shape: 'per-repo',
+  rule: "Audit picks (the owner's pick is his approval: the heads and tickets start). When the config names a compound fix outcome (`filing.compound`), file into it: never a new top outcome. A repository that has a child outcome under it gets the tickets there and its Done-when lines extended; a new repository gets a new child \"Fix <Repo> findings\" with its repository label. Without a compound, file one top outcome \"Fix the findings of <the source outcome in short>\" BESIDE the source outcome (the source's parent, none when the source is top level; never under the source, and the source is not blocked by it). Under it file one child outcome per repository named exactly \"Fix <Repo> findings\" (the repository's display name as its audit ticket names it, for example \"Fix Trashpanda findings\"), holding that repository's fix tickets. Later picks of the same source extend the same top outcome (set `reuse` to it, it is in `candidates`) and the same repository outcome: a repository already present gets new tickets under its existing outcome.",
+};
+// The consolidation rules (owner, 2026-12-09), ported from the triage and audit runbooks: a picked finding is not always one ticket.
+export const CONSOLIDATION_PREFERENCES = [
+  { source: 'audit-pick', rule: 'Consolidate picks: merge picked findings that share a root cause, a file or a fix into one ticket, and list the picked keys it covers in `covers`. Prefer few, larger tickets: one per repository per root cause, with stages inside one ticket rather than many small tickets. Split only when the work lands in two repositories, one ticket per repository. There is no cap on merges.' },
+  { rule: 'Never file what an open ticket already covers: check `candidates` and `open` (the open tickets of this outcome\'s tree). Attach the work to that ticket (reuse it when it is an outcome) or leave the finding out, and say so in `skipped` (key, why, and the ticket). The same root cause as an open ticket is a duplicate: it is not filed.' },
+  { rule: 'An open choice of the owner is a question, not a ticket: put it in `ask` (text, suggestion, evidence, and the finding keys it covers) and file nothing for it. A piece that waits for his answer is not filed.' },
+];
+export const DEFAULT_PREFERENCES = [AUDIT_PREFERENCE, ...CONSOLIDATION_PREFERENCES];
+export const CANDIDATES = 10;
+export const MAX_DEPTH = 4;
+export const MAX_NODES = 60;
+
+const text = x => String(x ?? '').trim();
+export const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// A filed title is a readable sentence, never a key: a slug (`make-the-version-check`) reads as words, and the first letter is a capital.
+export function readable(title) {
+  let t = text(title);
+  if (/^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(t)) t = t.replace(/[-_]+/g, ' ');
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+const slug = s => norm(s).split(' ').slice(0, 8).join('-') || 'x';
+const STOP = new Set(['the', 'and', 'for', 'that', 'this', 'with', 'from', 'are', 'was', 'not', 'has', 'have', 'into', 'its', 'when', 'each', 'every', 'all', 'any', 'one']);
+const words = s => new Set(norm(s).split(' ').filter(w => w.length > 2 && !STOP.has(w)));
+const goalOf = body => String(body ?? '').split(/\n\s*#*\s*(?:done when|kept true when)\b/i)[0].trim();
+
+export const rootOf = (db, id) => { let t = db.ticket(id), n = 0; while (t?.parent && n++ < 50) t = db.ticket(t.parent) ?? { id: t.parent }; return t?.id ?? id; };
+export function ancestorsOf(db, id) {
+  const out = []; let t = db.ticket(id), n = 0;
+  while (t?.parent && n++ < 50) { out.push(t.parent); t = db.ticket(t.parent); }
+  return out;
+}
+
+// ---- Preferences -------------------------------------------------------------------------------------------------------
+// The rules that apply to a request: those with no scope, or whose scope (source kind, workstream, lane) matches, in the order the
+// config lists them. kinds: the source kinds in play ('review', 'audit-pick').
+export function preferencesFor(rules, db, ticket, kinds = ['review']) {
+  const list = Array.isArray(rules?.filing?.preferences) ? rules.filing.preferences : DEFAULT_PREFERENCES;
+  const root = ticket ? rootOf(db, ticket.id) : null;
+  return list.map(p => (typeof p === 'string' ? { rule: p } : p)).filter(p =>
+    (!p.source || kinds.includes(p.source)) && (!p.workstream || [root, ticket?.id, ticket?.outcome].includes(p.workstream)) && (!p.lane || p.lane === ticket?.lane));
+}
+
+// ---- Reuse candidates --------------------------------------------------------------------------------------------------
+const isHead = (db, t, parentJob) => !isGate(t) && (t.job === parentJob || db.children(t.id).some(c => !isGate(c)));
+const open = t => !!t && !settled(t) && t.intent !== 'closed' && t.stage !== 'done';
+
+// The open outcome heads a new outcome under `parent` might extend: the parent's subtree first, then the rest of its tree, then
+// the heads that share its lane. Ranked by how many words their title, goal and Done-when lines share with the request, and by the
+// repo. Never the parent or its ancestors (extending the outcome that holds the work would loop). hint: { title, goal, lines, repo }.
+export function candidatesFor(db, parent, hint = {}, { parentJob = 'review', limit = CANDIDATES } = {}) {
+  const p = db.ticket(parent);
+  const root = rootOf(db, parent);
+  const skip = new Set([parent, ...ancestorsOf(db, parent)]);
+  const under = new Set(); // the parent's subtree
+  const walk = id => { for (const c of db.children(id)) if (!under.has(c.id)) { under.add(c.id); walk(c.id); } };
+  walk(parent);
+  const want = words([hint.title, hint.goal, ...(hint.lines ?? [])].join(' '));
+  const out = [];
+  for (const t of db.tickets()) {
+    if (skip.has(t.id) || !open(t) || !isHead(db, t, parentJob)) continue;
+    const tier = under.has(t.id) ? 0 : rootOf(db, t.id) === root ? 1 : p?.lane && t.lane === p.lane ? 2 : null;
+    if (tier === null) continue;
+    const lines = db.lines(t.id).map(l => l.text);
+    const have = words([t.title, goalOf(t.body), ...lines].join(' '));
+    let score = 0; for (const w of want) if (have.has(w)) score++;
+    if (hint.repo && t.repo === hint.repo) score += 2;
+    out.push({ id: t.id, title: t.title ?? t.id, goal: goalOf(t.body).slice(0, 600), lines, repo: t.repo ?? null, tier, score });
+  }
+  return out.sort((a, b) => a.tier - b.tier || b.score - a.score || (a.id < b.id ? -1 : 1)).slice(0, limit);
+}
+
+// Why a reuse choice is refused, or null when it stands. allowed: the ids the agent was shown.
+export function reuseRefusal(db, id, { allowed, skip = [] } = {}) {
+  const t = db.ticket(id);
+  if (!t) return `${id} is not a known ticket`;
+  if (!open(t)) return `${id} is closed`;
+  if (skip.includes(id)) return `${id} is the source outcome or one of its ancestors`;
+  if (allowed && !allowed.has(id)) return `${id} is not in the candidate list`;
+  return null;
+}
+
+// ---- The plan ----------------------------------------------------------------------------------------------------------
+// Schema, then the rules a schema cannot say: depth, size, one key per sibling, `needs` naming earlier siblings, a root that
+// holds children. Returns { errors: [text] }.
+export function planErrors(plan, { root = true } = {}) {
+  const errors = validate('plan', plan).map(e => `${e.path}: ${e.message}`);
+  if (errors.length) return errors;
+  let n = 0;
+  const walk = (node, depth, at) => {
+    if (++n > MAX_NODES) { errors.push(`more than ${MAX_NODES} nodes`); return; }
+    if (depth > MAX_DEPTH) { errors.push(`${at}: deeper than ${MAX_DEPTH} levels`); return; }
+    const seen = new Set();
+    for (const [i, c] of (node.children ?? []).entries()) {
+      const k = c.key ?? `c${i}`;
+      if (seen.has(k)) errors.push(`${at}.children[${i}]: key ${k} is used twice among siblings`);
+      for (const need of c.needs ?? []) if (!seen.has(need)) errors.push(`${at}.children[${i}]: needs ${need}, which is not an earlier sibling`);
+      seen.add(k);
+      walk(c, depth + 1, `${at}.children[${i}]`);
+    }
+    if (node.children?.length === 0) errors.push(`${at}: children is empty`);
+  };
+  if (root && !plan.children?.length) errors.push('$: the plan has no children');
+  walk(plan, 1, '$');
+  return errors;
+}
+
+export const planLeaves = node => (node.children?.length ? node.children.flatMap(planLeaves) : [node]);
+
+// ---- The deterministic fallback ----------------------------------------------------------------------------------------
+const shapeOf = prefs => prefs.find(p => p.shape)?.shape ?? 'single';
+
+// The file paths a finding's evidence names (a path with a slash, or a name with a known extension), lowercased.
+const PATH = /(?:[\w.-]+\/)+[\w.-]+|[\w-]+\.(?:mjs|cjs|js|jsx|ts|tsx|json|md|yml|yaml|swift|py|sh|css|html|toml|lock)\b/gi;
+export const pathsOf = body => {
+  const t = String(body ?? '');
+  const e = /evidence:\s*([\s\S]*)$/i.exec(t);
+  return [...new Set(((e ? e[1] : t).match(PATH) ?? []).map(x => x.toLowerCase().replace(/[:.,;]+$/, '').replace(/:\d+$/, '')))];
+};
+
+// The deterministic merge: picked findings of the same repository that name a file path in common become one ticket. (The review
+// agent also merges by root cause or by fix; the fallback can only see paths.) Returns [{ ...first, covers: [keys], parts: [findings] }].
+export function mergeFindings(findings) {
+  const groups = [];
+  for (const f of findings) {
+    const paths = pathsOf(f.body);
+    const g = groups.find(x => (x.repo ?? null) === (f.repo ?? null) && paths.some(p => x.paths.has(p)));
+    if (g) { g.parts.push(f); paths.forEach(p => g.paths.add(p)); }
+    else groups.push({ repo: f.repo ?? null, paths: new Set(paths), parts: [f] });
+  }
+  return groups.map(g => {
+    const [first] = g.parts;
+    if (g.parts.length === 1) return { ...first, covers: [first.key], parts: g.parts };
+    const done = [...new Set(g.parts.flatMap(p => p.done ?? []))];
+    return { key: first.key, title: first.title, repo: first.repo, ...(done.length ? { done } : {}), covers: g.parts.map(p => p.key), parts: g.parts,
+      body: `${g.parts.length} picked findings share a file, so they are one ticket:\n${g.parts.map(p => `- ${p.title}: ${p.body}`).join('\n')}` };
+  });
+}
+
+// The plan for picked findings when the review gave none, or an invalid one. findings: [{ key, title, body, done, repo, line }].
+// Findings of one repository that name the same file are one ticket (mergeFindings), and each ticket records the picked keys it covers.
+// per-repo (the audit-pick preference): one outcome per repository holding its findings, all in one compound outcome named for
+// the audit. One repository needs no wrapper: that outcome is the compound one.
+// The source outcome in short, for the title of the fix outcome: "Parent: run the full weekly audit again on every repository" reads
+// "the full weekly audit again". The review's own agent may give a better one; this is the fallback.
+export function shortOf(title) {
+  let t = text(title).replace(/^parent:\s*/i, '').replace(/^(?:run|do|make|file)\s+/i, '');
+  t = t.split(/\s+(?:on|for|in|across|every|each|of all)\s+/i)[0].trim();
+  return (t || text(title)).slice(0, 80);
+}
+export const FIX_TOP = /^fix the findings of /i;
+const display = (repo, names) => names?.[repo] ?? (repo ? repo.charAt(0).toUpperCase() + repo.slice(1) : null);
+// A repository's display name as its audit ticket names it: the words before the first colon of the audit's title.
+export function namesOf(picks) {
+  const out = {};
+  for (const p of picks ?? []) { const n = text(p.title).split(':')[0].trim(); if (p.repo && n && n !== text(p.title)) out[p.repo] = n; }
+  return out;
+}
+
+// per-repo (the audit-pick preference): the owner's picked fixes, filed as one top outcome "Fix the findings of <source in short>" with
+// one child outcome per repository, "Fix <Repo> findings" (owner, 2026-12-09). Findings with no repository at all stay flat under the top.
+export function picksPlan({ auditTitle, sourceTitle = null, findings, prefs = DEFAULT_PREFERENCES, why = null, names = null }) {
+  const title = `Fix the findings of ${shortOf(sourceTitle ?? auditTitle)}`;
+  const merged = mergeFindings(findings);
+  const n = findings.length;
+  const goal = why ?? `The owner picked ${n} finding${n === 1 ? '' : 's'} of ${auditTitle} to fix. Each ticket below fixes one or more of them; this outcome is done when every one is fixed.`;
+  const leaf = (f, i) => ({ key: f.key, title: f.title, body: f.body ?? '', ...(f.done?.length ? { done: f.done } : {}), ...(f.repo ? { repo: f.repo } : {}), covers: f.covers, line: i + 1 });
+  const repos = [...new Set(merged.map(f => f.repo ?? null))];
+  if (shapeOf(prefs) !== 'per-repo' || repos.every(r => r === null)) return { title, goal, lines: merged.map(f => `Fixed: ${f.title}`), covers: findings.map(f => f.key), children: merged.map(leaf) };
+  const groups = repos.map(repo => ({ repo, items: merged.filter(f => (f.repo ?? null) === repo) }));
+  return { title, goal, lines: groups.map(g => `Every picked finding in ${display(g.repo, names) ?? 'the audited repository'} is fixed`), covers: findings.map(f => f.key),
+    children: groups.map((g, gi) => ({ key: `repo-${slug(g.repo ?? 'none')}`, title: g.repo ? `Fix ${display(g.repo, names)} findings` : `Fix ${shortOf(auditTitle)} findings`, goal: `The picked findings of ${auditTitle} that belong to ${display(g.repo, names) ?? 'the audited repository'}. This outcome is done when every one is fixed.`,
+      lines: g.items.map(f => `Fixed: ${f.title}`), ...(g.repo ? { repo: g.repo } : {}), line: gi + 1, children: g.items.map(leaf) })) };
+}
+
+// A plan the review's agent made for picks gets the same names (owner, 2026-12-09): the top head "Fix the findings of ...", every
+// head that has a repository "Fix <Repo> findings". Only titles change.
+export function namePicksPlan(plan, { sourceTitle, names = null }) {
+  const top = FIX_TOP.test(text(plan.title)) ? plan.title : `Fix the findings of ${shortOf(sourceTitle)}`;
+  const kids = (plan.children ?? []).map(c => (Array.isArray(c.children) && c.children.length && c.repo ? { ...c, title: `Fix ${display(c.repo, names)} findings` } : c));
+  return { ...plan, title: top, children: kids };
+}
+
+// Where the owner's picks are filed (owner ruling, 2026-12-09): into the ONE compound fix outcome the config names (`filing.compound`),
+// never a new top outcome per audit. With none named, or it closed, the outcome an earlier filing from this source made beside it, else a new one beside it.
+export function picksTarget(rules, db, source) {
+  const id = rules?.filing?.compound, t = id ? db.ticket(id) : null;
+  if (t && open(t)) return { into: id, beside: false };
+  return { into: fixOutcomeFor(db, source), beside: true };
+}
+
+// The outcome an earlier filing from this source made beside it, still open: later picks extend it, found by the stored need link
+// from the source, never by title.
+export function fixOutcomeFor(db, source) {
+  const t = db.ticket(source);
+  if (!t) return null;
+  for (const e of db.entries(source, 'need')) {
+    const id = e.body?.outcome, o = id ? db.ticket(id) : null;
+    if (o && open(o) && (o.parent ?? null) === (t.parent ?? null) && id !== source) return id;
+  }
+  return null;
+}
+
+// A review's `files` item that cannot stand as written (an invalid plan after the re-ask, or a request with no plan): one outcome
+// holding what the item names. Leaves of whatever tree it gave are kept (their titles, bodies, done lines, repos); with none, the
+// request itself is the one child.
+export function itemPlan(item) {
+  const o = item && typeof item === 'object' ? item : {};
+  const leaves = (Array.isArray(o.children) ? o.children : []).flatMap(function walk(c) { return c && typeof c === 'object' ? (Array.isArray(c.children) && c.children.length ? c.children.flatMap(walk) : text(c.title) ? [c] : []) : []; });
+  const title = text(o.title) || text(o.request).split('\n')[0].slice(0, 200) || 'New outcome';
+  const goal = text(o.goal ?? o.why ?? o.request);
+  const kids = leaves.length ? leaves.map((c, i) => ({ key: `c${i}`, title: text(c.title).slice(0, 300), body: text(c.body), ...(Array.isArray(c.done) && c.done.length ? { done: c.done.map(text).filter(Boolean) } : {}), ...(text(c.repo) ? { repo: text(c.repo) } : {}), line: i + 1 }))
+    : [{ key: 'c0', title: title.slice(0, 300), body: goal, line: 1 }];
+  return { title: title.slice(0, 300), goal, lines: kids.map(k => `Fixed: ${k.title}`), ...(Number.isInteger(o.line) && o.line >= 1 ? { line: o.line } : {}), children: kids };
+}
+
+// ---- Picks the owner approved ------------------------------------------------------------------------------------------
+// An approved audit pick is a `pick` entry on the audit ticket: the findings, the owner's answer, and where it was asked. It waits
+// for the outcome review of the outcome that holds the audit, which decides the shape. A `need` entry on the audit ticket with the
+// same round marks it filed (fileOutcome writes it).
+export const pickNeedKey = (ticket, round) => `need:pick:${ticket}:${round}`;
+
+export function pendingPicks(db, outcome) {
+  const out = [];
+  const walk = id => { for (const c of db.children(id)) { walk(c.id); for (const e of db.entries(c.id, 'pick')) if (!db.entries(c.id, 'need').some(n => n.key === pickNeedKey(c.id, e.body.round))) out.push(e.body); } };
+  walk(outcome);
+  return out;
+}
+
+// The open tickets of the outcome's tree (work and heads), so the agent can leave out a finding one of them already names.
+export function openTickets(db, ticket, limit = 80) {
+  const root = rootOf(db, ticket.id);
+  const skip = new Set([ticket.id, ...ancestorsOf(db, ticket.id)]);
+  return db.tickets().filter(t => !skip.has(t.id) && !isGate(t) && open(t) && rootOf(db, t.id) === root && !db.entries(t.id, 'pick').length)
+    .slice(0, limit).map(t => ({ id: t.id, title: t.title ?? t.id, repo: t.repo ?? null, head: db.children(t.id).some(c => !isGate(c)), brief: goalOf(t.body).slice(0, 240) }));
+}
+
+// What the review's agent sees (the `outcome.filing` step's output): everything it needs to decide a shape, nothing it must guess.
+export function filingContext(db, rules, ticket, { parentJob = 'review' } = {}) {
+  const picks = pendingPicks(db, ticket.id);
+  const kinds = ['review', ...(picks.length ? ['audit-pick'] : [])];
+  const fs = picks.flatMap(p => p.findings);
+  const hint = { title: [ticket.title, ...fs.map(f => f.title)].join(' '), goal: [goalOf(ticket.body), ...fs.map(f => f.body)].join(' '), lines: db.lines(ticket.id).map(l => l.text), repo: ticket.repo };
+  return { open: openTickets(db, ticket), preferences: preferencesFor(rules, db, ticket, kinds).map(({ rule, source, shape }) => ({ rule, ...(source ? { source } : {}), ...(shape ? { shape } : {}) })),
+    repos: rules?.repos ?? [], candidates: candidatesFor(db, ticket.id, hint, { parentJob }), picks };
+}
+
+// The finding keys a plan accounts for: covered by a ticket, skipped, or asked about.
+export function accountedKeys(plan) {
+  const keys = new Set();
+  const walk = n => { (n.covers ?? []).forEach(k => keys.add(k)); (n.skipped ?? []).forEach(x => keys.add(x.key)); (n.ask?.covers ?? []).forEach(k => keys.add(k)); (n.children ?? []).forEach(walk); };
+  walk(plan);
+  return keys;
+}
+export const usesCovers = plan => accountedKeys(plan).size > 0;
+
+// ---- The filing-only run ------------------------------------------------------------------------------------------------
+// An answered audit pick must not wait for the outcome that holds the audit to finish its review (siblings may stay open for days).
+// The controller starts a run of the job `filing` on the holding outcome (the audit's parent) whenever picks wait: it reads the
+// filing context, the review's agent decides the shape, and `outcome.apply` files it. It never judges lines and never closes the
+// outcome. One run at a time for an outcome; the batch is the picks waiting when its context is read, so a pick answered while it
+// runs goes in the next run.
+export const FILING_JOB = 'filing';
+export const FILING_RUNBOOK = { id: FILING_JOB, description: 'File the owner\'s approved audit picks under the outcome that holds the audit, without judging or closing the outcome.',
+  steps: [
+    { id: 'filing', label: "Reading the owner's picks", kind: 'code', run: 'outcome.filing', with: { only: true } },
+    { id: 'review', label: 'Deciding how to file the picks', kind: 'agent', index: 'index/review.md', retries: 1 },
+    { id: 'apply', label: 'Filing the picks', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
+
+// The outcomes that hold an audit with picks waiting: Map(holder id -> [pick entries' bodies]).
+export function pendingByHolder(db) {
+  const out = new Map();
+  for (const e of db.keyed('picked:')) {
+    const b = e.body;
+    if (!b?.ticket || db.entries(b.ticket, 'need').some(n => n.key === pickNeedKey(b.ticket, b.round))) continue;
+    const holder = db.ticket(b.ticket)?.parent;
+    if (!holder || !db.ticket(holder)) continue;
+    if (!out.has(holder)) out.set(holder, []);
+    out.get(holder).push(b);
+  }
+  return out;
+}

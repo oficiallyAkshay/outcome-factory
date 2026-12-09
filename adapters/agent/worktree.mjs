@@ -7,6 +7,8 @@ import { exec } from '../exec.mjs';
 import { isShortFault } from '../../src/error-kind.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 
+export const BOARD_NAME = 'Outcome Factory', BOARD_EMAIL = 'noreply@outcome-factory.invalid';
+
 // A ticket id as a git branch name: only letters, digits, '.', '_' and '-', no '..', no leading or trailing '.'.
 export function branchFor(ticket, prefix = 'of/') {
   const s = String(ticket).replace(/[^\w.-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^[.-]+|[.]+$/g, '').replace(/\.lock$/i, '-lock');
@@ -47,11 +49,19 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     return into;
   }
 
+  // A build commits as the board, never as the person whose machine it runs on (the outbound screen stops a commit that carries his
+  // name): the worktree's own git identity is neutral. extensions.worktreeConfig keeps it out of the repository's shared config.
+  async function identify(path) {
+    await git('config', 'extensions.worktreeConfig', 'true');
+    await run('git', ['-C', path, 'config', '--worktree', 'user.name', BOARD_NAME]);
+    await run('git', ['-C', path, 'config', '--worktree', 'user.email', BOARD_EMAIL]);
+  }
+
   // An unfinished run keeps its uncommitted edits as a WIP commit on the ticket branch. A failure must not lose the
   // only copy of the work: the worktree stays and this throws a short fault, so the step or the sweep retries.
   async function commitWip(path) {
     await dropIndexLock(path, 60_000);
-    const who = ['user.name=Outcome Factory', 'user.email=noreply@outcome-factory.invalid', 'commit.gpgsign=false'];
+    const who = [`user.name=${BOARD_NAME}`, `user.email=${BOARD_EMAIL}`, 'commit.gpgsign=false'];
     const wip = (...a) => run('git', ['-C', path, ...who.flatMap(c => ['-c', c]), ...a]);
     try {
       if (!String(await wip('status', '--porcelain')).trim()) return;
@@ -100,10 +110,12 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       // throw that work away. A conflict with main is left for the agent.
       if (await has(b) && Number(String(await git('rev-list', '--count', `${start}..refs/heads/${b}`).catch(() => '0')).trim()) > 0) {
         await git('worktree', 'add', path, b);
+        await identify(path);
         await run('git', ['-C', path, 'merge', '--no-edit', '-q', start]).catch(() => run('git', ['-C', path, 'merge', '--abort']).catch(() => {}));
         return path;
       }
       await git('worktree', 'add', '--no-track', '-B', b, path, start);
+      await identify(path);
       return path;
     },
     // done: the run finished, so its pull request merged or it had none. The local branch then goes too, when the

@@ -49,6 +49,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
 | `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |
 | `screen` | `{}` | The outbound screen: `protected` paths, `maxDeletions`, known `hosts`, and `wordsFile`, the private word list. |
+| `filing` | `{}` | How an outcome files new work. `preferences`: an ordered list of short rules the outcome review's agent reads when it decides a shape (a string, or `{ rule, source, workstream, lane, shape }`: `source` is `review` or `audit-pick`; `shape` is `single` or `per-repo`, which the deterministic fallback follows). With none listed, the audit-pick rule is the default: one outcome per repository, wrapped in one compound outcome named for the audit. |
 | `cors` | `[]` | Origins that may call the API from a browser. |
 | `webhooks` | `{}` | `publicUrl`: the public address of this engine; `fallbackMinutes` (default 10): the tracker pull interval once webhooks exist. See `outcome-factory webhooks register`. |
 | `pullEverySeconds` | `30` | Seconds between tracker pulls. A live key: a change applies at the next pull. The `serve --every` flag overrides it. |

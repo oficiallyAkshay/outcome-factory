@@ -16,6 +16,7 @@ import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal } from './outcomes.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
+import { FILING_JOB, pendingByHolder } from './filing.mjs';
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
@@ -308,10 +309,13 @@ export function createController(db, cfg) {
           : { ticket: ev.ticket, kind: 'finding', body: { error: `event ${ev.type} failed: ${e.message ?? e}` }, key: `ev:${ev.key}` });
     } catch (e2) { log(`event ${ev.key} not recorded: ${e2.message ?? e2}`); }
   };
-  const COMMANDS = new Set(['cancel', 'restart', 'answer', 'goal']);
+  // What a paused tick applies: the owner's commands (a command the tracker sent waits), and the tracker's ticket data (title, body, parent, blockers, labels, state), so
+  // the engine shows the tracker's truth while it starts no work. A note stays unread (reading one may resume a run) until unpause.
+  const COMMANDS = new Set(['cancel', 'restart', 'answer', 'goal']), DATA = 'ticket.upsert';
+  const pausedReads = ev => ev.type === DATA || (COMMANDS.has(ev.type) && ev.source !== adapters.tracker?.name);
   function readEvents(only = null) {
     for (const ev of db.pendingEvents()) {
-      if (chores.has(ev.key) || (only && !only.has(ev.type))) continue;
+      if (chores.has(ev.key) || (only && !only(ev))) continue;
       let reading;
       try { reading = handle(ev); } catch (e) { failed(ev, e); continue; }
       if (!reading) { db.markHandled(ev.key); continue; }
@@ -323,7 +327,7 @@ export function createController(db, cfg) {
 
   async function tick() {
     if (!paused) disarmedHold.clear();
-    if (paused) { readEvents(COMMANDS); await hold(); endCancels(); await sweep(); return 0; }
+    if (paused) { readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     readEvents();
     holdAdopted();
     withdraw();
@@ -415,8 +419,36 @@ export function createController(db, cfg) {
       if (!began) continue;
       launch(runId); started++;
     }
+    if (!(load?.busy || room || outage)) started += startFiling();
     await sweep();
     return started;
+  }
+
+  // An audit's approved picks wait for a shape: the outcome that holds the audit gets a filing-only run (src/filing.mjs), even while
+  // its other children are open. One at a time for an outcome, and at most MAX_FILING at once; a run that failed waits `recheck`.
+  const MAX_FILING = 2;
+  function startFiling() {
+    if (!runbooks[FILING_JOB]) return 0;
+    let n = 0, open = db.openRuns();
+    const busy = new Set(open.map(r => r.ticket));
+    let working = open.filter(r => r.job === FILING_JOB).length, route;
+    for (const holder of pendingByHolder(db).keys()) {
+      if (working >= MAX_FILING) break;
+      const t = db.ticket(holder);
+      if (!t || busy.has(holder) || t.intent === 'cancelled') continue;
+      const last = db.runsOf(holder).filter(r => r.job === FILING_JOB).at(-1);
+      if (last?.state === 'failed' && db.now() - (last.ended ?? last.started) < recheck) continue;
+      route ??= board(db, layoutOf(lanes, slots, pools)).route;
+      const runId = `${holder}#filing-${db.now()}-${++seq}`;
+      const began = db.tx(() => {
+        if (!db.startRun({ id: runId, ticket: holder, job: FILING_JOB, lane: route(t), ttl, owner, runbook: runbookOf(FILING_JOB) })) return false;
+        return true;
+      });
+      if (!began) continue;
+      log(`${holder} filing run ${runId}: an audit's approved picks wait`);
+      launch(runId); n++; working++;
+    }
+    return n;
   }
 
   function waitAt(held) { return !held ? db.now() : held.output?.retryAt ?? held.at + recheck; }

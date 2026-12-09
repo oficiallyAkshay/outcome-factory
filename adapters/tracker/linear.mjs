@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { intentOf as intentOfState, tickLine } from '../../src/stage.mjs';
 import { PUSH_TRIES } from '../../src/policy.mjs';
+import { rolesOf } from '../../src/roles.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -38,6 +39,9 @@ export function linear({
   const isGate = i => gateRes.some(r => r.test(i.title ?? '')) || (i.labels?.nodes ?? []).some(l => gateLabels.includes(l.name));
   const outcomeFor = i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? null); // no project: no outcome, a standalone ticket (never the team key)
   const map = { in: { ...DEFAULT_STATES.in, ...states.in }, out: { ...DEFAULT_STATES.out, ...states.out } };
+  // Backlog is parked, not stopped: nobody started the ticket, so no config may map it to a stop (a stopped ticket reads as
+  // failed or cancelled and can be refiled). A mapping to an open or ready intent stays; a stop or cancel becomes held.
+  for (const k of Object.keys(map.in)) if (/^backlog$/i.test(k) && ['stopped', 'cancelled'].includes(map.in[k])) map.in[k] = 'held';
   const limit = { remaining: null, reset: null, retryAt: null };
   function readLimit(headers) {
     const rem = headers.get('x-ratelimit-requests-remaining');
@@ -81,7 +85,8 @@ export function linear({
   const FIELDS = `id identifier title description sortOrder priority updatedAt archivedAt state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}}`;
   const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter,includeArchived:true){
-    pageInfo{hasNextPage endCursor} nodes{${FIELDS} comments(last:20){nodes{id body createdAt user{id}}}}}}`;
+    pageInfo{hasNextPage endCursor} nodes{${FIELDS} comments(last:20){nodes{id body createdAt user{id}}}
+    attachments(first:50){nodes{url createdAt}}}}}`; // the role-record links (src/roles.mjs) come with each issue the pull reads, and the pull reads only issues that changed
 
   function pickJob(i) {
     const names = i.labels?.nodes?.map(l => l.name) ?? [];
@@ -92,16 +97,20 @@ export function linear({
   const stageFor = s => map.in[s?.name] ?? map.in[s?.type];
 
   const scope = new Map();
-  async function inScope(id, parentId) {
-    if (outcomes.includes(id)) return true;
-    return parentId ? ancestorIn(parentId) : false;
+  // A ticket the engine already holds is in scope, and so is a ticket under one: an outcome the engine files (and its whole tree) is
+  // its own work, whether or not the config lists it in `outcomes`.
+  const known = (db, id) => !!(id && db?.ticket?.(id));
+  async function inScope(id, parentId, db) {
+    if (outcomes.includes(id) || known(db, id)) return true;
+    return parentId ? ancestorIn(parentId, db) : false;
   }
-  async function ancestorIn(id) {
+  async function ancestorIn(id, db) {
+    if (known(db, id)) return true; // never cached: a ticket the engine holds now may not be held later
     if (!scope.has(id)) {
       if (outcomes.includes(id)) scope.set(id, true);
       else {
         const up = (await gql(`query($id:String!){issue(id:$id){parent{identifier}}}`, { id })).issue?.parent?.identifier;
-        scope.set(id, up ? await ancestorIn(up) : false);
+        scope.set(id, up ? await ancestorIn(up, db) : false);
       }
     }
     return scope.get(id);
@@ -130,25 +139,32 @@ export function linear({
       const refused = repoLabels.length > 1 ? `two repo labels: ${repoLabels.join(', ')}` : null;
       const repo = refused ? undefined : repoLabels[0] ?? teamRepos[teamOfId(i.identifier)];
       const gate = !i.children?.nodes?.length && !!i.parent && isGate(i);
-      return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, labels: (i.labels?.nodes ?? []).map(l => l.name), rank: -i.sortOrder, priority: i.priority ?? 0,
-        outcome: outcomeFor(i), job: i.children?.nodes?.length ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
-        ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
+      // An outcome head the board wrote as "Parent: ..." with Done-when lines and no child yet has no ticket to build: it runs the outcome review at once,
+      // which files its tickets (not only after children finish). A title pattern that skips such tickets does not skip it.
+      const bareHead = !i.children?.nodes?.length && !gate && /^\s*parent:/i.test(i.title ?? '') && /^\s*(#+\s*)?done when\b/im.test(i.description ?? '');
+      return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, labels: (i.labels?.nodes ?? []).map(l => l.name), ...(i.attachments ? { roles: rolesOf(i.attachments.nodes) } : {}) /* a read with no links (a webhook) leaves the stored roles */, rank: -i.sortOrder, priority: i.priority ?? 0,
+        outcome: outcomeFor(i), job: i.children?.nodes?.length || bareHead ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && !repos.includes(repo)) ? null : pickJob(i),
+        ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: i.state?.type === 'canceled' ? 'cancelled' /* Canceled and Duplicate: closed for good, whatever the config maps them to */ : stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
     },
     // The read position lives in the work database, beside the push cursor, so a restored or recreated database
     // never trusts a file left beside it. With no database (or no position yet) the pull is a full pull.
     async pull(db) {
       const events = [];
-      const since = db?.kv('linear:since') ?? null;
+      // The tickets held before roles were stored have none: the first pull that reads the role links is a full pull (the event key names them, so a
+      // ticket that has not changed is not skipped as a repeat), and the flag below says it ran.
+      const rolesRead = !db || db.kv('linear:roles-read') !== null;
+      const since = rolesRead ? db?.kv('linear:since') ?? null : null;
       let after = null, newest = since;
       do {
         const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };
         const { issues } = await gql(ISSUES, { filter, after });
         for (const i of issues.nodes) {
-          if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type))) continue;
+          // A full read leaves out a cancelled or archived issue the engine never held; one it holds is read, so it closes here too.
+          if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type)) && !known(db, i.identifier)) continue;
           // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work.
           // An Urgent issue (priority 1) needs no outcome: it always comes in.
-          if (outcomes && i.priority !== 1 && !(await inScope(i.identifier, i.parent?.identifier))) continue;
-          events.push({ key: `linear:${i.identifier}:${i.updatedAt}`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
+          if (outcomes && i.priority !== 1 && !(await inScope(i.identifier, i.parent?.identifier, db))) continue;
+          events.push({ key: `linear:${i.identifier}:${i.updatedAt}:roles`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
             if (c.body?.startsWith(MARKER)) continue; // the engine's own comment, never a note
             if (!since || c.createdAt < since) continue;
@@ -162,6 +178,7 @@ export function linear({
       // and the store reads them again; their keys make a repeat harmless.
       events.commit = () => {
         if (db && newest && newest !== db.kv('linear:since')) db.kv('linear:since', newest);
+        if (db && !rolesRead) db.kv('linear:roles-read', 1);
       };
       return events;
     },
@@ -206,15 +223,24 @@ export function linear({
         await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue', 'Comment'] } });
       }
     },
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work', key }) {
+    async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, backlog = false, start = false, repo = null }) {
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
-      const teamId = await teamIdOf(teamOfId(parent));
+      const team = teamOfId(parent ?? teamFrom);
+      const teamId = await teamIdOf(team);
       const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
         ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
       let labelIds;
       if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }
       else if (job && job !== defaultJob) labelIds = [await label(`job:${job}`)];
-      const input = { teamId, title, ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
+      // repo: the repository the ticket belongs to, as the `repo:` label toTicket reads back (a gate has none).
+      if (repo && kind !== 'gate') labelIds = [...(labelIds ?? []), await label(`repo:${repo}`)];
+      // backlog: filed in the Backlog state, not started. A team with no such state refuses: a ticket in the default state would start.
+      const backlogId = backlog ? await stateId('Backlog', team) : null;
+      if (backlog && !backlogId) throw Object.assign(new Error(`linear: team ${team} has no Backlog state to file ${title} in`), { kind: 'fatal' });
+      // start: approved work (the owner's pick), filed in To Do so it starts; a team with no such state refuses.
+      const startId = start && !backlog ? await stateId('Todo', team) : null;
+      if (start && !backlog && !startId) throw Object.assign(new Error(`linear: team ${team} has no To Do state to file ${title} in`), { kind: 'fatal' });
+      const input = { teamId, title, ...(backlogId || startId ? { stateId: backlogId ?? startId } : {}), ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
       const id = idOf(key);
       const made = await once(`mutation($input:IssueCreateInput!){issueCreate(input:$input){issue{id identifier}}}`, { input: { ...input, id } }, 'issue', id);
       const issueId = made?.issueCreate.issue.id ?? id;
@@ -236,6 +262,10 @@ export function linear({
       for (const r of issue?.relations?.nodes ?? [])
         if (r.type === 'blocks' && r.relatedIssue?.identifier === blocked) await gql(`mutation($id:String!){issueRelationDelete(id:$id){success}}`, { id: r.id });
     },
+    // The issue's description replaced (a reused outcome gains new Done-when lines).
+    async updateBody(issueId, body) {
+      await gql(`mutation($i:String!,$d:String!){issueUpdate(id:$i,input:{description:$d}){success}}`, { i: issueId, d: body });
+    },
     async tick(issueId, line, text) {
       const { issue } = await gql(`query($id:String!){issue(id:$id){description}}`, { id: issueId });
       const body = tickLine(issue?.description, line, text);
@@ -250,6 +280,13 @@ export function linear({
           return gql(`mutation($id:String!,$b:String!){commentUpdate(id:$id,input:{body:$b}){success}}`, { id, b: text });
         throw e;
       }
+    },
+    // The roles of a ticket, read now from its role-record links (src/roles.mjs). A read that fails throws: the caller never
+    // takes a ticket that was not read for one with no role.
+    async roles(issueId) {
+      const { issue } = await gql(`query($id:String!){issue(id:$id){attachments(first:100){nodes{url createdAt}}}}`, { id: issueId });
+      if (!issue) throw new Error(`linear: no issue ${issueId}`);
+      return rolesOf(issue.attachments?.nodes);
     },
     async moveTo(issueId, stateName) {
       const s = await stateId(stateName, teamOfId(issueId));
