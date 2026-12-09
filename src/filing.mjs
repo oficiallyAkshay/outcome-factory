@@ -224,3 +224,30 @@ export function accountedKeys(plan) {
   return keys;
 }
 export const usesCovers = plan => accountedKeys(plan).size > 0;
+
+// ---- The filing-only run ------------------------------------------------------------------------------------------------
+// An answered audit pick must not wait for the outcome that holds the audit to finish its review (siblings may stay open for days).
+// The controller starts a run of the job `filing` on the holding outcome (the audit's parent) whenever picks wait: it reads the
+// filing context, the review's agent decides the shape, and `outcome.apply` files it. It never judges lines and never closes the
+// outcome. One run at a time for an outcome; the batch is the picks waiting when its context is read, so a pick answered while it
+// runs goes in the next run.
+export const FILING_JOB = 'filing';
+export const FILING_RUNBOOK = { id: FILING_JOB, description: 'File the owner\'s approved audit picks under the outcome that holds the audit, without judging or closing the outcome.',
+  steps: [
+    { id: 'filing', label: "Reading the owner's picks", kind: 'code', run: 'outcome.filing', with: { only: true } },
+    { id: 'review', label: 'Deciding how to file the picks', kind: 'agent', index: 'index/review.md', retries: 1 },
+    { id: 'apply', label: 'Filing the picks', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
+
+// The outcomes that hold an audit with picks waiting: Map(holder id -> [pick entries' bodies]).
+export function pendingByHolder(db) {
+  const out = new Map();
+  for (const e of db.keyed('picked:')) {
+    const b = e.body;
+    if (!b?.ticket || db.entries(b.ticket, 'need').some(n => n.key === pickNeedKey(b.ticket, b.round))) continue;
+    const holder = db.ticket(b.ticket)?.parent;
+    if (!holder || !db.ticket(holder)) continue;
+    if (!out.has(holder)) out.set(holder, []);
+    out.get(holder).push(b);
+  }
+  return out;
+}

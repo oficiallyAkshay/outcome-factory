@@ -52,7 +52,7 @@ export function builtins(adapters, rules = {}) {
     },
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
-    'outcome.filing': ({ db, ticket }) => filingContext(db, rules, ticket, { parentJob: adapters.tracker?.parentJob ?? 'review' }),
+    'outcome.filing': ({ db, ticket, step }) => ({ ...filingContext(db, rules, ticket, { parentJob: adapters.tracker?.parentJob ?? 'review' }), ...(step.only ? { only: true } : {}) }),
     'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
@@ -111,24 +111,30 @@ const reask = (message, text) => Object.assign(new Error(message), { reask: text
 // is made once per run, under the outcome, with its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner.
 async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds = REVIEW_ROUNDS } = {}) {
   let r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
+  // A filing-only run (the job `filing`, started when an audit's picks wait) files the picks and never judges lines or closes the outcome.
+  const only = outputs.filing?.only === true;
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
   let judged = [];
-  db.tx(() => {
-    judged = r.lines?.length ? db.judgeLines(ticket.id, run, r.lines) : db.lines(ticket.id);
-    const open = judged.filter(l => l.state !== 'met').map(l => l.line);
-    if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
-  });
-  await tickMet(db, ticket, adapters);
+  if (!only) {
+    db.tx(() => {
+      judged = r.lines?.length ? db.judgeLines(ticket.id, run, r.lines) : db.lines(ticket.id);
+      const open = judged.filter(l => l.state !== 'met').map(l => l.line);
+      if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
+    });
+    await tickMet(db, ticket, adapters);
+  }
   // files: the review's own agent session decided a shape (src/filing.mjs): `files` holds plan trees, each filed under this outcome
   // through fileTree. An item with no children is a request: the deterministic fallback files it as one outcome. A plan the schema
   // or the rules refuse goes back to the review step once (a re-ask); after that the fallback files it. The owner's picked findings
   // that wait (a `pick` entry on an audit under this outcome) are filed by the plan, or by the fallback when the review gave none.
-  const pending = pendingPicks(db, ticket.id);
-  if (r.verdict === 'files' || (pending.length && r.verdict !== 'ask')) {
+  let pending = pendingPicks(db, ticket.id);
+  // A filing-only run files the batch its context listed: a pick answered while it runs waits for the next run.
+  if (only) { const batch = new Set((outputs.filing.picks ?? []).map(p => `${p.ticket}:${p.round}`)); pending = pending.filter(p => batch.has(`${p.ticket}:${p.round}`)); }
+  if (only || r.verdict === 'files' || (pending.length && r.verdict !== 'ask')) {
     const seen = outputs.filing?.candidates?.map(c => c.id);
     const asked = db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`));
     const items = r.verdict === 'files' ? r.files ?? [] : [];
-    if (r.verdict === 'files' && !items.length && !pending.length) throw reask('the review gave verdict files with no files', 'Your verdict was files, but `files` was empty. Give at least one plan (a title, a goal, Done-when lines and children), or another verdict.');
+    if (r.verdict === 'files' && !items.length && !pending.length && !only) throw reask('the review gave verdict files with no files', 'Your verdict was files, but `files` was empty. Give at least one plan (a title, a goal, Done-when lines and children), or another verdict.');
     const plans = [];
     for (const [i, f] of items.entries()) {
       const errors = f?.children?.length ? planErrors(f) : [];

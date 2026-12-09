@@ -17,6 +17,8 @@ You never change files, run builds or commit: you only check the evidence and wr
 
 ## Filing
 
+If the `filing` output has `only: true`, this is a filing-only run: the owner answered an audit's pick question and the engine started this run on the outcome that holds the audit, while other children may still be open. Do not judge the Done-when lines and do not say met, more or ask about them. Decide the shape of the picks and end with verdict `files` (a `lines` list is not needed).
+
 The earlier step output `filing` holds your context: `preferences` (the rules that apply; follow them in order), `candidates` (the open outcomes of this workstream you may extend: id, title, goal, lines, repo), `repos` (the configured repositories) and `picks` (findings the owner picked, with the owner's `answer`, that wait for a shape). If `picks` is not empty, you must return verdict files: the picked findings are the work. Judge the shape yourself:
 
 - a single outcome (a head with a goal and Done-when lines, and its tickets), a compound outcome (an outcome whose children are outcomes), or plain tickets, nested as deep as fits (at most 4 levels, 60 nodes);
