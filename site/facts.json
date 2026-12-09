@@ -1,7 +1,7 @@
 {
  "date": "2026-12-09",
- "lines": 7184,
- "files": 48,
+ "lines": 7165,
+ "files": 49,
  "dependencies": 0,
  "node": "22.13",
  "license": "MIT",
@@ -12,7 +12,7 @@
   },
   {
    "file": "src/api.mjs",
-   "lines": 677
+   "lines": 642
   },
   {
    "file": "src/controller.mjs",
@@ -20,7 +20,7 @@
   },
   {
    "file": "bin/of.mjs",
-   "lines": 352
+   "lines": 351
   },
   {
    "file": "src/runner.mjs",
@@ -44,7 +44,7 @@
   },
   {
    "file": "adapters/agent/worktree.mjs",
-   "lines": 216
+   "lines": 218
   },
   {
    "file": "src/steps.mjs",
@@ -56,7 +56,7 @@
   },
   {
    "file": "src/intake.mjs",
-   "lines": 188
+   "lines": 189
   },
   {
    "file": "src/questions.mjs",
@@ -72,7 +72,7 @@
   },
   {
    "file": "adapters/agent/cli.mjs",
-   "lines": 150
+   "lines": 154
   },
   {
    "file": "src/schema.mjs",
@@ -80,7 +80,7 @@
   },
   {
    "file": "src/update.mjs",
-   "lines": 120
+   "lines": 123
   },
   {
    "file": "src/compare.mjs",
@@ -96,7 +96,7 @@
   },
   {
    "file": "src/engine.mjs",
-   "lines": 103
+   "lines": 106
   },
   {
    "file": "src/screen.mjs",
@@ -108,15 +108,11 @@
   },
   {
    "file": "src/lessons.mjs",
-   "lines": 88
+   "lines": 87
   },
   {
    "file": "src/job-process.mjs",
    "lines": 83
-  },
-  {
-   "file": "src/integrations.mjs",
-   "lines": 78
   },
   {
    "file": "src/claim.mjs",
@@ -127,12 +123,16 @@
    "lines": 75
   },
   {
+   "file": "src/integrations.mjs",
+   "lines": 74
+  },
+  {
    "file": "adapters/tracker/local.mjs",
    "lines": 67
   },
   {
    "file": "adapters/exec.mjs",
-   "lines": 61
+   "lines": 62
   },
   {
    "file": "src/lanes.mjs",
@@ -179,12 +179,12 @@
    "lines": 21
   },
   {
-   "file": "adapters/agent/result.mjs",
-   "lines": 17
+   "file": "adapters/agent/presets.mjs",
+   "lines": 20
   },
   {
-   "file": "adapters/agent/presets.mjs",
-   "lines": 16
+   "file": "adapters/agent/result.mjs",
+   "lines": 17
   },
   {
    "file": "adapters/accounts/cswap.mjs",
@@ -197,6 +197,10 @@
   {
    "file": "src/proc-start.mjs",
    "lines": 14
+  },
+  {
+   "file": "src/http-error.mjs",
+   "lines": 4
   }
  ]
 }
