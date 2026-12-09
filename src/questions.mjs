@@ -12,6 +12,18 @@ export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'oth
 // Text that is mostly symbols (a pasted diff or markup) is refused: the writer must say what it asks in plain words. A command the
 // owner must run goes in the `command` field, stored as written.
 export const QUESTION_LINES = 24, QUESTION_CHARS = 4000;
+// The commands a question asks the owner to run: a list, one entry per command, each stored as written and never joined with &&.
+// `commands` (a list) wins; the older `command` (one string) is split at line ends and at " && " into the same list.
+export function commandsOf({ commands = null, command = null } = {}) {
+  const raw = Array.isArray(commands) ? commands : typeof command === 'string' ? command.replace(/\r/g, '').split(/\n+|\s+&&\s+/) : [];
+  return raw.map(c => String(c ?? '').replace(/\r/g, '').replace(/^\n+|\s+$/g, '')).filter(c => c.trim());
+}
+// The title is a plain sentence: a command it repeats, and a code fence, are taken out of it.
+export function plainTitle(text, commands) {
+  let t = String(text ?? '').replace(/```[a-z]*\n?([\s\S]*?)```/g, ' ').replace(/`([^`]+)`/g, (m, c) => (commands.includes(c.trim()) ? ' ' : m));
+  for (const c of commands) t = t.split(c).join(' ');
+  return t.replace(/[ \t]+/g, ' ').replace(/\s*:\s*$/gm, '.').trim();
+}
 export function tidyQuestion(text) {
   const raw = String(text ?? '').replace(/\r/g, '').trim();
   const letters = (raw.match(/\p{L}/gu) ?? []).length;
@@ -29,7 +41,9 @@ export function tidyQuestion(text) {
 // A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and returns the open round.
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
 // screen: the approval key of an outbound screen stop; its answer approves those lines only.
-export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, multi = false, picks = null, command = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, multi = false, picks = null, command = null, commands = null, class: cls, classes }) {
+  const cmds = commandsOf({ commands, command });
+  if (cmds.length) text = plainTitle(text, cmds);
   const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c));
   // The open-question check and the new question are one transaction: two asks at once make one question.
   return db.tx(() => {
@@ -38,7 +52,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
-    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(typeof command === 'string' && command.trim() ? { command: command.replace(/\r/g, '').replace(/^\n+|\s+$/g, '') } : {}), ...(screen ? { screen } : {}) }, key: `q:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}) }, key: `q:${ticket}:${round}` });
     db.refreshStage(ticket);
     return round;
   });
@@ -80,10 +94,10 @@ export async function repost(db, adapters, { base = '' } = {}) {
   }
 }
 
-function questionText(ticket, round, { text, choices = [], suggestion = null, evidence = null, attachments = [], command = null, class: cls }, base = '') {
+function questionText(ticket, round, { text, choices = [], suggestion = null, evidence = null, attachments = [], command = null, commands = null, class: cls }, base = '') {
   return [`Question ${round} on ${ticket}: ${text}`,
     choices.length ? `Choices: ${choices.map(c => (c.description ? `${c.label} (${c.description})` : c.label)).join(' / ')}` : '',
-    command ? `Command to run:\n\`\`\`\n${command}\n\`\`\`` : '',
+    ...commandsOf({ commands, command }).map(c => `Command to run:\n\`\`\`\n${c}\n\`\`\``),
     cls ? `Class: ${cls}` : '',
     suggestion ? `Suggested: ${suggestion}` : '',
     ...[evidence ?? []].flat().map(e => `Evidence: ${e}`),
@@ -229,7 +243,7 @@ export function backfillQuestionViews(db, { words = () => [] } = {}) {
 // { round, text, choices }: the choices keep their order and count, so each still maps to the same pick key; the picks' labels follow
 // the new labels, so an answer by the new label (or the old slug) resolves. The entry as it was asked stays; the reader's view
 // (question_views) holds the new wording, and a note entry records what it replaced. Throws { status, message } for a refusal.
-export function rewriteQuestion(db, ticket, { round, text, choices, suggestion, evidence } = {}) {
+export function rewriteQuestion(db, ticket, { round, text, choices, suggestion, evidence, commands } = {}) {
   const refuse = (status, message) => Object.assign(new Error(message), { status });
   const label = c => (typeof c === 'string' ? c : c?.label);
   return db.tx(() => {
@@ -249,7 +263,10 @@ export function rewriteQuestion(db, ticket, { round, text, choices, suggestion, 
     const at = was === null ? -1 : old.findIndex(c => label(c) === was);
     const sug = typeof suggestion === 'string' && suggestion.trim() ? suggestion.trim() : at >= 0 ? next[at].label : open.body.suggestion;
     const ev = Array.isArray(evidence) && evidence.length ? evidence.map(String) : picks.length ? picks.map(p => `${p.label}: ${p.text ?? ''}`.trim()) : open.body.evidence;
-    db.setQuestionView(ticket, round, { ...(db.questionView(ticket, round) ?? {}), text: text.trim(), choices: next, suggestion: sug, evidence: ev, ...(picks.length ? { picks } : {}) });
+    const cmds = Array.isArray(commands) ? commandsOf({ commands }) : commandsOf({ commands: open.body.commands, command: open.body.command });
+    const title = cmds.length ? plainTitle(text, cmds) : text.trim();
+    if (!title) throw refuse(400, 'text must say in plain words what to do, without the command');
+    db.setQuestionView(ticket, round, { ...(db.questionView(ticket, round) ?? {}), text: title, ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), choices: next, suggestion: sug, evidence: ev, ...(picks.length ? { picks } : {}) });
     db.addEntry({ ticket, kind: 'note', key: `q-rewrite:${ticket}:${round}:${db.now()}`, body: { text: `The question of round ${round} was written again in plain words. It first read: ${String(open.body.text ?? '').replace(/\s+/g, ' ').slice(0, 300)}` } });
     db.refreshStage?.(ticket);
     return { ticket, round, choices: next.length };
