@@ -112,6 +112,11 @@ named for the audit, or one outcome for one repository). A `files` item with no 
 fallback files it as one outcome. The owner's words that asked for it are kept as a `need` entry on the source ticket:
 `{ kind: 'new-outcome', title, why, source, answer, outcome, plan }`.
 
+Consolidation: a picked finding is not always one ticket. A node may list `covers` (picked finding keys it settles; stored as a `covers`
+entry on the filed ticket), the root may list `skipped: [{ key, why, ticket }]` (findings an open ticket already names) and one
+`ask: { text, choices, suggestion, evidence, covers }` (an owner choice, raised as a question on the outcome, never filed). The `filing`
+context also lists `open`, the open tickets of the outcome's tree. The fallback merges picks of one repository that name the same file.
+
 An approved audit pick no longer files at once. The answer is recorded as a `pick` entry on the audit ticket (`{ ticket, round,
 title, answer, repo, line, findings: [{ key, title, body, done, repo }] }`) and the audit ends; the outcome review of the outcome
 that holds the audit then runs with the answer and the findings in its `filing` context and the `audit-pick` preferences, and its

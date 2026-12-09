@@ -17,7 +17,13 @@ export const AUDIT_PREFERENCE = {
   source: 'audit-pick', shape: 'per-repo',
   rule: "Audit picks: file one outcome per repository holding that repository's picked findings as its children, all wrapped in one compound outcome named for the audit, under the audit's conductor.",
 };
-export const DEFAULT_PREFERENCES = [AUDIT_PREFERENCE];
+// The consolidation rules (owner, 2026-12-09), ported from the triage and audit runbooks: a picked finding is not always one ticket.
+export const CONSOLIDATION_PREFERENCES = [
+  { source: 'audit-pick', rule: 'Consolidate picks: merge picked findings that share a root cause, a file or a fix into one ticket, and list the picked keys it covers in `covers`. Prefer few, larger tickets: one per repository per root cause, with stages inside one ticket rather than many small tickets. Split only when the work lands in two repositories, one ticket per repository. There is no cap on merges.' },
+  { rule: 'Never file what an open ticket already covers: check `candidates` and `open` (the open tickets of this outcome\'s tree). Attach the work to that ticket (reuse it when it is an outcome) or leave the finding out, and say so in `skipped` (key, why, and the ticket). The same root cause as an open ticket is a duplicate: it is not filed.' },
+  { rule: 'An open choice of the owner is a question, not a ticket: put it in `ask` (text, suggestion, evidence, and the finding keys it covers) and file nothing for it. A piece that waits for his answer is not filed.' },
+];
+export const DEFAULT_PREFERENCES = [AUDIT_PREFERENCE, ...CONSOLIDATION_PREFERENCES];
 export const CANDIDATES = 10;
 export const MAX_DEPTH = 4;
 export const MAX_NODES = 60;
@@ -121,18 +127,47 @@ export const planLeaves = node => (node.children?.length ? node.children.flatMap
 // ---- The deterministic fallback ----------------------------------------------------------------------------------------
 const shapeOf = prefs => prefs.find(p => p.shape)?.shape ?? 'single';
 
+// The file paths a finding's evidence names (a path with a slash, or a name with a known extension), lowercased.
+const PATH = /(?:[\w.-]+\/)+[\w.-]+|[\w-]+\.(?:mjs|cjs|js|jsx|ts|tsx|json|md|yml|yaml|swift|py|sh|css|html|toml|lock)\b/gi;
+export const pathsOf = body => {
+  const t = String(body ?? '');
+  const e = /evidence:\s*([\s\S]*)$/i.exec(t);
+  return [...new Set(((e ? e[1] : t).match(PATH) ?? []).map(x => x.toLowerCase().replace(/[:.,;]+$/, '').replace(/:\d+$/, '')))];
+};
+
+// The deterministic merge: picked findings of the same repository that name a file path in common become one ticket. (The review
+// agent also merges by root cause or by fix; the fallback can only see paths.) Returns [{ ...first, covers: [keys], parts: [findings] }].
+export function mergeFindings(findings) {
+  const groups = [];
+  for (const f of findings) {
+    const paths = pathsOf(f.body);
+    const g = groups.find(x => (x.repo ?? null) === (f.repo ?? null) && paths.some(p => x.paths.has(p)));
+    if (g) { g.parts.push(f); paths.forEach(p => g.paths.add(p)); }
+    else groups.push({ repo: f.repo ?? null, paths: new Set(paths), parts: [f] });
+  }
+  return groups.map(g => {
+    const [first] = g.parts;
+    if (g.parts.length === 1) return { ...first, covers: [first.key], parts: g.parts };
+    const done = [...new Set(g.parts.flatMap(p => p.done ?? []))];
+    return { key: first.key, title: first.title, repo: first.repo, ...(done.length ? { done } : {}), covers: g.parts.map(p => p.key), parts: g.parts,
+      body: `${g.parts.length} picked findings share a file, so they are one ticket:\n${g.parts.map(p => `- ${p.title}: ${p.body}`).join('\n')}` };
+  });
+}
+
 // The plan for picked findings when the review gave none, or an invalid one. findings: [{ key, title, body, done, repo, line }].
+// Findings of one repository that name the same file are one ticket (mergeFindings), and each ticket records the picked keys it covers.
 // per-repo (the audit-pick preference): one outcome per repository holding its findings, all in one compound outcome named for
 // the audit. One repository needs no wrapper: that outcome is the compound one.
 export function picksPlan({ auditTitle, findings, prefs = DEFAULT_PREFERENCES, why = null }) {
   const title = `Fix what the audit found: ${auditTitle}`;
+  const merged = mergeFindings(findings);
   const n = findings.length;
-  const goal = why ?? `The owner picked ${n} finding${n === 1 ? '' : 's'} of ${auditTitle} to fix. Each is one ticket below; this outcome is done when every one is fixed.`;
-  const leaf = (f, i) => ({ key: f.key, title: f.title, body: f.body ?? '', ...(f.done?.length ? { done: f.done } : {}), ...(f.repo ? { repo: f.repo } : {}), line: i + 1 });
-  const repos = [...new Set(findings.map(f => f.repo ?? null))];
-  if (shapeOf(prefs) !== 'per-repo' || repos.length < 2) return { title, goal, lines: findings.map(f => `Fixed: ${f.title}`), children: findings.map(leaf) };
-  const groups = repos.map(repo => ({ repo, items: findings.filter(f => (f.repo ?? null) === repo) }));
-  return { title, goal, lines: groups.map(g => `Every picked finding in ${g.repo ?? 'the audited repository'} is fixed`),
+  const goal = why ?? `The owner picked ${n} finding${n === 1 ? '' : 's'} of ${auditTitle} to fix. Each ticket below fixes one or more of them; this outcome is done when every one is fixed.`;
+  const leaf = (f, i) => ({ key: f.key, title: f.title, body: f.body ?? '', ...(f.done?.length ? { done: f.done } : {}), ...(f.repo ? { repo: f.repo } : {}), covers: f.covers, line: i + 1 });
+  const repos = [...new Set(merged.map(f => f.repo ?? null))];
+  if (shapeOf(prefs) !== 'per-repo' || repos.length < 2) return { title, goal, lines: merged.map(f => `Fixed: ${f.title}`), covers: findings.map(f => f.key), children: merged.map(leaf) };
+  const groups = repos.map(repo => ({ repo, items: merged.filter(f => (f.repo ?? null) === repo) }));
+  return { title, goal, lines: groups.map(g => `Every picked finding in ${g.repo ?? 'the audited repository'} is fixed`), covers: findings.map(f => f.key),
     children: groups.map((g, gi) => ({ key: `repo-${slug(g.repo ?? 'none')}`, title: `Fix what the audit found in ${g.repo ?? auditTitle}`, goal: `The picked findings of ${auditTitle} that belong to ${g.repo ?? 'the audited repository'}. This outcome is done when every one is fixed.`,
       lines: g.items.map(f => `Fixed: ${f.title}`), ...(g.repo ? { repo: g.repo } : {}), line: gi + 1, children: g.items.map(leaf) })) };
 }
@@ -163,12 +198,29 @@ export function pendingPicks(db, outcome) {
   return out;
 }
 
+// The open tickets of the outcome's tree (work and heads), so the agent can leave out a finding one of them already names.
+export function openTickets(db, ticket, limit = 80) {
+  const root = rootOf(db, ticket.id);
+  const skip = new Set([ticket.id, ...ancestorsOf(db, ticket.id)]);
+  return db.tickets().filter(t => !skip.has(t.id) && !isGate(t) && open(t) && rootOf(db, t.id) === root && !db.entries(t.id, 'pick').length)
+    .slice(0, limit).map(t => ({ id: t.id, title: t.title ?? t.id, repo: t.repo ?? null, head: db.children(t.id).some(c => !isGate(c)), brief: goalOf(t.body).slice(0, 240) }));
+}
+
 // What the review's agent sees (the `outcome.filing` step's output): everything it needs to decide a shape, nothing it must guess.
 export function filingContext(db, rules, ticket, { parentJob = 'review' } = {}) {
   const picks = pendingPicks(db, ticket.id);
   const kinds = ['review', ...(picks.length ? ['audit-pick'] : [])];
   const fs = picks.flatMap(p => p.findings);
   const hint = { title: [ticket.title, ...fs.map(f => f.title)].join(' '), goal: [goalOf(ticket.body), ...fs.map(f => f.body)].join(' '), lines: db.lines(ticket.id).map(l => l.text), repo: ticket.repo };
-  return { preferences: preferencesFor(rules, db, ticket, kinds).map(({ rule, source, shape }) => ({ rule, ...(source ? { source } : {}), ...(shape ? { shape } : {}) })),
+  return { open: openTickets(db, ticket), preferences: preferencesFor(rules, db, ticket, kinds).map(({ rule, source, shape }) => ({ rule, ...(source ? { source } : {}), ...(shape ? { shape } : {}) })),
     repos: rules?.repos ?? [], candidates: candidatesFor(db, ticket.id, hint, { parentJob }), picks };
 }
+
+// The finding keys a plan accounts for: covered by a ticket, skipped, or asked about.
+export function accountedKeys(plan) {
+  const keys = new Set();
+  const walk = n => { (n.covers ?? []).forEach(k => keys.add(k)); (n.skipped ?? []).forEach(x => keys.add(x.key)); (n.ask?.covers ?? []).forEach(k => keys.add(k)); (n.children ?? []).forEach(walk); };
+  walk(plan);
+  return keys;
+}
+export const usesCovers = plan => accountedKeys(plan).size > 0;

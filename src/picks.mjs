@@ -102,7 +102,7 @@ export function pickQuestion(findings, { again = false } = {}) {
   const seen = new Set();
   const list = labelled(findings.map(f => { let k = f.key, n = 2; while (seen.has(k)) k = `${f.key}-${n++}`; seen.add(k); return { ...f, key: k }; }));
   return {
-    text: `${again ? 'Your answer did not match a finding. ' : ''}The audit found ${list.length} thing${list.length === 1 ? '' : 's'}. Pick each one to file as a ticket, or pick none.`,
+    text: `${again ? 'Your answer did not match a finding. ' : ''}The audit found ${list.length} thing${list.length === 1 ? '' : 's'}. Pick the ones to fix; the review groups them into tickets. Or pick none.`,
     choices: [...list.map(f => ({ label: f.label, description: clip(f.text, 300) })), { label: NONE }, { label: ELSE, description: 'Type what to file instead' }],
     multi: true, class: 'other', suggestion: list[0].label,
     evidence: list.map(f => `${f.label}: ${clip(f.text, 200)}`),
