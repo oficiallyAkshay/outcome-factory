@@ -552,10 +552,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
     // The entries whose key starts with prefix, oldest first (an alarm keyed by what it holds, not by ticket).
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
-    // page ({ limit, offset }) is optional: with it, one page of the entries, still oldest first.
-    entries: (ticket, kind, page) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid${page ? ' LIMIT ? OFFSET ?' : ''}`)
-      .all(...(kind ? [ticket, kind] : [ticket]), ...(page ? [page.limit, page.offset] : [])).map(r => ({ ...r, body: JSON.parse(r.body) })),
-    entryCount: ticket => st('SELECT count(*) n FROM entries WHERE ticket=?').get(ticket).n,
+    entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
+      .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: JSON.parse(r.body) })),
     // The row number of the entry with this key, or of the newest entry when no key is given (0 when none).
     entrySeq: key => (key === undefined ? st('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m : st('SELECT rowid FROM entries WHERE key=?').get(key)?.rowid ?? 0),
     // The entries written after a row number, oldest first, as { seq, key, ticket, kind, body }: of one ticket, of one kind, or of tickets from one source.
@@ -655,8 +653,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
     // The runs of these states that opened a pull request and are not yet marked disarmed: one query, so a long history of cancelled runs costs the tick nothing.
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),
-    // A ticket's runs, oldest first; page ({ limit, offset }) is optional.
-    runsOf: (ticket, page) => st(`SELECT * FROM runs WHERE ticket=? ORDER BY started, id${page ? ' LIMIT ? OFFSET ?' : ''}`).all(ticket, ...(page ? [page.limit, page.offset] : [])),
+    // A ticket's runs, oldest first.
+    runsOf: ticket => st('SELECT * FROM runs WHERE ticket=? ORDER BY started, id').all(ticket),
     // The runs that ended at or after a time in a state that is no longer live.
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
     // The newest `limit` runs that ended done.
@@ -722,7 +720,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'keyed', 'entries', 'capacityUntil', 'guardReason', 'startFails', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'laneRuns', 'runsEndedAfter', 'placedIn', 'entryCount', 'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
+        'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'laneRuns', 'runsEndedAfter', 'placedIn',
+        'entrySeq', 'entriesAfter', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {

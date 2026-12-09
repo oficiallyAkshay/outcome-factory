@@ -1124,18 +1124,11 @@ test('a client key reused for another request answers 409 idempotency_conflict, 
   } finally { srv.close(); }
 });
 
-test('GET /api/tickets/:id and /api/next are paged and give totals', async () => {
+test('GET /api/next is paged and gives a total', async () => {
   const db = open();
   db.upsertTicket({ id: 'DT-1', source: 't', job: 'review', repo: 'web-app' });
-  for (let i = 0; i < 5; i++) db.addEntry({ ticket: 'DT-1', kind: 'note', body: { text: `n${i}` }, key: `dt:n${i}` });
   const { srv, base } = await serve(db, LANES);
   try {
-    const total = (await (await fetch(`${base}/api/tickets/DT-1`)).json()).entries.length;
-    assert.ok(total >= 5);
-    const r = await fetch(`${base}/api/tickets/DT-1?limit=1&offset=0`);
-    assert.equal((await r.json()).entries.length, 1);
-    assert.equal(r.headers.get('x-entries-count'), String(total));
-    assert.equal((await fetch(`${base}/api/tickets/DT-1?limit=0`)).status, 400);
     const n = await fetch(`${base}/api/next?limit=1`);
     assert.ok(n.headers.get('x-total-count') !== null);
     assert.equal((await fetch(`${base}/api/next?limit=0`)).status, 400);

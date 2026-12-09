@@ -239,14 +239,10 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const { rows, total } = db.page('tickets', { limit, offset });
       json(res, 200, placed(rows), { 'x-total-count': total });
     } },
-    // The entries and runs are paged like every list (?limit=&offset= apply to both; default 1000 each); their totals are in
-    // x-entries-count and x-runs-count.
-    { method: 'GET', path: '/api/tickets/:id', handler: ({ url, params, res }) => {
+    { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      const pg = page(url, 1000);
-      json(res, 200, { ...placed([t])[0], entries: db.entries(params.id, undefined, pg), runs: db.runsOf(params.id, pg) },
-        { 'x-entries-count': db.entryCount(params.id), 'x-runs-count': db.runsOf(params.id).length });
+      json(res, 200, { ...placed([t])[0], entries: db.entries(params.id), runs: db.runsOf(params.id) });
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');

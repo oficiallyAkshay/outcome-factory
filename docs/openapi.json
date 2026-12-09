@@ -1125,9 +1125,6 @@
               "type": "string"
             }
           }
-,
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }, "description": "Most entries and runs to return, each (default 1000); totals in x-entries-count and x-runs-count." },
-          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 }, "description": "Entries and runs to skip." }
         ],
         "responses": {
           "200": {
