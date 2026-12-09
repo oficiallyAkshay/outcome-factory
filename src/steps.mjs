@@ -16,7 +16,6 @@ const noPr = outputs => Object.values(outputs).includes(NO_CHANGE);
 export function builtins(adapters, rules = {}) {
   // One install may span many repositories: the ticket's repo picks its GitHub adapter.
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
-  // A step's own `timeout` (seconds) wins over the policy's step timeout.
   const timeoutOf = step => step.timeout ? step.timeout * 1000 : rules.policy?.stepTimeout;
   // The output of the work's own command is content, not a fault of the transport: its text (a test that prints
   // 'connection refused' or 'database is locked') must not read as a network or local fault. A command that exits
@@ -40,7 +39,8 @@ export function builtins(adapters, rules = {}) {
     'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
-      db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1])); // the run's one pull request fact: later steps and the controller read it, never an output
+      // The run's one pull request fact: later steps and the controller read it, never an output.
+      db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1]));
       return url;
     },
     'github.pr.arm': async ({ db, run, ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(pullOf(db, run))),
@@ -68,7 +68,6 @@ export function builtins(adapters, rules = {}) {
       if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
       if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
-      // The adapter's check read names a billing refusal in the failed checks' annotations (a billing error).
       // A cancelled check (a lost runner, a newer push) runs again once per run before it counts as failed.
       // The rerun is recorded after the call succeeds, so a failed call leaves the one rerun unspent.
       let again = false;
@@ -80,9 +79,10 @@ export function builtins(adapters, rules = {}) {
         again = true;
       }
       if (again) return false;
-      if (!checks.pending.length && !db.entrySeq(`ci:${run}:${head}`)) await noteCi(db, run, ticket, hub(ticket), n); // the checks finished: their minutes and spend join the run record
+      if (!checks.pending.length && !db.entrySeq(`ci:${run}:${head}`)) await noteCi(db, run, ticket, hub(ticket), n);
       if (checks.failing.length && !checks.pending.length) {
-        await hub(ticket).checks(n); // not discarded: the adapter's check read throws a billing error when the failure is a billing refusal
+        // Not discarded: the adapter's check read throws a billing error when the failure is a billing refusal.
+        await hub(ticket).checks(n);
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head });
       }
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date.
@@ -133,7 +133,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (r.verdict !== 'more') throw new Error('the review gave no verdict: met, more or ask');
   if (!r.tickets?.length) throw new Error('the review wants more work but wrote no ticket');
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
-  if (!made && capDecision(db, ticket.id) === 'Stop') return { verdict: 'stopped' }; // the owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again
+  // The owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again.
+  if (!made && capDecision(db, ticket.id) === 'Stop') return { verdict: 'stopped' };
   if (!made && reviewRounds(db, ticket.id, run) >= rounds) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
     await raise(db, ticket.id, { text: `This outcome has had ${rounds} review rounds and is not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`,
