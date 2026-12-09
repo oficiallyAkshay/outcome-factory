@@ -101,7 +101,7 @@ test('an answer that names no finding asks again and files nothing', async () =>
   assert.match(again.body.text, /did not match/);
   answer(db, 'OSS-2', { round: again.round, text: 'stale-pull-request' });
   assert.equal((await go()).state, 'done');
-  assert.deepEqual(filed().map(k => k.title), ['stale-pull-request']);
+  assert.deepEqual(filed().map(k => k.title), ['A stale pull request'], 'the title is the finding sentence, not its key');
 });
 
 test('"Something else" with no words asks again', async () => {

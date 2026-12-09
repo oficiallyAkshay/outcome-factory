@@ -13,6 +13,12 @@ import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
+// The question a pick makes when its repository is not in the config.
+const repoQuestion = ({ title, repo, known = [] }, again = false) => ({
+  text: `${again ? 'Your answer did not name a repository in the list. ' : ''}File under which repository? The finding "${title}" names ${repo}, and the config does not list it. Pick one.`,
+  choices: known.map(label => ({ label })), class: 'other', suggestion: known[0], evidence: [`${title}: names repository ${repo}`],
+});
+
 // The repository paths a ticket's text names: words with a slash or a file extension, never a link.
 const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
   .map(w => w.replace(/[.:]+$/, '')).filter(w => !w.includes('://') && /^[\w.-]+(\/[\w.-]*)*$/.test(w) && (w.includes('/') || /\w\.[a-z]{1,5}$/i.test(w))))];
@@ -114,7 +120,21 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     }
     // A step that ended with findings waits for the owner's picks: the answer files them, then the step ends with its own output.
     if (prior?.state === 'waiting' && prior.output?.picks) {
-      const { round, out: made } = prior.output.picks;
+      const { round, out: made, repoAsk = null, chosen: chosenBefore = {} } = prior.output.picks;
+      const chosen = { ...chosenBefore };
+      // An open "file under which repository?" question comes first: its answer names the repository of one pick.
+      if (repoAsk) {
+        const ra = db.entries(ticket.id, 'answer').find(x => x.round === repoAsk.round);
+        if (!ra) return { state: 'waiting', step: sid, asked: repoAsk.round };
+        giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${repoAsk.round}`]);
+        const named = (rules.repos ?? []).find(r => [ra.body?.choice, ra.body?.text].some(v => String(v ?? '').trim().toLowerCase() === r.toLowerCase()));
+        if (!named) {
+          const again = await raise(db, ticket.id, repoQuestion({ ...repoAsk, known: rules.repos ?? [] }, true), adapters, rules);
+          db.setStep(run, sid, 'waiting', { picks: { round, out: made, repoAsk: { ...repoAsk, round: again }, chosen } });
+          return { state: 'waiting', step: sid, asked: again };
+        }
+        chosen[repoAsk.key] = named;
+      }
       const a = db.entries(ticket.id, 'answer').find(x => x.round === round);
       if (!a) return { state: 'waiting', step: sid, asked: round };
       const q = db.entries(ticket.id, 'question').find(x => x.round === round)?.body;
@@ -128,9 +148,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         return { state: 'waiting', step: sid, asked: again };
       }
       let filed;
-      try { filed = await filePicks(db, adapters, rules, db.ticket(ticket.id) ?? ticket, round, q, a.body ?? {}); }
+      try { filed = await filePicks(db, adapters, rules, db.ticket(ticket.id) ?? ticket, round, q, a.body ?? {}, chosen); }
       catch (e) {
         if (isLocalFault(e)) throw e;
+        // A finding names a repository the config does not list: the owner chooses one, and nothing is filed or dropped meanwhile.
+        if (e?.needRepo) {
+          const ask = await raise(db, ticket.id, repoQuestion(e.needRepo), adapters, rules);
+          db.setStep(run, sid, 'waiting', { picks: { round, out: made, repoAsk: { key: e.needRepo.key, title: e.needRepo.title, repo: e.needRepo.repo, round: ask }, chosen } });
+          return { state: 'waiting', step: sid, asked: ask };
+        }
         // A stop of the outbound screen on a filed text is the owner's to answer, like any step's: its question opens and this step waits.
         if (e?.blocked && e.question?.text) {
           const stop = await raise(db, ticket.id, e.question, adapters, rules);
