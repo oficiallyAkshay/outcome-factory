@@ -1,6 +1,4 @@
-// The work database: 13 tables (tickets, entries, runs, steps, events, outcomes, blobs, run_inputs, lessons, lesson_status, lines, alarms, meta) and account_usage and account_state (the account pool) and a small intake key-value table (read and written only through db.kv, db.kvKeys and db.kvDelete), SQLite in WAL mode.
-// Every write takes a unique key, so a retried write changes nothing.
-// The schema moves forward by numbered migrations; meta holds the version a database is at.
+// The work database, SQLite in WAL mode. Every write takes a unique key, so a retried write changes nothing.
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -11,7 +9,7 @@ import { stageOf, stageFacts, openQuestionRows, doneWhen, OPEN_RUN } from './sta
 import { DEFAULT_POLICY } from './policy.mjs';
 
 
-// Never edit a shipped migration; add the next number. Step 7 takes a v0.3.0 database (the last release) to the current shape.
+// A shipped step is never edited: the next change is the next number.
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
 const COUNTED = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
 const OPEN = `'running','waiting','interrupted','cancelling'`, ENDED = `'done','failed','cancelled','superseded'`;
@@ -26,7 +24,6 @@ const ADDED = {
 // The kernel refuses a value it does not know in these columns.
 const KNOWN = [['runs', 'state', 'run state', `${OPEN},${ENDED}`], ['steps', 'state', 'step state', `'running','waiting','done','failed','redo','interrupted'`],
   ['tickets', 'intent', 'ticket intent', `'open','held','closed','cancelled'`]];
-// A write the kernel aborts, by trigger name, table, event and the condition that aborts it.
 const ABORT = (name, on, table, when, text) => `CREATE TRIGGER ${name} BEFORE ${on} ON ${table} ${when ? `WHEN ${when} ` : ''}BEGIN SELECT RAISE(ABORT, '${text}'); END;`;
 // The backfills run before the triggers exist, so rows from the release keep change 0. Of two triggers that abort a write, the one
 // created later fires first: the state triggers come last, so a value the kernel does not know is refused by that name.
@@ -92,7 +89,6 @@ const FROM_V030 = `${Object.entries(ADDED).flatMap(([t, cols]) => cols.map(c => 
   CREATE TRIGGER lesson_status_change AFTER UPDATE OF status ON lessons WHEN NEW.status IS NOT OLD.status BEGIN
     INSERT INTO lesson_status (lesson, status, at) VALUES (NEW.id, NEW.status, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); END;`;
 const MIGRATIONS = [
-  // 1: the v0.1 tables.
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
     parent TEXT, blockers TEXT NOT NULL DEFAULT '[]', rank REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT 'new',
     lane TEXT, job TEXT, updated INTEGER NOT NULL);
@@ -105,7 +101,6 @@ const MIGRATIONS = [
     output TEXT, at INTEGER NOT NULL, PRIMARY KEY (run, id));
   CREATE TABLE IF NOT EXISTS events (key TEXT PRIMARY KEY, source TEXT NOT NULL, type TEXT NOT NULL, ticket TEXT,
     payload TEXT NOT NULL DEFAULT '{}', at INTEGER NOT NULL, handled INTEGER NOT NULL DEFAULT 0);`,
-  // 2: indexes for the hot queries: runs by state and claim, runs by ticket, unhandled and old events.
   `CREATE INDEX IF NOT EXISTS runs_state ON runs(state, claim_until);
   CREATE INDEX IF NOT EXISTS runs_ticket ON runs(ticket);
   CREATE INDEX IF NOT EXISTS events_handled ON events(handled, at);
@@ -128,9 +123,8 @@ const MIGRATIONS = [
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
-// Snapshots: the work database holds the only copy of the decision records, so a copy (VACUUM INTO) is kept beside it
-// in <db>.snapshots/. One is taken before a migration climb and on a timer (see bin/of.mjs). With snapshots.copyTo set,
-// the timer also copies them to that folder, which the same prune rule keeps.
+// The database holds the only copy of the decision records, so VACUUM INTO copies are kept in <db>.snapshots/: one before a
+// migration climb, the rest on a timer (bin/of.mjs).
 const KEEP = 5, KEEP_DAYS = 7, DAY = 86_400_000;
 const snapDir = path => `${path}.snapshots`;
 const copiesIn = dir => { try { return readdirSync(dir).filter(f => /^\d+-v\d+\.db$/.test(f)).sort().reverse().map(f => join(dir, f)); } catch { return []; } };
@@ -156,7 +150,6 @@ function prune(dir, now = Date.now()) {
   for (const f of files) if (!keep.has(f)) rmSync(f, { force: true });
   try { for (const f of readdirSync(dir)) if (f.includes('.part')) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
 }
-// The copies beside the database that the other folder lacks go there; a failure leaves the copies beside the database as they are.
 function mirror(path, dir) {
   mkdirSync(dir, { recursive: true });
   for (const f of snapshots(path)) { const to = join(dir, basename(f)); if (!existsSync(to)) { copyFileSync(f, `${to}.part`); renameSync(`${to}.part`, to); } }
@@ -179,7 +172,7 @@ function migrate(db, path) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const at = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0);
   if (at() > SCHEMA_VERSION) {
-    // A board database made before the single step (version 37) already has its shape: only the number differs.
+    // A database from the earlier 37-step chain has this shape already; only its number differs.
     const hand = at() === 37 ? `; this one has the shape already: stop every process that uses it, then run once: UPDATE meta SET value='7' WHERE key='version'` : '';
     throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION})${hand}`);
   }
@@ -198,7 +191,7 @@ function migrate(db, path) {
   if (copy) prune(snapDir(path));
 }
 
-const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the controller across processes
+const WAKES = new Set(['event', 'run', 'ticket']);
 
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -225,18 +218,15 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
   };
 
   let depth = 0;
-  // 'event' fires on each new event, so the controller wakes at once; 'change' fires on each committed write to
-  // tickets, runs, steps or entries (its kind), so the app stream pushes it. A write inside a transaction is published
-  // when the transaction commits, and never when it rolls back.
-  // Across processes: a process that does not listen (a job, the command line) touches the wake file beside the
-  // database on each committed write; the listening process (the engine) watches it, wakes the controller and reads
-  // the stream again. The engine never touches it, so its own writes do not wake it twice.
+  // 'event' wakes the controller; 'change' fires on each committed write (its kind), so the app stream pushes it. A write inside a
+  // transaction is published when it commits, never when it rolls back.
+  // A process that does not listen (a job, the command line) appends the kind to the wake file beside the database on each committed
+  // write; the listening process (the engine) watches it. The engine never touches it, so its own writes do not wake it twice.
   const bus = new EventEmitter();
   const wakeFile = path === ':memory:' ? null : `${path}.wake`;
   let watcher = null;
-  // The wake file is a log of kinds, one per line, so the listener wakes the controller only for what it plans from
-  // (an event, a run or a ticket) and not for every step or entry a busy job writes. It reads from a stored offset,
-  // so a notification that merges two writes loses neither kind.
+  // One kind per line, read from a stored offset, so the listener wakes the controller only for what it plans from (an event, a run
+  // or a ticket) and a notification that merges two writes loses neither kind.
   const touch = kind => { if (wakeFile && !watcher) try { appendFileSync(wakeFile, `${kind}\n`); } catch {} };
   const listen = () => {
     if (!wakeFile || watcher) return;
@@ -246,7 +236,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       let text = '';
       try {
         const size = statSync(wakeFile).size;
-        if (size < at) at = 0; // the file was made shorter
+        if (size < at) at = 0;
         const buf = Buffer.alloc(size - at);
         const fd = openSync(wakeFile, 'r');
         try { readSync(fd, buf, 0, buf.length, at); } finally { closeSync(fd); }
@@ -265,10 +255,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
     snapshot: () => { if (path === ':memory:') return null; const copy = snapshot(db, path, SCHEMA_VERSION); prune(snapDir(path)); if (copyTo) mirror(path, copyTo); return copy; },
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
-    wake: () => bus.emit('event'), // wake the controller with no new event (work done beside the tick)
+    wake: () => bus.emit('event'),
     now,
-    // One transaction; a tx inside a tx is a savepoint of the outer one: an inner error that the caller catches
-    // undoes the inner writes only.
+    // One transaction; inside one it is a savepoint, so an inner error the caller catches undoes the inner writes only.
     tx(fn) {
       if (depth) {
         const sp = `sp${depth}`, kept = held.length;
@@ -284,9 +273,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       for (const k of kinds) changed(k);
       return out;
     },
-    // A ticket's intent comes from `intent`, or from a stage name that differs from the cached one (a caller that
-    // states a ticket by stage: done is closed, stopped is cancelled, any other is open). The stage itself is never
-    // taken from the caller: refreshStage derives it.
+    // The stage is never taken from the caller: refreshStage derives it.
     upsertTicket(t) {
       assertValid('ticket', t);
       return api.tx(() => {
@@ -309,7 +296,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, now(), JSON.stringify(m.labels));
       if (t.body !== undefined) api.readLines(t.id, doneWhen(t.body));
       api.refreshStage(t.id);
-      // A new outcome takes the next order, so outcomes start in the order they were made.
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());
       changed('ticket');
@@ -317,10 +303,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       });
     },
     ticket: id => row(st('SELECT * FROM tickets WHERE id=?').get(id)),
-    // Outcomes in their order: { id, order, created }.
     outcome: id => { const o = st('SELECT id, ord, created FROM outcomes WHERE id=?').get(id); return o && { id: o.id, order: o.ord, created: o.created }; },
     outcomes: () => st('SELECT id, ord, created FROM outcomes ORDER BY ord, created, id').all().map(o => ({ id: o.id, order: o.ord, created: o.created })),
-    // Set an outcome's order (the page's drag). A missing order keeps its value.
+    // The page's drag sets an outcome's order.
     placeOutcome(id, { order } = {}) {
       const cur = api.outcome(id);
       if (!cur) return null;
@@ -342,24 +327,20 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
     },
     tickets: () => st('SELECT * FROM tickets ORDER BY rank DESC, id').all().map(row),
     children: id => st('SELECT * FROM tickets WHERE parent=? ORDER BY rank DESC, id').all(id).map(row),
-    // The ids that are some ticket's parent.
     parentIds: () => new Set(st('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent)),
-    // One page of the tickets or the runs and the total. With after (a change number): the rows changed since, oldest change first;
-    // without it, tickets by rank and runs newest first.
     page(table, { after = null, limit, offset }) {
       const order = after !== null ? 'change' : table === 'runs' ? 'started DESC, id' : 'rank DESC, id';
       const where = after !== null ? 'WHERE change > ?' : '', args = after !== null ? [after] : [];
       const rows = st(`SELECT * FROM ${table} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset);
       return { rows: table === 'tickets' ? rows.map(row) : rows, total: st(`SELECT count(*) n FROM ${table} ${where}`).get(...args).n };
     },
-    // For the change stream (the table names are the engine's own literals): the rows of a change-numbered table changed after a change number, the newest change number, and how many changed after one.
+    // Table names are interpolated: callers pass the engine's own literals.
     changesAfter: (table, after) => st(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`).all(after),
     topChange: table => st(`SELECT max(change) m FROM ${table}`).get().m ?? 0,
     countAfter: (table, after) => st(`SELECT count(*) n FROM ${table} WHERE change > ?`).get(after).n,
     stageCounts: () => Object.fromEntries(st('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n])),
     stoppedIds: () => st(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(r => r.id),
-    // The one writer of the stage cache: derive the ticket's stage (stage.mjs) and store it when it differs, with a
-    // stage entry that the tracker push reads. Returns the stage.
+    // The one writer of the stage cache: it derives the stage and stores it when it differs, with a stage entry the tracker push reads.
     refreshStage(id, facts = stageFacts(db, [id]).get(id)) {
       const t = api.ticket(id);
       if (!t) return null;
@@ -371,14 +352,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       });
       return stage;
     },
-    // The tracker's intent for a ticket: open, held, closed or cancelled. The stage follows from it and the runs.
     setIntent(id, intent) {
       const t = api.ticket(id);
       if (t) api.upsertTicket({ id, source: t.source, intent });
       return api.ticket(id)?.stage ?? null;
     },
-    // Restart a stopped ticket: a ticket the tracker cancelled is open again, and a run that stopped before now no
-    // longer stops it. The controller calls it on a restart event. Returns the new stage, or null when the ticket is not stopped.
+    // Restart a stopped ticket: a cancelled one is open again, and a run that stopped before no longer stops it.
     reopen(id) {
       return api.tx(() => {
         if (api.ticket(id)?.stage !== 'stopped') return null;
@@ -386,7 +365,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
         return api.refreshStage(id);
       });
     },
-    // An outcome's Done-when lines in order: { line, text, state, value, evidence, run, at }. line counts from 1.
     lines: outcome => st('SELECT line, text, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
     // The line texts as the tracker has them: a new or changed text is an open line, a line past the end is gone.
     readLines(outcome, texts) {
@@ -397,7 +375,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
         changed('line');
       });
     },
-    // The review's verdict on each line ({ line, met, value, evidence }), all in one transaction; an unknown line is refused.
     judgeLines(outcome, run, verdicts) {
       api.tx(() => {
         for (const v of verdicts) {
@@ -422,35 +399,28 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       if (r.changes === 1) changed('entry');
       return r.changes === 1;
     },
-    // An engine fault: one alarm per key; a repeat counts up and keeps the latest text.
     alarm({ key, ticket = null, text }) {
       st(`INSERT INTO alarms (key,ticket,text,count,first,last) VALUES (?,?,?,1,?,?) ON CONFLICT(key) DO UPDATE
         SET text=excluded.text, count=CASE WHEN alarms.count=0 THEN 1 ELSE alarms.count+1 END, last=excluded.last`).run(key, ticket, String(text), now(), now());
       changed('alarm');
     },
-    // An alarm whose fault is gone: its count goes to 0 (a change the stream sends); a repeat counts up from 1 again.
+    // A cleared alarm keeps its row with count 0, a change the stream sends; a repeat counts up from 1 again.
     clearAlarm(key) {
       const r = st(`UPDATE alarms SET count=0, text='recovered', last=? WHERE key=? AND count>0`).run(now(), key);
       if (r.changes) changed('alarm');
     },
-    // The alarms, newest first; with ticket ids, only those about them.
     alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
-    // The entries whose key starts with prefix, oldest first (an alarm keyed by what it holds, not by ticket).
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
-    // page ({ limit, offset }) is optional: with it, one page of the entries, still oldest first.
     entries: (ticket, kind, page) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid${page ? ' LIMIT ? OFFSET ?' : ''}`)
       .all(...(kind ? [ticket, kind] : [ticket]), ...(page ? [page.limit, page.offset] : [])).map(r => ({ ...r, body: JSON.parse(r.body) })),
     entryCount: ticket => st('SELECT count(*) n FROM entries WHERE ticket=?').get(ticket).n,
-    // The row number of the entry with this key, or of the newest entry when no key is given (0 when none).
     entrySeq: key => (key === undefined ? st('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m : st('SELECT rowid FROM entries WHERE key=?').get(key)?.rowid ?? 0),
-    // The entries written after a row number, oldest first, as { seq, key, ticket, kind, body }: of one ticket, of one kind, or of tickets from one source.
     entriesAfter: (seq, { ticket = null, kind = null, source = null } = {}) => st(`SELECT e.rowid seq, e.key, e.ticket, e.kind, e.body FROM entries e WHERE e.rowid > ?1 AND (?2 IS NULL OR e.ticket=?2) AND (?3 IS NULL OR e.kind=?3)
       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t WHERE t.id=e.ticket AND t.source=?4)) ORDER BY e.rowid`).all(seq, ticket, kind, source).map(r => ({ ...r, body: JSON.parse(r.body) })),
-    // The open question of a ticket (its entry, body parsed) or null; the ids of every ticket that has one. One definition: stage.mjs.
+    // The open question has one definition, in stage.mjs.
     openQuestion: ticket => openQuestionRows(db, [ticket]).map(r => ({ ...r, body: JSON.parse(r.body) }))[0] ?? null,
     openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
-    // Store a file once by its content hash; returns the hash. The same bytes again change nothing.
     putBlob(data, type = 'application/octet-stream') {
       const hash = createHash('sha256').update(data).digest('hex');
       st('INSERT OR IGNORE INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run(hash, type, data, now());
@@ -470,7 +440,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       });
     },
     runInputs: run => st('SELECT step, role, hash, at FROM run_inputs WHERE run=? ORDER BY rowid').all(run),
-    // A run's record: the run, its steps, the inputs each step used last, and each input that changed when the run resumed.
     runRecord(id) {
       const r = api.run(id);
       if (!r) return null;
@@ -490,14 +459,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       return r.changes === 1;
     },
     event: key => { const r = st('SELECT * FROM events WHERE key=?').get(key); return r && { ...r, payload: JSON.parse(r.payload) }; },
-    // Whether an event of one of these types came for the ticket at or after a time.
     eventSeen: (ticket, since, types) => !!st(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).get(ticket, since, JSON.stringify(types)),
     pendingEvents: () => st('SELECT * FROM events WHERE handled=0 AND (retry_at IS NULL OR retry_at<=?) ORDER BY at, rowid').all(now())
       .map(r => ({ ...r, payload: JSON.parse(r.payload) })),
-    // When the earliest failed, unhandled event is due again (ms epoch), or null when none waits on a retry.
     nextEventRetry: () => st('SELECT MIN(retry_at) AS at FROM events WHERE handled=0 AND retry_at IS NOT NULL').get().at ?? null,
-    // An event that failed: count the try and set when the next is due (by default the policy ladder; the last step repeats). After `max` tries it
-    // is dead: it is marked handled and this returns true, so the caller records it once.
+    // The next try is due by the ladder (its last step repeats). After `max` tries the event is dead: marked handled, and this
+    // returns true so the caller records it once.
     failEvent(key, max = DEFAULT_POLICY.eventTries, ladder = DEFAULT_POLICY.eventRetry) {
       const n = (st('SELECT attempts FROM events WHERE key=?').get(key)?.attempts ?? 0) + 1;
       if (n >= max) { st('UPDATE events SET attempts=?, retry_at=NULL, handled=1 WHERE key=?').run(n, key); return true; }
@@ -528,45 +495,34 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
     // The job's heartbeat: renew the claim only while the run is still running at the job's epoch. False means the
     // run was taken over (or ended) and the job must stop.
     renewClaim: (id, epoch, ttl) => st(`UPDATE runs SET claim_until=? WHERE id=? AND state='running' AND epoch=?`).run(now() + ttl, id, epoch).changes === 1,
-    // A job records itself on its run when it starts (pid and process start time).
     setJob: (id, pid, started) => st('UPDATE runs SET job_pid=?, job_started=? WHERE id=?').run(pid, started ?? null, id).changes === 1,
     run: id => st('SELECT * FROM runs WHERE id=?').get(id),
-    // The runbook a run started with (parsed), or null for a run that stored none.
     runbookOf(id) {
       const h = st('SELECT runbook_hash h FROM runs WHERE id=?').get(id)?.h;
       const b = h && api.blob(h);
       return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
     },
     runs: () => st('SELECT * FROM runs').all(),
-    // The runs of these states that opened a pull request and are not yet marked disarmed: one query, so a long history of cancelled runs costs the tick nothing.
+    // One query, so a long history of cancelled runs costs the tick nothing.
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),
-    // A ticket's runs, oldest first; page ({ limit, offset }) is optional.
     runsOf: (ticket, page) => st(`SELECT * FROM runs WHERE ticket=? ORDER BY started, id${page ? ' LIMIT ? OFFSET ?' : ''}`).all(ticket, ...(page ? [page.limit, page.offset] : [])),
-    // The runs that ended at or after a time in a state that is no longer live.
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
-    // The newest `limit` runs that ended done.
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
-    // Runs of a lane started at or after a time, oldest first.
     laneRuns: (lane, since) => st('SELECT id, ticket, state, started, ended FROM runs WHERE lane=? AND started >= ? ORDER BY started, rowid').all(lane, since),
-    // Done, failed or cancelled runs that ended after the cursor (an end time and the row number of the last run read), with the ticket's title.
+    // The cursor is an end time and the row number of the last run read.
     runsEndedAfter: (since, seen, max) => st(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
       WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen, max),
-    // The tickets a lane placed: a plan entry that names the lane, or a run in it.
     placedIn: lane => st(`SELECT ticket FROM entries WHERE kind='plan' AND json_extract(body,'$.lane')=? UNION SELECT ticket FROM runs WHERE lane=?`).all(lane, lane).map(r => r.ticket),
-    // The runs that are still open (OPEN_RUN), one place for the list.
     openRuns: () => st(`SELECT * FROM runs WHERE state IN (${OPEN_RUN.map(() => '?').join(',')})`).all(...OPEN_RUN),
-    // The ids of runs whose job only re-checks a wait: a waiting step. Such a run does no work and holds no slot.
+    // A run whose job only re-checks a wait does no work and holds no slot.
     checkingRuns: () => new Set(st(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run)),
     // A shutdown stopped this run on purpose: its cut-off step is marked interrupted, which is not a crash.
     interruptSteps(run) {
       if (st(`UPDATE steps SET state='interrupted' WHERE run=? AND state='running'`).run(run).changes) changed('step');
     },
-    // Every run transition goes through here: compare-and-set on the state, true when this call moved it.
-    // Moving to 'running' sets the claim (claimUntil, and owner when given; running to running only moves the claim),
-    // 'cancelling' touches nothing else, 'interrupted' drops the claim, and any other end state stamps ended too.
-    // The ticket's stage is written in the same transaction, so no reader sees a run moved and its ticket's stage
-    // not yet (a claim renewal, running to running, changes no stage; keepStage leaves it for a wait check).
+    // Every run transition goes through here: compare-and-set on the state, true when this call moved it. The ticket's stage is written in
+    // the same transaction, so no reader sees a run moved and its stage not yet (keepStage leaves it for a wait check).
     // A job passes the epoch it holds: the move then applies only while the run is still at that epoch.
     moveRun(id, from, to, { claimUntil, owner, keepStage = false, reason, epoch } = {}) {
       return api.tx(() => {
@@ -574,7 +530,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)', ...(take ? ['epoch=epoch+1'] : [])] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
-      // The reason the run ends (end_reason) is written by the same statement as the move.
       // A reason of null clears it (an owner's cancel of a withdrawn run); undefined leaves it.
       if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
@@ -596,11 +551,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);
       return r && { ...r, output: r.output ? JSON.parse(r.output) : null };
     },
-    // Every step of a run, oldest first, with its parsed output: what a reader that joined late needs to see the run's steps.
     runSteps: run => st('SELECT * FROM steps WHERE run=? ORDER BY at, rowid').all(run).map(r => ({ ...r, output: r.output ? JSON.parse(r.output) : null })),
-    // The handle a job writes through: every run-scoped or ticket-scoped write it makes starts, inside the write's own
-    // transaction, by checking that the run is still at the epoch the job holds, and throws (lost) when it is not.
-    // The rule lives here, in the kernel, so no writer reaches the database around it.
+    // The handle a job writes through: each run-scoped or ticket-scoped write first checks, inside its own transaction, that the run is
+    // still at the job's epoch, and throws (lost) when it is not. The rule lives in the kernel, so no writer reaches around it.
     forRun(run, epoch) {
       const lost = () => Object.assign(new Error(`run ${run} was taken over`), { kind: 'fatal', lost: true });
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
@@ -629,11 +582,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       if (!r.changes) throw Object.assign(new Error(`run ${run} was taken over: step ${id} not written`), { kind: 'fatal', lost: true });
       changed('step');
     },
-    // The one rule for a lesson text, kept in the kernel for every writer (learning pass, agent step, planner, import).
-    // setLessonRules({ privateWords, min, max }) sets it from policy; privateWords is a list (strings are whole words, regexes as they are) or a function read at each check. lessonId(text) is the one definition of "same lesson".
+    // The one rule for a lesson text, kept in the kernel for every writer. privateWords is a list (strings are whole words, regexes as
+    // given) or a function read at each check; lessonId(text) is the one definition of "same lesson".
     setLessonRules(r = {}) { lessonRules = { privateWords: [], min: 12, max: 300, ...r }; },
     lessonId: text => createHash('sha256').update(String(text).trim().toLowerCase().replace(/\s+/g, ' ')).digest('hex').slice(0, 12),
-    // Why a text is refused, or null: too short, too long, or a private word (whole word, case aside).
     lessonRefusal(text) {
       const t = String(text ?? '').trim(), { privateWords, min, max } = lessonRules;
       if (t.length < min) return 'too short';
@@ -643,8 +595,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       if ((words ?? []).some(w => w instanceof RegExp ? w.test(t) : new RegExp(`\\b${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(t))) return 'private word';
       return null;
     },
-    // Keep a lesson: a new text is proposed; a text seen before only gains the source. Returns its id, or null when the
-    // text is refused (lessonRefusal): a refused text is never stored.
+    // A text seen before only gains the source; a refused text is never stored (returns null).
     keepLesson({ text, scope = 'all', status = 'proposed', source = null }) {
       if (api.lessonRefusal(text)) return null;
       const id = api.lessonId(text);
@@ -655,14 +606,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       changed('lesson');
       return id;
     },
-    // Each with its history: its status changes, oldest first ([{ at, status }]).
     lessons: ({ scope, status } = {}) => st(`SELECT id, text, scope, status, runs, at, (SELECT json_group_array(json_object('at', at, 'status', status)) FROM
         (SELECT at, status FROM lesson_status WHERE lesson=lessons.id ORDER BY rowid)) history
       FROM lessons WHERE (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR status=?2) ORDER BY at DESC, id`)
       .all(scope ?? null, status ?? null).map(l => ({ ...l, runs: JSON.parse(l.runs), history: JSON.parse(l.history) })),
-    // Keep or retire a lesson, or change its text; null when there is none.
-    // A new text goes through the one rule (lessonRefusal) and may not equal another lesson; a refusal throws an error with .refusal set.
-    // The row is re-keyed to lessonId(text), so the id always matches the text.
+    // A new text goes through the one rule and may not equal another lesson (a refusal throws with .refusal set); the row is re-keyed to
+    // lessonId(text), so the id always matches the text.
     setLesson(id, status, text = null) {
       const cur = api.lessons().find(l => l.id === id);
       if (!cur) return null;
@@ -683,32 +632,26 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
     // The kept lessons a ticket's run reads: those for all, its repository and its board (its team, else its source).
     lessonsFor: t => st(`SELECT * FROM lessons WHERE status='kept' AND scope IN ('all', ?, ?) ORDER BY at, id`)
       .all(`repo:${t.repo ?? ''}`, `board:${t.team ?? t.source ?? ''}`).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
-    // The one accessor for the intake key-value table (cursors, id maps, health, push cursor): kv(name) reads, kv(name, value) writes.
     kv(name, value) {
       if (value === undefined) return st('SELECT value FROM intake WHERE name=?').get(name)?.value ?? null;
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
     },
-    // kvDelete(name) removes one key; kvKeys(prefix) lists the keys that start with it.
     kvDelete: name => st('DELETE FROM intake WHERE name=?').run(name).changes === 1,
     kvKeys: prefix => st(`SELECT name FROM intake WHERE substr(name,1,?)=? ORDER BY name`).all(prefix.length, prefix).map(x => x.name),
-    // The one accessor for the engine's own counters in meta (the pause until, a run's start failures): meta(name) reads,
-    // meta(name, value) writes, meta(name, null) deletes.
+    // A null value deletes the key.
     meta(name, value) {
       if (value === undefined) return st('SELECT value FROM meta WHERE key=?').get(name)?.value ?? null;
       if (value === null) st('DELETE FROM meta WHERE key=?').run(name);
       else st('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
     },
-    // The pause every account is exhausted until (ms), or null. The account pool writes it; the controller and the API read it.
-    // The three pairs below are the keys two files share: each has one read verb and one write verb. A write that changes the value
-    // sends a 'gate' change, which the engine turns into a config frame for the app.
+    // The pairs below are keys two files share, each with one read verb and one write verb. A write that changes the value sends a 'gate'
+    // change, which the engine turns into a config frame for the app.
     capacityUntil() { const t = Number(api.meta('capacity_until') ?? 0); return t > 0 ? t : null; },
     setCapacityUntil(t) { if ((t ?? null) !== api.capacityUntil()) { api.meta('capacity_until', t ?? null); changed('gate'); } },
-    // Why new runs wait (busy CPU or memory, or low disk), or null.
     guardReason: () => api.meta('guard_reason'),
     setGuardReason(r) { if ((r ?? null) !== api.guardReason()) { api.meta('guard_reason', r ?? null); changed('gate'); } },
-    // How many times a run's job died before it wrote a step.
     startFails: run => Number(api.meta(`startfails:${run}`) ?? 0),
     setStartFails: (run, n) => api.meta(`startfails:${run}`, n || null),
     // The run's pull request number: one fact, written by the step that opens the pull request, never read from step outputs.
@@ -719,12 +662,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null 
       st(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
       return Number(st(`SELECT value FROM meta WHERE key='change'`).get().value);
     },
-    // The step a waiting run holds: { output (parsed), at }, or undefined.
     waitingStep(run) {
       const h = st(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(run);
       return h && { output: h.output ? JSON.parse(h.output) : null, at: h.at };
     },
-    // The account pool's records: usage inside a window, the time an account is exhausted until.
     accountUsage: (account, since) => st('SELECT COALESCE(SUM(amount),0) s FROM account_usage WHERE account=? AND at>?').get(account, since).s,
     addAccountUsage: (key, account, amount, at) => st('INSERT OR IGNORE INTO account_usage (key,account,amount,at) VALUES (?,?,?,?)').run(key, account, amount, at),
     accountUntil: account => st('SELECT exhausted_until u FROM account_state WHERE account=?').get(account)?.u ?? 0,

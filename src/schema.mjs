@@ -86,14 +86,12 @@ function oneOf(choices, value, path, root) {
   return meant.reduce((a, b) => (b.length < a.length ? b : a));
 }
 
-// validate: the error objects for a value against a schema id (or a schema object).
 export function validate(idOrSchema, value) {
   const schema = typeof idOrSchema === 'string' ? SCHEMAS[idOrSchema] : idOrSchema;
   if (!schema) throw new Error(`unknown schema ${idOrSchema}`);
   return walk(schema, value, '$', schema);
 }
 
-// check: the same errors as "path: message" strings.
 export function check(schema, value) {
   return validate(schema, value).map(e => `${e.path}: ${e.message}`);
 }
@@ -104,7 +102,6 @@ export function assertValid(id, value) {
   return value;
 }
 
-// guessSchema: which schema a file on disk is meant to meet.
 export function guessSchema(file, value) {
   if (basename(file) === 'outcome-factory.json') return 'config';
   const folder = basename(dirname(file));
@@ -115,7 +112,6 @@ export function guessSchema(file, value) {
 
 export const formatErrors = (file, errors) => [file, ...errors.map(e => `  ${e.path}: ${e.message}`)].join('\n');
 
-// checkFile: read a JSON file and validate it; returns { id, errors }.
 export function checkFile(file, id) {
   let value;
   try { value = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { return { id, errors: [{ path: '$', message: `not JSON: ${e.message}` }] }; }
