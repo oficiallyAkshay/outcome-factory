@@ -159,14 +159,15 @@ export function createController(db, cfg) {
         db.meta('loadfaults', g);
         const wait = backoff(g, pol('stepBackoff'), pol('stepBackoffMax'));
         db.moveRun(runId, ['running'], 'running', { claimUntil: db.now() + wait });
-        log(`${runId} job could not load (fault ${g}); ${g === 1 ? 'ALARM: ' : ''}resumes in ${Math.round(wait / 1000)} s, not charged to the run`);
+        db.alarm({ key: 'engine:load', text: `a job could not load (fault ${g}): the runs resume after ${Math.round(wait / 1000)} s and are not charged` });
+        log(`${runId} job could not load (fault ${g}); resumes in ${Math.round(wait / 1000)} s, not charged to the run`);
         return;
       }
       const wrote = db.runSteps(runId).some(s => s.at >= launched);
       const progressed = wrote && !localFault;
       const n = progressed ? 0 : db.startFails(runId) + 1;
       db.setStartFails(runId, n);
-      if (progressed) db.meta('loadfaults', null); // a job that wrote steps shows the loader works again
+      if (progressed) { db.meta('loadfaults', null); db.clearAlarm('engine:load'); } // a job that wrote steps shows the loader works again
       if (n >= pol('startFails')) {
         const error = `job ${runId} died ${n} times ${wrote ? 'on a local fault' : 'before any step wrote'} (${signal ?? code})`;
         if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });

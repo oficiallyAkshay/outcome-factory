@@ -74,6 +74,16 @@ export function serial(onError = () => {}) {
   };
 }
 
+// An engine fault leaves one visible reason: an alarm keyed engine:<what> that the stream, status and doctor read. The next
+// success of the same thing clears it. A database too broken to take the alarm leaves the log line only.
+export function fault(db, what, e) { try { db.alarm({ key: `engine:${what}`, text: `${what}: ${e?.message ?? e}` }); } catch {} }
+export function healed(db, what) { try { db.clearAlarm(`engine:${what}`); } catch {} }
+// The time the last tick finished sits in meta, so status shows how long ago it was. A tick that has not finished for
+// `limit` ms (a hung call) raises the stalled alarm; the next finished tick clears it.
+export function tickFinished(db) { try { db.meta('tick', db.now()); } catch { return; } healed(db, 'tick'); healed(db, 'stalled'); }
+export function tickAge(db) { const at = Number(db.meta('tick') ?? 0); return at ? db.now() - at : null; }
+export function watchTick(db, limit) { const age = tickAge(db); if (age > limit) fault(db, 'stalled', `no tick finished for ${Math.round(age / 60_000)} minutes`); }
+
 // What the last tracker calls did, kept in the intake table: { ok: last success (ms), error: last error or null, failures: in a row }.
 const calls = ['pull', 'push'];
 function record(db, call, err) {

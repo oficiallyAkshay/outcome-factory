@@ -277,6 +277,21 @@ test('a snapshot is kept before a migration climb and the newest few are kept', 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a boot whose migration fails again and again leaves the good snapshots as they were', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'bad.db');
+    const first = open(path);
+    for (let i = 0; i < 3; i++) { first.snapshot(); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3); }
+    first.raw.exec(`UPDATE meta SET value='32' WHERE key='version'`); // the last step adds a column that is already there: it fails
+    first.close();
+    const before = snapshots(path);
+    assert.equal(before.length, 3);
+    for (let i = 0; i < 8; i++) assert.throws(() => open(path), /duplicate column/);
+    assert.deepEqual(snapshots(path), before);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a database from before the entry list moved to the schema loses the trigger that held a second copy', () => {
   const dir = tmp();
   try {

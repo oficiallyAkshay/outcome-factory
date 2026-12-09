@@ -241,9 +241,9 @@ function snapshot(db, path, version, at = Date.now()) {
   rmSync(tmp, { force: true });
   db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`);
   renameSync(tmp, join(dir, name));
-  for (const old of snapshots(path).slice(KEEP)) rmSync(old, { force: true });
   return join(dir, name);
 }
+const prune = path => { for (const old of snapshots(path).slice(KEEP)) rmSync(old, { force: true }); };
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
 function refuse(path, why) {
   const newest = snapshots(path)[0];
@@ -262,7 +262,9 @@ function migrate(db, path) {
   const at = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0);
   if (at() > SCHEMA_VERSION) throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION})`);
   if (at() === SCHEMA_VERSION) return;
-  if (path && at() > 0) snapshot(db, path, at()); // before the climb, so a bad step can be undone by a restore
+  // A copy before the climb, so a bad step can be undone by a restore. A climb that fails drops its copy and prunes nothing,
+  // so a boot that fails again and again never rotates the good copies away.
+  const copy = path && at() > 0 ? snapshot(db, path, at()) : null;
   // One write lock for the whole climb, so two processes opening at once never apply a step twice.
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -270,7 +272,8 @@ function migrate(db, path) {
     db.prepare(`INSERT INTO meta (key,value) VALUES ('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
       .run(String(SCHEMA_VERSION));
     db.exec('COMMIT');
-  } catch (e) { try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back (full disk, IO error) */ } throw e; }
+  } catch (e) { try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back (full disk, IO error) */ } if (copy) rmSync(copy, { force: true }); throw e; }
+  if (copy) prune(path);
 }
 
 const WAKES = new Set(['event', 'run', 'ticket']); // the kinds that wake the controller across processes
@@ -340,7 +343,7 @@ export function open(path = ':memory:', { now = () => Date.now() } = {}) {
   let held = [];
   const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch(kind)));
   const api = {
-    snapshot: () => (path === ':memory:' ? null : snapshot(db, path, SCHEMA_VERSION)),
+    snapshot: () => { if (path === ':memory:') return null; const copy = snapshot(db, path, SCHEMA_VERSION); prune(path); return copy; },
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'), // wake the controller with no new event (work done beside the tick)
