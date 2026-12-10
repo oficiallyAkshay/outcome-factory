@@ -1,0 +1,77 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { ask, answer, reviewYes, settleMergeAsks, pickedBefore } from '../src/questions.mjs';
+import { builtins } from '../src/steps.mjs';
+
+const pic = 'data:image/png;base64,AA';
+const world = () => {
+  const db = open(':memory:');
+  const roles = ['owner-review'];
+  db.upsertTicket({ id: 'R', source: 's', title: 'Review', intent: 'open', roles });
+  for (const id of ['P', 'M']) db.upsertTicket({ id, source: 's', title: id, parent: 'R', intent: 'open', roles });
+  return db;
+};
+const pick = (db, ticket, text, image = pic) => {
+  ask(db, ticket, { text: 'Which of these fixes do I merge?', multi: true, picks: null, quoted: true, choices: ['One', 'Two', 'Three'].map(label => ({ label, ...(image ? { image } : {}) })), suggestion: 'One', evidence: ['e'] });
+  answer(db, ticket, { round: db.openQuestion(ticket).round, text });
+};
+
+test('a pick of pictured fixes is the yes for a later merge ticket of the same review', () => {
+  const db = world();
+  assert.equal(reviewYes(db, 'M'), null);
+  pick(db, 'P', 'One, Two');
+  assert.deepEqual(reviewYes(db, 'M'), { ticket: 'P', round: 1, picked: ['One', 'Two'] });
+});
+
+test('a pick with no picture, or with words that ask for other work, is no yes', () => {
+  const bare = world();
+  pick(bare, 'P', 'One', null);
+  assert.equal(reviewYes(bare, 'M'), null);
+  const db = world();
+  pick(db, 'P', 'One. The phone pictures are broken, fix them');
+  assert.equal(reviewYes(db, 'M'), null);
+});
+
+test('"skip" to more fixes leaves the earlier pick standing, and a no to a merge ends it', () => {
+  const db = world();
+  pick(db, 'P', 'One. The others are broken, fix them');
+  pick(db, 'P', 'None of them. Skip');
+  assert.deepEqual(reviewYes(db, 'M')?.picked, ['One']);
+  ask(db, 'M', { text: 'Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:1' });
+  answer(db, 'M', { round: db.openQuestion('M').round, choice: 'Do not merge' });
+  assert.equal(reviewYes(db, 'M'), null);
+});
+
+test('an open merge question the review already answered closes at the next start', () => {
+  const db = world();
+  pick(db, 'P', 'Three');
+  db.startRun({ id: 'r', ticket: 'M', job: 'build' });
+  const round = ask(db, 'M', { text: 'Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:1' });
+  db.setStep('r', 'arm', 'waiting', { asked: round });
+  db.moveRun('r', ['running'], 'waiting');
+  assert.equal(settleMergeAsks(db), 1);
+  assert.equal(db.openQuestion('M'), null);
+});
+
+test('an old "do not merge" note is not sent back after a later pick of his', async () => {
+  const db = world();
+  db.startRun({ id: 'r', ticket: 'M', job: 'build' });
+  db.setPr('r', 1);
+  ask(db, 'M', { text: 'Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:1' });
+  answer(db, 'M', { round: 1, choice: 'Do not merge', text: 'Give me one choice for each fix.' });
+  pick(db, 'M', 'One, Two');
+  let armed = 0;
+  const { code } = builtins({ github: { armMerge: async () => { armed++; } } });
+  await code['github.pr.arm']({ db, run: 'r', ticket: db.ticket('M'), outputs: {} });
+  assert.equal(armed, 1);
+});
+
+test('a clean pick closes the question for its own ticket too, whatever words the next ask uses; words from him reopen it', () => {
+  const db = world();
+  pick(db, 'M', 'One, Two');
+  assert.equal(pickedBefore(db, 'M'), null);
+  assert.equal(pickedBefore(db, 'M', { own: true })?.said, 'One, Two');
+  pick(db, 'M', 'One. Redo the phone view');
+  assert.equal(pickedBefore(db, 'M', { own: true }), null);
+});
