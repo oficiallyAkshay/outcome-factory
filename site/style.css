@@ -503,7 +503,6 @@ h1 { font-weight: 600; letter-spacing: -0.04em; line-height: 0.98; font-size: cl
   .outs { flex-direction: column; align-items: flex-start; gap: 4px; width: fit-content; margin-inline: auto; } .outs li { font-size: 12.5px; }
   .toolbar .tseg { display: none; }
   .toolbar { gap: 6px; } .toolbar .tbtn { white-space: nowrap; padding: 3px 8px; } .toolbar .tzoom, .toolbar .tfit { display: none; }
-  .dday { font-size: 10px; } .dstep .dday { white-space: nowrap; }
 }
 
 /* Tickets: a grid of cells under each stage; Claude hops along and checks them off */
@@ -542,117 +541,9 @@ h1 { font-weight: 600; letter-spacing: -0.04em; line-height: 0.98; font-size: cl
 h2.big { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.045em; line-height: .96; font-size: clamp(52px, 8.4vw, 132px); }
 
 .hl.k1 { color: #8fd08e; } .hl.k2 { color: var(--info); } .hl.k3 { color: #7fd1c2; } .hl.amber { color: var(--amber); }
-.qlbl { display: block; font-size: 12px; font-weight: 600; color: #7a7a7a; margin-bottom: 10px; text-align: left; }
 .reveal { opacity: 0; transform: translateY(28px); transition: opacity .9s, transform .9s; }
 .reveal.seen { opacity: 1; transform: none; }
 .ui { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
-
-/* 1. Imagine it: the goal bursts into what done means */
-.burst { position: relative; width: min(1100px, 100%); height: 470px; margin-top: 48px; }
-.bgoal { position: relative; z-index: 2; margin: 0 auto; max-width: 900px; font-size: clamp(28px, 3.2vw, 48px); font-weight: 600; letter-spacing: -0.03em; line-height: 1.12; min-height: 2.3em; transition: color .6s; }
-.burst.met .bgoal { color: #8fd08e; }
-.bwires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.bwires path { fill: none; stroke: #3a3a3d; stroke-width: 1.5; stroke-dasharray: 600; stroke-dashoffset: 600; transition: stroke-dashoffset .7s ease-out, stroke .4s; }
-.bwires path.in { stroke-dashoffset: 0; }
-.bwires path.ok { stroke: #5d8a5d; }
-.bcards { position: absolute; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
-.bcard { position: relative; padding: 16px 16px 18px; text-align: left; background: #2b2b2d; border: 1px solid #3c3c3f; border-radius: 10px; font-size: 16px; line-height: 1.3; color: #e6e6e6; opacity: 0; transform: translateY(-60px) scale(.8); transition: opacity .5s, transform .6s cubic-bezier(.2,.9,.3,1.25), background .35s, border-color .35s; }
-.bcard.in { opacity: 1; transform: none; }
-.bcard small { display: block; margin-bottom: 8px; font-size: 11.5px; color: #8e8e8e; font-weight: 600; }
-.bcard.you small { color: var(--amber); }
-.bcard i { position: absolute; right: 12px; top: 12px; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid #5a5a5e; transition: background .3s, border-color .3s, transform .3s; }
-.bcard.ok { background: #243326; border-color: var(--ok); }
-.bcard.ok i { background: var(--ok); border-color: var(--ok); transform: scale(1.15); }
-.bcard.ok i::after { content: ""; position: absolute; left: 6.5px; top: 3px; width: 4px; height: 9px; border: solid #10200f; border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.bcard.ok.pop { animation: pop .45s ease-out; }
-@keyframes pop { 40% { transform: scale(1.06); } }
-.bstamp { position: absolute; left: 50%; top: 50%; z-index: 3; padding: 6px 26px 10px; border: 4px solid #8fd08e; border-radius: 10px; color: #8fd08e; font-size: 64px; font-weight: 700; letter-spacing: -0.04em; transform: translate(-50%, -50%) rotate(-8deg) scale(2.4); opacity: 0; pointer-events: none; background: rgba(5,5,5,.75); }
-.burst.met .bstamp { animation: stamp .5s cubic-bezier(.3,1.4,.5,1) forwards; }
-@keyframes stamp { to { opacity: 1; transform: translate(-50%, -50%) rotate(-8deg) scale(1); } }
-
-/* 2. Your order holds: the picker reads down your list */
-.queue { display: grid; grid-template-columns: minmax(0, 1.3fr) 90px minmax(0, 1fr); align-items: start; width: min(1100px, 100%); margin-top: 60px; }
-.qlist { list-style: none; position: relative; height: 380px; }
-.qlist li { position: absolute; left: 0; right: 0; height: 64px; display: flex; align-items: center; gap: 16px; padding: 0 18px; background: #1b1b1c; border: 1px solid #2e2e31; border-radius: 10px; text-align: left; font-size: 17px; color: #e6e6e6; transition: top .7s cubic-bezier(.3,.8,.3,1), opacity .5s, border-color .4s, background .4s; }
-.qlist li .qn { flex: none; width: 34px; height: 34px; border-radius: 8px; background: #2b2b2d; display: flex; align-items: center; justify-content: center; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.qlist li .qs { margin-left: auto; font-size: 13px; color: #8e8e8e; white-space: nowrap; }
-.qlist li.look { border-color: #ececec; }
-.qlist li.blocked { border-color: #6f8fb8; } .qlist li.blocked .qs { color: var(--info); }
-.qlist li.ask { border-color: var(--ask-line); } .qlist li.ask .qs { color: var(--amber); }
-.qlist li.gone { opacity: .25; }
-.qlist li.need { border-color: var(--info); background: #1f2630; }
-.qmid { position: relative; height: 380px; }
-.qscan { position: absolute; left: 10px; right: 10px; top: 32px; height: 2px; background: linear-gradient(90deg, #ececec, transparent); transition: top .5s; opacity: .8; }
-.qslots { display: flex; flex-direction: column; gap: 14px; }
-.qslot { height: 92px; border: 1.5px dashed #3a3a3d; border-radius: 12px; display: flex; align-items: center; padding: 0 18px; text-align: left; font-size: 17px; color: #e6e6e6; transition: border-color .4s, background .4s; }
-.qslot.full { border-style: solid; border-color: #5d8a5d; background: #1d261e; animation: spawn .4s ease-out; }
-.qslot small { display: block; font-size: 12px; color: #9fd49e; margin-bottom: 3px; }
-.qwhy { margin-top: 20px; min-height: 3em; text-align: left; font-size: 16px; color: var(--soft); line-height: 1.4; }
-
-/* 3. AI that answers to you: a trace from the work up to your goal */
-.trace { position: relative; width: min(1100px, 100%); height: 470px; margin-top: 54px; }
-.twires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.twires path { fill: none; stroke: #2f2f32; stroke-width: 1.5; transition: stroke .4s; }
-.twires path.lit { stroke: var(--ok); }
-.twires circle { fill: #8fd08e; }
-.tgoal { position: relative; z-index: 1; display: inline-block; padding: 14px 22px; border-radius: 12px; background: var(--ink); color: var(--bg); font-size: 20px; font-weight: 600; letter-spacing: -0.02em; transition: box-shadow .4s; }
-.tgoal small { display: block; font-size: 11.5px; font-weight: 600; color: #6a645a; margin-bottom: 2px; }
-.tgoal.lit { box-shadow: 0 0 0 4px #8fd08e; }
-.tlines { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; margin-top: 70px; }
-.tline { padding: 12px 14px; background: #2b2b2d; border: 1px solid #3c3c3f; border-radius: 10px; font-size: 15px; color: #e6e6e6; text-align: left; transition: border-color .4s, background .4s; }
-.tline small { display: block; font-size: 11px; color: #8e8e8e; font-weight: 600; margin-bottom: 3px; }
-.tline.ok { border-color: var(--ok); background: #243326; }
-.twork { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(9, 1fr); gap: 10px; margin-top: 70px; }
-.tw { padding: 9px 6px; border-radius: 8px; background: #1b1b1c; border: 1px solid #2e2e31; font-size: 11.5px; line-height: 1.25; color: #9a9a9a; transition: border-color .3s, color .3s, background .3s; }
-.tw.run { border-color: #6f8fb8; color: #dbe8f6; }
-.tw.ok { border-color: #5d8a5d; color: #cfe8cf; background: #1d261e; }
-.tw b { display: block; font-size: 10px; color: var(--ok); font-weight: 600; margin-top: 4px; opacity: 0; transition: opacity .3s; }
-.tw.ok b { opacity: 1; }
-
-/* 4. It picks up where it stopped: nine days, four stops, nothing run twice */
-.days { width: min(1100px, 100%); margin-top: 64px; }
-.dtrack { position: relative; display: grid; grid-template-columns: repeat(24, 1fr); gap: 4px; height: 120px; align-items: end; }
-.dstep { position: relative; height: 54px; border-radius: 6px; background: #1b1b1c; border: 1px solid #2a2a2d; transition: background .3s, border-color .3s; }
-.dstep.ok { background: #35503a; border-color: #5d8a5d; }
-.dstep.cur { background: #2c3b4c; border-color: #6f8fb8; animation: breathe 1s ease-in-out infinite; }
-.dstep.cut { background: #4a2a24; border-color: var(--bad); animation: none; }
-@keyframes breathe { 50% { border-color: var(--info); } }
-.dstop { position: absolute; bottom: 64px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 13px; color: #e89a88; animation: spawn .4s ease-out; }
-.dstop em { font-style: normal; font-size: 22px; display: block; text-align: center; }
-.dstop.fixed { color: #9fd49e; }
-.dday { position: absolute; top: 62px; left: 0; font-size: 11px; color: #5c5852; }
-.dcount { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 56px; }
-.dcount b { display: block; font-size: clamp(48px, 5.4vw, 84px); font-weight: 600; letter-spacing: -0.04em; line-height: 1; font-variant-numeric: tabular-nums; }
-.dcount span { display: block; margin-top: 8px; color: var(--muted); font-size: 15px; }
-.dcount .cTwice { color: #8fd08e; }
-
-/* 5. It asks, you decide: a decision card beside the work that keeps going */
-.decide { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 36px; width: min(1100px, 100%); margin-top: 60px; text-align: left; align-items: start; }
-.dcard { background: #1b1b1c; border: 1px solid var(--ask-line); border-radius: 12px; padding: 20px; min-height: 420px; }
-.dctop { display: flex; justify-content: space-between; font-size: 13px; color: #9a9a9a; }
-.dcfor b { color: #8fd08e; font-weight: 600; }
-.dcround { color: var(--amber); font-weight: 600; }
-.dcq { margin-top: 14px; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; color: var(--ink); min-height: 2.5em; }
-.dcopts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; }
-.dopt { position: relative; border: 1.5px solid #3a3a3d; border-radius: 10px; overflow: hidden; background: #232325; transition: border-color .3s, transform .3s, opacity .3s; animation: spawn .4s ease-out; }
-.dopt img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
-.dopt .ba { display: grid; grid-template-columns: 1fr 1fr; }
-.dopt .ba img { aspect-ratio: 2 / 3; }
-.dopt p { padding: 9px 11px 11px; font-size: 14px; color: #e6e6e6; }
-.dopt p small { display: block; margin-top: 2px; font-size: 12px; color: #9a9a9a; }
-.dopt .rec { position: absolute; top: 8px; left: 8px; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; background: rgba(5,5,5,.8); color: #9fd49e; }
-.dopt.pick { border-color: var(--amber); transform: scale(1.03); }
-.dcopts.chosen .dopt:not(.pick) { opacity: .35; }
-.dcafter { margin-top: 16px; font-size: 15px; color: var(--soft); min-height: 1.5em; }
-.dchain { padding-top: 6px; }
-.dbranch { margin-bottom: 14px; padding: 14px 16px; background: #1b1b1c; border: 1px solid #2e2e31; border-radius: 10px; }
-.dbranch b { font-size: 16px; font-weight: 600; }
-.dbranch i { display: block; height: 6px; margin-top: 10px; border-radius: 3px; background: #2e2e31; overflow: hidden; }
-.dbranch i s { display: block; height: 100%; width: 0; background: var(--ok); transition: width .9s linear; }
-.dbranch span { display: block; margin-top: 8px; font-size: 13px; color: #9a9a9a; }
-.dbranch.wait { border-color: var(--ask-line); }
-.dbranch.wait i s { background: var(--amber); }
-.dbranch.wait span { color: var(--amber); }
 
 /* 6. Your taste: a note, written once, followed by every goal */
 .scene.warm { background: #efe9de; color: #1c1a16; border-top: 0; }
@@ -693,19 +584,11 @@ h2.big { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.04
 .slink { position: absolute; height: 1.5px; background: #2f2f32; transform-origin: 0 50%; }
 .slink.live { background: var(--ok); }
 
-/* 8. Small enough to read: every file, sized by its lines */
-.size { width: min(1100px, 100%); margin-top: 44px; }
-.snum { font-size: clamp(22px, 2.2vw, 30px); color: var(--soft); }
-.snum b { font-size: clamp(64px, 8vw, 128px); font-weight: 600; letter-spacing: -0.05em; color: var(--ink); font-variant-numeric: tabular-nums; margin-right: 10px; }
-.snum span { display: block; margin-top: 6px; font-size: 16px; color: var(--muted); }
-.tree { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 30px; }
-.tf { position: relative; height: 58px; padding: 7px 8px; border-radius: 6px; background: #1b1b1c; border: 1px solid #2a2a2d; text-align: left; overflow: hidden; opacity: 0; transform: scale(.9); transition: opacity .4s, transform .4s, border-color .3s; }
-.tf.in { opacity: 1; transform: none; }
-.tf:hover { border-color: var(--ok); }
-.tf b { display: block; font-size: 11.5px; font-weight: 600; color: #e6e6e6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tf span { font-size: 11px; color: #7a7a7a; font-variant-numeric: tabular-nums; }
-.tf.src { background: #1d261e; } .tf.adapters { background: #1f2630; } .tf.bin { background: #2b2620; }
-.swhy { margin-top: 30px; font-size: clamp(18px, 1.6vw, 22px); color: var(--muted); }
+/* 8. Light, fast, yours: four quiet facts */
+.lite { list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; width: min(1100px, 100%); margin-top: 64px; text-align: left; }
+.lite li { padding: 22px 22px 24px; border: 1px solid #26241f; border-radius: 10px; }
+.lite b { display: block; font-size: clamp(30px, 3vw, 44px); font-weight: 600; letter-spacing: -0.035em; line-height: 1.05; color: var(--ink); }
+.lite span { display: block; margin-top: 12px; font-size: 15px; line-height: 1.4; color: var(--muted); }
 
 /* 9. The end: one cell lights, then a wall of them */
 .finale { padding: 0; }
@@ -734,16 +617,14 @@ h2.big { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.04
 .ff-bar b { font-weight: 400; font-size: 1.5rem; line-height: 1.2; }
 
 @media (max-width: 900px) {
-  .bcards { grid-template-columns: 1fr 1fr; } .burst { height: 560px; }
-  .queue { grid-template-columns: 1fr; } .qmid { display: none; } .qlist { height: 380px; }
-  .tlines { gap: 12px; margin-top: 40px; } .tline { font-size: 13px; padding: 10px; } .twork { grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, auto); grid-auto-flow: column; gap: 8px 12px; margin-top: 44px; } .trace { height: auto; padding-bottom: 8px; }
-  .dtrack { grid-template-columns: repeat(12, 1fr); height: auto; row-gap: 70px; padding-top: 70px; }
-  .decide, .way { grid-template-columns: 1fr; } .wgoals { grid-template-columns: 1fr; }
+  .way { grid-template-columns: 1fr; } .wgoals { grid-template-columns: 1fr; }
+  .lite { grid-template-columns: 1fr 1fr; }
   .harness { height: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; } .hring { display: none; }
   .sock { position: static; transform: none; width: auto; }
   .slink { display: none; }
   .frow { grid-template-columns: 1fr; text-align: center; } .fgh { justify-self: center; }
 }
+@media (max-width: 520px) { .lite { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .reveal { opacity: 1; transform: none; transition: none; } .hring, .hcore { animation: none; } }
 
 /* The hero before Try it out: a calm sketch of the app, so the one button stands out */
@@ -755,11 +636,34 @@ h2.big { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.04
 
 /* Audit fixes: the idle sketch shows shapes only, no faint text; the count's date never splits */
 .stage.idle .gnode .nhead > * { visibility: hidden; }
-.sDate { white-space: nowrap; }
-.dstep .dday { white-space: nowrap; }
 .flinks { display: inline-flex; gap: 22px; justify-self: end; }
 @media (max-width: 900px) { .flinks { justify-self: center; } }
 @media (max-width: 760px) { .timeline { grid-template-columns: 46px 1fr; gap: 10px; padding: 6px 10px; } .twhat { display: none; } }
 .alpha { margin-left: 10px; padding: 2px 7px; border: 1px solid var(--amber, #e0a458); border-radius: 6px; color: var(--amber, #e0a458); font-size: 11px; font-weight: 600; vertical-align: 2px; }
 .alphanote { margin-top: 18px; font-size: 14px; color: #a9a59d; }
 .brandrow { display: inline-flex; align-items: center; }
+.btn .abadge { display: inline-block; margin-left: 10px; padding: 2px 8px; border-radius: 999px; font-size: .62em; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; border: 1px solid currentColor; opacity: .7; vertical-align: middle; }
+.finale .ff-bar { position: relative; z-index: 1; max-width: 620px; margin: 34px auto 0; text-align: left; }
+
+/* Page structure: hero placeholder, feature eyebrows, closing with the demo */
+.herohold h1.big { font-size: clamp(48px, 7.5vw, 120px); font-weight: 600; letter-spacing: -.045em; line-height: .98; }
+.herohold .sub { margin: 22px auto 0; max-width: 36em; text-align: center; }
+.herohold .btns { justify-content: center; margin-top: 30px; }
+.eyebrow { margin: 0 0 18px; font-size: 13px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8fd08e; }
+.eyebrow span { color: #8a857c; margin-left: 10px; }
+.scene.closing { padding: clamp(90px, 14vh, 160px) 20px 36px; text-align: center; }
+.scene.closing2 { padding: 44px 20px clamp(80px, 12vh, 140px); text-align: center; }
+.scene.closing2 .cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+.scene.closing2 .ff-bar { max-width: 620px; margin: 34px auto 0; text-align: left; }
+.herohold h1.big { font-size: clamp(56px, 10.5vw, 176px); line-height: .92; }
+.herohold .hk { margin: 0 0 26px; font-size: 14px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: #8a857c; }
+.herohold .sub { font-size: clamp(18px, 1.5vw, 22px); margin-top: 30px; }
+.herohold .hcue { position: absolute; bottom: 34px; left: 50%; transform: translateX(-50%); color: #6f6b63; font-size: 22px; text-decoration: none; animation: hcue 2.4s ease-in-out infinite; }
+@keyframes hcue { 50% { transform: translate(-50%, 8px); color: #cfcac1; } }
+@media (prefers-reduced-motion: reduce) { .herohold .hcue { animation: none; } }
+.scene.visionplay { border-top: 0; padding-top: 40px; padding-bottom: 80px; }
+.kinds { list-style: none; margin: 56px auto 0; padding: 0; width: min(1080px, 100%); display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; text-align: left; }
+.kinds li { padding: 20px 20px 22px; border: 1px solid #26241f; border-radius: 10px; background: #0f0f0f; }
+.kinds b { display: block; font-size: 19px; font-weight: 600; letter-spacing: -.01em; color: #f2efe9; }
+.kinds span { display: block; margin-top: 8px; font-size: 15px; color: #a9a59d; }
+.kinds li:last-child { border-color: #2f5a33; } .kinds li:last-child b { color: #8fd08e; }

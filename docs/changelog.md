@@ -3,6 +3,7 @@
 ## Next
 
 - A green, armed pull request that the host does not merge in 10 minutes is merged by the engine, and any merge held for an hour raises an alarm on its ticket. Before, the run waited for an event that never came.
+- Website: a new homepage (owner, 2026-12-09). A picture hero, a demo with three stories to pick from (a game, a paid app, winning customers) on the app's own interface with a learnings panel, feature pairs (it asks, the verdict, chains, work streams), the kinds of outcomes, and a closing with the downloads and the repository numbers. The previous homepage stays at `snapshot.html`.
 - A public repository's name is no private word, anywhere (owner, 2026-12-09): a listed word that is just the name of a configured public repository is not read. Listing one made every edit near the name stop, again and again.
 - A build that changed nothing and returned a findings list asks the owner to pick (an empty list ends it): no push, no pull request. Before, a ticket with no repository failed at the push, and its findings never reached the owner.
 - A run sent back to an earlier step whose ticket has no job raises an alarm, and `GET /api/tickets/:id/why` says what such a run waits for instead of `running now`.

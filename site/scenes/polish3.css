@@ -1,0 +1,259 @@
+/* polish3.css: the design-craft layer for the homepage. Linked LAST, so it wins over every scene file.
+   Sources:
+   - Linear: measured on linear.app (public CSS custom properties and computed styles, 2026-12-09). Numbers are quoted per block as "LIN".
+   - Taste rules: ids (LS landing, HI hierarchy, LY layout, DN density, CT colour/type, DP depth, MO motion, IX interaction, BR brand).
+   Fixed meanings kept: surfaces black #050505 family, text #f2efe9 family, GREEN #8fd08e = done only, AMBER #E0A458 = needs the person only.
+   Selectors start with :root so they beat the scene files (and #id selectors) without !important. */
+
+/* ==========================================================================
+   1. TOKENS
+   ========================================================================== */
+:root {
+  /* Surfaces. LIN bg-level 0..3 = #08090a #0f1011 #141516 #191a1b; same 4 steps on the page's warm-black family (taste rule CT20: depth = surface steps + 1px lines). */
+  --bg-0: #050505;            /* page */
+  --bg-1: #0b0b0b;            /* card / frame */
+  --bg-2: #101011;            /* tile, panel */
+  --bg-3: #161617;            /* raised control */
+  --bg-4: #1d1d1e;            /* hover on raised */
+  /* Text. LIN text-primary/secondary/tertiary/quaternary = #f7f8f8 #d0d6e0 #8a8f98 #62666d. Contrast measured on #0b0b0b (taste rule CT29, DN31). */
+  --tx-1: #f2efe9;            /* 16.7:1 headings, primary */
+  --tx-2: #cfcac1;            /* 11.7:1 body on dark */
+  --tx-3: #9a958c;            /* 6.4:1 secondary / captions */
+  --tx-4: #8a857c;            /* 5.2:1 quiet labels. Nothing below this is used for text (the old #6f6b63 was 3.6:1) */
+  --tx-ink: #0b0b0b;          /* text on light buttons */
+  /* Meaning colours. One kind each (taste rule CT17, CT33). */
+  --ok: #8fd08e;              /* done, and only done */
+  --ask: #e0a458;             /* needs the person, and only that */
+  --info: #9cc3e6;            /* running / information */
+  /* Lines. LIN border-primary/secondary/tertiary = white at 8% 12% 15%; hairline 1px. Warm white here. */
+  --ln-1: rgba(242, 239, 233, .06);
+  --ln-2: rgba(242, 239, 233, .09);
+  --ln-3: rgba(242, 239, 233, .14);
+  --ln-4: rgba(242, 239, 233, .22);
+  --hi: inset 0 1px 0 rgba(242, 239, 233, .05);   /* inner top highlight on frames */
+  /* Radii. LIN radius scale 4 6 8 12 16 24 pill. Two families on this page: pill (controls, chips, badges, nav) and 16 (surfaces). taste rule LY22. */
+  --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 12px; --r-xl: 16px; --r-2xl: 24px; --r-pill: 999px;
+  --r-frame: var(--r-xl);
+  --r-ctl: var(--r-pill);
+  /* Space on a 4px grid. LIN page padding 24, block padding 64, section padding 128. */
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px; --s-8: 32px; --s-10: 40px; --s-12: 48px; --s-16: 64px; --s-20: 80px; --s-24: 96px; --s-32: 128px;
+  --page-w: 1240px;                                          /* the nav bar's width: one content column for the whole page (taste rule LY09, LS18) */
+  --gutter: 16px;
+  --edge: max(var(--gutter), calc((100vw - var(--page-w)) / 2));
+  --section-y: clamp(72px, 9vw, 128px);                      /* LIN section padding 128 */
+  --pair-gap: var(--s-6);
+  /* Type. LIN: title-9 72/1.0 title-7 56/1.1 title-5 40/1.1 title-4 32/1.125 title-3 24/1.33 title-1 17/1.4; regular 15/1.6 small 14/1.5 mini 13/1.5 micro 12/1.4;
+     tracking -.022em (>=32px), -.012em (17-24px), -.011em (15px), -.013em (14px); weights 400 / 510 / 590. */
+  --fs-display-1: clamp(44px, 6vw, 96px);   --lh-display-1: 1.0;  --ls-display-1: -.035em;   /* hero h1 */
+  --fs-display-2: clamp(40px, 5.2vw, 76px); --lh-display-2: 1.04; --ls-display-2: -.03em;    /* section h2.big */
+  --fs-title: clamp(26px, 2.3vw, 34px);     --lh-title: 1.14;     --ls-title: -.022em;       /* card h2 */
+  --fs-lead: clamp(17px, 1.4vw, 20px);      --lh-lead: 1.5;       --ls-lead: -.012em;        /* sub under a display heading */
+  --fs-beat: 17px;                          --lh-beat: 1.45;      --ls-beat: -.012em;        /* .fbeat caption line */
+  --fs-body: 15px;                          --lh-body: 1.6;       --ls-body: -.011em;
+  --fs-small: 14px;                         --lh-small: 1.5;      --ls-small: -.013em;
+  --fs-caption: 13px;                       --lh-caption: 1.5;    --ls-caption: -.01em;
+  --fs-eyebrow: 12px;                       --lh-eyebrow: 1.4;    --ls-eyebrow: .08em;
+  --fw-regular: 400; --fw-medium: 500; --fw-semibold: 600;   /* LIN 510/590 are Inter Variable; the system font steps in 100s */
+  /* Shadows. LIN stack-low (soft 5-layer), medium 0 4px 24px, high 0 7px 32px; shadows only for floating layers (taste rule CT20). */
+  --sh-stack: 0 8px 2px rgba(0,0,0,0), 0 5px 2px rgba(0,0,0,.01), 0 3px 2px rgba(0,0,0,.04), 0 1px 1px rgba(0,0,0,.07), 0 0 1px rgba(0,0,0,.08);
+  --sh-float: 0 4px 24px rgba(0, 0, 0, .28);
+  --sh-high: 0 7px 32px rgba(0, 0, 0, .35);
+  /* Motion. LIN ease-out-quad on hover (.15s), ease-out-quint on enter (.25s), quick .1s; taste rule MO17 strong ease-out (.23,1,.32,1) and ease-in-out (.77,0,.175,1). */
+  --ease-out: cubic-bezier(.23, 1, .32, 1);
+  --ease-hover: cubic-bezier(.25, .46, .45, .94);
+  --ease-io: cubic-bezier(.77, 0, .175, 1);
+  --t-quick: .1s; --t-fast: .15s; --t-base: .25s; --t-slow: .5s;
+  /* Frame: dotted canvas on 24px (4px grid), one dot, low alpha. */
+  --dot: radial-gradient(circle, rgba(242, 239, 233, .07) 1px, transparent 1.4px);
+  --dot-size: 24px;
+  /* map the old names to the new ones so older scene rules follow the system */
+  --bg: var(--bg-0); --ink: var(--tx-1); --soft: var(--tx-2); --muted: var(--tx-3); --faint: var(--tx-4);
+  --line: var(--ln-2); --amber: var(--ask);
+}
+@media (min-width: 1025px) { :root { --gutter: 20px; } }
+
+/* ==========================================================================
+   2. BASE: selection, focus, scrollbar, motion
+   ========================================================================== */
+:root { color-scheme: dark; scrollbar-width: thin; scrollbar-color: #2a2927 var(--bg-0); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: var(--bg-0); }
+::-webkit-scrollbar-thumb { background: #2a2927; border-radius: var(--r-pill); border: 2px solid var(--bg-0); }
+::-webkit-scrollbar-thumb:hover { background: #3a3835; }
+::selection { background: rgba(242, 239, 233, .24); color: #fff; }
+/* Focus ring. Amber means "needs you", so the ring is neutral ink (taste rule CT17, CT33). LIN uses one accent ring. */
+:root a:focus-visible, :root button:focus-visible, :root [tabindex]:focus-visible, :root summary:focus-visible { outline: 2px solid var(--tx-1); outline-offset: 3px; border-radius: var(--r-sm); box-shadow: 0 0 0 5px rgba(5, 5, 5, .9); }
+:root .btn:focus-visible, :root .nav nav a:focus-visible { border-radius: var(--r-ctl); }
+html { scroll-padding-top: 88px; }
+body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}
+
+/* ==========================================================================
+   3. TYPE: one heading scale (taste rule HI01, HI14, CT02, CT30)
+   hero h1 > section h2.big > card h2 > fbeat > body > caption > eyebrow
+   ========================================================================== */
+:root .v3copy h1 { font-size: var(--fs-display-1); line-height: var(--lh-display-1); letter-spacing: var(--ls-display-1); font-weight: var(--fw-semibold); text-shadow: 0 2px 28px rgba(0, 0, 0, .5), 0 1px 3px rgba(0, 0, 0, .35); }
+:root .v3copy h1, :root .scene h2.big { word-spacing: .06em; }
+:root .scene h2.big { font-size: var(--fs-display-2); line-height: var(--lh-display-2); letter-spacing: var(--ls-display-2); font-weight: var(--fw-semibold); text-wrap: balance; }
+:root .scene.closer h2.big { font-size: var(--fs-display-2); line-height: var(--lh-display-2); }
+:root .v3feat .fhead h2 { font-size: var(--fs-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--fw-semibold); max-width: 15em; text-wrap: balance; }
+:root .eyebrow, :root .v3feat .fhead .eyebrow, :root .v3feat #asks .fhead .eyebrow, :root .kt-kind, :root .tm-label, :root .foot .fcol h4 { font-size: var(--fs-eyebrow); line-height: var(--lh-eyebrow); letter-spacing: var(--ls-eyebrow); font-weight: var(--fw-medium); text-transform: uppercase; color: var(--tx-4); }
+:root .v3feat .fhead .eyebrow { margin: 0 0 var(--s-3); }
+:root .v3copy .sub, :root .closer .sub { font-size: var(--fs-lead); line-height: var(--lh-lead); letter-spacing: var(--ls-lead); font-weight: var(--fw-regular); }
+:root .closer .sub { color: var(--tx-3); max-width: 28em; margin-top: var(--s-6); }
+:root .closer .nochat .nccap { font-size: var(--fs-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--fw-semibold); text-wrap: balance; max-width: 15em; }
+:root .v3feat .fhead .fbeat { font-size: var(--fs-beat); line-height: var(--lh-beat); letter-spacing: var(--ls-beat); font-weight: var(--fw-medium); color: var(--tx-2); margin-top: var(--s-3); }
+:root .alphanote, :root .kb-cap { font-size: var(--fs-small); line-height: var(--lh-small); letter-spacing: var(--ls-small); color: var(--tx-3); }
+/* Green is "done" only. The green and blue word accents in headings were decoration: they go to bright ink so the accent is weight, not meaning. Amber ("needs you") stays: it is the page's one real meaning in a headline. */
+:root .v3feat h2 .hl.k1, :root .v3feat h2 .hl.k2, :root .scene h2.big .hl.k1, :root .scene h2.big .hl.k2 { color: #fff; }
+:root .v3feat h2 .hl.amber { color: var(--ask); }
+
+/* ==========================================================================
+   4. LAYOUT: one column, one rhythm (taste rule LY09, LY21, LY22; LIN page max 1024-1240, section padding 128)
+   ========================================================================== */
+:root .scene { border-top: 0; }
+/* feature pairs: same column as the nav, gap 24, rows separated by the pair gap */
+:root #features.v3feat, :root #chains.v3feat { padding-left: var(--edge); padding-right: var(--edge); max-width: none; }
+:root #features.v3feat { padding-top: var(--section-y); padding-bottom: var(--pair-gap); }
+:root #chains.v3feat { padding-top: 0; padding-bottom: 0; }
+:root #features .fcards, :root #chains .fcards { width: 100%; max-width: var(--page-w); gap: var(--pair-gap); margin-inline: auto; }
+:root .kindsbig { padding: var(--section-y) var(--edge) 0; }
+:root .kindsbig .kb { width: 100%; max-width: var(--page-w); gap: var(--s-4); margin-top: var(--s-16); }
+:root .scene.closer { padding: var(--section-y) var(--edge); min-height: 0; gap: var(--pair-gap); align-items: center; }
+:root .closer .closer-l { padding: 0; }
+:root .closer .closer-r { height: max(600px, 72vh); }
+:root footer.foot { padding: var(--s-16) var(--edge) var(--s-8); }
+:root .foot .fgrid, :root .foot .fbase { width: 100%; max-width: var(--page-w); }
+@media (max-width: 1000px) {
+  :root .scene.closer { padding: var(--section-y) var(--edge); gap: var(--s-12); }
+  :root .closer .closer-r { height: max(560px, 70vh); }
+}
+@media (max-width: 979px) { :root #features .fcards, :root #chains .fcards { grid-template-columns: 1fr; } :root #chains.v3feat { padding-top: var(--pair-gap); } }
+
+/* ==========================================================================
+   5. BUTTONS: one system (LIN: heights 32 / 40 / 44, 13 / 15 / 16px at weight 510, padding 12 / 16 / 20, gap 6-8, pill, stack shadow;
+      taste rule IX33 big buttons with space, CT24 no decoration without meaning, MO17 hover curve)
+   sizes: sm 36 (nav), md 44 (default), lg 52 (.big)
+   ========================================================================== */
+:root .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2); height: 44px; padding: 0 var(--s-5); box-sizing: border-box; border-radius: var(--r-ctl); border: 1px solid var(--ln-3); font: var(--fw-medium) 15px/1 inherit; font-family: inherit; letter-spacing: -.011em; white-space: nowrap; cursor: pointer; text-decoration: none; transition: background-color var(--t-fast) var(--ease-hover), border-color var(--t-fast) var(--ease-hover), color var(--t-fast) var(--ease-hover), transform var(--t-quick) var(--ease-hover); }
+:root .btn.big { height: 52px; padding: 0 var(--s-6); font-size: 16px; }
+:root .btn .bi { width: 16px; height: 16px; margin: 0; vertical-align: 0; flex: none; }
+:root .btn .abadge { margin: 0 0 0 var(--s-1); padding: 3px 8px; font-size: 10px; letter-spacing: .08em; line-height: 1; opacity: .75; }
+:root .btn.primary { background: var(--tx-1); color: var(--tx-ink); border-color: var(--tx-1); box-shadow: var(--sh-stack), inset 0 1px 0 rgba(255, 255, 255, .5); }
+:root .btn.primary:hover { background: #fff; border-color: #fff; }
+:root .btn.primary:active { background: #e3dfd7; border-color: #e3dfd7; transform: translateY(1px); }
+:root .btn.ghost { background: rgba(242, 239, 233, .06); color: var(--tx-1); border-color: var(--ln-3); box-shadow: var(--hi); }
+:root .btn.ghost:hover { background: rgba(242, 239, 233, .11); border-color: var(--ln-4); }
+:root .btn.ghost:active { background: rgba(242, 239, 233, .15); transform: translateY(1px); }
+:root .v3copy .btn.ghost, :root .closer .btn.ghost.big { background: rgba(12, 13, 16, .58); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); border-color: var(--ln-4); }
+:root .v3copy .btn.ghost:hover, :root .closer .btn.ghost.big:hover { background: rgba(26, 27, 31, .72); }
+:root .v3copy .btns { gap: var(--s-3); margin-top: var(--s-8); }
+:root .closer .cta { gap: var(--s-3); margin-top: var(--s-8); }
+
+/* ==========================================================================
+   6. NAV: floating glass bar (LIN header 64px, blur 20px, hairline border; links 14-15px at 510, tertiary -> primary on hover)
+   taste rule LY24 (small header), CT06 (the one pill), CT34 (chrome tells one colour story), BR01
+   ========================================================================== */
+:root .nav { top: 12px; width: min(var(--page-w), calc(100vw - 2 * var(--gutter))); height: 56px; padding: 0 var(--s-2) 0 var(--s-5); background: rgba(11, 11, 11, .6); -webkit-backdrop-filter: blur(20px) saturate(1.4); backdrop-filter: blur(20px) saturate(1.4); border: 1px solid var(--ln-2); box-shadow: var(--sh-float), var(--hi); box-sizing: border-box; font-size: var(--fs-small); }
+:root .nav .brandrow { display: flex; align-items: center; gap: var(--s-3); }
+:root .nav .brand { display: inline-flex; align-items: center; font-weight: var(--fw-semibold); letter-spacing: -.012em; color: var(--tx-1); }
+:root .nav .brand .inf { margin-right: var(--s-2); }
+/* Alpha was amber (needs-you) outlined: it is a status, not a request, so it goes neutral. */
+:root .alpha { margin: 0; padding: 2px 8px; border: 1px solid var(--ln-3); border-radius: var(--r-pill); color: var(--tx-3); background: transparent; font-size: 11px; font-weight: var(--fw-medium); letter-spacing: .02em; vertical-align: 0; }
+:root .nav nav { gap: var(--s-1); }
+:root .nav nav a { margin: 0; display: inline-flex; align-items: center; height: 36px; padding: 0 var(--s-3); border-radius: var(--r-pill); color: var(--tx-2); font-weight: var(--fw-medium); letter-spacing: -.013em; transition: color var(--t-fast) var(--ease-hover), background-color var(--t-fast) var(--ease-hover); }
+:root .nav nav a:hover { color: var(--tx-1); background: rgba(242, 239, 233, .07); }
+:root .nav nav a.strong { margin-left: var(--s-2); padding: 0 var(--s-4); background: var(--tx-1); color: var(--tx-ink); font-weight: var(--fw-medium); box-shadow: var(--sh-stack), inset 0 1px 0 rgba(255, 255, 255, .5); }
+:root .nav nav a.strong:hover { background: #fff; color: var(--tx-ink); }
+:root .nav nav a.strong:active { background: #e3dfd7; transform: translateY(1px); }
+/* v3.css hides the text links under 700px; the display:inline-flex above would undo it, so say it again with the same weight. */
+:root .nav .brand, :root .nav .brand .wm { white-space: nowrap; }
+@media (max-width: 700px) { :root .nav { top: 8px; height: 52px; padding-left: var(--s-4); } :root .nav .alpha { display: none; } :root .nav nav a:not(.strong) { display: none; } :root .nav nav a.strong { margin-left: 0; } }
+
+/* ==========================================================================
+   7. HERO: copy legibility over the picture (taste rule CT29 contrast against the lightest colour behind; LS12; CT27 art keeps its colour)
+   ========================================================================== */
+/* scrim: a left-to-right ramp under the copy only, and a short top ramp for the nav. Deeper than before so the sub line clears 4.5:1 against the lightest pixels of the sky. */
+:root .v3hero::after { background: linear-gradient(90deg, rgba(5, 8, 20, .84) 0%, rgba(5, 8, 20, .66) 30%, rgba(5, 8, 20, .26) 50%, rgba(5, 8, 20, 0) 64%), linear-gradient(180deg, rgba(5, 5, 5, .6) 0%, rgba(5, 5, 5, 0) 24%); }
+:root .v3copy { padding-top: clamp(88px, 13vh, 150px); padding-left: var(--edge); padding-right: var(--edge); }
+:root .v3copy h1, :root .v3copy .sub { max-width: none; }
+:root .v3copy .sub { margin-top: var(--s-6); max-width: 24em; color: var(--tx-1); text-shadow: 0 1px 2px rgba(0, 0, 0, .55), 0 2px 18px rgba(0, 0, 0, .8); text-wrap: pretty; }
+/* Footfall strip on the picture: one panel, frame radius family, hairline, blur */
+:root .v3copy .ffhero { margin-top: var(--s-6); padding: 0 var(--s-5); max-width: 100%; background: rgba(11, 11, 11, .72); border: 1px solid var(--ln-3); border-radius: var(--r-lg); box-shadow: var(--hi), var(--sh-float); -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2); }
+:root .v3copy .ffhero .footfall-footer { gap: var(--s-8); padding: var(--s-3) 0; }
+:root .ffwrap .footfall-footer .k-star { border-radius: var(--r-pill); border-color: var(--ln-3); }
+:root .ffwrap .footfall-footer .k-star > svg { margin-left: var(--s-3); }
+:root .ffwrap .footfall-footer { --k-mute: var(--tx-3); --k-line: var(--ln-3); }
+:root .closer .ffwrap { margin-top: var(--s-8); --k-line: var(--ln-3); }
+:root .closer .ffwrap .footfall-footer { border-top: 1px solid var(--ln-2); padding: var(--s-4) 0; gap: var(--s-4) var(--s-8); }
+/* the shrunk demo overlaps the hero by 22vh: on narrow screens the copy block is taller than the picture, so the hero grows and keeps the strip clear of the demo (taste rule DN04: nothing clipped) */
+@media (max-width: 560px) { :root .v3hero { height: auto; min-height: max(620px, calc(100vh - 100px)); padding-bottom: calc(22vh + var(--s-4)); } }
+@media (max-width: 700px) {
+  :root .v3copy .sub { max-width: 20em; }
+  :root .v3copy .ffhero { display: block; padding: 0 var(--s-4); }
+}
+
+/* ==========================================================================
+   8. FRAMES: one card system for .fcard, the closing frame (.closer-r) and the kinds tiles (.kt)
+   border: 1px at 9% warm white; radius 16 (LIN radius-16); background layer bg-1 (frames) / bg-2 (tiles);
+   inner top highlight 5%; dotted canvas 24px grid (frames only, tiles are flat); shadow none at rest (taste rule CT20, DP01, LY22, CT26)
+   ========================================================================== */
+:root .v3feat .fcard, :root .closer .closer-r { border: 1px solid var(--ln-2); border-radius: var(--r-frame); background-color: var(--bg-1); background-image: var(--dot); background-size: var(--dot-size) var(--dot-size); background-position: calc(var(--dot-size) / 2) calc(var(--dot-size) / 2); box-shadow: var(--hi); }
+:root .kt { border: 1px solid var(--ln-2); border-radius: var(--r-frame); background: var(--bg-2); box-shadow: var(--hi); transition: border-color var(--t-base) var(--ease-hover), background-color var(--t-base) var(--ease-hover); }
+:root .kt:hover { border-color: var(--ln-4); background: #131314; }
+/* no glows on a public page (taste rule CT26: "I generally don't want any glows in the page") */
+:root .kt::before, :root .kt:hover::before { display: none; }
+/* five hues + one green on six tiles read as a rainbow; green is "done" only. The green (Data) tile goes neutral; the rest keep their line colour. */
+:root .kt[style*="8fd08e" i] { --tint: #d9d5cc !important; }
+:root .kt-ico { width: 48px; height: 48px; stroke-width: 1.6; }
+:root .kt-kind { color: var(--tx-4); }
+:root .kt-q { font-size: clamp(20px, 1.7vw, 24px); line-height: 1.2; letter-spacing: -.022em; font-weight: var(--fw-semibold); color: var(--tx-1); text-wrap: balance; }
+:root .kt.kt2 .kt-q { font-size: clamp(24px, 2.2vw, 32px); line-height: 1.15; }
+:root .kt { padding: clamp(20px, 2vw, 28px); gap: var(--s-6); }
+:root .kindsbig .kb { grid-auto-rows: minmax(240px, auto); }
+:root .v3feat .fhead { padding: var(--s-8) var(--s-8) 0; }
+:root .v3feat .fcard { border-radius: var(--r-frame); }
+@media (max-width: 560px) { :root .v3feat .fhead { padding: var(--s-6) var(--s-5) 0; } }
+
+/* tools chips (closing): same pill family and 4px steps */
+:root .tm-chip { height: 32px; border: 1px solid var(--ln-2); background: var(--bg-2); color: var(--tx-3); font-size: var(--fs-eyebrow); font-weight: var(--fw-medium); }
+:root .tm-more { border-style: dashed; color: var(--tx-4); }
+:root .tools-mini { margin-top: var(--s-6); }
+:root .tm-label { margin-bottom: var(--s-3); }
+
+/* ==========================================================================
+   9. FOOTER (taste rule LY09 one footer across sibling sites, DN17 one fact once, CT29 contrast; LIN footer: tertiary links, hairline top)
+   ========================================================================== */
+:root footer.foot { border-top: 1px solid var(--ln-2); background: var(--bg-0); color: var(--tx-4); font-size: var(--fs-small); }
+:root .foot .fbrand { font-size: 17px; letter-spacing: -.012em; }
+:root .foot .fline, :root .foot .fnote p { color: var(--tx-3); font-size: var(--fs-small); }
+:root .foot .fcol a { color: var(--tx-3); font-weight: var(--fw-regular); letter-spacing: -.013em; transition: color var(--t-fast) var(--ease-hover); }
+:root .foot .fcol a:hover { color: var(--tx-1); }
+:root .foot .fcol a small, :root .foot .fbase { color: var(--tx-4); }
+:root .foot .fcol h4 { margin-bottom: var(--s-1); }
+:root .foot .fcol { gap: var(--s-3); }
+:root .foot .fbadge { border: 1px solid var(--ln-3); background: transparent; color: var(--tx-3); font-weight: var(--fw-medium); letter-spacing: .06em; padding: 3px 10px; }
+:root .foot .fbase { margin-top: var(--s-12); padding-top: var(--s-5); border-top: 1px solid var(--ln-1); }
+@media (max-width: 900px) { :root footer.foot { padding-top: var(--s-12); } :root .foot .fgrid { gap: var(--s-8); } }
+
+/* ==========================================================================
+   10. RESPONSIVE (checked at 1920, 1440, 1024, 820, 390)
+   ========================================================================== */
+@media (min-width: 1700px) {
+  :root { --page-w: 1320px; }   /* wider monitor: the column grows once, the nav grows with it (taste rule LY01) */
+}
+@media (max-width: 820px) {
+  :root .v3feat .fcard { height: auto; min-height: 560px; }
+  :root .v3copy h1 { font-size: clamp(40px, 11.5vw, 64px); }
+  :root .scene h2.big { font-size: clamp(36px, 10.5vw, 56px); }
+}
+@media (max-width: 560px) {
+  :root .kindsbig .kb { gap: var(--s-2); }
+  :root .btn { height: 44px; }
+  :root .btn.big { height: 48px; padding: 0 var(--s-5); font-size: 15px; }
+  :root .v3copy .btns, :root .closer .cta { flex-direction: column; align-items: stretch; }
+  :root .v3copy .btns .btn, :root .closer .cta .btn { width: 100%; }
+}

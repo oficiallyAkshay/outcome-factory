@@ -1,0 +1,5 @@
+.vision5{width:100%;max-width:1280px;margin:0 auto}
+.vision5 .v5stage{width:100%;height:560px;background:#050505;border:1px solid #26241f;border-radius:14px;overflow:hidden;position:relative}
+.vision5 svg{display:block;width:100%;height:100%}
+.vision5 .v5cap{margin-top:22px;text-align:center;font-size:20px;color:#cfcac1;font-family:"Inter Var",system-ui,sans-serif;min-height:30px;transition:opacity .32s cubic-bezier(.3,0,.1,1)}
+.vh{font-size:clamp(40px,6.4vw,96px);font-weight:600;letter-spacing:-.045em;text-align:center;color:#f2efe9;line-height:1.02;margin:0 0 18px}

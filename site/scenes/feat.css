@@ -1,0 +1,30 @@
+/* v3 features: the two scenes as framed canvases, side by side (scoped to .v3feat) */
+.v3feat { text-align: left; padding-left: clamp(16px, 3vw, 40px); padding-right: clamp(16px, 3vw, 40px); }
+.v3feat .fcards { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; max-width: 1400px; margin: 0 auto; }
+.v3feat .fcard { position: relative; height: 690px; min-height: 620px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid #26241f; border-radius: 18px; background-color: #0b0b0b; background-image: radial-gradient(circle, #1c1c1c 1px, transparent 1.3px); background-size: 22px 22px; background-position: 11px 11px; text-align: left; }
+.v3feat .fhead { position: relative; z-index: 3; padding: 28px 30px 0; text-align: left; pointer-events: none; }
+.v3feat .fhead .eyebrow { margin: 0 0 12px; font-size: 12px; letter-spacing: .12em; text-align: left; color: #8fd08e; }
+.v3feat #asks .fhead .eyebrow { color: #8a857c; }
+.v3feat .fhead h2 { margin: 0; max-width: 16em; text-align: left; font-size: clamp(26px, 2.3vw, 34px); font-weight: 600; letter-spacing: -.02em; line-height: 1.12; color: #f2efe9; }
+.v3feat .fstage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.v3feat .asking, .v3feat .verdict { position: absolute; inset: 0; width: auto; max-width: none; margin: 0; }
+/* frames of the scenes are the card now; the scenes run in their vertical card mode at scale 1 */
+.v3feat .asking .ak-fit, .v3feat .verdict .vdbox { border: 0; border-radius: 0; background: transparent; overflow: visible; position: absolute; left: 0; right: 0; top: 0; margin: 0 auto; width: calc(100% - 28px); }
+.v3feat .asking .ak-cap, .v3feat .asking .ak-tally, .v3feat .verdict .vdcap { position: absolute; left: 30px; right: 30px; margin: 0; text-align: left; }
+.v3feat .asking .ak-cap, .v3feat .verdict .vdcap { bottom: 42px; font-size: 15px; min-height: 0; }
+.v3feat .verdict .vdcap { bottom: 22px; }
+.v3feat .asking .ak-tally { bottom: 18px; font-size: 13px; }
+.v3feat .asking .qnode { width: 460px !important; }
+.v3feat .verdict .vdev { transform: none; font-size: 13px; }
+.v3feat .verdict .vdev::before { display: none; }
+.v3feat .verdict .vdturn { right: 6px; top: 4px; bottom: auto; }
+@media (max-width: 979px) { .v3feat .fcards { grid-template-columns: 1fr; } }
+@media (max-width: 560px) { .v3feat { padding-left: 10px; padding-right: 10px; } .v3feat .fhead { padding: 22px 20px 0; } }
+
+.v3feat .verdict .vdbox.appui .qnode { width: 440px; max-width: 440px; }
+
+/* the beat caption: one line under the card's h2, written by the scene */
+.v3feat .fhead { min-height: 150px; }
+.v3feat .fhead .fbeat { margin: 10px 0 0; min-height: 1.4em; font-size: 19px; font-weight: 500; line-height: 1.4; color: #cfcac1; letter-spacing: 0; white-space: nowrap; overflow: hidden; transition: opacity .18s; }
+.v3feat .fhead .fbeat.swap { opacity: 0; }
+.v3feat .asking .ak-cap, .v3feat .asking .ak-tally, .v3feat .verdict .vdcap { display: none; }

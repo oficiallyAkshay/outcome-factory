@@ -1,0 +1,12 @@
+/* Rules lifted from the web app (outcome-factory-web/web), scoped under .v3demo .story. Link before scenes/story3.css.
+   Block 1, from web/learning.css (the Learnings view: .lgrp group header, .lrow row, .tx text, .n muted note, .lcrumb, .lev list).
+   The card, badge, wire, toolbar, canvas and question-card rules are the web app's own and ship in appui.css (lifted from web/card.js, graph.js, view.js and their CSS);
+   this file adds only the Learnings view, which the kit did not have. */
+.v3demo .story .lpanel .lgrp h2 { display: flex; align-items: center; gap: var(--s2); height: var(--h-inp); margin: 0; padding: 0 var(--s5); font-size: var(--t4); font-weight: var(--w-med); color: var(--dim); background: var(--surf); border-bottom: 1px solid var(--sep); }
+.v3demo .story .lpanel .lgrp h2 span { color: var(--faint); font-weight: 400; }
+.v3demo .story .lpanel .lrow { display: flex; align-items: center; gap: var(--s3); min-height: var(--bar-h); padding: var(--s2) var(--s4) var(--s2) var(--s5); border-bottom: 1px solid var(--sep); color: var(--text); }
+.v3demo .story .lpanel .lrow .tx { flex: 1; min-width: 0; line-height: 1.4; }
+.v3demo .story .lpanel .lrow .n { flex: none; font-size: var(--t4); color: var(--faint); }
+.v3demo .story .lpanel .lrow:hover { background: var(--hover); }
+.v3demo .story .lpanel .lcrumb { font-size: var(--t4); color: var(--faint); }
+.v3demo .story .lpanel .lev { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }

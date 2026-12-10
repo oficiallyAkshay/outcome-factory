@@ -1,0 +1,54 @@
+/* Chapter B: go inside one idea. Pure scroll-driven; render() sets every transform/opacity. Prefix bx. */
+.sx-b { font-family: "Inter Var", Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: #f2efe9; -webkit-font-smoothing: antialiased; }
+.sx-b div { position: absolute; box-sizing: border-box; margin: 0; white-space: nowrap; left: 0; top: 0; }
+.sx-b .bx-card, .sx-b .bx-par, .sx-b .bx-gr { background: #141516; border: 1px solid #2c2e34; border-radius: 8px; overflow: hidden; will-change: transform, opacity; }
+.sx-b .bx-par, .sx-b .bx-gr { background: #0f1011; }
+.sx-b .bx-gr { overflow: visible; }
+.sx-b .bx-grp { inset: 0; width: 100%; height: 100%; }
+.sx-b .bx-t20 { font-size: 20px; line-height: 24px; font-weight: 600; letter-spacing: -.012em; color: #f2efe9; }
+.sx-b .bx-t17 { font-size: 17px; line-height: 24px; font-weight: 600; letter-spacing: -.01em; color: #f2efe9; }
+.sx-b .bx-t15 { font-size: 15px; line-height: 20px; font-weight: 600; letter-spacing: -.005em; color: #f2efe9; }
+.sx-b .bx-wrap { white-space: normal; width: 272px; line-height: 22px; }
+.sx-b .bx-lt { font-size: 15px; line-height: 20px; color: #d0d6e0; }
+.sx-b .bx-dw { height: 20px; padding: 0 7px; border: 1px solid #3e3e44; border-radius: 4px; font-size: 11px; line-height: 18px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #a4a9b2; }
+.sx-b .bx-sep { height: 1px; background: #23252a; }
+.sx-b .bx-sq { width: 14px; height: 14px; border: 1px solid #3a3d44; border-radius: 3px; }
+.sx-b .bx-on { left: -1px; top: -1px; width: 14px; height: 14px; border-radius: 3px; background: #8fd08e; }
+.sx-b .bx-on::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid #0d1a0d; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.sx-b .bx-rg, .sx-b .bx-ra { left: -5px; top: -5px; width: 22px; height: 22px; border: 1.5px solid #8fd08e; border-radius: 6px; animation: bx-pulse 1.8s ease-in-out infinite; }
+.sx-b .bx-ra { border-color: #e0a458; animation: none; }
+@keyframes bx-pulse { 0%, 100% { transform: scale(.92); } 50% { transform: scale(1.06); } }
+.sx-b .bx-stamp { right: 22px; left: auto; top: 14px; padding: 4px 11px; border: 1.5px solid #8fd08e; border-radius: 4px; color: #8fd08e; font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; background: rgba(143,208,142,.07); }
+.sx-b .bx-row { left: 24px; width: calc(100% - 48px); height: 52px; background: #141516; border: 1px solid #2c2e34; border-radius: 8px; }
+.sx-b .bx-row .bx-lt { left: 18px; top: 14px; }
+.sx-b .bx-row .bx-sq { left: auto; right: 17px; top: 18px; }
+/* label */
+.sx-b .bx-lab { width: 600px; height: 20px; text-align: center; pointer-events: none; }
+.sx-b .bx-lab div { left: 0; width: 100%; font-size: 13px; line-height: 20px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: #cfcac1; }
+/* question */
+.sx-b .bx-q { width: 392px; height: 256px; background: #141516; border: 1px solid #e0a458; border-radius: 8px; box-shadow: 0 0 40px rgba(224,164,88,.10); }
+.sx-b .bx-qtag { left: 18px; top: 16px; font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: #e0a458; }
+.sx-b .bx-qt { left: 18px; top: 36px; white-space: normal; width: 354px; font-size: 17px; line-height: 24px; font-weight: 600; letter-spacing: -.01em; color: #f2efe9; }
+.sx-b .bx-opt { left: 18px; width: 354px; height: 40px; background: #191a1b; border: 1px solid #34343a; border-radius: 6px; }
+.sx-b .bx-opt .bx-sq { left: 13px; top: 12px; }
+.sx-b .bx-opt .bx-ot { left: 38px; top: 9px; font-size: 15px; line-height: 20px; color: #d0d6e0; }
+.sx-b .bx-opt .bx-sg { left: auto; right: 12px; top: 11px; padding: 0 7px; height: 16px; border: 1px solid rgba(224,164,88,.5); border-radius: 4px; font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #e0a458; }
+.sx-b .bx-sel { left: -1px; top: -1px; width: 354px; height: 40px; border: 1px solid #e0a458; border-radius: 6px; background: rgba(224,164,88,.10); }
+.sx-b .bx-ck { left: -1px; top: -1px; width: 14px; height: 14px; border-radius: 3px; background: #e0a458; }
+.sx-b .bx-ck::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid #1a1206; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.sx-b .bx-cur { width: 16px; height: 22px; pointer-events: none; z-index: 9; }
+/* verdict */
+.sx-b .bx-vp { width: 392px; height: 300px; background: #0f1011; border: 1px solid #2c2e34; border-radius: 8px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+.sx-b .bx-pill { left: 20px; top: 16px; height: 26px; padding: 0 12px; border: 1px solid #3e3e44; border-radius: 13px; background: #141516; }
+.sx-b .bx-pill div { position: static; display: block; grid-area: 1 / 1; }
+.sx-b .bx-pill { display: grid; align-items: center; font-size: 13px; line-height: 24px; font-weight: 600; color: #f2efe9; }
+.sx-b .bx-vm { left: 20px; width: 16px; height: 16px; border: 1.5px solid #3a3d44; border-radius: 50%; }
+.sx-b .bx-vm.n { left: -1.5px; top: -1.5px; border-color: #cfcac1; }
+.sx-b .bx-vm.k { left: -1.5px; top: -1.5px; background: #8fd08e; border-color: #8fd08e; }
+.sx-b .bx-vm.k::after { content: ""; position: absolute; left: 4.5px; top: 1.5px; width: 4px; height: 8px; border: solid #0d1a0d; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.sx-b .bx-vc { left: 48px; font-size: 14px; line-height: 20px; color: #f2efe9; }
+.sx-b .bx-vj { left: 48px; font-size: 13px; line-height: 18px; font-weight: 600; color: #8fd08e; }
+.sx-b .bx-vj.n { color: #cfcac1; font-weight: 500; }
+.sx-b .bx-vf { left: 20px; width: max-content; font-size: 14px; line-height: 20px; color: #f2efe9; }
+.sx-b .bx-chip { height: 26px; padding: 0 12px; border-radius: 13px; background: #191a1b; border: 1px solid #3e3e44; font-size: 12px; line-height: 24px; font-weight: 600; color: #f2efe9; box-shadow: 0 6px 16px rgba(0,0,0,.5); z-index: 8; will-change: transform, opacity; }
+@media (prefers-reduced-motion: reduce) { .sx-b .bx-rg { animation: none; } }
