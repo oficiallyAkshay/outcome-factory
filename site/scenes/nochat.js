@@ -3,23 +3,23 @@
   'use strict';
   var U = window.AppUI; if (!U) return;
   var reduced = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
-  var VW = 1200, VH = 560, NW = 264;
+  var VW = 1400, VH = 760, NW = 276;
   var el = function (t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
   var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   var NODES = [
-    { k: 'art', id: 'OF-1', title: 'Level art', x: 14, y: 222, lines: ['All 12 levels drawn from your sketch', 'Each level looks like your page'], n: [3, 3] },
-    { k: 'build', id: 'OF-2', title: 'Build the levels', x: 316, y: 100, lines: ['Every level can be played', 'A level opens in under 2 seconds'], n: [4, 4] },
-    { k: 'play', id: 'OF-3', title: 'Playtest', x: 618, y: 100, lines: ['It runs 30 minutes without a crash', 'Every jump feels right'], n: [3, 4] },
-    { k: 'store', id: 'OF-4', title: 'Store page', x: 316, y: 340, lines: ['A name, words and 5 pictures are ready', 'The pictures match the game'], n: [3, 3] },
-    { k: 'trailer', id: 'OF-5', title: 'Trailer', x: 618, y: 340, lines: ['A 30 second trailer is cut', 'It shows the best 3 levels'], n: [3, 3] },
-    { k: 'apple', id: 'OF-6', title: 'Send to Apple', x: 922, y: 222, lines: ['The game is sent to Apple', 'Apple says yes'], n: [4, 4] }
+    { k: 'art', id: 'OF-1', title: 'Level art', x: 36, y: 290, lines: ['All 12 levels drawn', 'Matches your sketch'], n: [3, 3] },
+    { k: 'build', id: 'OF-2', title: 'Build the levels', x: 387, y: 120, lines: ['Every level plays', 'Opens in 2 seconds'], n: [4, 4] },
+    { k: 'play', id: 'OF-3', title: 'Playtest', x: 738, y: 120, lines: ['Runs 30 minutes clean', 'Jumps feel right'], n: [3, 4] },
+    { k: 'store', id: 'OF-4', title: 'Store page', x: 387, y: 460, lines: ['Name and words ready', '5 pictures ready'], n: [3, 3] },
+    { k: 'trailer', id: 'OF-5', title: 'Trailer', x: 738, y: 460, lines: ['Trailer cut to 30 s', 'Shows the best levels'], n: [3, 3] },
+    { k: 'apple', id: 'OF-6', title: 'Send to Apple', x: 1089, y: 290, lines: ['Sent to Apple', 'Apple says yes'], n: [4, 4] }
   ];
   var WIRES = [['art', 'build'], ['art', 'store'], ['build', 'play'], ['store', 'trailer'], ['play', 'apple'], ['trailer', 'apple']];
   var TOTAL = 41;
   var CAPS = ['One chat. It stops every time it needs you.', 'Six pieces of work. Six chats to babysit.', 'Same work. Each chat is now one card.', 'It asks only when it needs you. Nothing else waits.', 'No chat. One map. It calls you.', 'The work is a map, not a chat. It calls you only when it needs you.'];
   var QTITLE = 'Which picture leads the store page?';
   var SLOW = +(new URLSearchParams(location.search).get('slow')) || 1;
-  var CELL = { w: 372, h: 232, gx: 14, gy: 14, x0: 28, y0: 60 };
+  var CELL = { w: 420, h: 270, gx: 24, gy: 24, x0: 46, y0: 96 };
   function cellPos(i) { return { x: CELL.x0 + (i % 3) * (CELL.w + CELL.gx), y: CELL.y0 + Math.floor(i / 3) * (CELL.h + CELL.gy) }; }
   var REALMAIN = { 2: ['u', 'Is it done yet?'], 5: ['a', 'Still working on it…'], 9: ['u', 'Sorry, I lost track. Where were we?'], 13: ['u', 'Can you paste that again?'], 17: ['a', 'Still working on it…'] };
 
@@ -117,7 +117,7 @@
     // FLIP morph: the chat window itself becomes the node card (box, radius, colours), its title glides to the node title,
     // the transcript bars compress into the done-when lines and the ticket squares, then the real node takes over in place.
     function morph(c, d, i) {
-      var n = nodes[d.k], win = c.win, DUR = 1000 * SLOW, ease = 'cubic-bezier(.5,0,.2,1)';
+      var n = nodes[d.k], win = c.win, DUR = 1400 * SLOW, ease = 'cubic-bezier(.3,0,.1,1)';
       win.classList.remove('mv'); win.style.transition = 'none';
       var sr = stage.getBoundingClientRect(), wr = win.getBoundingClientRect(), nr = n.el.getBoundingClientRect();
       var rel = function (r, b) { return { x: (r.left - b.left) / scale, y: (r.top - b.top) / scale, w: r.width / scale, h: r.height / scale }; };
@@ -153,28 +153,30 @@
       bars.sort(function (a, b) { return a.r.y - b.r.y; });
       var lbs = [].map.call(n.el.querySelectorAll('.oc-row .lb'), function (e) { return rel(e.getBoundingClientRect(), nr); });
       var cls = [].map.call(n.el.querySelectorAll('.oc-row .oc-tk'), function (e) { return rel(e.getBoundingClientRect(), nr); });
-      var nl = Math.floor(bars.length * .6);
+      var targets = [];
+      lbs.forEach(function (L, li) { var lb = n.el.querySelectorAll('.oc-row .lb')[li], rg = document.createRange(); rg.selectNodeContents(lb); var tw = rg.getBoundingClientRect().width / scale; targets.push({ x: L.x, y: L.y + (L.h - 8) / 2, w: tw, h: 8, bg: '#4a4a50', line: true }); });
+      cls.forEach(function (C) { targets.push({ x: C.x, y: C.y, w: C.w, h: C.h, bg: '#191A1B' }); });
       c.track.style.visibility = 'hidden';
-      var clones = [ti, idm];
+      var clones = [ti, idm], carriers = {};
+      targets.forEach(function (t, k) { carriers[Math.min(bars.length - 1, Math.round((k + .5) * bars.length / targets.length - .5))] = t; });
       bars.forEach(function (b, j) {
         var cs = getComputedStyle(b.src), m = el('span', 'ncm');
         if (b.src.classList.contains('nctxt')) { m.textContent = b.src.textContent; m.style.cssText += 'overflow:hidden;white-space:nowrap;font-size:' + cs.fontSize + ';padding:0;'; }
         m.style.left = b.r.x + 'px'; m.style.top = b.r.y + 'px'; m.style.width = b.r.w + 'px'; m.style.height = b.r.h + 'px'; m.style.borderRadius = cs.borderTopLeftRadius;
         var bg = cs.backgroundColor === 'rgba(0, 0, 0, 0)' ? '#3d3d41' : cs.backgroundColor; m.style.backgroundColor = bg;
         win.appendChild(m); clones.push(m);
-        var tg, endBg, rad;
-        if (j < nl && lbs.length) { var L = lbs[Math.min(lbs.length - 1, Math.floor(j * lbs.length / nl))]; tg = { x: L.x, y: L.y + (L.h - 6) / 2, w: Math.min(L.w, 70 + (j % 3) * 8), h: 6 }; endBg = '#4a4a50'; rad = '3px'; }
-        else { var C = cls[(j - nl) % cls.length] || { x: 0, y: 0, w: 18, h: 18 }; tg = C; endBg = '#191A1B'; rad = '3px'; }
+        var tg = carriers[j];
+        if (!tg) { F(m, [{ opacity: 1 }, { opacity: 0 }], { duration: DUR * .35, easing: 'ease-in' }); return; }
         F(m, [{ left: b.r.x + 'px', top: b.r.y + 'px', width: b.r.w + 'px', height: b.r.h + 'px', backgroundColor: bg, color: cs.color, borderRadius: cs.borderTopLeftRadius },
-              { left: tg.x + 'px', top: tg.y + 'px', width: tg.w + 'px', height: tg.h + 'px', backgroundColor: endBg, color: 'rgba(0,0,0,0)', borderRadius: rad }], { duration: DUR * (.8 + (j % 5) * .04) });
+              { left: tg.x + 'px', top: tg.y + 'px', width: tg.w + 'px', height: tg.h + 'px', backgroundColor: tg.bg, color: 'rgba(0,0,0,0)', borderRadius: '3px' }]);
       });
       // swap: the real node takes over in place, the frame and its contents hand over without a visible change
       setTimeout(function () {
         if (!win.isConnected) return;
         n.el.style.opacity = 1; n.shown = true; bits(false);
-        clones.forEach(function (m) { m.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, fill: 'forwards' }); });
-        setTimeout(function () { c.alive = false; win.remove(); showNode(d.k, 'swap'); }, 240);
-      }, DUR * 1.05);
+        clones.forEach(function (m) { m.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 140, fill: 'forwards' }); });
+        setTimeout(function () { c.alive = false; win.remove(); showNode(d.k, 'swap'); }, 150);
+      }, DUR * 1.02);
     }
 
     function stillState() {
@@ -184,7 +186,7 @@
       Object.keys(dn).forEach(function (k) { dn[k].forEach(function (a, li) { a.forEach(function (i) { M[k][li][i] = 'done'; nodes[k].setLineTicket(li, i, 'done'); }); }); });
       TT('build', 1, [0, 1], 'running'); TT('play', 0, [0, 1], 'running');
       M.store[1][0] = 'question'; nodes.store.setLineTicket(1, 0, 'question'); nodes.store.setQuestionPill(1); bits(true); tb.setNeeds(1);
-      cv.askNode(nodes.store, qcard(), { dx: 70 }); cv.setView({ x: 0, y: -110, k: 1 }, 0);
+      cv.askNode(nodes.store, qcard(), { dx: 70 }); cv.setView({ x: 0, y: -40, k: 1 }, 0);
       setCap(CAPS[5], true);
     }
 
@@ -198,7 +200,7 @@
         var old = el('div', 'ncold', 'The old way'); stage.appendChild(old);
 
         // 1. one chat, it stalls
-        var main = mkChat('Chat', { x: 220, y: 30, w: 760, h: 500, v: 380, rows: 90, seed: 7, real: REALMAIN });
+        var main = mkChat('Chat', { x: 270, y: 70, w: 860, h: 620, v: 380, rows: 90, seed: 7, real: REALMAIN });
         ticker(alive);
         await wait(1700); if (!alive()) return;
         main.frozen = true; setCap(CAPS[0]);
@@ -237,8 +239,8 @@
 
         // 3. each chat window IS its card: one object morphs from chat box to node box
         old.classList.remove('on'); setCap(CAPS[2]); cv.el.classList.add('on');
-        cells.forEach(function (c, i) { flag(c, false); setTimeout(function () { if (alive()) morph(c, NODES[i], i); }, 100 + i * 90 * SLOW); });
-        await wait((1500 + 5 * 90 + 500) * SLOW); if (!alive()) return;
+        cells.forEach(function (c, i) { flag(c, false); setTimeout(function () { if (alive()) morph(c, NODES[i], i); }, 100 + i * 110 * SLOW); });
+        await wait(2750 * SLOW); if (!alive()) return;
         tb.title.style.opacity = 1; bits(true);
         await wait(500); if (!alive()) return;
 
@@ -254,13 +256,13 @@
         var s0 = performance.now();
         for (var i = 0; i < ev.length; i++) { var w = ev[i][0] - (performance.now() - s0); if (w > 0) await wait(w); if (!alive()) return; ev[i][1](); }
         await wait(400); if (!alive()) return;
-        var q = qcard(), box = cv.askNode(nodes.store, q, { dx: 70 }); cv.setView({ x: 0, y: -110, k: 1 }, 700);
+        var q = qcard(), box = cv.askNode(nodes.store, q, { dx: 70 }); cv.setView({ x: 0, y: -40, k: 1 }, 900);
         await wait(600); if (!alive()) return;
         TT('build', 0, [2, 3], 'done'); met('build', 0); TT('build', 1, [0, 1], 'running'); TT('trailer', 0, [1, 2], 'done'); met('trailer', 0); TT('play', 0, [0, 1], 'running');
         await wait(800); if (!alive()) return; q.pick('A');
         await wait(600); if (!alive()) return; q.pressSend();
         await wait(500); if (!alive()) return;
-        box.close(); cv.setView({ x: 0, y: 0, k: 1 }, 600);
+        box.close(); cv.setView({ x: 0, y: 0, k: 1 }, 900);
         T('store', 1, 0, 'done'); T('store', 1, 1, 'running'); nodes.store.setQuestionPill(0); tb.setNeeds(0);
         await wait(900); if (!alive()) return;
         TT('build', 1, [0, 1], 'done'); TT('build', 1, [2, 3], 'running'); TT('play', 0, [0, 1], 'done'); T('play', 0, 2, 'running'); TT('trailer', 1, [0, 1], 'running');
