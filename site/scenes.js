@@ -137,12 +137,13 @@
 
   // ---- Footer: the repository's numbers, when the deploy puts numbers.json beside the page ----
   const bar = $('.ff-bar');
-  if (bar && location.protocol === 'https:') {
+  if (bar) {
+    const NAMES = { 'clonometer.clones_7d': 'Clones this week', 'clonometer.clones_total': 'Clones so far', 'clonometer.unique_cloners': 'People who cloned it' };
     fetch('numbers.json', { cache: 'no-cache' })
       .then((r) => r.json())
       .then((file) => {
         for (const m of Object.values(file.metrics ?? {})) {
-          const cell = el('div', 'm'); const label = el('span', 'l'); label.append(el('i'), String(m.label ?? ''));
+          const cell = el('div', 'm'); const label = el('span', 'l'); label.append(el('i'), String(NAMES[m.label] ?? m.label ?? ''));
           cell.append(label, el('b', null, String(m.display ?? ''))); bar.append(cell);
         }
         bar.hidden = bar.children.length === 0;
