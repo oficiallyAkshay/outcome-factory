@@ -393,7 +393,10 @@ export function createController(db, cfg) {
       if (held?.output?.kind === 'transient') outage = true;
       // No step left to wait on (a redo after failed checks): the run goes back to agent work, which needs a slot.
       // It resumes only when the planner would pick its ticket, so withdraw() never cancels it on the next tick.
-      if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) {
+      // An outcome's own run (its review, or the filing of its picks) is never planned while its children are open, and a
+      // sent-back one waited for ever: it goes on at once.
+      const own = r.job === FILING_JOB || db.children(r.ticket).length > 0;
+      if (!held && !own && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) {
         // A wait for a slot, a blocker or a child ends by itself. A ticket with no job never does: say so.
         const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
         if (why?.code === 'nojob' || why?.code === 'gate') dead.set(r.id, [r.ticket, why.text]);
