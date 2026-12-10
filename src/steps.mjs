@@ -1,9 +1,11 @@
 import { resolve as resolvePath } from 'node:path';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { raise, choiceOf } from './questions.mjs';
+import { raise, ruling, sendBack, answeredAsks, pickedYes } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { choiceFaults, askAgain } from './choice-rules.mjs';
+import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
+import { keep } from './pictures.mjs';
+import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
 import { fileTree } from './outcome-file.mjs';
@@ -17,23 +19,34 @@ const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull requ
 const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.noChange === true);
 
 // Work for the owner's look merges only after his yes (owner, 2026-12-09: a review ticket merged 13 page changes with no pick).
+// A pick of the pictured fixes to merge is that yes, so it is not asked a second time (pickedYes).
 async function ownerYes(db, run, ticket, outputs, n, adapters) {
   if (!ticket.roles?.includes('owner-review')) return;
   const approval = `merge:${ticket.id}:${n}`;
-  const q = db.entries(ticket.id, 'question').find(e => e.body?.approval === approval);
-  const a = q && db.entries(ticket.id, 'answer').find(x => x.round === q.round);
-  if (choiceOf(q?.body, a?.body) === 'Merge it') return;
-  if (a) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
+  const q = db.entries(ticket.id, 'question').findLast(e => e.body?.approval === approval);
+  // A no with words is work to do, not a stop (ruling): the run goes back with them, and the next change is asked about again.
+  const r = ruling(db, ticket.id, q, ['Merge it']);
+  if (r?.go) return;
+  if (r?.stop) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
+  if (r && !r.sent) throw sendBack(Object.assign(new Error('the owner sent the change back'), { kind: 'fatal' }), ticket.id, q.round, r, 'The merge is not approved. Change this branch and commit.');
+  const yes = pickedYes(db, run, ticket.id);
+  if (yes) {
+    const key = `pick-yes:${ticket.id}:${n}`, text = `No merge question: your pick on question ${yes.round} (${yes.picked.join(', ')}) is your yes. Pull request ${n} merges.`;
+    // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
+    if (db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text } })) try { await adapters.tracker?.comment?.(ticket.id, text, key); } catch {}
+    return;
+  }
   const make = Object.values(outputs).find(o => o?.attachments?.length);
   const dir = make && (await adapters.agent?.dir?.({ run, ticket }));
   // A redo (a merge of main) may name no picture: the newest pictures any run of this ticket kept go with the question.
   const kept = make ? [] : db.runsOf(ticket.id).flatMap(r => db.runInputs(r.id)).filter(i => i.role === 'pictures').slice(-1).flatMap(i => JSON.parse(String(db.blob(i.hash).data)));
   throw Object.assign(new Error(`pull request ${n} waits for the owner's yes`), { blocked: true, question: { approval, class: 'brand',
     text: `This change is for your look. Merge it? ${ticket.title ?? ticket.id}`,
-    choices: [{ label: 'Merge it', description: 'The change goes live as shown.' }, { label: 'Do not merge', description: 'Nothing changes. The run stops.' }],
+    choices: [{ label: 'Merge it', description: 'The change goes live as shown.' }, { label: 'Do not merge', description: 'With a note, the work goes back to be fixed. With no note, the run stops.' }],
     suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [], ...(kept.length ? { attachments: kept } : {}) } });
 }
 
+const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
 const MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60;
 
 export function builtins(adapters, rules = {}) {
@@ -82,7 +95,15 @@ export function builtins(adapters, rules = {}) {
     'outcome.children': ({ db, ticket }) => {
       const alarmed = t => { const a = db.alarms(t.id); return a.length ? { ...t, alarms: a } : t; };
       const own = db.alarms(ticket.id);
-      return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, blockers: t.blockers })),
+      let room = REPORT_ROOM;
+      // A child that wrote a report carries it here, so the review can put the whole result to the owner as one report.
+      const reported = t => {
+        const made = db.runsOf(t.id).flatMap(r => db.runInputs(r.id)).filter(i => i.role === 'documents').at(-1);
+        if (!made) return {};
+        const { result, documents } = JSON.parse(String(db.blob(made.hash).data));
+        return { report: { result, documents: documents.map(a => { const text = textOf(db, a).slice(0, room); room -= text.length; return { name: a.name, text }; }) } };
+      };
+      return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, blockers: t.blockers, ...reported(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : [])];
     },
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
@@ -156,8 +177,11 @@ export function builtins(adapters, rules = {}) {
 // An error the review step is sent back for once: `reask` is the instruction its agent reads on the second try.
 const reask = (message, text) => Object.assign(new Error(message), { reask: text });
 
-// A review's question that bundles its choices goes back to the review step (src/choice-rules.mjs); with no redo left the step fails.
-function refuseChoices(q) {
+// A review's question that bundles its choices, or that the owner has settled, goes back to the review step (src/choice-rules.mjs);
+// with no redo left the step fails.
+function refuseChoices(db, ticket, q) {
+  const settled = settledFaults(q, answeredAsks(db, ticket));
+  if (settled.length) throw reask(`the review's question was refused: ${settled.join('; ')}`, `${askSettled(q.text, settled)} Send the whole RESULT line again.`);
   const faults = choiceFaults(q, { strict: true });
   if (faults.length) throw reask(`the review's question was refused: ${faults.join('; ')}`, `${askAgain(q.text, faults)} Send the whole RESULT line again.`);
 }
@@ -203,7 +227,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const missing = plans.some(x => x.ok && usesCovers(x.plan)) ? owed.filter(k => !accounted.has(k)) : [];
     if (missing.length && !asked) throw reask(`the plan leaves out picked findings: ${missing.join(', ')}`, `Your plan does not account for these picked findings: ${missing.join(', ')}. Cover each in a ticket's \`covers\`, list it in \`skipped\` (with why), or ask about it in \`ask\`. Send the whole RESULT line again.`);
     // A question in the plan is checked before anything is filed, so a refused one leaves no half-filed plan.
-    for (const x of plans) if (x.ok && x.plan.ask) refuseChoices(x.plan.ask);
+    for (const x of plans) if (x.ok && x.plan.ask) refuseChoices(db, ticket.id, x.plan.ask);
     const filed = [], refused = [];
     // A plan for the owner's picks (a filing-only run, or a plan that accounts for a pick) is the fixing goal: it sits BESIDE this
     // outcome, extends the fix outcome an earlier filing made, and files approved work (owner, 2026-12-09).
@@ -254,8 +278,18 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   }
   if (r.verdict === 'ask') {
     const q = r.question ?? {};
-    refuseChoices({ ...q, text: q.text ?? r.result });
-    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, command: q.command, commands: q.commands }, adapters, rules);
+    refuseChoices(db, ticket.id, { ...q, text: q.text ?? r.result, report: [q.attachments, r.attachments].flat().some(isDocument) });
+    // The files the question carries (a report, pictures) are kept now: the run's folder goes when the run ends.
+    const named = [...new Set([q.attachments, r.attachments].flat().filter(f => typeof f === 'string' && f))];
+    const dir = named.length ? (await adapters.agent?.dir?.({ run, ticket })) ?? process.cwd() : null;
+    const read = named.map(f => [f, isDocument(f) ? keepDocument(db, dir, f) : keep(db, dir, f)]);
+    const missing = read.filter(([f, a]) => isDocument(f) && !a).map(([f]) => f);
+    if (missing.length) throw reask(`the review's report is not there: ${missing.join(', ')}`, `${lostDocument(missing)} Send the whole RESULT line again.`);
+    const attachments = read.map(([, a]) => a).filter(Boolean);
+    const unapplied = reportFaults(q, attachments.filter(a => isDocument(a.name)).length);
+    if (unapplied.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
+      throw reask(`the review's report offers no way to apply it`, `${askAgain(q.text ?? r.result, unapplied)} Send the whole RESULT line again.`);
+    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, command: q.command, commands: q.commands, ...(attachments.length ? { attachments } : {}) }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
   if (r.verdict !== 'more') throw reask('the review gave no verdict: met, more, ask or files', 'Your RESULT had no verdict. End with a verdict of met, more, ask or files.');

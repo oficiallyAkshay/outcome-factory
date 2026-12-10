@@ -97,6 +97,8 @@ export function linear({
   const stageFor = s => map.in[s?.name] ?? map.in[s?.type];
 
   const scope = new Map();
+  let reread = false; // a newly listed outcome: the next pull reads the team whole, for its tickets did not change
+  const sought = new Set(); // listed outcomes the engine did not hold, each asked for with one whole read
   // A ticket the engine already holds is in scope, and so is a ticket under one: an outcome the engine files (and its whole tree) is
   // its own work, whether or not the config lists it in `outcomes`.
   const known = (db, id) => !!(id && db?.ticket?.(id));
@@ -130,6 +132,13 @@ export function linear({
   }
 
   const api = {
+    // The outcomes the workstreams list (the config reloads live): they are in scope at once, with no restart.
+    include(ids) {
+      if (!outcomes) return;
+      const add = ids.filter(id => !outcomes.includes(id));
+      if (!add.length) return;
+      outcomes = [...outcomes, ...add]; scope.clear(); reread = true;
+    },
     name: 'linear', parentJob, defaultJob,
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
@@ -153,7 +162,9 @@ export function linear({
       // The tickets held before roles were stored have none: the first pull that reads the role links is a full pull (the event key names them, so a
       // ticket that has not changed is not skipped as a repeat), and the flag below says it ran.
       const rolesRead = !db || db.kv('linear:roles-read') !== null;
-      const since = rolesRead ? db?.kv('linear:since') ?? null : null;
+      const missing = (db && outcomes ? outcomes : []).filter(id => !sought.has(id) && !known(db, id));
+      const whole = reread || missing.length > 0;
+      const since = rolesRead && !whole ? db?.kv('linear:since') ?? null : null;
       let after = null, newest = since;
       do {
         const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };
@@ -179,6 +190,7 @@ export function linear({
       events.commit = () => {
         if (db && newest && newest !== db.kv('linear:since')) db.kv('linear:since', newest);
         if (db && !rolesRead) db.kv('linear:roles-read', 1);
+        if (whole) { reread = false; for (const id of missing) sought.add(id); }
       };
       return events;
     },
@@ -227,7 +239,9 @@ export function linear({
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
       const team = teamOfId(parent ?? teamFrom);
       const teamId = await teamIdOf(team);
-      const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{team:{id:{eq:$t}},name:{eq:$n}}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
+      // Linear keeps one label of a name, whatever its case, across the team and the whole workspace: a workspace label is used,
+      // because creating a team one beside it is refused as a duplicate.
+      const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{name:{eqIgnoreCase:$n},or:[{team:{id:{eq:$t}}},{team:{null:true}}]}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
         ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
       let labelIds;
       if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }

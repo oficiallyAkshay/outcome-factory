@@ -2,7 +2,7 @@
 // ticket, a round review): work holds the review, a gate never does and closes with its outcome.
 import { isGate, settled } from './router.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { choiceOf } from './questions.mjs';
+import { ruling } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { nextId } from '../adapters/tracker/local.mjs';
 
@@ -79,8 +79,9 @@ export async function closeOutcome(db, outcome) {
 
 export function capDecision(db, outcomeId) {
   const cap = db.entries(outcomeId, 'question').filter(q => q.body?.cap).at(-1);
-  const a = cap && db.entries(outcomeId, 'answer').find(x => x.round === cap.round);
-  return a ? choiceOf(cap.body, a.body) : null;
+  const r = ruling(db, outcomeId, cap, ['Go on']);
+  // "Stop" with words is no stop: this review run has read them, and the cap is asked about again with what it now wants.
+  return r && (r.go || r.stop) ? r.choice : null;
 }
 
 export function reviewRounds(db, outcomeId, run) {

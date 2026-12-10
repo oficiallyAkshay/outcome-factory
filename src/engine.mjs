@@ -12,13 +12,16 @@ import { local } from '../adapters/tracker/local.mjs';
 import { github } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize } from './screen.mjs';
-import { cleared, backfillQuestionViews } from './questions.mjs';
+import { cleared, backfillQuestionViews, settleMergeAsks } from './questions.mjs';
 import { backfillPickLabels } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
 import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
+
+// Every outcome a workstream lists: the tracker reads it and its tickets.
+export const laneOutcomes = cfg => (cfg.lanes ?? []).flatMap(l => l.outcomes ?? []);
 
 export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const co = cfg.companions ?? {};
@@ -27,6 +30,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   // A question stored in the older wording gets its plain view at start (the entry itself never changes).
   if (db?.questionsWithoutView) backfillQuestionViews(db, { words: () => privateWords(cfg.screen?.wordsFile) });
   if (db?.raw) backfillPickLabels(db);
+  if (db?.raw) settleMergeAsks(db); // a merge question his earlier pick already answered closes, and its run goes on
   db?.refreshStages?.();
   rescanOnce(db, 3); // a derived job, a cancelled issue and a parent change the older pull skipped: read the whole tracker once
   const a = { ...cfg.adapters, ...(!cfg.adapters?.agent && Object.hasOwn(PRESETS, co.agent) && { agent: { preset: co.agent } }) };
@@ -44,7 +48,9 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const pol = cfg.policy ?? resolvePolicy();
   const lim = { callMs: pol.callTimeout, pushMs: pol.pushTimeout, grace: pol.killGrace };
   // The planner's model call ends 20 s before the API route's deadline (api.modelSeconds), so a longer deadline reaches the call too.
-  const agentCfg = { policy: pol, completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
+  // What an agent run's own push is screened with (adapters/agent/push-guard.mjs).
+  const guard = { screen: cfg.screen ?? {}, repo: a.github?.repo, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
+  const agentCfg = { guard, policy: pol, completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }) };
   const adapters = {
     tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: Object.keys(a.repos) }), ...a.tracker })
@@ -56,6 +62,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     githubFor: a.repos ? (t => { const r = repoOf(a.repos, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy }); }) : null,
     chat: chat({ policy: pol, ...(a.chat ?? {}) }),
   };
+  adapters.tracker?.include?.(laneOutcomes(cfg));
   const rules = {
     screen: cfg.screen ?? {},
     ...(cfg.filing && { filing: cfg.filing }),
@@ -76,7 +83,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
 export function screened(adapters, { screen = {}, db } = {}) {
   const gate = (ticket, stops) => {
     if (!stops.length) return;
-    if (!db || !ticket) throw refusal(`${stops.map(s => s.rule).join(', ')}; there is no ticket to ask`);
+    if (!db || !ticket) throw Object.assign(refusal(`${stops.map(s => s.rule).join(', ')}; there is no ticket to ask`), { stops });
     cleared(db, ticket, stops);
   };
   const closed = async g => (await g.visibility?.()) === 'private'; // the destination repository is private
@@ -148,11 +155,11 @@ const repoOf = (repos, name) => (Object.hasOwn(repos, name) ? repos[name] : unde
 export function routedAgent(repos, cfg) {
   const made = {};
   const forRepo = name => {
-    // An outcome review has no repository of its own: it reads and writes tickets only, so it runs in a plain folder.
-    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, cwd: cfg.cwd ?? tmpdir() }));
+    // An outcome review has no repository of its own: it runs in a plain folder, one for each run, where it may write its report.
+    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined }, cfg.cwd ? {} : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo') }));
     const r = repoOf(repos, name);
     if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
-    return (made[name] ??= cliAgent({ ...cfg, repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined }));
+    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined }));
   };
   return {
     name: cfg.preset ?? 'claude-code',
@@ -161,7 +168,7 @@ export function routedAgent(repos, cfg) {
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
     finish: async ctx => {
-      if (repoOf(repos, ctx.ticket?.repo)) return forRepo(ctx.ticket.repo).finish?.(ctx);
+      if (!ctx.ticket?.repo || repoOf(repos, ctx.ticket.repo)) return forRepo(ctx.ticket?.repo).finish?.(ctx);
       for (const a of Object.values(made)) await a.finish?.(ctx);
     },
     limitMs: step => cliAgent(cfg).limitMs(step),

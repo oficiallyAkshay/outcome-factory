@@ -47,12 +47,13 @@ function countAsked(text, labels) {
 // Why a question may not reach the owner, as sentences the agent can act on; [] when it may.
 // strict: the question comes from an agent (a blocked RESULT, a review). Then a choice given as an object, or any choice of a `multi`
 // question, needs its description too; only a pair of plain words ("Yes" / "No") goes without.
-export function choiceFaults({ text, choices = [], multi = false } = {}, { strict = false } = {}) {
+// report: the question carries a report and its choices are ways to apply it, so in a pick of one "Build everything" is one way.
+export function choiceFaults({ text, choices = [], multi = false, report = false } = {}, { strict = false } = {}) {
   const list = (choices ?? []).map(c => (typeof c === 'string' ? { label: c, bare: true } : c)).filter(c => typeof c?.label === 'string');
   const labels = list.map(c => c.label.trim());
   const things = list.filter(isThing);
   const faults = [];
-  const bundled = labels.filter(l => BUNDLES.some(p => p.test(l)) || (labels.length > 1 && BARE.test(l)));
+  const bundled = labels.filter(l => BUNDLES.some(p => p.test(l)) || (labels.length > 1 && BARE.test(l) && !(report && !multi)));
   if (bundled.length) faults.push(`the choice ${bundled.map(l => `"${l}"`).join(', ')} bundles several things into one: give one choice for each thing and set "multi": true`);
   const asked = countAsked(text, labels);
   if (asked && things.length < asked.n) faults.push(`the question names ${asked.n} ${asked.noun} and offers ${things.length} choice${things.length === 1 ? '' : 's'} for them: give one choice for each of the ${asked.n} and set "multi": true`);
@@ -85,3 +86,51 @@ export function pairFaults({ choices = [], multi = false } = {}, names = []) {
 // What the agent reads when its question is refused.
 export const askAgain = (text, faults) => `The engine refused your question (${String(text ?? '').slice(0, 1500)}): ${faults.join('; ')}. `
   + 'Ask it again. Each thing the owner can decide on is its own choice {"label","description","image"}: the description says the impact of picking it, "image" is the file name of its picture in "attachments" (before and after side by side) when it can be seen, and "multi": true lets him tick several. Never one choice for all of them, and never a choice that asks him to type which ones.';
+
+// ---- Settled asks ----------------------------------------------------------------------------------------------------
+// The owner is never asked what no answer can change, nor the same thing twice (owner, 2026-12-09: "May the engine push" came three
+// times in a row after he had picked every fix). An agent run pushes its own branches and posts by itself; the pull request and the
+// merge are the engine's. So no question asks leave for one of these acts, or asks the owner to do it.
+const ASKS = '(?:may|can|could|shall|should|will|would)\\s+(?:the\\s+engine|this\\s+(?:run|build|agent)|you|i|we)';
+const REF = '(?:(?:[\\w-]+\\s+){0,4}?(?:(?:review|of)\\/[\\w./-]+|branch(?:es)?\\b|commits?\\b)|(?:it|them)\\b)';
+const ACT = `(?:push\\s+${REF}|open\\s+(?:a|the)\\s+(?:pull\\s+request|pr)\\b|merge\\s+(?:it|them|this\\s+(?:change|branch|pull\\s+request)|(?:the\\s+)?(?:branch|pull\\s+request|pr)\\b|[^?]{0,60}?\\b(?:into|to)\\s+main\\b)|post\\s+(?:[^?]{0,80}?\\b(?:pictures|pick\\s+table|comment|report)\\b|(?:it|them)\\s+on\\s+the\\s+ticket))`;
+const OWNED = [
+  new RegExp(`\\b${ASKS}\\s+(?:\\w+\\s+){0,2}?${ACT}`, 'i'),
+  new RegExp(`\\b(?:allow|permission\\s+to|let\\s+(?:me|the\\s+engine|this\\s+run))\\b[^?]{0,40}?\\b${ACT}`, 'i'),
+  /\b(?:may|should|can)\b[^?]{0,80}?\bbe\s+(?:pushed|merged\s+(?:into|to)\s+main)\b/i,
+  /\bdo\s+you\s+want\b[^?]{0,80}?\bpushed\b/i,
+  /\bgit\s+push\b[^\n`]*?\b(?:review|of)\//i,
+];
+
+// A choice without its number ("Finding 1: x", "Fix 1: x" and "1. x" are one thing).
+const thing = c => String((typeof c === 'string' ? c : c?.label) ?? '').toLowerCase().replace(/^\s*(?:(?:finding|fix|option|change|item)\s*)?#?\d+\s*[.):-]\s*/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const thingsOf = choices => (choices ?? []).map(c => (typeof c === 'string' ? { label: c } : c)).filter(c => c?.label && isThing(c)).map(thing);
+const plainText = t => String(t ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+// Why an agent's question is settled before it is asked, as sentences the agent can act on; [] when it may be asked. answered: the
+// ticket's answered questions (src/questions.mjs, answeredAsks). An answer with words of its own changed something, so a question
+// after it is a new one.
+export function settledFaults({ text, choices = [], multi = false, command = null, commands = null } = {}, answered = []) {
+  const asked = thingsOf(choices);
+  const same = answered.findLast(p => {
+    if (p.words) return false;
+    const had = thingsOf(p.choices);
+    if (multi && p.multi && asked.length >= 2 && asked.every(t => had.includes(t))) return true;
+    return p.texts.some(t => plainText(t) === plainText(text)) && asked.every(t => had.includes(t));
+  });
+  const faults = same ? [`the owner already answered this in round ${same.round}: ${same.said}`] : [];
+  if ([text, command, ...(commands ?? [])].some(t => OWNED.some(p => p.test(String(t ?? '')))))
+    faults.push(`it asks leave to push, post, open a pull request or merge, which no answer changes${answered.length ? ` (the owner's last answer: ${answered.at(-1).said})` : ''}`);
+  return faults;
+}
+
+export const askSettled = (text, faults) => `The engine did not show the owner your question (${String(text ?? '').slice(0, 1500)}): ${faults.join('; ')}. `
+  + 'Do not ask it again: use what he already said and finish the work. Push your own branch, or the review branch the ticket asks for, yourself. The engine opens the pull request and merges.';
+
+// A question that carries a report or a plan offers what to do with it (owner, 2026-12-09: "it should suggest options on what to do with
+// the report"): 2 or more ways, each with its effort and its impact.
+export function reportFaults({ choices = [] } = {}, documents = 0) {
+  if (!documents) return [];
+  const list = (choices ?? []).filter(c => typeof c !== 'string' && c?.label && String(c.description ?? '').trim());
+  return list.length >= 2 && list.length === choices.length ? [] : ['the question carries a report and does not offer 2 to 4 ways to apply it, each {"label","description"} with its effort and its impact in the description, one of them "Keep the report, build nothing"'];
+}

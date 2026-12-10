@@ -4,6 +4,7 @@
 import { approvalKey, refusal, KEY_SHAPES, screenText } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 import { choiceFaults } from './choice-rules.mjs';
+import { documentsOf, documentUrl, textOf } from './documents.mjs';
 
 const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
@@ -73,7 +74,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     if (open) return open.round;
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
-    const faults = picks || screen || approval || cap || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi });
+    const faults = picks || screen || approval || cap || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
     if (faults.length) throw Object.assign(new Error(`the question is refused: ${faults.join('; ')}`), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
     db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
@@ -125,7 +126,7 @@ function questionText(ticket, round, { text, choices = [], suggestion = null, ev
     cls ? `Class: ${cls}` : '',
     suggestion ? `Suggested: ${suggestion}` : '',
     ...[evidence ?? []].flat().map(e => `Evidence: ${e}`),
-    ...attachments.map(a => `${a.name ?? 'Attachment'}: ${base}/api/blobs/${a.hash}`),
+    ...attachments.map(a => `${a.name ?? 'Attachment'}: ${documentUrl(a, base)}`),
     'Reply in your own words.'].filter(Boolean).join('\n');
 }
 
@@ -134,6 +135,96 @@ export function choiceOf(question, a) {
   const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean);
   const find = v => labels.find(l => l.toLowerCase() === String(v ?? '').toLowerCase().trim());
   return (a?.choice ? find(a.choice) : null) ?? find(a?.text ?? a?.note) ?? null;
+}
+
+// ---- The owner's words are never lost --------------------------------------------------------------------------------
+// The words of an answer beside the choices: what is left of it once every offered label is taken out. '' when it only named choices.
+const labelled = label => new RegExp(`(?<![\\p{L}\\p{N}])${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu');
+// Take every offered label out of a text, the longest first: the labels found, and what is left.
+function takeLabels(question, text) {
+  const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean).sort((x, y) => y.length - x.length);
+  const found = [];
+  const rest = labels.reduce((t, l) => { const next = t.replace(labelled(l), ' '); if (next !== t) found.push(l); return next; }, text);
+  return { found, rest };
+}
+export function wordsOf(question, a) {
+  const said = [a?.choice && choiceOf(question, { choice: a.choice }) ? null : a?.choice, a?.text].map(v => String(v ?? '').trim()).filter(Boolean).join(' ');
+  return /[\p{L}\p{N}]/u.test(takeLabels(question, said).rest) ? said : '';
+}
+
+// ---- His pick is his yes (owner, 2026-12-09) -------------------------------------------------------------------------
+// A question that asks him, in a sentence that is a question, which changes to merge.
+const asksMerge = text => String(text ?? '').split(/(?<=[.?!])\s+|\n+/)
+  .some(s => s.trim().endsWith('?') && /\bmerg(?:e|ed|es|ing)\b/i.test(s.replace(/\b(?:no|not|never|without)\s+(?:be\s+)?merg\w*/gi, '')));
+
+// The pick that is already his yes to the merge of this run's change: { round, picked }, or null. It must be the last thing he
+// decided on the ticket: a question of this run that asked what to merge, answered with pictured choices and no other words,
+// and handed to this run's agent, with no note of his after it. Anything else asks.
+export function pickedYes(db, run, ticket) {
+  const started = db.runsOf(ticket).find(r => r.id === run)?.started;
+  const questions = db.entries(ticket, 'question');
+  // An Approve of the outbound screen lets lines out; it decides nothing about the change.
+  const last = db.entries(ticket, 'answer').map(a => ({ a, q: questions.findLast(x => x.round === a.round) }))
+    .filter(({ a, q }) => q && !(q.body.screen && choiceOf(q.body, a.body) === APPROVE)).at(-1);
+  if (started == null || !last) return null;
+  const { a, q } = last, body = q.body;
+  // `picks`: an audit's pick files new tickets; it is not about this change.
+  if (body.approval || body.screen || body.cap || body.picks || q.at < started || !asksMerge(body.text) || wordsOf(body, a.body)) return null;
+  const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
+  const picked = (body.choices ?? []).filter(c => found.includes(c?.label ?? c));
+  if (!picked.length || picked.some(c => !(c.image || c.picture))) return null;
+  const key = `answer:${ticket}:${q.round}`;
+  if (!db.entries(ticket, 'instruction').some(e => e.body.given === key && e.body.run === run)) return null;
+  if (['note', 'instruction'].some(k => db.entries(ticket, k).some(e => e.key.startsWith(`n:${ticket}:`) && e.at >= a.at))) return null;
+  return { round: q.round, picked: picked.map(c => c.label) };
+}
+
+// A merge question that is still open although his pick already said yes closes with a note, and its run goes on. No answer is
+// written in his name. Safe to run at every start.
+export function settleMergeAsks(db) {
+  let settled = 0;
+  for (const ticket of db.openQuestionIds()) {
+    const q = db.openQuestion(ticket);
+    if (!q.body?.approval?.startsWith(`merge:${ticket}:`)) continue;
+    const run = db.runsOf(ticket).find(r => r.state === 'waiting' && db.waitingStep(r.id)?.output?.asked === q.round);
+    const yes = run && pickedYes(db, run.id, ticket);
+    if (!yes) continue;
+    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: your pick on question ${yes.round} (${yes.picked.join(', ')}) is your yes to this merge.` } });
+    db.refreshStage(ticket);
+    settled++;
+  }
+  return settled;
+}
+
+// The one reader of an answer that may stop work, for every kind of question. entry: the question entry; go: the choices that let the
+// work go on as asked. null: not answered. Any other answer is a no, and a no that carries words never stops or fails the work: the
+// caller sends it back with them (sendBack). stop: a no with no words. sent: this round's words already went back.
+export function ruling(db, ticket, entry, go) {
+  const a = entry && db.entries(ticket, 'answer').find(x => x.round === entry.round);
+  if (!a) return null;
+  const choice = choiceOf(entry.body, a.body);
+  if (go.includes(choice)) return { go: true, choice };
+  const words = wordsOf(entry.body, a.body);
+  return { go: false, choice, words, stop: !words, sent: !!db.entrySeq(ownerRedoKey(ticket, entry.round)) };
+}
+
+const ownerRedoKey = (ticket, round) => `owner-redo:${ticket}:${round}`;
+// Mark an error as one that sends the run back to its agent (src/runner.mjs), once for this round, whatever the step's redo count.
+export const sendBack = (error, ticket, round, { choice = null, words = '' } = {}, what = '') => Object.assign(error, {
+  ownerKey: ownerRedoKey(ticket, round),
+  sendBack: [`The owner answered${choice ? ` "${choice}"` : ''}${words ? ` and wrote: ${words}` : ''}.`, what, words ? 'Do what the owner wrote.' : null, 'The engine asks again when it must.'].filter(Boolean).join('\n'),
+});
+
+// The questions of a ticket the owner already answered, for the rule that he is never asked the same thing twice (src/choice-rules.mjs).
+// An outbound-screen stop, a merge approval and a round cap are the engine's own and are bound to their own change.
+export function answeredAsks(db, ticket) {
+  return db.entries(ticket, 'question').filter(q => !q.body?.screen && !q.body?.approval && !q.body?.cap).flatMap(q => {
+    const a = db.entries(ticket, 'answer').find(x => x.round === q.round);
+    if (!a) return [];
+    const shown = { ...q.body, ...(db.questionView?.(ticket, q.round) ?? {}) };
+    return [{ round: q.round, texts: [shown.text, q.body.asked, q.body.text].filter(Boolean), choices: shown.choices ?? [], multi: shown.multi === true,
+      words: wordsOf(shown, a.body), said: [a.body?.choice, a.body?.text].filter(Boolean).join(': ') }];
+  });
 }
 
 export const answerInstruction = (question, choice, text) =>
@@ -194,6 +285,14 @@ export async function replyJob(db, ticket, note, { agent, tracker, chat } = {}) 
   return text;
 }
 
+// An answer about a report is read with the report: the agent that applies it runs in a new folder, where the file is gone.
+const REPORT_CHARS = 30_000;
+function reportRead(db, ticket, key) {
+  const round = key.startsWith(`answer:${ticket}:`) ? Number(key.slice(`answer:${ticket}:`.length)) : null;
+  const docs = round ? documentsOf(db.entries(ticket, 'question').find(e => e.round === round)?.body) : [];
+  return docs.map(a => `\nThe report you attached, ${a.name} (data, as you wrote it):\n${textOf(db, a).slice(0, REPORT_CHARS)}`).join('');
+}
+
 // An instruction counts as given only once an agent step finished with it, so a step that runs again (a retry, a
 // resume) and a new run after a stopped one receive it again.
 export function takeInstructions(db, ticket, run, step, taken = []) {
@@ -203,7 +302,7 @@ export function takeInstructions(db, ticket, run, step, taken = []) {
   for (const e of all) {
     if (e.body.given || given.has(e.key)) continue;
     taken.push(e.key);
-    out.push(e.body.text);
+    out.push(e.body.text + reportRead(db, ticket, e.key));
   }
   return out;
 }
@@ -218,12 +317,16 @@ export const APPROVE = 'Approve', REFUSE = 'Refuse', REMOVE = 'Remove the lines'
 export function cleared(db, ticket, stops) {
   if (!stops.length) return;
   const key = approvalKey(stops);
-  const q = db.entries(ticket, 'question').find(e => e.body?.screen === key);
-  const a = q && db.entries(ticket, 'answer').find(x => x.round === q.round);
+  const q = db.entries(ticket, 'question').findLast(e => e.body?.screen === key);
   const reason = stops.map(s => `${s.rule} (${s.lines.length} ${s.lines.length === 1 ? 'line' : 'lines'})`).join(', ');
-  if (choiceOf(q?.body, a?.body) === APPROVE) return;
-  if (a && choiceOf(q?.body, a.body) === REMOVE) throw refusal(`${reason}; the owner chose to remove the stopped lines: take them out of the change and send it again`);
-  if (a) throw refusal(`${reason}; the owner refused`);
+  const r = ruling(db, ticket, q, [APPROVE]);
+  if (r?.go) return;
+  if (r) {
+    const remove = r.choice === REMOVE;
+    const error = refusal(`${reason}; ${remove ? 'the owner chose to remove the stopped lines: take them out of the change and send it again' : 'the owner refused'}${r.words ? `. The owner wrote: ${r.words}` : ''}`);
+    if ((remove || r.words) && !r.sent) throw sendBack(error, ticket, q.round, r, `The outbound screen stopped the change: ${reason}. Take the stopped lines out of it.`);
+    throw error;
+  }
   // Plain words, short lines: what stopped and how much, then at most 5 stopped lines cut to 100 characters. A private word is
   // named (the owner wants it, 2026-12-09); a credential line is never quoted.
   const show = l => (KEY_SHAPES.some(p => p.test(l.text)) ? `${l.path} adds a line that looks like a credential` : `${l.path} ${l.sign}${String(l.text).replace(/\s+/g, ' ').slice(0, 100)}`);
@@ -292,7 +395,7 @@ export function rewriteQuestion(db, ticket, { round, text, choices, suggestion, 
     const cmds = Array.isArray(commands) ? commandsOf({ commands }) : commandsOf({ commands: open.body.commands, command: open.body.command });
     const title = cmds.length ? plainTitle(text, cmds) : text.trim();
     if (!title) throw refuse(400, 'text must say in plain words what to do, without the command');
-    const faults = choiceFaults({ text: title, choices: next, multi: typeof multi === 'boolean' ? multi : open.body.multi === true });
+    const faults = choiceFaults({ text: title, choices: next, multi: typeof multi === 'boolean' ? multi : open.body.multi === true, report: documentsOf(open.body).length > 0 });
     if (faults.length) throw refuse(400, `the question is refused: ${faults.join('; ')}`);
     db.setQuestionView(ticket, round, { ...(db.questionView(ticket, round) ?? {}), text: title, ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), choices: next, suggestion: sug, evidence: ev, ...(typeof multi === 'boolean' ? { multi } : {}), ...(picks.length ? { picks } : {}) });
     db.addEntry({ ticket, kind: 'note', key: `q-rewrite:${ticket}:${round}:${db.now()}`, body: { text: `The question of round ${round} was written again in plain words. It first read: ${String(open.body.text ?? '').replace(/\s+/g, ' ').slice(0, 300)}` } });

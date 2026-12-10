@@ -3,12 +3,13 @@
 import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
-import { basename, extname } from 'node:path';
+import { basename, dirname, extname } from 'node:path';
 import { keep, pictured, unpictured, ASK_AGAIN } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings } from './picks.mjs';
-import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled } from './questions.mjs';
+import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, wordsOf, sendBack, answeredAsks } from './questions.mjs';
 import { httpError } from './http-error.mjs';
-import { choiceFaults, pairFaults, askAgain, isThing } from './choice-rules.mjs';
+import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
+import { isDocument, keepDocument, documentsOf, lostDocument } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
@@ -30,12 +31,16 @@ const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
 // Did a build change nothing? A ticket with no repository has nothing to push. Else the ticket's branch is compared with its
 // base, as the push step does. A read that fails says no: the push step then reads it again, and no work is skipped.
 async function changedNothing(adapters, ticket, out, step) {
-  if (adapters.githubFor && !ticket.repo) return true;
+  return (await branchMoved(adapters, ticket, out, step)) === false;
+}
+// true: the branch holds work. false: it holds none. null: it cannot be read now.
+async function branchMoved(adapters, ticket, out, step) {
+  if (adapters.githubFor && !ticket.repo) return false;
   try {
     const hub = adapters.githubFor?.(ticket) ?? adapters.github;
     const branch = step.branch ?? out.branch ?? branchFor(ticket.id, adapters.agent?.branchPrefix);
-    return (await hub?.changed?.({ branch, base: step.base, cwd: step.cwd, ticket: ticket.id })) === false;
-  } catch { return false; }
+    return (await hub?.changed?.({ branch, base: step.base, cwd: step.cwd, ticket: ticket.id })) ?? null;
+  } catch { return null; }
 }
 
 // The kind of a step's error decides retry or stop: transient (the step waits and tries again), conflict and checks-failed (the run goes
@@ -152,14 +157,22 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === round);
       if (!a) return { state: 'waiting', step: sid, asked: round };
       const q = db.entries(ticket.id, 'question').find(x => x.round === round)?.body;
-      // The answer is read here, so it is not also handed to a later agent step as an instruction.
-      giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${round}`]);
       // An answer that names no finding decides nothing (and a round that was not our question has no picks): ask once more.
       const found = q?.picks ?? findingsOf(made);
       if (found.length && (!q?.picks || picksOf(q, a.body ?? {}).unread)) {
         const again = await raise(db, ticket.id, pickQuestion(found, { again: true, repo: ticket.repo }), adapters, rules);
         db.setStep(run, sid, 'waiting', { picks: { round: again, out: made, ...(finish ? { finish } : {}) } });
         return { state: 'waiting', step: sid, asked: again };
+      }
+      // The answer is read here, so it is not also handed to a later agent step as an instruction. One that named no finding stays
+      // untaken, so its words reach the next agent step.
+      giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${round}`]);
+      // "None of these" with words would end the step and lose them: the agent gets them instead (src/questions.mjs, ruling).
+      const none = picksOf(q, a.body ?? {}).none ? wordsOf(q, a.body ?? {}) : '';
+      if (none) {
+        const e = sendBack(new Error('the owner sent the findings back'), ticket.id, round, { choice: a.body?.choice, words: none });
+        const back = redo(db, { run, runbook, ticket, step, sid, scope, to: step.id, text: e.sendBack, owner: e.ownerKey });
+        if (back) return back;
       }
       let filed;
       try { filed = await filePicks(db, adapters, rules, db.ticket(ticket.id) ?? ticket, round, q, a.body ?? {}, chosen); }
@@ -177,6 +190,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}) }, asked: stop, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: stop };
         }
+        const back = e?.sendBack && redo(db, { run, runbook, ticket, step, sid, scope, to: step.id, text: e.sendBack, owner: e.ownerKey });
+        if (back) return back;
         return failStep(db, run, sid, e, rules.classes);
       }
       const out = finish ?? { ...made, picked: filed, noChange: true }; // an audit changes nothing: no push or pull request follows
@@ -256,6 +271,24 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const dir = await dirOf();
           shots = out.attachments.map(f => keep(db, dir, f)).filter(Boolean);
           if (shots.length) db.recordInputs(run, step.id, { pictures: JSON.stringify(shots) });
+          // A report of one piece of an outcome: kept with its result, for the review that puts the whole report to the owner.
+          const documents = out.attachments.map(f => keepDocument(db, dir, f)).filter(Boolean);
+          if (documents.length) db.recordInputs(run, step.id, { documents: JSON.stringify({ result: String(out.result ?? '').slice(0, 1000), documents }) });
+        }
+        // An agent whose ticket says no repository change says `noChange`: nothing is pushed and no pull request opens. A branch
+        // that does hold commits goes back to it once, then fails, so such a change never goes out.
+        const later = runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push');
+        const claimed = step.kind === 'agent' && out?.status === 'done' && out.noChange === true && !!later;
+        let untouched = false;
+        if (claimed) {
+          const moved = await branchMoved(adapters, db.ticket(ticket.id) ?? ticket, out, later);
+          if (moved === true) {
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `no-change:${run}:${sid}`, body: { text: 'You ended with "noChange": true, and your branch holds commits. If the ticket says no repository change, take your commits back (reset the branch to where it started, keep your report uncommitted) and end the same way. If the change is wanted, leave out "noChange".' } })) continue;
+            return failStep(db, run, sid, Object.assign(new Error('the agent said noChange and its branch holds commits; nothing is pushed'), { kind: 'fatal' }), rules.classes);
+          }
+          untouched = moved === false;
+          const { noChange, ...rest } = out;
+          out = rest; // set again below, after the output is cut to its cap
         }
         const before = step.kind === 'agent' ? held() : null;
         if (before && !found.length) return await askPicks(before.found, capOutput(before.out, cap), before.shots);
@@ -280,7 +313,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         const push = step.kind === 'agent' && Array.isArray(out?.findings) && out.status === 'done' ? runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push') : null;
         const readOnly = !!push && await changedNothing(adapters, db.ticket(ticket.id) ?? ticket, out, push);
         out = capOutput(out, cap);
-        if ((required || readOnly) && !found.length && out && typeof out === 'object') out = { ...out, noChange: true };
+        if ((required || readOnly || untouched) && !found.length && out && typeof out === 'object') out = { ...out, noChange: true };
         if (found.length && (required || readOnly || before || await pickGated(adapters, ticket, runbook, gatedBy))) {
           const dir = found.some(f => f.image) ? await dirOf() : null;
           found = found.map(f => pictured(db, dir, f));
@@ -297,8 +330,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (isLocalFault(e)) throw e;
         noteProof(db, ticket, `${run}:${step.id}`, e?.proof);
         if (e?.blocked && e.question?.text) {
-          const { files = [], attachments: kept = [], ...q } = e.question;
-          const attached = [...kept, ...files.map(f => ({ hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }))];
+          const { files = [], attachments: kept = [], lost = [], ...q } = e.question;
+          // A report is kept with its title. One that is named and cannot be kept goes back to the agent: a question without it is no review.
+          const read = files.map(f => (isDocument(f) ? keepDocument(db, dirname(f), basename(f)) ?? { lost: basename(f) } : { hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
+          const missing = [...lost, ...read.filter(a => a.lost).map(a => a.lost)];
+          if (missing.length && step.kind === 'agent') {
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-report:${run}:${sid}`, body: { text: `${lostDocument(missing)} Your question was: ${q.text.slice(0, 1500)}` } })) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's report is not there: ${missing.join(', ')}`), { kind: 'fatal' }), rules.classes);
+          }
+          const attached = [...kept, ...read.filter(a => !a.lost)];
           // A choice names its picture: an attached file by its name (the page draws it), or a file of the worktree, which is kept.
           const dir = (q.choices ?? []).some(c => c?.image) ? await dirOf() : null;
           const given = q.choices ?? [];
@@ -313,12 +353,22 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-lacks:${run}:${sid}`, body: { text: `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.` } })) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}: ${q.text.slice(0, 1500)}`), { kind: 'fatal' }), rules.classes);
           }
+          // The owner is never asked what no answer can change, nor the same thing twice (src/choice-rules.mjs): the question is not
+          // shown, and the agent gets it back with what he already said.
+          const settled = step.kind === 'agent' ? settledFaults(q, answeredAsks(db, ticket.id)) : [];
+          if (settled.length) {
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-settled:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, body: { text: askSettled(q.text, settled) } })) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked again what is settled: ${settled.join('; ')}`), { kind: 'fatal' }), rules.classes);
+          }
           // One choice for each thing, each with its impact (src/choice-rules.mjs): an agent that bundles them is asked once more.
-          const faults = step.kind === 'agent' ? choiceFaults(q, { strict: true }) : [];
+          const faults = step.kind === 'agent' ? choiceFaults({ ...q, report: documentsOf({ attachments }).length > 0 }, { strict: true }) : [];
           if (faults.length) {
             if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-choices:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, body: { text: askAgain(q.text, faults) } })) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's question was refused twice: ${faults.join('; ')}`), { kind: 'fatal' }), rules.classes);
           }
+          // A report with no ways to apply it goes back once; after that the question is asked as it is, report and all.
+          const unapplied = step.kind === 'agent' ? reportFaults(q, documentsOf({ attachments }).length) : [];
+          if (unapplied.length && db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-apply:${run}:${sid}`, body: { text: askAgain(q.text, unapplied) } })) continue;
           // Pictures go back once for each question, whatever is wrong with them: pairs attached with no choice for each (the guess
           // reads file names), or a pick of several seen things with a picture missing. Then the question is asked as it is.
           const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
@@ -335,6 +385,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return holdTransient(db, { run, sid, prior, e, policy });
         const waiting = step.kind === 'agent' ? held() : null;
         if (waiting) return await askPicks(waiting.found, waiting.out, waiting.shots);
+        if (e?.sendBack) {
+          const to = (step.kind === 'agent' ? step : runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent'))?.id;
+          const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack, owner: e.ownerKey });
+          if (back) return back;
+        }
         if (tries++ < (step.retries ?? 0)) continue;
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail,
@@ -377,15 +432,16 @@ function failStep(db, run, sid, e, classes) {
 }
 
 // Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the same worktree.
-// maxRedo (default 2) bounds the redos each step asks for in a run; null once it is used up.
-function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head }) {
+// maxRedo (default 2) bounds the redos each step asks for in a run; null once it is used up. owner: the key of an answer of the
+// owner that sends the work back; each answer does so once and is not counted, since only a new answer makes another.
+function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner }) {
   const target = runbook.steps.findIndex(s => s.id === to);
   const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
-  if (target < 0 || redos >= (step.maxRedo ?? 2)) return null;
+  if (target < 0 || (owner ? db.entrySeq(owner) : redos >= (step.maxRedo ?? 2))) return null;
   // The instruction and every step reset are one transaction: a cut part-way (a lost claim, SQLITE_BUSY, a crash)
   // leaves no redo at all, never a reset agent step with the push and pull request steps still done.
   db.tx(() => {
-    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}) } });
+    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}) } });
     for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
   });
   return { state: 'waiting', step: sid, redo: to };
