@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { keep, pictured, unpictured, ASK_AGAIN } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings } from './picks.mjs';
-import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, wordsOf, sendBack, answeredAsks } from './questions.mjs';
+import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, wordsOf, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument } from './documents.mjs';
@@ -155,6 +155,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         chosen[repoAsk.key] = named;
       }
       const a = db.entries(ticket.id, 'answer').find(x => x.round === round);
+      if (!a && pickClosed(db, ticket.id, round)) { const o = finish ?? made; db.setStep(run, sid, 'done', o); outputs[step.id] = o; continue; }
       if (!a) return { state: 'waiting', step: sid, asked: round };
       const q = db.entries(ticket.id, 'question').find(x => x.round === round)?.body;
       // An answer that names no finding decides nothing (and a round that was not our question has no picks): ask once more.
@@ -314,7 +315,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         const readOnly = !!push && await changedNothing(adapters, db.ticket(ticket.id) ?? ticket, out, push);
         out = capOutput(out, cap);
         if ((required || readOnly || untouched) && !found.length && out && typeof out === 'object') out = { ...out, noChange: true };
-        if (found.length && (required || readOnly || before || await pickGated(adapters, ticket, runbook, gatedBy))) {
+        // A pick he made once in this review is not asked again by a later ticket of it (src/questions.mjs, pickedBefore).
+        const had = found.length && runbook.id !== 'audit' && runbook.asks !== true ? pickedBefore(db, ticket.id) : null;
+        if (had) {
+          db.addEntry({ ticket: ticket.id, kind: 'note', key: `picked-before:${run}:${sid}`, body: { text: `No new pick: you already picked on ${had.ticket} (${had.said}). ${found.length} listed again: ${found.map(f => f.title || f.key).join('; ')}`.slice(0, 1500) } });
+          if (readOnly && out && typeof out === 'object') out = { ...out, noChange: true };
+        } else if (found.length && (required || readOnly || before || await pickGated(adapters, ticket, runbook, gatedBy))) {
           const dir = found.some(f => f.image) ? await dirOf() : null;
           found = found.map(f => pictured(db, dir, f));
           const bare = unpictured(found);
@@ -356,6 +362,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // The owner is never asked what no answer can change, nor the same thing twice (src/choice-rules.mjs): the question is not
           // shown, and the agent gets it back with what he already said.
           const settled = step.kind === 'agent' ? settledFaults(q, answeredAsks(db, ticket.id)) : [];
+          const had = step.kind === 'agent' && asksWhichFixes(q) ? pickedBefore(db, ticket.id) : null;
+          if (had) settled.push(`the owner already picked on ${had.ticket}: ${had.said}`);
           if (settled.length) {
             if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-settled:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, body: { text: askSettled(q.text, settled) } })) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked again what is settled: ${settled.join('; ')}`), { kind: 'fatal' }), rules.classes);
