@@ -87,8 +87,8 @@ test('a failed source says a fixed sentence, never what the command printed; a g
 test('units from cswap count one hundred per login, keep an unread one in the total and leave out one that needs a login', async () => {
   const now = Date.parse('2026-01-10T12:00:00Z');
   const list = { accounts: [
-    { number: 1, usageStatus: 'unavailable', email: 'a@example.com' },
-    { number: 2, usageStatus: 'ok', email: 'b@example.com', organizationName: 'Org', usage: { sevenDay: { pct: 95, resetsAt: '2026-01-12T00:00:00Z' } } },
+    { number: 1, usageStatus: 'unavailable', email: 'a-noreply@example.com' },
+    { number: 2, usageStatus: 'ok', email: 'b-noreply@example.com', organizationName: 'Org', usage: { sevenDay: { pct: 95, resetsAt: '2026-01-12T00:00:00Z' } } },
     { number: 3, usageStatus: 'ok', usage: { sevenDay: { pct: 60, resetsAt: '2026-01-09T00:00:00Z' } } },
     { number: 4, usageStatus: 'relogin_required' },
   ] };
