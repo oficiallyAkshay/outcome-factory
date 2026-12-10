@@ -150,8 +150,8 @@ const repoOf = (repos, name) => (Object.hasOwn(repos, name) ? repos[name] : unde
 export function routedAgent(repos, cfg) {
   const made = {};
   const forRepo = name => {
-    // An outcome review has no repository of its own: it reads and writes tickets only, so it runs in a plain folder.
-    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, cwd: cfg.cwd ?? tmpdir() }));
+    // An outcome review has no repository of its own: it runs in a plain folder, one for each run, where it may write its report.
+    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined }, cfg.cwd ? {} : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo') }));
     const r = repoOf(repos, name);
     if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
     return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined }));
@@ -163,7 +163,7 @@ export function routedAgent(repos, cfg) {
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
     finish: async ctx => {
-      if (repoOf(repos, ctx.ticket?.repo)) return forRepo(ctx.ticket.repo).finish?.(ctx);
+      if (!ctx.ticket?.repo || repoOf(repos, ctx.ticket.repo)) return forRepo(ctx.ticket?.repo).finish?.(ctx);
       for (const a of Object.values(made)) await a.finish?.(ctx);
     },
     limitMs: step => cliAgent(cfg).limitMs(step),
