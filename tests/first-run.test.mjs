@@ -39,8 +39,8 @@ test('the default load guard lets a normally busy machine start work', async () 
   assert.equal((await p.busy()).busy, false);
 });
 
-test('the build agent runs only the tests it touched, never a whole suite, and leaves the push to the engine', () => {
+test('the build agent runs only the tests it touched, never a whole suite, and never pushes the default branch or merges', () => {
   const text = readFileSync(join(root, 'template', 'index', 'build.md'), 'utf8');
   assert.match(text, /never run a whole suite/i);
-  assert.match(text, /do not push/i);
+  assert.match(text, /never push the default branch and never merge/i);
 });

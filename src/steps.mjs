@@ -1,9 +1,9 @@
 import { resolve as resolvePath } from 'node:path';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { raise, choiceOf } from './questions.mjs';
+import { raise, ruling, sendBack, answeredAsks } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { choiceFaults, askAgain } from './choice-rules.mjs';
+import { choiceFaults, askAgain, settledFaults, askSettled } from './choice-rules.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
 import { fileTree } from './outcome-file.mjs';
@@ -21,17 +21,11 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
   if (!ticket.roles?.includes('owner-review')) return;
   const approval = `merge:${ticket.id}:${n}`;
   const q = db.entries(ticket.id, 'question').findLast(e => e.body?.approval === approval);
-  const a = q && db.entries(ticket.id, 'answer').find(x => x.round === q.round);
-  if (choiceOf(q?.body, a?.body) === 'Merge it') return;
-  // A no with words is work to do, not a stop: the run goes back with them once, and the next change is asked about again.
-  if (a) {
-    const note = String(a.body?.text ?? '').trim(), sent = `sent-back:${approval}:${q.round}`;
-    if (!note) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
-    if (!db.entrySeq(sent)) {
-      db.addEntry({ ticket: ticket.id, kind: 'finding', key: sent, body: { note } });
-      throw Object.assign(new Error('the owner sent the change back'), { kind: 'fatal', sendBack: `The owner did not approve the merge and wrote: ${note}\nDo what the owner wrote in this branch and commit. The engine pushes and asks the owner again.` });
-    }
-  }
+  // A no with words is work to do, not a stop (ruling): the run goes back with them, and the next change is asked about again.
+  const r = ruling(db, ticket.id, q, ['Merge it']);
+  if (r?.go) return;
+  if (r?.stop) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
+  if (r && !r.sent) throw sendBack(Object.assign(new Error('the owner sent the change back'), { kind: 'fatal' }), ticket.id, q.round, r, 'The merge is not approved. Change this branch and commit.');
   const make = Object.values(outputs).find(o => o?.attachments?.length);
   const dir = make && (await adapters.agent?.dir?.({ run, ticket }));
   // A redo (a merge of main) may name no picture: the newest pictures any run of this ticket kept go with the question.
@@ -164,8 +158,11 @@ export function builtins(adapters, rules = {}) {
 // An error the review step is sent back for once: `reask` is the instruction its agent reads on the second try.
 const reask = (message, text) => Object.assign(new Error(message), { reask: text });
 
-// A review's question that bundles its choices goes back to the review step (src/choice-rules.mjs); with no redo left the step fails.
-function refuseChoices(q) {
+// A review's question that bundles its choices, or that the owner has settled, goes back to the review step (src/choice-rules.mjs);
+// with no redo left the step fails.
+function refuseChoices(db, ticket, q) {
+  const settled = settledFaults(q, answeredAsks(db, ticket));
+  if (settled.length) throw reask(`the review's question was refused: ${settled.join('; ')}`, `${askSettled(q.text, settled)} Send the whole RESULT line again.`);
   const faults = choiceFaults(q, { strict: true });
   if (faults.length) throw reask(`the review's question was refused: ${faults.join('; ')}`, `${askAgain(q.text, faults)} Send the whole RESULT line again.`);
 }
@@ -211,7 +208,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const missing = plans.some(x => x.ok && usesCovers(x.plan)) ? owed.filter(k => !accounted.has(k)) : [];
     if (missing.length && !asked) throw reask(`the plan leaves out picked findings: ${missing.join(', ')}`, `Your plan does not account for these picked findings: ${missing.join(', ')}. Cover each in a ticket's \`covers\`, list it in \`skipped\` (with why), or ask about it in \`ask\`. Send the whole RESULT line again.`);
     // A question in the plan is checked before anything is filed, so a refused one leaves no half-filed plan.
-    for (const x of plans) if (x.ok && x.plan.ask) refuseChoices(x.plan.ask);
+    for (const x of plans) if (x.ok && x.plan.ask) refuseChoices(db, ticket.id, x.plan.ask);
     const filed = [], refused = [];
     // A plan for the owner's picks (a filing-only run, or a plan that accounts for a pick) is the fixing goal: it sits BESIDE this
     // outcome, extends the fix outcome an earlier filing made, and files approved work (owner, 2026-12-09).
@@ -262,7 +259,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   }
   if (r.verdict === 'ask') {
     const q = r.question ?? {};
-    refuseChoices({ ...q, text: q.text ?? r.result });
+    refuseChoices(db, ticket.id, { ...q, text: q.text ?? r.result });
     await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, command: q.command, commands: q.commands }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }

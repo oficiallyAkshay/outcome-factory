@@ -15,7 +15,7 @@ import { pairsIn } from '../src/choice-rules.mjs';
 const dir = mkdtempSync(join(tmpdir(), 'of-pairs-'));
 for (const f of ['pair-1.png', 'pair-2.png']) writeFileSync(join(dir, f), 'picture');
 
-const LONG = 'Can the engine push the local review branch and post the pictures on the earlier ticket? This run may not push. '
+const LONG = 'Do you want the pictures of both changes kept on the earlier ticket? This run may not push. '
   + 'There are two commits, one for each finding, and nothing is merged. I took the pictures in a browser at two widths.';
 const asks = (over = {}) => ({ status: 'blocked', result: 'Which fixes do you want?', suggestion: 'Both', evidence: 'two commits', attachments: ['pair-1.png', 'pair-2.png'], ...over });
 const LOOSE = asks({ choices: ['Push', 'Hold'] });
@@ -36,7 +36,7 @@ async function build(replies) {
 test('a paragraph from a blocked agent becomes a short title, with the rest as evidence', async () => {
   const { db } = await build([asks({ result: LONG, attachments: [], choices: ['Push', 'Hold'] })]);
   const q = db.openQuestion('L-1').body;
-  assert.equal(q.text, 'Can the engine push the local review branch and post the pictures on the earlier ticket?');
+  assert.equal(q.text, 'Do you want the pictures of both changes kept on the earlier ticket?');
   assert.match(q.evidence[0], /^This run may not push\. .*two widths\.$/);
   assert.equal(q.evidence[1], 'two commits');
   answer(db, 'L-1', { round: 1, choice: 'Push' });

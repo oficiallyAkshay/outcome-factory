@@ -44,7 +44,9 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const pol = cfg.policy ?? resolvePolicy();
   const lim = { callMs: pol.callTimeout, pushMs: pol.pushTimeout, grace: pol.killGrace };
   // The planner's model call ends 20 s before the API route's deadline (api.modelSeconds), so a longer deadline reaches the call too.
-  const agentCfg = { policy: pol, completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
+  // What an agent run's own push is screened with (adapters/agent/push-guard.mjs).
+  const guard = { screen: cfg.screen ?? {}, repo: a.github?.repo, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
+  const agentCfg = { guard, policy: pol, completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }) };
   const adapters = {
     tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: Object.keys(a.repos) }), ...a.tracker })
@@ -76,7 +78,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
 export function screened(adapters, { screen = {}, db } = {}) {
   const gate = (ticket, stops) => {
     if (!stops.length) return;
-    if (!db || !ticket) throw refusal(`${stops.map(s => s.rule).join(', ')}; there is no ticket to ask`);
+    if (!db || !ticket) throw Object.assign(refusal(`${stops.map(s => s.rule).join(', ')}; there is no ticket to ask`), { stops });
     cleared(db, ticket, stops);
   };
   const closed = async g => (await g.visibility?.()) === 'private'; // the destination repository is private
@@ -152,7 +154,7 @@ export function routedAgent(repos, cfg) {
     if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, cwd: cfg.cwd ?? tmpdir() }));
     const r = repoOf(repos, name);
     if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
-    return (made[name] ??= cliAgent({ ...cfg, repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined }));
+    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined }));
   };
   return {
     name: cfg.preset ?? 'claude-code',
