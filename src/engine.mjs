@@ -33,7 +33,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   if (db?.raw) settleMergeAsks(db); // a merge question his earlier pick already answered closes, and its run goes on
   if (db?.raw) settleRepicks(db); // a pick he already made in the same review is not asked again
   db?.refreshStages?.();
-  rescanOnce(db, 3); // a derived job, a cancelled issue and a parent change the older pull skipped: read the whole tracker once
+  rescanOnce(db, 4); // a ticket with no repo now keeps its job (src/unstick.mjs): read the whole tracker once so stored ones take it
   const a = { ...cfg.adapters, ...(!cfg.adapters?.agent && Object.hasOwn(PRESETS, co.agent) && { agent: { preset: co.agent } }) };
   const swap = !co.logins || co.logins === 'claude-swap';
   // adapters.accounts: the pool agent runs draw from (see adapters/accounts). Not set: the logins cswap holds,
