@@ -20,17 +20,25 @@ const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.n
 async function ownerYes(db, run, ticket, outputs, n, adapters) {
   if (!ticket.roles?.includes('owner-review')) return;
   const approval = `merge:${ticket.id}:${n}`;
-  const q = db.entries(ticket.id, 'question').find(e => e.body?.approval === approval);
+  const q = db.entries(ticket.id, 'question').findLast(e => e.body?.approval === approval);
   const a = q && db.entries(ticket.id, 'answer').find(x => x.round === q.round);
   if (choiceOf(q?.body, a?.body) === 'Merge it') return;
-  if (a) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
+  // A no with words is work to do, not a stop: the run goes back with them once, and the next change is asked about again.
+  if (a) {
+    const note = String(a.body?.text ?? '').trim(), sent = `sent-back:${approval}:${q.round}`;
+    if (!note) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
+    if (!db.entrySeq(sent)) {
+      db.addEntry({ ticket: ticket.id, kind: 'finding', key: sent, body: { note } });
+      throw Object.assign(new Error('the owner sent the change back'), { kind: 'fatal', sendBack: `The owner did not approve the merge and wrote: ${note}\nDo what the owner wrote in this branch and commit. The engine pushes and asks the owner again.` });
+    }
+  }
   const make = Object.values(outputs).find(o => o?.attachments?.length);
   const dir = make && (await adapters.agent?.dir?.({ run, ticket }));
   // A redo (a merge of main) may name no picture: the newest pictures any run of this ticket kept go with the question.
   const kept = make ? [] : db.runsOf(ticket.id).flatMap(r => db.runInputs(r.id)).filter(i => i.role === 'pictures').slice(-1).flatMap(i => JSON.parse(String(db.blob(i.hash).data)));
   throw Object.assign(new Error(`pull request ${n} waits for the owner's yes`), { blocked: true, question: { approval, class: 'brand',
     text: `This change is for your look. Merge it? ${ticket.title ?? ticket.id}`,
-    choices: [{ label: 'Merge it', description: 'The change goes live as shown.' }, { label: 'Do not merge', description: 'Nothing changes. The run stops.' }],
+    choices: [{ label: 'Merge it', description: 'The change goes live as shown.' }, { label: 'Do not merge', description: 'With a note, the work goes back to be fixed. With no note, the run stops.' }],
     suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [], ...(kept.length ? { attachments: kept } : {}) } });
 }
 
