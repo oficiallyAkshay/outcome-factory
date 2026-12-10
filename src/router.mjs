@@ -237,7 +237,11 @@ export function explainer(db, L, { paused = false } = {}) {
   const state = () => (s ??= planState(db, inMode(L, 'live')));
   return t => {
     if (t.stage === 'done') return 'done';
-    if (t.stage === 'running') return 'running now';
+    // A run sent back to an earlier step reads as running and holds no slot until it is picked again: say what it waits for.
+    if (t.stage === 'running') {
+      const back = db.runsOf(t.id).some(r => r.state === 'waiting' && !db.waitingStep(r.id)) && !db.runsOf(t.id).some(r => r.state === 'running');
+      return back ? `not running: ${holdReason(db, { ...t, stage: 'ready' })?.text ?? 'waits for a free slot to go on'}` : 'running now';
+    }
     if (db.openQuestion(t.id)) return 'Waits for your answer';
     const hold = holdReason(db, t);
     if (hold && hold.code !== 'blocked') return hold.text;

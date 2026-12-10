@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { schedule, inMode as modeLayout, ideal, board, mayMove } from './router.mjs';
+import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason } from './router.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer } from './questions.mjs';
@@ -386,13 +386,19 @@ export function createController(db, cfg) {
       if (said?.text !== text) db.alarm({ key: 'engine:outage', text });
     } else if (said) db.clearAlarm('engine:outage');
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it
+    const dead = new Map(); // run id -> [ticket, why]: a run to go on that no plan will ever pick
     for (const r of db.runsIn('waiting')) {
       if (db.openQuestion(r.ticket) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       if (held?.output?.kind === 'transient') outage = true;
       // No step left to wait on (a redo after failed checks): the run goes back to agent work, which needs a slot.
       // It resumes only when the planner would pick its ticket, so withdraw() never cancels it on the next tick.
-      if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) continue;
+      if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) {
+        // A wait for a slot, a blocker or a child ends by itself. A ticket with no job never does: say so.
+        const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
+        if (why?.code === 'nojob' || why?.code === 'gate') dead.set(r.id, [r.ticket, why.text]);
+        continue;
+      }
       const out = held?.output ?? {};
       const due = !held || db.now() >= waitAt(held) || (!out.retryAt && (db.entries(r.ticket, 'answer').some(a => a.at >= held.at)
         || (out.wake && db.eventSeen(r.ticket, held.at, out.wake))));
@@ -400,6 +406,9 @@ export function createController(db, cfg) {
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
       launch(r.id); started++;
     }
+    const known = new Set(db.alarms().filter(a => a.key.startsWith('stuck:')).map(a => a.key));
+    for (const [id, [ticket, why]] of dead) if (!known.delete(`stuck:${id}`)) db.alarm({ key: `stuck:${id}`, ticket, text: `The run of ${ticket} cannot go on: ${why}. Give the ticket a repository or a job, or cancel the run.` });
+    for (const key of known) db.clearAlarm(key);
     // A busy machine starts no new slots this tick. A guard that hangs or fails reads as not busy: one stuck read must not stall the tick chain.
     const load = guard ? await bound(Promise.resolve().then(guard)).catch(e => { log(`load guard not read, taken as not busy: ${e.message ?? e}`); return null; }) : null;
     if (load?.busy) log(`busy, no new slots: ${load.reason}`);

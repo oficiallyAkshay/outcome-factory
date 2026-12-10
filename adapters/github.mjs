@@ -272,6 +272,18 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       }
       throw last;
     },
+    // Merges now a pull request the host calls ready, with the same checks as merge(): each method the repository allows
+    // in turn. Answers 'merged', or in words why it is not ready.
+    async mergeIfReady(number) {
+      const p = await json('pr', 'view', String(number), '--json', 'mergeStateStatus');
+      if (p?.mergeStateStatus !== 'CLEAN') return `the host says ${String(p?.mergeStateStatus ?? 'nothing').toLowerCase()}`;
+      let last;
+      for (const m of await allowed()) {
+        try { return await this.merge(number, { method: m }); }
+        catch (e) { last = e; if (isRateFault(e) || !NOT_ALLOWED.test(String(e.message))) throw e; }
+      }
+      throw last;
+    },
     async rerun(detailsUrl) {
       const id = runIdOf(String(detailsUrl));
       if (id) await gh('run', 'rerun', id, '--failed');
