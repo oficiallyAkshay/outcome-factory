@@ -1,8 +1,8 @@
 // Hero: one card that reshapes through every level. Ticket, done-when line, outcome, compound outcome, and again.
 // The card is one element for the whole loop. Nothing is swapped: parts inside it move, and the frame grows or shrinks around them.
 (function () {
-  const root = document.querySelector('#hero .cp-stage'); if (!root) return;
-  const rail = [...document.querySelectorAll('#hero .cp-rail li')], cap = document.querySelector('#hero .cp-cap');
+  const root = document.querySelector('.compound .cp-stage'); if (!root) return;
+  const rail = [...document.querySelectorAll('.compound .cp-rail li')], cap = document.querySelector('.compound .cp-cap');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const speed = Number(new URLSearchParams(location.search).get('slow')) || 1;
   let token = 0;

@@ -644,3 +644,14 @@ h2.big { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.04
 .brandrow { display: inline-flex; align-items: center; }
 .btn .abadge { display: inline-block; margin-left: 10px; padding: 2px 8px; border-radius: 999px; font-size: .62em; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; border: 1px solid currentColor; opacity: .7; vertical-align: middle; }
 .finale .ff-bar { position: relative; z-index: 1; max-width: 620px; margin: 34px auto 0; text-align: left; }
+
+/* Page structure: hero placeholder, feature eyebrows, closing with the demo */
+.herohold h1.big { font-size: clamp(48px, 7.5vw, 120px); font-weight: 600; letter-spacing: -.045em; line-height: .98; }
+.herohold .sub { margin: 22px auto 0; max-width: 36em; text-align: center; }
+.herohold .btns { justify-content: center; margin-top: 30px; }
+.eyebrow { margin: 0 0 18px; font-size: 13px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8fd08e; }
+.eyebrow span { color: #8a857c; margin-left: 10px; }
+.scene.closing { padding: clamp(90px, 14vh, 160px) 20px 36px; text-align: center; }
+.scene.closing2 { padding: 44px 20px clamp(80px, 12vh, 140px); text-align: center; }
+.scene.closing2 .cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+.scene.closing2 .ff-bar { max-width: 620px; margin: 34px auto 0; text-align: left; }

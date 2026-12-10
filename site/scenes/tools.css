@@ -1,0 +1,22 @@
+.toolwall { width: min(1040px, 100%); margin: 48px auto 0; text-align: left; position: relative; z-index: 1; }
+.tw-group { display: grid; grid-template-columns: minmax(200px, 300px) 1fr; gap: 12px 36px; align-items: center; padding: 22px 0; border-top: 1px solid #26241f; }
+.tw-group:last-of-type { border-bottom: 1px solid #26241f; }
+.tw-head h3 { margin: 0 0 6px; font-size: 18px; font-weight: 600; color: #ececec; letter-spacing: -0.01em; }
+.tw-head p { margin: 0; font-size: 15px; line-height: 1.45; color: #9a958b; }
+.tw-tiles { display: flex; flex-wrap: wrap; gap: 12px; }
+.tw-tile { width: 132px; height: 96px; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: #0f0f0f; border: 1px solid #26241f; border-radius: 10px; transition: transform .25s ease, border-color .25s ease, background .25s ease; }
+.tw-tile:hover { transform: translateY(-3px); border-color: #3a372f; background: #151513; }
+.tw-logo { display: block; width: 34px; height: 34px; background: #ececec; -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
+.tw-mono { display: grid; place-items: center; width: 34px; height: 34px; border: 1.5px solid #6b675d; border-radius: 8px; font-style: normal; font-size: 14px; font-weight: 700; color: #cfcac1; letter-spacing: 0; }
+.tw-name { font-size: 14px; font-weight: 500; color: #cfcac1; white-space: nowrap; }
+.tw-line { margin: 34px 0 0; text-align: center; font-size: 19px; line-height: 1.4; color: #cfcac1; }
+.toolwall.armed .tw-tile { opacity: 0; transform: translateY(14px); }
+.toolwall.armed.in .tw-tile { opacity: 1; transform: none; transition: opacity .6s ease var(--d, 0ms), transform .6s ease var(--d, 0ms), border-color .25s ease, background .25s ease; }
+.toolwall.armed.in .tw-tile:hover { transform: translateY(-3px); transition-delay: 0ms; }
+.toolwall.still .tw-tile, .toolwall.still .tw-tile:hover { transition: none; transform: none; }
+@media (max-width: 760px) {
+  .tw-group { grid-template-columns: 1fr; padding: 20px 0; }
+  .tw-tiles { gap: 10px; }
+  .tw-tile { width: calc(50% - 5px); max-width: 160px; }
+}
+@media (prefers-reduced-motion: reduce) { .tw-tile { transition: none !important; } }
