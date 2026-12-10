@@ -2,6 +2,7 @@
 
 ## Next
 
+- Findings an agent lists again after your pick on the same ticket make no second pick (owner, 2026-12-10).
 - An agent can no longer ask which fixes you want on a ticket where you already picked and wrote nothing to change, however it words the question (owner, 2026-12-10).
 - A "Do not merge" note you have answered past is no longer sent to the agent again; before, it could ask you the same pick a second time (owner, 2026-12-10).
 - His pick is his yes across one review (owner, 2026-12-10): a later ticket or run of a review no longer asks "Merge it?" for pictured fixes he already picked, and "none, skip" to further fixes leaves the earlier pick standing. It still asks when he wrote what to change, said no to a merge, or the picks had no picture. An open merge question already answered this way closes when the engine starts.

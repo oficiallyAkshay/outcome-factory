@@ -1,7 +1,7 @@
 import { resolve as resolvePath } from 'node:path';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { raise, ruling, sendBack, answeredAsks, pickedYes, reviewYes } from './questions.mjs';
+import { raise, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { keep } from './pictures.mjs';
@@ -183,6 +183,8 @@ const reask = (message, text) => Object.assign(new Error(message), { reask: text
 // with no redo left the step fails.
 function refuseChoices(db, ticket, q) {
   const settled = settledFaults(q, answeredAsks(db, ticket));
+  const had = asksWhichFixes(q) ? pickedBefore(db, ticket, { own: true }) : null;
+  if (had) settled.push(`the owner already picked on ${had.ticket}: ${had.said}`);
   if (settled.length) throw reask(`the review's question was refused: ${settled.join('; ')}`, `${askSettled(q.text, settled)} Send the whole RESULT line again.`);
   const faults = choiceFaults(q, { strict: true });
   if (faults.length) throw reask(`the review's question was refused: ${faults.join('; ')}`, `${askAgain(q.text, faults)} Send the whole RESULT line again.`);
