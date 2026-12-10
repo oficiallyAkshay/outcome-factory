@@ -668,6 +668,7 @@ function story3() {
     if (ou) ou.el.remove();
     ou = U.outcomeNode({ id: 'OF-60', title: GOAL.split('. ')[0].replace(/\.$/, ''), width: 420, open: true, lines: OUTS.map(([t]) => ({ text: t, tickets: ['o'] })) });
     ou.el.classList.add('oc-keep');
+    ou.setSelected(true);
     onode.prepend(ou.el);
     osig = [];
     dItems = OUTS.map(([t, , k]) => { const li = el('li'); li.append(el('i'), el('span', `hl k${k} on`, t)); outs.append(li); return li; });
@@ -852,6 +853,7 @@ function story3() {
       const met = !!st.done[pid], sg = t + met;
       if (osig[i] !== sg) { osig[i] = sg; ou.setLine(i, { text: t, met, tickets: [met ? 'd' : 'o'] }); }
     });
+    ou.el.classList.add('sel', 'oc-keep');
     ou.el.querySelectorAll('.oc-row').forEach((r, i) => { r.style.visibility = i < st.outs ? '' : 'hidden'; });
     outs.classList.toggle('on', !!st.docked);
     dItems.forEach((li, i) => li.classList.toggle('ok', !!st.done[OUTS[i][1]]));

@@ -163,3 +163,5 @@
 
 /* A question's reasons sit inside the suggested option's own row, under its title. */
 .v3demo .story .qnode .opw .ot .why { margin: 6px 0 2px 0; }
+
+.v3demo .story .onode .port { display: none; }

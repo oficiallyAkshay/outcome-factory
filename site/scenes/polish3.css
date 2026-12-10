@@ -168,7 +168,9 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .nav nav a.strong { margin-left: var(--s-2); padding: 0 var(--s-4); background: var(--tx-1); color: var(--tx-ink); font-weight: var(--fw-medium); box-shadow: var(--sh-stack), inset 0 1px 0 rgba(255, 255, 255, .5); }
 :root .nav nav a.strong:hover { background: #fff; color: var(--tx-ink); }
 :root .nav nav a.strong:active { background: #e3dfd7; transform: translateY(1px); }
-@media (max-width: 700px) { :root .nav { top: 8px; height: 52px; padding-left: var(--s-4); } :root .nav .alpha { display: none; } }
+/* v3.css hides the text links under 700px; the display:inline-flex above would undo it, so say it again with the same weight. */
+:root .nav .brand, :root .nav .brand .wm { white-space: nowrap; }
+@media (max-width: 700px) { :root .nav { top: 8px; height: 52px; padding-left: var(--s-4); } :root .nav .alpha { display: none; } :root .nav nav a:not(.strong) { display: none; } :root .nav nav a.strong { margin-left: 0; } }
 
 /* ==========================================================================
    7. HERO: copy legibility over the picture (HASTKALA CT29 contrast against the lightest colour behind; LS12; CT27 art keeps its colour)
@@ -186,6 +188,8 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .ffwrap .footfall-footer { --k-mute: var(--tx-3); --k-line: var(--ln-3); }
 :root .closer .ffwrap { margin-top: var(--s-8); --k-line: var(--ln-3); }
 :root .closer .ffwrap .footfall-footer { border-top: 1px solid var(--ln-2); padding: var(--s-4) 0; gap: var(--s-4) var(--s-8); }
+/* the shrunk demo overlaps the hero by 22vh: on narrow screens the copy block is taller than the picture, so the hero grows and keeps the strip clear of the demo (HASTKALA DN04: nothing clipped) */
+@media (max-width: 560px) { :root .v3hero { height: auto; min-height: max(620px, calc(100vh - 100px)); padding-bottom: calc(22vh + var(--s-4)); } }
 @media (max-width: 700px) {
   :root .v3copy .sub { max-width: 20em; }
   :root .v3copy .ffhero { display: block; padding: 0 var(--s-4); }

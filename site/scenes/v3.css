@@ -23,9 +23,6 @@
 .closer .ffwrap .footfall-footer { flex-wrap: wrap; gap: 22px 32px; border-top: 1px solid #26241f; }
 /* brand mark */
 .brand .inf { width: 26px; height: 15px; margin-right: 9px; color: #8fd08e; vertical-align: -2px; }
-/* idle demo: everything behind the chooser is blurred, panel included */
-.v3demo .story .stage.idle .win { opacity: 1; filter: none; }
-.v3demo .story .stage.idle .win > * { opacity: .45; filter: blur(7px); }
 /* button icons */
 .btn .bi { width: 1.05em; height: 1.05em; margin-right: .5em; vertical-align: -.16em; flex: none; }
 /* Footfall strip never runs past its column */
@@ -45,3 +42,5 @@
 /* one left edge: header bar, hero text and the shrunk demo share a 1240px column */
 .v3copy { padding-left: max(16px, calc((100vw - 1240px) / 2)); max-width: none; }
 .v3copy h1, .v3copy .sub { max-width: 780px; }
+/* the idle demo window stays solid over the picture */
+.v3demo .story .stage.idle.idle .win { opacity: 1; filter: none; }
