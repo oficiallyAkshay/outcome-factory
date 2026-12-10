@@ -1,6 +1,6 @@
 // A ticket's roles, read from its role record. The Nirman board keeps the record as a link attachment on the issue:
 // https://nirman-role.invalid/1/<id>?roles=<a,b>[&...]&at=<ms>. The link Linear made last is the whole record (a newer link
-// without a role ends it). The engine only reads it: it never writes one. Pure.
+// without a role ends it). The engine writes one only for a ticket it files with roles (adapters/tracker/linear.mjs). Pure.
 export const ROLE_HOST = 'https://nirman-role.invalid/';
 
 // The roles that make an audit ticket's findings go to the owner as a pick before anything is filed (owner, 2026-12-09).
@@ -20,3 +20,23 @@ export function rolesOf(links = []) {
 }
 
 export const isPickGated = roles => (roles ?? []).some(r => PICK_ROLES.includes(r));
+
+// Does a ticket's own text say its job ends by bringing the owner a choice ("show all five and ask which to build", "bring the owner
+// three options", a Done-when line "The owner picked one", "Owner review: yes")? Such a ticket carries the owner-review role however it
+// was filed (by the engine or by hand on the tracker), so his app shows the work comes to him and its result is his pick. Quoted text
+// is an example, not the ask, and a product that "asks" a user is not the owner asked. Pure.
+const ASKS = [
+  /^\s*Owner review:\s*yes\b/im,
+  /\bask (?:the owner|him) (?:again )?(?:which|to pick|to choose|whether to (?:build|merge|keep))\b/i,
+  /\band ask (?:which|what to build|whether to build)\b/i,
+  /\bbring (?:the owner|him) (?:the |a |an |two |three |four |five |\d+ )?(?:options|directions|ways|designs)\b/i,
+  /\bbring (?:it|them) to (?:the owner|him)\b/i,
+  /^[^\n]*\bfor (?:his|the owner's|your) pick\b/i, // the title only: in the body it often tells of another ticket's pick
+  /^\s*[-*]\s*\[[ xX]\]\s*(?:The owner|He) (?:picks?|picked|chooses|chose)\b/im,
+];
+// The "## Today" part tells what happens now, not what this ticket does: it is left out with the quoted text.
+const unquoted = s => String(s ?? '').replace(/^##\s*Today\b[\s\S]*?(?=^##\s|(?![\s\S]))/gim, '').replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g, ' ');
+export const asksOwner = t => ASKS.some(re => re.test(unquoted(`${t?.title ?? ''}\n${t?.body ?? ''}`)));
+
+// The roles a ticket carries: its role record's, plus owner-review when its text asks the owner (asksOwner). A gate gets none.
+export const withAsked = (roles = [], t) => roles.includes('owner-review') || t?.kind === 'gate' || !asksOwner(t) ? roles : [...roles, 'owner-review'];
