@@ -30,6 +30,70 @@ test('a changed line text reopens only that line, and a dropped line is gone', (
   assert.deepEqual(db.lines('G').map(l => [l.line, l.text, l.state]), [[1, 'The page loads', 'met'], [2, 'Twenty people sign up', 'open']]);
 });
 
+// An outcome with three lines, two judged, and a ticket on each line (the third serves two).
+function served(db = open(':memory:')) {
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', body: '## Done when\n- [ ] Alpha\n- [ ] Beta\n- [ ] Gamma' });
+  db.judgeLines('G', 'r1', [{ line: 1, met: true, value: 'a', evidence: 'ea' }, { line: 3, met: false, value: 'c' }]);
+  db.upsertTicket({ id: 'A', source: 's', parent: 'G', line: 1 });
+  db.upsertTicket({ id: 'B', source: 's', parent: 'G', line: 2 });
+  db.upsertTicket({ id: 'C', source: 's', parent: 'G' });
+  db.setLine('C', [1, 3]);
+  return db;
+}
+const byText = db => Object.fromEntries(db.lines('G').map(l => [l.text, [l.line, l.state, l.value, l.evidence]]));
+const served_ = db => Object.fromEntries(['A', 'B', 'C'].map(id => [id, db.ticket(id).line]));
+
+test('reordering lines keeps every state and every ticket on its line', () => {
+  const db = served();
+  db.upsertTicket({ id: 'G', source: 's', body: '## Done when\n- [ ] Gamma\n- [ ] Alpha\n- [ ] Beta' });
+  assert.deepEqual(byText(db), { Gamma: [1, 'not met', 'c', null], Alpha: [2, 'met', 'a', 'ea'], Beta: [3, 'open', null, null] });
+  assert.deepEqual(served_(db), { A: 2, B: 3, C: [1, 2] });
+});
+
+test('inserting a line above others moves nothing onto the wrong line', () => {
+  const db = served();
+  db.upsertTicket({ id: 'G', source: 's', body: '## Done when\n- [ ] New first\n- [ ] Alpha\n- [ ] Beta\n- [ ] Gamma' });
+  assert.deepEqual(byText(db), { 'New first': [1, 'open', null, null], Alpha: [2, 'met', 'a', 'ea'], Beta: [3, 'open', null, null], Gamma: [4, 'not met', 'c', null] });
+  assert.deepEqual(served_(db), { A: 2, B: 3, C: [2, 4] });
+});
+
+test('a removed line drops its references and a reworded line is a new open line; the rest follow their text', () => {
+  const db = served();
+  db.upsertTicket({ id: 'G', source: 's', body: '## Done when\n- [ ] Gamma\n- [ ] Alpha reworded' });
+  assert.deepEqual(byText(db), { Gamma: [1, 'not met', 'c', null], 'Alpha reworded': [2, 'open', null, null] });
+  assert.deepEqual(served_(db), { A: null, B: null, C: 1 });
+  // Two lines that read alike each keep their own state, paired in order.
+  db.upsertTicket({ id: 'G', source: 's', body: '## Done when\n- [ ] Same\n- [ ] Same' });
+  db.judgeLines('G', 'r2', [{ line: 2, met: true }]);
+  db.upsertTicket({ id: 'G', source: 's', body: '## Done when\n- [ ] Top\n- [ ] Same\n- [ ] Same' });
+  assert.deepEqual(db.lines('G').map(l => l.state), ['open', 'open', 'met']);
+});
+
+test('a read that changes nothing writes nothing', () => {
+  const db = served();
+  const before = db.topChange('lines');
+  db.readLines('G', ['Alpha', 'Beta', 'Gamma']);
+  assert.equal(db.topChange('lines'), before);
+});
+
+test('a line set before its outcome has lines stays while the outcome has that many', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'K', source: 's', parent: 'H', line: 2 });
+  db.upsertTicket({ id: 'L', source: 's', parent: 'H', line: 5 });
+  db.upsertTicket({ id: 'H', source: 's', job: 'review', body: '## Done when\n- [ ] One\n- [ ] Two' });
+  assert.deepEqual([db.ticket('K').line, db.ticket('L').line], [2, null]);
+});
+
+test('an existing database keeps its line state and moves it on the next read', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'of-lines-')), 'work.db');
+  served(open(path)).close();
+  const db = open(path);
+  db.upsertTicket({ id: 'G', source: 's', body: '## Done when\n- [ ] Beta\n- [ ] Gamma\n- [ ] Alpha' });
+  assert.deepEqual(byText(db), { Beta: [1, 'open', null, null], Gamma: [2, 'not met', 'c', null], Alpha: [3, 'met', 'a', 'ea'] });
+  assert.deepEqual(served_(db), { A: 3, B: 1, C: [2, 3] });
+  db.close();
+});
+
 const apply = (adapters = {}) => builtins(adapters).code['outcome.apply'];
 
 test('the review records a verdict for each line with its value, evidence and run', async () => {
