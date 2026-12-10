@@ -2,6 +2,7 @@
 
 ## Next
 
+- API 0.9.5 (was 0.9.4). Machine meters (owner, 2026-12-09): `GET /api/meters` gives the processor, load, memory and disk of the machine the engine runs on and whether it is hot or cool. New config field `meters`: a `command` or `file` source for `thermal`, `units` and `credit`. An engine older than this refuses the field and does not start, so add it only after the update.
 - The config accepts `filing.apart` (0.3.23 refused it as an unknown field, so an engine with the key did not start).
 - A question with a picture on a choice, and the merge guard's "Merge it" question, are stored: 0.3.21 to 0.3.23 refused both fields, so the run failed and the owner was never asked.
 - `filing.apart` (owner, 2026-12-09): `{ "<source ticket>": "<title>" }`. The picks of that source, or of any ticket under it, go to a fix outcome of their own with that title, never into `filing.compound`. Later picks extend it.

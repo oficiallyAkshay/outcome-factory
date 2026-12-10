@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.4",
+    "version": "0.9.5",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2384,6 +2384,272 @@
                           "$ref": "#/components/schemas/Times"
                         }
                       }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meters": {
+      "get": {
+        "summary": "The machine the engine runs on: processor, load, memory, disk, hot or cool, and the units and credit the config names a source for.",
+        "description": "Read when asked and kept for a few seconds: nothing runs on a timer. `units` and `credit` are present only when `meters.units` and `meters.credit` are configured. What a source prints is cut to numbers and short labels; a failed source says a fixed sentence, never the command's own words.",
+        "responses": {
+          "200": {
+            "description": "Meters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "at": {
+                      "type": "integer"
+                    },
+                    "host": {
+                      "type": "object",
+                      "properties": {
+                        "cores": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "cpu": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "busy": {
+                          "type": "integer",
+                          "description": "Percent busy."
+                        }
+                      }
+                    },
+                    "load": {
+                      "type": "object",
+                      "properties": {
+                        "one": {
+                          "type": "number"
+                        },
+                        "five": {
+                          "type": "number"
+                        },
+                        "fifteen": {
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "memory": {
+                      "type": "object",
+                      "properties": {
+                        "total": {
+                          "type": "number"
+                        },
+                        "free": {
+                          "type": "number"
+                        }
+                      },
+                      "description": "Bytes."
+                    },
+                    "disk": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "Bytes of the disk that holds the config folder.",
+                      "properties": {
+                        "total": {
+                          "type": "number"
+                        },
+                        "free": {
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "procs": {
+                      "type": "object",
+                      "properties": {
+                        "cpu": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "n": {
+                                "type": "integer"
+                              },
+                              "pct": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        },
+                        "memory": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "n": {
+                                "type": "integer"
+                              },
+                              "bytes": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "description": "The five programs using the most processor and memory, by name."
+                    },
+                    "thermal": {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "enum": [
+                            "hot",
+                            "cool"
+                          ]
+                        },
+                        "since": {
+                          "type": "integer"
+                        },
+                        "exact": {
+                          "type": "boolean",
+                          "description": "false: the change was not seen, so the state has held at least this long."
+                        },
+                        "from": {
+                          "enum": [
+                            "engine",
+                            "source"
+                          ]
+                        },
+                        "reading": {
+                          "type": "boolean"
+                        },
+                        "error": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "Instead of the values: `reading: true` before the first answer, or `error`, a fixed sentence."
+                    },
+                    "units": {
+                      "type": "object",
+                      "properties": {
+                        "total": {
+                          "type": "number"
+                        },
+                        "left": {
+                          "type": "number"
+                        },
+                        "used": {
+                          "type": "number"
+                        },
+                        "unread": {
+                          "type": "number"
+                        },
+                        "accounts": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "label": {
+                                "type": "string"
+                              },
+                              "left": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "resetsAt": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "out": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "label": {
+                                "type": "string"
+                              },
+                              "why": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "asOf": {
+                          "type": "integer"
+                        },
+                        "stale": {
+                          "type": "boolean"
+                        },
+                        "reading": {
+                          "type": "boolean"
+                        },
+                        "error": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "Instead of the values: `reading: true` before the first answer, or `error`, a fixed sentence."
+                    },
+                    "credit": {
+                      "type": "object",
+                      "properties": {
+                        "usd": {
+                          "type": "number"
+                        },
+                        "keys": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "label": {
+                                "type": "string"
+                              },
+                              "usd": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "nextAt": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "asOf": {
+                          "type": "integer"
+                        },
+                        "stale": {
+                          "type": "boolean"
+                        },
+                        "reading": {
+                          "type": "boolean"
+                        },
+                        "error": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "Instead of the values: `reading: true` before the first answer, or `error`, a fixed sentence."
                     }
                   }
                 }
