@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.5",
+    "version": "0.9.6",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -1922,7 +1922,8 @@
       "get": {
         "security": [],
         "summary": "One stored file (a question attachment) by the SHA-256 of its bytes.",
-        "parameters": [{ "name": "hash", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "parameters": [
+ { "name": "name", "in": "query", "required": false, "description": "The file name to save the bytes as. A Markdown name (.md) also serves them as text/markdown.", "schema": { "type": "string" } },{ "name": "hash", "in": "path", "required": true, "schema": { "type": "string" } }],
         "responses": {
           "200": { "description": "The file's bytes with its content type. The bytes never change, so it may be cached.", "content": { "*/*": { "schema": { "type": "string", "format": "binary" } } } },
           "404": { "description": "No such blob.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }

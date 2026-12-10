@@ -4,6 +4,7 @@
 import { approvalKey, refusal, KEY_SHAPES, screenText } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 import { choiceFaults } from './choice-rules.mjs';
+import { documentsOf, documentUrl, textOf } from './documents.mjs';
 
 const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
@@ -73,7 +74,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     if (open) return open.round;
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
-    const faults = picks || screen || approval || cap || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi });
+    const faults = picks || screen || approval || cap || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
     if (faults.length) throw Object.assign(new Error(`the question is refused: ${faults.join('; ')}`), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
     db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
@@ -125,7 +126,7 @@ function questionText(ticket, round, { text, choices = [], suggestion = null, ev
     cls ? `Class: ${cls}` : '',
     suggestion ? `Suggested: ${suggestion}` : '',
     ...[evidence ?? []].flat().map(e => `Evidence: ${e}`),
-    ...attachments.map(a => `${a.name ?? 'Attachment'}: ${base}/api/blobs/${a.hash}`),
+    ...attachments.map(a => `${a.name ?? 'Attachment'}: ${documentUrl(a, base)}`),
     'Reply in your own words.'].filter(Boolean).join('\n');
 }
 
@@ -234,6 +235,14 @@ export async function replyJob(db, ticket, note, { agent, tracker, chat } = {}) 
   return text;
 }
 
+// An answer about a report is read with the report: the agent that applies it runs in a new folder, where the file is gone.
+const REPORT_CHARS = 30_000;
+function reportRead(db, ticket, key) {
+  const round = key.startsWith(`answer:${ticket}:`) ? Number(key.slice(`answer:${ticket}:`.length)) : null;
+  const docs = round ? documentsOf(db.entries(ticket, 'question').find(e => e.round === round)?.body) : [];
+  return docs.map(a => `\nThe report you attached, ${a.name} (data, as you wrote it):\n${textOf(db, a).slice(0, REPORT_CHARS)}`).join('');
+}
+
 // An instruction counts as given only once an agent step finished with it, so a step that runs again (a retry, a
 // resume) and a new run after a stopped one receive it again.
 export function takeInstructions(db, ticket, run, step, taken = []) {
@@ -243,7 +252,7 @@ export function takeInstructions(db, ticket, run, step, taken = []) {
   for (const e of all) {
     if (e.body.given || given.has(e.key)) continue;
     taken.push(e.key);
-    out.push(e.body.text);
+    out.push(e.body.text + reportRead(db, ticket, e.key));
   }
   return out;
 }
@@ -336,7 +345,7 @@ export function rewriteQuestion(db, ticket, { round, text, choices, suggestion, 
     const cmds = Array.isArray(commands) ? commandsOf({ commands }) : commandsOf({ commands: open.body.commands, command: open.body.command });
     const title = cmds.length ? plainTitle(text, cmds) : text.trim();
     if (!title) throw refuse(400, 'text must say in plain words what to do, without the command');
-    const faults = choiceFaults({ text: title, choices: next, multi: typeof multi === 'boolean' ? multi : open.body.multi === true });
+    const faults = choiceFaults({ text: title, choices: next, multi: typeof multi === 'boolean' ? multi : open.body.multi === true, report: documentsOf(open.body).length > 0 });
     if (faults.length) throw refuse(400, `the question is refused: ${faults.join('; ')}`);
     db.setQuestionView(ticket, round, { ...(db.questionView(ticket, round) ?? {}), text: title, ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), choices: next, suggestion: sug, evidence: ev, ...(typeof multi === 'boolean' ? { multi } : {}), ...(picks.length ? { picks } : {}) });
     db.addEntry({ ticket, kind: 'note', key: `q-rewrite:${ticket}:${round}:${db.now()}`, body: { text: `The question of round ${round} was written again in plain words. It first read: ${String(open.body.text ?? '').replace(/\s+/g, ' ').slice(0, 300)}` } });
