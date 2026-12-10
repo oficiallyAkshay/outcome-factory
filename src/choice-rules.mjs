@@ -47,12 +47,13 @@ function countAsked(text, labels) {
 // Why a question may not reach the owner, as sentences the agent can act on; [] when it may.
 // strict: the question comes from an agent (a blocked RESULT, a review). Then a choice given as an object, or any choice of a `multi`
 // question, needs its description too; only a pair of plain words ("Yes" / "No") goes without.
-export function choiceFaults({ text, choices = [], multi = false } = {}, { strict = false } = {}) {
+// report: the question carries a report and its choices are ways to apply it, so in a pick of one "Build everything" is one way.
+export function choiceFaults({ text, choices = [], multi = false, report = false } = {}, { strict = false } = {}) {
   const list = (choices ?? []).map(c => (typeof c === 'string' ? { label: c, bare: true } : c)).filter(c => typeof c?.label === 'string');
   const labels = list.map(c => c.label.trim());
   const things = list.filter(isThing);
   const faults = [];
-  const bundled = labels.filter(l => BUNDLES.some(p => p.test(l)) || (labels.length > 1 && BARE.test(l)));
+  const bundled = labels.filter(l => BUNDLES.some(p => p.test(l)) || (labels.length > 1 && BARE.test(l) && !(report && !multi)));
   if (bundled.length) faults.push(`the choice ${bundled.map(l => `"${l}"`).join(', ')} bundles several things into one: give one choice for each thing and set "multi": true`);
   const asked = countAsked(text, labels);
   if (asked && things.length < asked.n) faults.push(`the question names ${asked.n} ${asked.noun} and offers ${things.length} choice${things.length === 1 ? '' : 's'} for them: give one choice for each of the ${asked.n} and set "multi": true`);
@@ -125,3 +126,11 @@ export function settledFaults({ text, choices = [], multi = false, command = nul
 
 export const askSettled = (text, faults) => `The engine did not show the owner your question (${String(text ?? '').slice(0, 1500)}): ${faults.join('; ')}. `
   + 'Do not ask it again: use what he already said and finish the work. Push your own branch, or the review branch the ticket asks for, yourself. The engine opens the pull request and merges.';
+
+// A question that carries a report or a plan offers what to do with it (owner, 2026-12-09: "it should suggest options on what to do with
+// the report"): 2 or more ways, each with its effort and its impact.
+export function reportFaults({ choices = [] } = {}, documents = 0) {
+  if (!documents) return [];
+  const list = (choices ?? []).filter(c => typeof c !== 'string' && c?.label && String(c.description ?? '').trim());
+  return list.length >= 2 && list.length === choices.length ? [] : ['the question carries a report and does not offer 2 to 4 ways to apply it, each {"label","description"} with its effort and its impact in the description, one of them "Keep the report, build nothing"'];
+}

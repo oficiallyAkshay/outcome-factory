@@ -186,7 +186,16 @@ questions may lack them. Older questions may hold choices as plain strings; read
 show it from `GET /api/blobs/:hash`. Pictures are never inline in `text`. The tracker comment and chat post of a
 question link each attachment at `webhooks.publicUrl` when it is set, else at the engine's local address.
 An agent that ends blocked names its attachments as file paths in its worktree (`"attachments": ["shot.png"]` in
-its RESULT); the engine stores each as a blob. A path outside the worktree is dropped.
+its RESULT); the engine stores each as a blob. A path outside the worktree is dropped. An outcome review whose verdict is
+`ask` names them in `question.attachments`; a review of a ticket with no repository runs in a folder of its own.
+
+A research or plan result is a **document**: a Markdown file (`.md`, at most 2 MB) that the agent writes at
+`.report/<name>.md` and never commits. Its attachment is `{ "hash", "name", "type": "text/markdown", "title" }`, `title` being
+its first heading. Read or save it from `GET /api/blobs/:hash?name=<name>`, which answers `text/markdown; charset=utf-8` with
+`content-disposition: attachment; filename="<name>"`. A question that names a document that is not there is sent back to the
+agent, and one with fewer than 2 described choices is sent back once. The agent that reads the answer gets the document's text
+with it. An agent whose ticket says no repository change ends its RESULT with `"noChange": true`: no push and no pull
+request follow, and a branch that holds commits is never pushed.
 A question is posted to the tracker each tick while it is open and no `{ "posted": "tracker" }` note (key `qt:<ticket>:<round>`, added when the comment lands) exists, so it lands once. A post that keeps failing, or that the outbound screen refuses, leaves one alarm on its ticket.
 
 Answer with a choice, free text, or both:

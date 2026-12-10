@@ -15,6 +15,7 @@ import { settings, saveSettings, saveLanes, setLaneMode } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion } from './questions.mjs';
+import { isDocument, DOCUMENT_TYPE } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
 
@@ -29,7 +30,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.5';
+const API_VERSION = '0.9.6';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -355,13 +356,18 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (shown.choice !== choice || shown.text !== text) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: shown } });
       json(res, 200, { round, added: false, answer: { ...shown, at: a?.at ?? db.event(ev.key).at } });
     } },
-    { method: 'GET', path: '/api/blobs/:hash', handler: ({ params, res }) => {
+    { method: 'GET', path: '/api/blobs/:hash', handler: ({ params, url, res }) => {
       const b = db.blob(params.hash);
       if (!b) throw httpError(404, 'no blob');
       // The bytes behind a hash never change. Only raster pictures show in the browser; any other type (svg, html) downloads, and
       // a sandbox CSP and nosniff stop its script from running on this origin, where the page's token is.
-      const inline = /^image\/(png|jpeg|gif|webp)$/.test(b.type);
-      res.writeHead(200, { 'content-type': b.type, 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox', ...(inline ? {} : { 'content-disposition': 'attachment' }) });
+      // `?name=` names the saved file; a Markdown name also types it, since the same bytes may be stored already as plain text.
+      const name = String(url.searchParams.get('name') ?? '').split(/[\\/]/).at(-1).replace(/[\u0000-\u001f\u007f"]/g, '').slice(0, 200);
+      const stored = isDocument(name) ? DOCUMENT_TYPE : b.type;
+      const type = stored === DOCUMENT_TYPE ? `${DOCUMENT_TYPE}; charset=utf-8` : stored;
+      const inline = /^image\/(png|jpeg|gif|webp)$/.test(type);
+      const file = name ? `; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}` : '';
+      res.writeHead(200, { 'content-type': type, 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox', ...(inline ? {} : { 'content-disposition': `attachment${file}` }) });
       res.end(b.data);
     } },
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
