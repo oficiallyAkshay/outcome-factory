@@ -8,6 +8,7 @@ import { picksPlan, preferencesFor } from './filing.mjs';
 import { screenChildren } from './child.mjs';
 import { doneWhenDetail } from './stage.mjs';
 import { ask } from './questions.mjs';
+import { isRef } from './pictures.mjs';
 import { isPickGated } from './roles.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 
@@ -56,6 +57,7 @@ export function findingsOf(out, { loose = false } = {}) {
     return out.findings.filter(f => f && typeof f === 'object').map((f, i) => ({
       key: slug(f.key ?? f.title) || `finding-${i + 1}`, title: String(f.title ?? f.key ?? '').trim(), ...(typeof f.repo === 'string' && f.repo.trim() ? { repo: f.repo.trim() } : {}),
       ...(doneOf(f.done).length ? { done: doneOf(f.done) } : {}), ...(Number.isInteger(f.line) && f.line >= 1 ? { line: f.line } : {}),
+      ...(typeof f.image === 'string' && f.image.trim() ? { image: f.image.trim() } : {}), ...(typeof f.visible === 'boolean' ? { visible: f.visible } : {}),
       ...(f.problem ? { plain: String(f.problem).trim() } : {}), ...((f.detail ?? f.evidence) ? { detail: String(f.detail ?? f.evidence).trim() } : {}),
       text: [f.problem, (f.detail ?? f.evidence) && `Evidence: ${f.detail ?? f.evidence}`].filter(Boolean).join(' ').trim() || String(f.title ?? '').trim() })).filter(f => f.key);
   }
@@ -119,15 +121,18 @@ export function plainOf(f, label = '') {
 // The question the findings make. A choice is the finding's readable label; its description is its text; picks keep label and key
 // together, so an answer that names a label (or the old slug) maps back to the key.
 // again: the owner's last answer named no finding, so the same question is asked once more and says so.
-export function pickQuestion(findings, { again = false, repo = null } = {}) {
+export function pickQuestion(findings, { again = false, repo = null, shots = [] } = {}) {
   const seen = new Set();
   const list = labelled(findings.map(f => { let k = f.key, n = 2; while (seen.has(k)) k = `${f.key}-${n++}`; seen.add(k); return { ...f, key: k }; }));
+  // Each choice shows its finding's picture; the run's other pictures stay on the question.
+  const attachments = [...new Map([...list.map(f => f.picture).filter(Boolean), ...shots].map(p => [p.hash, p])).values()];
   return {
+    ...(attachments.length ? { attachments } : {}),
     text: `${again ? 'Your answer did not match a finding. ' : ''}The audit${repo ? ` of ${String(repo).split('/').pop()}` : ''} found ${list.length} thing${list.length === 1 ? '' : 's'} to fix. Pick the ones to fix, or pick none.`,
-    choices: [...list.map(f => { const d = plainOf(f, f.label); return d ? { label: f.label, description: d } : { label: f.label }; }), { label: NONE, description: 'Nothing is filed. The findings stay unfixed.' }, { label: ELSE, description: 'Type what to file instead' }],
+    choices: [...list.map(f => { const d = plainOf(f, f.label); return { label: f.label, ...(d ? { description: d } : {}), ...(isRef(f.image) ? { image: f.image } : {}) }; }), { label: NONE, description: 'Nothing is filed. The findings stay unfixed.' }, { label: ELSE, description: 'Type what to file instead' }],
     multi: true, class: 'other', suggestion: list[0].label,
     evidence: list.map(f => `${f.label}: ${f.text}`),
-    picks: list.map(({ key, label, title, text, plain, detail, repo, done, line }) => ({ key, label, title, text, ...(plain ? { plain } : {}), ...(detail ? { detail } : {}), ...(repo ? { repo } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}) })),
+    picks: list.map(({ key, label, title, text, plain, detail, repo, done, line, image, picture }) => ({ key, label, title, text, ...(isRef(image) ? { image } : {}), ...(picture ? { picture } : {}), ...(plain ? { plain } : {}), ...(detail ? { detail } : {}), ...(repo ? { repo } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}) })),
   };
 }
 

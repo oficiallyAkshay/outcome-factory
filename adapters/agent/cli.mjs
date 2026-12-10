@@ -27,6 +27,9 @@ function inside(root, paths) {
   });
 }
 
+// A choice without its picture (`image` may be a data address, too large for a prompt).
+const wordsOf = choices => choices?.map(c => (typeof c === 'string' ? c : (({ image, ...words }) => words)(c)));
+
 // The prompt budget: when the inputs together pass `budget` characters, the largest are cut first, each to one shared
 // size, so the small ones stay whole. Returns the parts as they fit and the characters cut from each ({} when none).
 function fitBudget(parts, budget) {
@@ -109,7 +112,7 @@ export function cliAgent(cfg = {}) {
           if (isError) throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(apiStatus ? { status: apiStatus } : /^error_/.test(stream.subtype ?? '') ? { kind: 'fatal' } : {}) });
         }
         const r = parseResult(text);
-        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(typeof r.command === 'string' && r.command.trim() ? { command: r.command } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.multi ? { multi: true } : {}), ...(typeof r.command === 'string' && r.command.trim() ? { command: r.command } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
         // The run's worktree branch holds the commits, whatever branch the agent names. One the agent moved to another branch stops the run:
         // the engine pushes only the branch it made. With no worktree only the engine's own branch name stands.
         if (dir) {
@@ -125,7 +128,7 @@ export function cliAgent(cfg = {}) {
     async finish({ run: runId, done = false, ticket }) { if (wt) await wt.close(runId, { done, ticket: ticket?.id }); },
     async reply({ ticket, text, question }) {
       const prompt = `A person asked a question on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +
-        `Open question to them: ${JSON.stringify(question)}.\nTheir question: ${JSON.stringify(text)}\nAnswer it in a few plain lines.`;
+        `Open question to them: ${JSON.stringify(question && { ...question, choices: wordsOf(question.choices), picks: wordsOf(question.picks)?.map(({ picture, ...p }) => p) })}.\nTheir question: ${JSON.stringify(text)}\nAnswer it in a few plain lines.`;
       return env(async (vars, account) => (await call(prompt, { vars, account, purpose: 'interpret', step: { timeout: policy.pushTimeout / 1000 } })).text.trim());
     },
     async complete(prompt, { signal } = {}) {
@@ -134,7 +137,7 @@ export function cliAgent(cfg = {}) {
     // Read a note for what it asks. It never matches the note to the offered choices.
     async interpret(note, question) {
       // Only the words of the question go to the agent: its pictures can be megabytes and would not fit in one call.
-      const q = question ? { text: question.text, choices: question.choices, suggestion: question.suggestion, evidence: question.evidence } : null;
+      const q = question ? { text: question.text, choices: wordsOf(question.choices), suggestion: question.suggestion, evidence: question.evidence } : null;
       const prompt = `A person wrote a note on a ticket. Open question: ${JSON.stringify(q)}.\nNote: ${JSON.stringify(note.text)}\n` +
         'Say what the note does. Reply with JSON only: {"kind":"answer"|"question"|"instruction","text":"<what it says, in plain words>"}';
       const { text: out } = await env((vars, account) => call(prompt, { vars, account, purpose: 'interpret', step: { maxTurns: 1, timeout: policy.callTimeout / 1000 } }));

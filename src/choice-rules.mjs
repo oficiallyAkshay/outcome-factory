@@ -1,0 +1,87 @@
+// The owner decides on each thing by itself (owner, 2026-12-09, said twice: "Which of the eight faults do you want fixed? Fix all 8 /
+// Fix the numbers I name / Fix none" is a critical error). One choice for each thing, `multi`, and each choice says its impact.
+// The agent contract asked for this and agents ignored it, so the engine refuses the question and asks the agent again.
+
+const WORDS = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'];
+const NUM = `(?:\\d{1,3}|${WORDS.join('|')})`;
+const FOUND = 'faults?|findings?|defects?|bugs?|issues?|problems?'; // what a review finds: each one is a thing to decide on
+const OTHER = 'fixes|changes|things|items|suggestions|recommendations'; // a thing to decide on only when the question asks "which"
+const BETWEEN = '(?:(?!(?:of|in|to|on|for|and|or|times)\\b)[\\w-]+\\s+){0,4}?';
+const VERB = '(?:fix|keep|file|apply|do|take|accept|approve|address|change|repair|include|build|ship)';
+
+const BUNDLES = [
+  // "Fix all 8", "Keep all eight faults" (not "Keep all 90 days of logs")
+  new RegExp(`(?:^|\\b${VERB}\\s+)all\\s+(?:of\\s+)?(?:(?:the|these|those)\\s+)?${NUM}(?:\\s+${BETWEEN}(?:${FOUND}|${OTHER})\\b|\\s*(?:$|[,.;:!()]))`, 'i'),
+  new RegExp(`\\b${VERB}\\s+(?:all\\s+(?:of\\s+)?(?:them|these|those)|all\\s+(?:(?:the|these|those)\\s+)?(?:${FOUND})|them\\s+all)\\b`, 'i'),
+  // "the numbers I name": the owner types the list that the choices should be
+  /\b(?:numbers|ones|items|faults|findings)\s+(?:that\s+)?i\s+(?:will\s+)?(?:name|list|type|give|specify|choose|pick|say|tell)\b/i,
+  /\bi(?:'ll| will)\s+(?:name|list|type)\s+(?:the\s+|which\s+)?(?:numbers|ones)\b/i,
+];
+// A bare "Fix all" is a bundle when there is something else to pick beside it.
+const BARE = new RegExp(`^(?:yes,?\\s+)?(?:${VERB}\\s+(?:all|everything|some|only some)|all(?:\\s+of\\s+(?:them|these))?)[.!]?$`, 'i');
+// "None of these", "Fix none", "Something else": no thing of its own.
+const NO_THING = /^(?:(?:fix|keep|file|change|do)\s+)?(?:none(?:\s+of\s+(?:these|them))?|nothing|neither|something else|other)[.!]?$/i;
+
+export const isThing = c => !NO_THING.test(String(c?.label ?? '').trim());
+
+// The count of findings a question asks the owner to decide among, or null. A count that is only told ("This fixes 3 bugs. Merge it?")
+// asks nothing about them.
+function countAsked(text, labels) {
+  const t = String(text ?? '').replace(/\s+/g, ' ');
+  const counted = new RegExp(`(?<![\\w#.-])(${NUM})\\s+${BETWEEN}(${FOUND}|${OTHER})\\b`, 'gi');
+  const asks = t.split(/(?<=[.?!])\s+/).filter(s => s.endsWith('?'));
+  for (const m of t.matchAll(counted)) {
+    const n = Number(m[1]) || WORDS.indexOf(m[1].toLowerCase()) + 2;
+    if (n < 2) continue;
+    const phrase = m[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const found = new RegExp(`^(?:${FOUND})$`, 'i').test(m[2]);
+    const which = new RegExp(`\\bwhich\\s+(?:ones?\\s+)?(?:of\\s+)?(?:(?:the|these|those)\\s+)?${phrase}`, 'i').test(t)
+      || new RegExp(`\\bwhich\\s+(?:of\\s+(?:them|these|those)\\b|(?:${FOUND})\\b)`, 'i').test(t);
+    const them = found && (asks.some(s => new RegExp(`\\b(?:fix|file|apply|address|correct|repair|keep)\\s+(?:all\\s+)?(?:of\\s+)?(?:them|these|those|(?:(?:the|these|those)\\s+)?${phrase})\\b`, 'i').test(s)
+      || /\b(?:them|these|those)\s+(?:fixed|filed)\b/i.test(s)) || labels.some(l => /^(?:yes,?\s+)?(?:fix|keep)\s+(?:all|none|some|them)\b/i.test(l)));
+    if (which || them) return { n, noun: m[2], found };
+  }
+  return null;
+}
+
+// Why a question may not reach the owner, as sentences the agent can act on; [] when it may.
+// strict: the question comes from an agent (a blocked RESULT, a review). Then a choice given as an object, or any choice of a `multi`
+// question, needs its description too; only a pair of plain words ("Yes" / "No") goes without.
+export function choiceFaults({ text, choices = [], multi = false } = {}, { strict = false } = {}) {
+  const list = (choices ?? []).map(c => (typeof c === 'string' ? { label: c, bare: true } : c)).filter(c => typeof c?.label === 'string');
+  const labels = list.map(c => c.label.trim());
+  const things = list.filter(isThing);
+  const faults = [];
+  const bundled = labels.filter(l => BUNDLES.some(p => p.test(l)) || (labels.length > 1 && BARE.test(l)));
+  if (bundled.length) faults.push(`the choice ${bundled.map(l => `"${l}"`).join(', ')} bundles several things into one: give one choice for each thing and set "multi": true`);
+  const asked = countAsked(text, labels);
+  if (asked && things.length < asked.n) faults.push(`the question names ${asked.n} ${asked.noun} and offers ${things.length} choice${things.length === 1 ? '' : 's'} for them: give one choice for each of the ${asked.n} and set "multi": true`);
+  else if (asked?.found && !multi && !/\b(?:first|next)\b/i.test(text)) faults.push(`the owner may pick several of the ${asked.n} ${asked.noun}: set "multi": true`);
+  if (things.length >= 3 || (strict && (multi || list.some(c => !c.bare)))) {
+    const plain = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const silent = things.filter(c => !plain(c.description) || plain(c.description) === plain(c.label));
+    if (silent.length) faults.push(`${silent.map(c => `"${c.label}"`).join(', ')} ${silent.length === 1 ? 'has' : 'have'} no "description" of its impact (what picking it changes for the owner)`);
+  }
+  return faults;
+}
+
+// The before and after pairs among the attached pictures, by file name: the name without its before/after word and its width.
+const PICTURE = /\.(?:png|jpe?g|gif|webp)$/i;
+export function pairsIn(names = []) {
+  const marked = names.map(n => String(n).toLowerCase()).filter(n => PICTURE.test(n) && /(?<![a-z])(?:before|after|pair)(?![a-z])/.test(n));
+  return new Set(marked.map(n => n.replace(PICTURE, '').replace(/(?<![a-z0-9])(?:before|after|pair|390|768|1280|1440|1500)(?![a-z0-9])/g, '').replace(/[^a-z0-9]+/g, ' ').trim())).size;
+}
+
+// Several pairs shown loose (owner, 2026-12-09: "Each individual before-after pair should be a individually selectable multoption").
+// One pair is the picture of one decision and may stay as it is.
+export function pairFaults({ choices = [], multi = false } = {}, names = []) {
+  const n = pairsIn(names);
+  if (n < 2) return [];
+  const pictured = (choices ?? []).filter(c => c?.image).length;
+  if (multi && pictured >= 2) return [];
+  return [`you attached ${n} before and after pairs, and ${pictured < 2 ? 'the choices do not carry them' : 'the owner cannot tick several'}: give one choice for each pair, name that pair's picture file in its "image", and set "multi": true`];
+}
+
+// What the agent reads when its question is refused.
+export const askAgain = (text, faults) => `The engine refused your question (${String(text ?? '').slice(0, 1500)}): ${faults.join('; ')}. `
+  + 'Ask it again. Each thing the owner can decide on is its own choice {"label","description","image"}: the description says the impact of picking it, "image" is the file name of its picture in "attachments" (before and after side by side) when it can be seen, and "multi": true lets him tick several. Never one choice for all of them, and never a choice that asks him to type which ones.';
