@@ -25,9 +25,11 @@ test('a job process that stops heartbeating is killed once its claim has lapsed 
   try {
     for (let i = 0; i < 60 && !logs.some(m => /wedged: killed/.test(m)); i++) { await sleep(100); await ctl.tick(); }
     assert.ok(logs.some(m => m.startsWith(first) && /wedged: killed/.test(m)), 'the wedged job was never killed');
-    // The cut-off run resumes under its id; the bound on repeated cut-offs ends it, so the slot is not held for ever.
+    // The cut-off run resumes under its id; the bound on repeated cut-offs ends it, so the slot is not held for ever: the run
+    // waits on the owner's Try again or Drop it.
     for (let i = 0; i < 200 && db.run(first).state === 'running'; i++) { await sleep(100); await ctl.tick(); }
-    assert.equal(db.run(first).state, 'failed');
+    assert.equal(db.run(first).state, 'waiting');
+    assert.deepEqual(db.openQuestion('T-1').body.choices.map(c => c.label), ['Try again', 'Drop it']);
   } finally { await ctl.shutdown({ grace: 100 }); }
 });
 
