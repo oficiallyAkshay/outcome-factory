@@ -335,6 +335,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return holdTransient(db, { run, sid, prior, e, policy });
         const waiting = step.kind === 'agent' ? held() : null;
         if (waiting) return await askPicks(waiting.found, waiting.out, waiting.shots);
+        if (e?.sendBack) {
+          const to = runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id;
+          const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack });
+          if (back) return back;
+        }
         if (tries++ < (step.retries ?? 0)) continue;
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail,
