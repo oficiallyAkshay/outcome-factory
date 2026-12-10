@@ -139,11 +139,61 @@ export function choiceOf(question, a) {
 
 // ---- The owner's words are never lost --------------------------------------------------------------------------------
 // The words of an answer beside the choices: what is left of it once every offered label is taken out. '' when it only named choices.
-export function wordsOf(question, a) {
+const labelled = label => new RegExp(`(?<![\\p{L}\\p{N}])${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu');
+// Take every offered label out of a text, the longest first: the labels found, and what is left.
+function takeLabels(question, text) {
   const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean).sort((x, y) => y.length - x.length);
+  const found = [];
+  const rest = labels.reduce((t, l) => { const next = t.replace(labelled(l), ' '); if (next !== t) found.push(l); return next; }, text);
+  return { found, rest };
+}
+export function wordsOf(question, a) {
   const said = [a?.choice && choiceOf(question, { choice: a.choice }) ? null : a?.choice, a?.text].map(v => String(v ?? '').trim()).filter(Boolean).join(' ');
-  const rest = labels.reduce((t, l) => t.replace(new RegExp(`(?<![\\p{L}\\p{N}])${l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu'), ' '), said);
-  return /[\p{L}\p{N}]/u.test(rest) ? said : '';
+  return /[\p{L}\p{N}]/u.test(takeLabels(question, said).rest) ? said : '';
+}
+
+// ---- His pick is his yes (owner, 2026-12-09) -------------------------------------------------------------------------
+// A question that asks him, in a sentence that is a question, which changes to merge.
+const asksMerge = text => String(text ?? '').split(/(?<=[.?!])\s+|\n+/)
+  .some(s => s.trim().endsWith('?') && /\bmerg(?:e|ed|es|ing)\b/i.test(s.replace(/\b(?:no|not|never|without)\s+(?:be\s+)?merg\w*/gi, '')));
+
+// The pick that is already his yes to the merge of this run's change: { round, picked }, or null. It must be the last thing he
+// decided on the ticket: a question of this run that asked what to merge, answered with pictured choices and no other words,
+// and handed to this run's agent, with no note of his after it. Anything else asks.
+export function pickedYes(db, run, ticket) {
+  const started = db.runsOf(ticket).find(r => r.id === run)?.started;
+  const questions = db.entries(ticket, 'question');
+  // An Approve of the outbound screen lets lines out; it decides nothing about the change.
+  const last = db.entries(ticket, 'answer').map(a => ({ a, q: questions.findLast(x => x.round === a.round) }))
+    .filter(({ a, q }) => q && !(q.body.screen && choiceOf(q.body, a.body) === APPROVE)).at(-1);
+  if (started == null || !last) return null;
+  const { a, q } = last, body = q.body;
+  // `picks`: an audit's pick files new tickets; it is not about this change.
+  if (body.approval || body.screen || body.cap || body.picks || q.at < started || !asksMerge(body.text) || wordsOf(body, a.body)) return null;
+  const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
+  const picked = (body.choices ?? []).filter(c => found.includes(c?.label ?? c));
+  if (!picked.length || picked.some(c => !(c.image || c.picture))) return null;
+  const key = `answer:${ticket}:${q.round}`;
+  if (!db.entries(ticket, 'instruction').some(e => e.body.given === key && e.body.run === run)) return null;
+  if (['note', 'instruction'].some(k => db.entries(ticket, k).some(e => e.key.startsWith(`n:${ticket}:`) && e.at >= a.at))) return null;
+  return { round: q.round, picked: picked.map(c => c.label) };
+}
+
+// A merge question that is still open although his pick already said yes closes with a note, and its run goes on. No answer is
+// written in his name. Safe to run at every start.
+export function settleMergeAsks(db) {
+  let settled = 0;
+  for (const ticket of db.openQuestionIds()) {
+    const q = db.openQuestion(ticket);
+    if (!q.body?.approval?.startsWith(`merge:${ticket}:`)) continue;
+    const run = db.runsOf(ticket).find(r => r.state === 'waiting' && db.waitingStep(r.id)?.output?.asked === q.round);
+    const yes = run && pickedYes(db, run.id, ticket);
+    if (!yes) continue;
+    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: your pick on question ${yes.round} (${yes.picked.join(', ')}) is your yes to this merge.` } });
+    db.refreshStage(ticket);
+    settled++;
+  }
+  return settled;
 }
 
 // The one reader of an answer that may stop work, for every kind of question. entry: the question entry; go: the choices that let the
