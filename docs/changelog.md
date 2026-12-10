@@ -2,6 +2,7 @@
 
 ## Next
 
+- Website: a new homepage (owner, 2026-12-09). A picture hero, a demo with three stories to pick from (a game, a paid app, winning customers) on the app's own interface with a learnings panel, feature pairs (it asks, the verdict, chains, work streams), the kinds of outcomes, and a closing with the downloads and the repository numbers. The previous homepage stays at `snapshot.html`.
 - A public repository's name is no private word, anywhere (owner, 2026-12-09): a listed word that is just the name of a configured public repository is not read. Listing one made every edit near the name stop, again and again.
 - The config accepts `filing.apart` (0.3.23 refused it as an unknown field, so an engine with the key did not start).
 - A question with a picture on a choice, and the merge guard's "Merge it" question, are stored: 0.3.21 to 0.3.23 refused both fields, so the run failed and the owner was never asked.

@@ -44,3 +44,5 @@
 .v3copy h1, .v3copy .sub { max-width: 780px; }
 /* the idle demo window stays solid over the picture */
 .v3demo .story .stage.idle.idle .win { opacity: 1; filter: none; }
+/* the question card needs the room */
+#features.v3feat .fcard { height: 790px; }

@@ -1,7 +1,7 @@
-/* polish3.css: the design-craft layer for v3.html. Linked LAST, so it wins over every scene file.
+/* polish3.css: the design-craft layer for the homepage. Linked LAST, so it wins over every scene file.
    Sources:
    - Linear: measured on linear.app (public CSS custom properties and computed styles, 2026-12-09). Numbers are quoted per block as "LIN".
-   - Hastkala: taste rule ids (LS landing, HI hierarchy, LY layout, DN density, CT colour/type, DP depth, MO motion, IX interaction, BR brand).
+   - Taste rules: ids (LS landing, HI hierarchy, LY layout, DN density, CT colour/type, DP depth, MO motion, IX interaction, BR brand).
    Fixed meanings kept: surfaces black #050505 family, text #f2efe9 family, GREEN #8fd08e = done only, AMBER #E0A458 = needs the person only.
    Selectors start with :root so they beat the scene files (and #id selectors) without !important. */
 
@@ -9,19 +9,19 @@
    1. TOKENS
    ========================================================================== */
 :root {
-  /* Surfaces. LIN bg-level 0..3 = #08090a #0f1011 #141516 #191a1b; same 4 steps on the page's warm-black family (HASTKALA CT20: depth = surface steps + 1px lines). */
+  /* Surfaces. LIN bg-level 0..3 = #08090a #0f1011 #141516 #191a1b; same 4 steps on the page's warm-black family (taste rule CT20: depth = surface steps + 1px lines). */
   --bg-0: #050505;            /* page */
   --bg-1: #0b0b0b;            /* card / frame */
   --bg-2: #101011;            /* tile, panel */
   --bg-3: #161617;            /* raised control */
   --bg-4: #1d1d1e;            /* hover on raised */
-  /* Text. LIN text-primary/secondary/tertiary/quaternary = #f7f8f8 #d0d6e0 #8a8f98 #62666d. Contrast measured on #0b0b0b (HASTKALA CT29, DN31). */
+  /* Text. LIN text-primary/secondary/tertiary/quaternary = #f7f8f8 #d0d6e0 #8a8f98 #62666d. Contrast measured on #0b0b0b (taste rule CT29, DN31). */
   --tx-1: #f2efe9;            /* 16.7:1 headings, primary */
   --tx-2: #cfcac1;            /* 11.7:1 body on dark */
   --tx-3: #9a958c;            /* 6.4:1 secondary / captions */
   --tx-4: #8a857c;            /* 5.2:1 quiet labels. Nothing below this is used for text (the old #6f6b63 was 3.6:1) */
   --tx-ink: #0b0b0b;          /* text on light buttons */
-  /* Meaning colours. One kind each (HASTKALA CT17, CT33). */
+  /* Meaning colours. One kind each (taste rule CT17, CT33). */
   --ok: #8fd08e;              /* done, and only done */
   --ask: #e0a458;             /* needs the person, and only that */
   --info: #9cc3e6;            /* running / information */
@@ -31,13 +31,13 @@
   --ln-3: rgba(242, 239, 233, .14);
   --ln-4: rgba(242, 239, 233, .22);
   --hi: inset 0 1px 0 rgba(242, 239, 233, .05);   /* inner top highlight on frames */
-  /* Radii. LIN radius scale 4 6 8 12 16 24 pill. Two families on this page: pill (controls, chips, badges, nav) and 16 (surfaces). HASTKALA LY22. */
+  /* Radii. LIN radius scale 4 6 8 12 16 24 pill. Two families on this page: pill (controls, chips, badges, nav) and 16 (surfaces). taste rule LY22. */
   --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 12px; --r-xl: 16px; --r-2xl: 24px; --r-pill: 999px;
   --r-frame: var(--r-xl);
   --r-ctl: var(--r-pill);
   /* Space on a 4px grid. LIN page padding 24, block padding 64, section padding 128. */
   --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px; --s-8: 32px; --s-10: 40px; --s-12: 48px; --s-16: 64px; --s-20: 80px; --s-24: 96px; --s-32: 128px;
-  --page-w: 1240px;                                          /* the nav bar's width: one content column for the whole page (HASTKALA LY09, LS18) */
+  --page-w: 1240px;                                          /* the nav bar's width: one content column for the whole page (taste rule LY09, LS18) */
   --gutter: 16px;
   --edge: max(var(--gutter), calc((100vw - var(--page-w)) / 2));
   --section-y: clamp(72px, 9vw, 128px);                      /* LIN section padding 128 */
@@ -54,11 +54,11 @@
   --fs-caption: 13px;                       --lh-caption: 1.5;    --ls-caption: -.01em;
   --fs-eyebrow: 12px;                       --lh-eyebrow: 1.4;    --ls-eyebrow: .08em;
   --fw-regular: 400; --fw-medium: 500; --fw-semibold: 600;   /* LIN 510/590 are Inter Variable; the system font steps in 100s */
-  /* Shadows. LIN stack-low (soft 5-layer), medium 0 4px 24px, high 0 7px 32px; shadows only for floating layers (HASTKALA CT20). */
+  /* Shadows. LIN stack-low (soft 5-layer), medium 0 4px 24px, high 0 7px 32px; shadows only for floating layers (taste rule CT20). */
   --sh-stack: 0 8px 2px rgba(0,0,0,0), 0 5px 2px rgba(0,0,0,.01), 0 3px 2px rgba(0,0,0,.04), 0 1px 1px rgba(0,0,0,.07), 0 0 1px rgba(0,0,0,.08);
   --sh-float: 0 4px 24px rgba(0, 0, 0, .28);
   --sh-high: 0 7px 32px rgba(0, 0, 0, .35);
-  /* Motion. LIN ease-out-quad on hover (.15s), ease-out-quint on enter (.25s), quick .1s; HASTKALA MO17 strong ease-out (.23,1,.32,1) and ease-in-out (.77,0,.175,1). */
+  /* Motion. LIN ease-out-quad on hover (.15s), ease-out-quint on enter (.25s), quick .1s; taste rule MO17 strong ease-out (.23,1,.32,1) and ease-in-out (.77,0,.175,1). */
   --ease-out: cubic-bezier(.23, 1, .32, 1);
   --ease-hover: cubic-bezier(.25, .46, .45, .94);
   --ease-io: cubic-bezier(.77, 0, .175, 1);
@@ -81,7 +81,7 @@
 ::-webkit-scrollbar-thumb { background: #2a2927; border-radius: var(--r-pill); border: 2px solid var(--bg-0); }
 ::-webkit-scrollbar-thumb:hover { background: #3a3835; }
 ::selection { background: rgba(242, 239, 233, .24); color: #fff; }
-/* Focus ring. Amber means "needs you", so the ring is neutral ink (HASTKALA CT17, CT33). LIN uses one accent ring. */
+/* Focus ring. Amber means "needs you", so the ring is neutral ink (taste rule CT17, CT33). LIN uses one accent ring. */
 :root a:focus-visible, :root button:focus-visible, :root [tabindex]:focus-visible, :root summary:focus-visible { outline: 2px solid var(--tx-1); outline-offset: 3px; border-radius: var(--r-sm); box-shadow: 0 0 0 5px rgba(5, 5, 5, .9); }
 :root .btn:focus-visible, :root .nav nav a:focus-visible { border-radius: var(--r-ctl); }
 html { scroll-padding-top: 88px; }
@@ -92,10 +92,11 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 }
 
 /* ==========================================================================
-   3. TYPE: one heading scale (HASTKALA HI01, HI14, CT02, CT30)
+   3. TYPE: one heading scale (taste rule HI01, HI14, CT02, CT30)
    hero h1 > section h2.big > card h2 > fbeat > body > caption > eyebrow
    ========================================================================== */
 :root .v3copy h1 { font-size: var(--fs-display-1); line-height: var(--lh-display-1); letter-spacing: var(--ls-display-1); font-weight: var(--fw-semibold); text-shadow: 0 2px 28px rgba(0, 0, 0, .5), 0 1px 3px rgba(0, 0, 0, .35); }
+:root .v3copy h1, :root .scene h2.big { word-spacing: .06em; }
 :root .scene h2.big { font-size: var(--fs-display-2); line-height: var(--lh-display-2); letter-spacing: var(--ls-display-2); font-weight: var(--fw-semibold); text-wrap: balance; }
 :root .scene.closer h2.big { font-size: var(--fs-display-2); line-height: var(--lh-display-2); }
 :root .v3feat .fhead h2 { font-size: var(--fs-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--fw-semibold); max-width: 15em; text-wrap: balance; }
@@ -111,7 +112,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .v3feat h2 .hl.amber { color: var(--ask); }
 
 /* ==========================================================================
-   4. LAYOUT: one column, one rhythm (HASTKALA LY09, LY21, LY22; LIN page max 1024-1240, section padding 128)
+   4. LAYOUT: one column, one rhythm (taste rule LY09, LY21, LY22; LIN page max 1024-1240, section padding 128)
    ========================================================================== */
 :root .scene { border-top: 0; }
 /* feature pairs: same column as the nav, gap 24, rows separated by the pair gap */
@@ -134,7 +135,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 
 /* ==========================================================================
    5. BUTTONS: one system (LIN: heights 32 / 40 / 44, 13 / 15 / 16px at weight 510, padding 12 / 16 / 20, gap 6-8, pill, stack shadow;
-      HASTKALA IX33 big buttons with space, CT24 no decoration without meaning, MO17 hover curve)
+      taste rule IX33 big buttons with space, CT24 no decoration without meaning, MO17 hover curve)
    sizes: sm 36 (nav), md 44 (default), lg 52 (.big)
    ========================================================================== */
 :root .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2); height: 44px; padding: 0 var(--s-5); box-sizing: border-box; border-radius: var(--r-ctl); border: 1px solid var(--ln-3); font: var(--fw-medium) 15px/1 inherit; font-family: inherit; letter-spacing: -.011em; white-space: nowrap; cursor: pointer; text-decoration: none; transition: background-color var(--t-fast) var(--ease-hover), border-color var(--t-fast) var(--ease-hover), color var(--t-fast) var(--ease-hover), transform var(--t-quick) var(--ease-hover); }
@@ -154,7 +155,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 
 /* ==========================================================================
    6. NAV: floating glass bar (LIN header 64px, blur 20px, hairline border; links 14-15px at 510, tertiary -> primary on hover)
-   HASTKALA LY24 (small header), CT06 (the one pill), CT34 (chrome tells one colour story), BR01
+   taste rule LY24 (small header), CT06 (the one pill), CT34 (chrome tells one colour story), BR01
    ========================================================================== */
 :root .nav { top: 12px; width: min(var(--page-w), calc(100vw - 2 * var(--gutter))); height: 56px; padding: 0 var(--s-2) 0 var(--s-5); background: rgba(11, 11, 11, .6); -webkit-backdrop-filter: blur(20px) saturate(1.4); backdrop-filter: blur(20px) saturate(1.4); border: 1px solid var(--ln-2); box-shadow: var(--sh-float), var(--hi); box-sizing: border-box; font-size: var(--fs-small); }
 :root .nav .brandrow { display: flex; align-items: center; gap: var(--s-3); }
@@ -173,7 +174,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 @media (max-width: 700px) { :root .nav { top: 8px; height: 52px; padding-left: var(--s-4); } :root .nav .alpha { display: none; } :root .nav nav a:not(.strong) { display: none; } :root .nav nav a.strong { margin-left: 0; } }
 
 /* ==========================================================================
-   7. HERO: copy legibility over the picture (HASTKALA CT29 contrast against the lightest colour behind; LS12; CT27 art keeps its colour)
+   7. HERO: copy legibility over the picture (taste rule CT29 contrast against the lightest colour behind; LS12; CT27 art keeps its colour)
    ========================================================================== */
 /* scrim: a left-to-right ramp under the copy only, and a short top ramp for the nav. Deeper than before so the sub line clears 4.5:1 against the lightest pixels of the sky. */
 :root .v3hero::after { background: linear-gradient(90deg, rgba(5, 8, 20, .84) 0%, rgba(5, 8, 20, .66) 30%, rgba(5, 8, 20, .26) 50%, rgba(5, 8, 20, 0) 64%), linear-gradient(180deg, rgba(5, 5, 5, .6) 0%, rgba(5, 5, 5, 0) 24%); }
@@ -188,7 +189,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .ffwrap .footfall-footer { --k-mute: var(--tx-3); --k-line: var(--ln-3); }
 :root .closer .ffwrap { margin-top: var(--s-8); --k-line: var(--ln-3); }
 :root .closer .ffwrap .footfall-footer { border-top: 1px solid var(--ln-2); padding: var(--s-4) 0; gap: var(--s-4) var(--s-8); }
-/* the shrunk demo overlaps the hero by 22vh: on narrow screens the copy block is taller than the picture, so the hero grows and keeps the strip clear of the demo (HASTKALA DN04: nothing clipped) */
+/* the shrunk demo overlaps the hero by 22vh: on narrow screens the copy block is taller than the picture, so the hero grows and keeps the strip clear of the demo (taste rule DN04: nothing clipped) */
 @media (max-width: 560px) { :root .v3hero { height: auto; min-height: max(620px, calc(100vh - 100px)); padding-bottom: calc(22vh + var(--s-4)); } }
 @media (max-width: 700px) {
   :root .v3copy .sub { max-width: 20em; }
@@ -198,12 +199,12 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 /* ==========================================================================
    8. FRAMES: one card system for .fcard, the closing frame (.closer-r) and the kinds tiles (.kt)
    border: 1px at 9% warm white; radius 16 (LIN radius-16); background layer bg-1 (frames) / bg-2 (tiles);
-   inner top highlight 5%; dotted canvas 24px grid (frames only, tiles are flat); shadow none at rest (HASTKALA CT20, DP01, LY22, CT26)
+   inner top highlight 5%; dotted canvas 24px grid (frames only, tiles are flat); shadow none at rest (taste rule CT20, DP01, LY22, CT26)
    ========================================================================== */
 :root .v3feat .fcard, :root .closer .closer-r { border: 1px solid var(--ln-2); border-radius: var(--r-frame); background-color: var(--bg-1); background-image: var(--dot); background-size: var(--dot-size) var(--dot-size); background-position: calc(var(--dot-size) / 2) calc(var(--dot-size) / 2); box-shadow: var(--hi); }
 :root .kt { border: 1px solid var(--ln-2); border-radius: var(--r-frame); background: var(--bg-2); box-shadow: var(--hi); transition: border-color var(--t-base) var(--ease-hover), background-color var(--t-base) var(--ease-hover); }
 :root .kt:hover { border-color: var(--ln-4); background: #131314; }
-/* no glows on a public page (HASTKALA CT26: "I generally don't want any glows in the page") */
+/* no glows on a public page (taste rule CT26: "I generally don't want any glows in the page") */
 :root .kt::before, :root .kt:hover::before { display: none; }
 /* five hues + one green on six tiles read as a rainbow; green is "done" only. The green (Data) tile goes neutral; the rest keep their line colour. */
 :root .kt[style*="8fd08e" i] { --tint: #d9d5cc !important; }
@@ -224,7 +225,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .tm-label { margin-bottom: var(--s-3); }
 
 /* ==========================================================================
-   9. FOOTER (HASTKALA LY09 one footer across sibling sites, DN17 one fact once, CT29 contrast; LIN footer: tertiary links, hairline top)
+   9. FOOTER (taste rule LY09 one footer across sibling sites, DN17 one fact once, CT29 contrast; LIN footer: tertiary links, hairline top)
    ========================================================================== */
 :root footer.foot { border-top: 1px solid var(--ln-2); background: var(--bg-0); color: var(--tx-4); font-size: var(--fs-small); }
 :root .foot .fbrand { font-size: 17px; letter-spacing: -.012em; }
@@ -242,7 +243,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
    10. RESPONSIVE (checked at 1920, 1440, 1024, 820, 390)
    ========================================================================== */
 @media (min-width: 1700px) {
-  :root { --page-w: 1320px; }   /* wider monitor: the column grows once, the nav grows with it (HASTKALA LY01) */
+  :root { --page-w: 1320px; }   /* wider monitor: the column grows once, the nav grows with it (taste rule LY01) */
 }
 @media (max-width: 820px) {
   :root .v3feat .fcard { height: auto; min-height: 560px; }
