@@ -72,3 +72,32 @@ test('nothing is asked while some open work in the outcome can still move', asyn
   await unstick(db, L, {}, rules);
   assert.equal(db.openQuestionIds().length, 0);
 });
+
+test('an outcome nothing waits on, with only parked tickets left, is asked about once and never again for the same set', async () => {
+  const db = board(['P', null, { job: 'review', repo: 'web' }], ['P-1', 'P', { repo: 'web', intent: 'held' }], ['P-2', 'P', { repo: 'web', intent: 'held' }]);
+  await unstick(db, L, {}, rules);
+  await unstick(db, L, {}, rules);
+  assert.deepEqual(db.openQuestionIds(), ['P']);
+  assert.match(db.openQuestion('P').body.text, /Only parked tickets are left in "P", so it cannot finish\.\n- P-1: P-1\n- P-2: P-2/);
+  answer(db, 'P', { round: 1, choice: 'Leave them parked' });
+  await unstick(db, L, {}, rules);
+  await unstick(db, L, {}, rules);
+  assert.equal(db.entries('P', 'question').length, 1, 'not asked again for the same tickets');
+  db.upsertTicket({ id: 'P-3', parent: 'P', source: 'local', title: 'P-3', job: 'build', repo: 'web', blockers: [], intent: 'held' });
+  await unstick(db, L, {}, rules);
+  assert.equal(db.entries('P', 'question').length, 2, 'a new set of parked tickets asks again');
+});
+
+test('an outcome inside an outcome asks one question, on the outer one', async () => {
+  const db = board(['P', null, { job: 'review', repo: 'web' }], ['S', 'P', { job: 'review', repo: 'web' }], ['S-1', 'S', { repo: 'web', intent: 'held' }], ['P-1', 'P', { repo: 'web', intent: 'held' }]);
+  await unstick(db, L, {}, rules);
+  assert.deepEqual(db.openQuestionIds(), ['P']);
+  assert.match(db.openQuestion('P').body.text, /P-1: P-1\n- S-1: S-1/);
+});
+
+test('an outcome with work that waits on something other than a parked ticket asks nothing', async () => {
+  const db = board(['P', null, { job: 'review', repo: 'web' }], ['P-1', 'P', { repo: 'web', intent: 'held' }], ['P-2', 'P', { repo: 'web', blockers: ['X'] }],
+    ['O', null, { job: 'review', repo: 'web' }], ['X', 'O', { repo: 'web' }]);
+  await unstick(db, L, {}, rules);
+  assert.equal(db.openQuestionIds().length, 0);
+});
