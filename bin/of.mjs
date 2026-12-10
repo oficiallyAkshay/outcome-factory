@@ -20,7 +20,7 @@ import { buildEngine, allSteps, laneOutcomes } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format, bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
 import { update, VERSION } from '../src/update.mjs';
-import { running, lock, claim, release, newToken } from '../src/claim.mjs';
+import { running, lock, claim, release, newToken, isStopping, markStopping } from '../src/claim.mjs';
 import { learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
@@ -156,7 +156,9 @@ const commands = {
     try { pullSeconds(o.every); } catch (e) { console.error(e.message); process.exitCode = 1; return; } // a bad --every stops here, before any engine work
     // One engine per Mac: when one already answers, this start is a no-op. A planned restart names the engine it replaces.
     const except = [Number(process.env.OF_REPLACES_PID)].filter(Boolean);
-    const why = await standDown({ except });
+    let why = await standDown({ except });
+    // The last engine is still stopping: wait for it, a little past its own 60 s limit.
+    for (const end = Date.now() + 70_000; why && isStopping() && Date.now() < end; why = await standDown({ except })) await new Promise(ok => setTimeout(ok, 500));
     if (why) return console.log(why);
     process.once('exit', () => release());
     const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); try { bootFailed(loadConfig(o.config).db, e); } catch {} release(); process.exit(1); };
@@ -201,7 +203,7 @@ const commands = {
     const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg) * 1000);
     beat();
     let restarting = false; // a stop sets it too: an update that ends while the engine stops never starts a new engine
-    const stop = () => (restarting = true, stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) }));
+    const stop = () => (restarting = true, markStopping(), stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) }));
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs

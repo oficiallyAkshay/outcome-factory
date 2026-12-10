@@ -231,3 +231,15 @@ test('a stale lock is taken over by one starter at a time: a live takeover guard
   assert.ok(!existsSync(`${lockFile(home)}.takeover`), 'a takeover leaves no guard behind');
   assert.equal(Number(readFileSync(lockFile(home), 'utf8').split('\n')[0]), process.pid);
 });
+
+test('serve waits for an engine that is still stopping, then starts (a quit and reopen of the app)', async () => {
+  const home = tmp(), work = tmp();
+  assert.equal(spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'init', '.'], { cwd: work, env: { ...process.env, OF_HOME: home } }).status, 0);
+  // the engine that stops: alive, its API closed, its lock held and marked, gone 3 s later
+  const old = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: 'ignore' });
+  writeFileSync(lockFile(home), `${old.pid}\n${startOf(old.pid) ?? ''}\nstopping\n`);
+  const p = serve(work, { OF_HOME: home, OF_PORT: '0' });
+  try {
+    assert.equal((await until(() => readClaim(home), 15000)).pid, p.pid, p.out);
+  } finally { p.kill('SIGKILL'); old.kill(); rmSync(home, { recursive: true, force: true }); }
+});
