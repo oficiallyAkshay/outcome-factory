@@ -76,16 +76,16 @@ for (const [name, { asks, q = PICK, text }] of Object.entries(ASKS)) {
   });
 }
 
-test('the merge is still asked when a later answer of his asked for a change', async () => {
+test('"none, skip" to more fixes leaves his earlier pick standing (owner, 2026-12-10)', async () => {
   const w = world({ asks: [PICK, { text: 'Which of the redone fixes do I add?', choices: [{ label: 'One header bar', description: 'The first person moves higher.', image: PIC }, { label: 'Full width cards', description: 'Each card uses the width.', image: PIC }], suggestion: 'One header bar', evidence: ['e'], multi: true }] });
   await w.go();
-  w.say(BOTH);
+  w.say(`${BOTH}\nThe phone pictures are broken. Fix them.`);
   await w.go();
   assert.equal(w.db.openQuestion('T').round, 2, 'the redone fixes are shown');
   w.say('None. all are broken. Skip');
   await w.go();
-  assert.equal(w.mergeAsked(), true);
-  assert.deepEqual(w.armed, []);
+  assert.equal(w.mergeAsked(), false);
+  assert.deepEqual(w.armed, [7]);
 });
 
 test('the merge is still asked when he wrote a note after the pick', async () => {

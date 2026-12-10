@@ -169,7 +169,7 @@ function reviewOf(db, ticket) {
 // The pick he already made on another ticket of this ticket's review: { ticket, said }, or null (a ticket's own repeats are
 // settledFaults' and pickedYes' business). It is his latest decision there that was a pick
 // of the offered choices. A later answer with words of its own asked for something else, so a new pick may follow it.
-export function pickedBefore(db, id) {
+export function pickedBefore(db, id, { own = false } = {}) {
   const t = db.ticket(id);
   if (!t?.roles?.includes('owner-review') || t.roles.includes('audit-pick')) return null;
   const decided = reviewOf(db, t).flatMap(ticket => {
@@ -183,7 +183,7 @@ export function pickedBefore(db, id) {
       return found.length && (shown.multi || shown.choices?.length >= 3) ? [{ at: a.at, ticket, said: found.join(', ') }] : [];
     });
   }).sort((x, y) => x.at - y.at).at(-1);
-  return decided?.said && decided.ticket !== id ? { ticket: decided.ticket, said: decided.said } : null;
+  return decided?.said && (own || decided.ticket !== id) ? { ticket: decided.ticket, said: decided.said } : null;
 }
 
 // A question that asks him which fixes, as a list to pick from.
@@ -234,6 +234,38 @@ export function pickedYes(db, run, ticket) {
   return { round: q.round, picked: picked.map(c => c.label) };
 }
 
+// His pick of pictured fixes on any ticket of one review is his yes to merging them: a later ticket of that review, or a later run,
+// does not ask (owner, 2026-12-10). { ticket, round, picked }, or null. Words that ask for different work hold the yes until he
+// answers again; "none" or "skip" to more fixes leaves the earlier pick standing; a no to a merge ends it.
+export function reviewYes(db, id) {
+  const t = db.ticket(id);
+  if (!t?.roles?.includes('owner-review') || t.roles.includes('audit-pick')) return null;
+  const answers = reviewOf(db, t).flatMap(ticket => {
+    const questions = db.entries(ticket, 'question');
+    return db.entries(ticket, 'answer').flatMap(a => {
+      const q = questions.findLast(x => x.round === a.round)?.body;
+      return q ? [{ ticket, a, q }] : [];
+    });
+  }).sort((x, y) => x.a.at - y.a.at);
+  let held = null, pending = false;
+  for (const { ticket, a, q } of answers) {
+    if (q.screen || q.cap) continue;
+    if (q.approval) { if (choiceOf(q, a.body) !== 'Merge it') held = null; continue; }
+    const shown = { ...q, ...(db.questionView?.(ticket, a.round) ?? {}) };
+    if (!(shown.multi || q.picks || shown.choices?.length >= 3) || ![q, shown].some(x => asksWhichFixes({ ...shown, text: x.text }) || asksMerge(x.text))) continue;
+    // A question that says itself that nothing merges is no yes to a merge.
+    if (/\b(?:no|not|nothing|never|without)\b[^.?!\n]{0,20}\bmerg/i.test(shown.text ?? '')) continue;
+    const { found } = takeLabels(shown, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
+    const picked = (shown.choices ?? []).filter(c => found.includes(c?.label ?? c) && (c.image || c.picture));
+    const words = wordsOf(shown, a.body);
+    if (picked.length) { held = { ticket, round: a.round, picked: picked.map(c => c.label), at: a.at }; pending = !!words; }
+    else pending = !!words && !/\bskip\b/i.test(words);
+  }
+  // His own later instruction on this ticket asks for something the pick never showed.
+  if (!held || pending || db.entries(id, 'instruction').some(e => e.key.startsWith(`n:${id}:`) && e.at >= held.at)) return null;
+  return { ticket: held.ticket, round: held.round, picked: held.picked };
+}
+
 // A merge question that is still open although his pick already said yes closes with a note, and its run goes on. No answer is
 // written in his name. Safe to run at every start.
 export function settleMergeAsks(db) {
@@ -242,9 +274,9 @@ export function settleMergeAsks(db) {
     const q = db.openQuestion(ticket);
     if (!q.body?.approval?.startsWith(`merge:${ticket}:`)) continue;
     const run = db.runsOf(ticket).find(r => r.state === 'waiting' && db.waitingStep(r.id)?.output?.asked === q.round);
-    const yes = run && pickedYes(db, run.id, ticket);
+    const yes = run && (pickedYes(db, run.id, ticket) ?? reviewYes(db, ticket));
     if (!yes) continue;
-    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: your pick on question ${yes.round} (${yes.picked.join(', ')}) is your yes to this merge.` } });
+    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes to this merge.` } });
     db.refreshStage(ticket);
     settled++;
   }

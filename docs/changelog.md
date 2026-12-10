@@ -2,6 +2,9 @@
 
 ## Next
 
+- An agent can no longer ask which fixes you want on a ticket where you already picked and wrote nothing to change, however it words the question (owner, 2026-12-10).
+- A "Do not merge" note you have answered past is no longer sent to the agent again; before, it could ask you the same pick a second time (owner, 2026-12-10).
+- His pick is his yes across one review (owner, 2026-12-10): a later ticket or run of a review no longer asks "Merge it?" for pictured fixes he already picked, and "none, skip" to further fixes leaves the earlier pick standing. It still asks when he wrote what to change, said no to a merge, or the picks had no picture. An open merge question already answered this way closes when the engine starts.
 - README: it no longer says it sends no telemetry. The Mac app can share anonymized usage once a day, only if you turn it on during setup.
 - A new outcome listed in a workstream shows at once. It needs no engine restart.
 - A new order applies at once. When the owner puts a wait on an outcome or moves an outcome higher, a running build that must now wait stops on the next tick. Its branch keeps its commits, its ticket is ready again, and its next run carries on from that branch. A build that already has a pull request goes on and merges. Pause and an off lane work as before.
