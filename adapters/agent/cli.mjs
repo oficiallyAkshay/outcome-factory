@@ -7,6 +7,7 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
+import { pushGuard } from './push-guard.mjs';
 import { readFileSync, realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 
@@ -30,6 +31,9 @@ function inside(root, paths) {
 // A choice without its picture (`image` may be a data address, too large for a prompt).
 const wordsOf = choices => choices?.map(c => (typeof c === 'string' ? c : (({ image, ...words }) => words)(c)));
 
+// The branches a run may push: its own, review/<its ticket>, and a review branch of a ticket its text names.
+const allowedBranches = (ticket, own) => [...new Set([own, ...[ticket?.id, ...(`${ticket?.title ?? ''}\n${ticket?.body ?? ''}`.match(/\b[A-Za-z][A-Za-z0-9]*-\d+\b/g) ?? [])].filter(Boolean).map(id => branchFor(id, 'review/'))])];
+
 // The prompt budget: when the inputs together pass `budget` characters, the largest are cut first, each to one shared
 // size, so the small ones stay whole. Returns the parts as they fit and the characters cut from each ({} when none).
 function fitBudget(parts, budget) {
@@ -46,7 +50,7 @@ function fitBudget(parts, budget) {
 }
 
 export function cliAgent(cfg = {}) {
-  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180 } = cfg;
+  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules } = cfg; // pushRules: set by the engine, no config key
   // The index file lives in the install folder (home), outside the worktree the agent works in, so its text goes into
   // the prompt: the agent never needs leave to read it.
   const indexText = index => { try { return readFileSync(resolve(home, index), 'utf8'); } catch { return null; } };
@@ -86,6 +90,8 @@ export function cliAgent(cfg = {}) {
     limitMs,
     async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], lessons = [], merges = [], signal }) {
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;
+      // The agent may push; the guard screens what it sends and keeps it to its ticket's branches. Only this session's git sees it.
+      const guard = dir ? await pushGuard(dir, { ...pushRules, remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)) }) : null;
       const text = index ? indexText(index) : null;
       const merged = merges.map(m => `#${m.number} ${m.title}`).join('\n');
       const commit = db && dir && !db.run(runId)?.repo_commit ? await wt.head(runId) : null;
@@ -99,7 +105,7 @@ export function cliAgent(cfg = {}) {
         `Earlier step outputs: ${parts.outputs}\n${CONTRACT}`;
       if (db && runId) db.recordInputs(runId, step.id ?? '', { runbook: runbook && JSON.stringify(runbook), rules: text, brief: `${ticket.title ?? ''}\n${ticket.body ?? ''}`, lessons: lessons.length ? lessons.join('\n') : null, merges: merged || null, labels: ticket.labels?.join('\n') || null, prompt, lockfile: lockfile(dir) });
       return env(async (vars, account) => {
-        const { text, stream, raw } = await call(prompt, { dir, step, vars, account, signal, onAct: db && runId ? t => { try { db.noteAct(runId, t); } catch {} } : undefined });
+        const { text, stream, raw } = await call(prompt, { dir, step, vars: { ...vars, ...guard }, account, signal, onAct: db && runId ? t => { try { db.noteAct(runId, t); } catch {} } : undefined });
         if (db && runId) db.recordInputs(runId, step.id ?? '', { transcript: String(raw).slice(-256 * 1024) }); // the end holds the result; the proof entry holds cost and usage
         let proof;
         if (stream) {
