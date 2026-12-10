@@ -6,14 +6,15 @@
 <title>Outcome Factory</title>
 <meta name="description" content="More ideas than hours. Outcome Factory breaks each goal down, works on its own, and asks you only what only you can decide. Open source.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Ctitle%3EOutcome%20Factory%3C%2Ftitle%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%23050505%22%2F%3E%3Ctext%20x%3D%2216%22%20y%3D%2223%22%20font-family%3D%22Helvetica%2CArial%2Csans-serif%22%20font-size%3D%2220%22%20font-weight%3D%22700%22%20text-anchor%3D%22middle%22%20fill%3D%22%238fd08e%22%3EO%3C%2Ftext%3E%3C%2Fsvg%3E">
-<link rel="stylesheet" href="style.css?v=10">
-<link rel="stylesheet" href="appui.css?v=10">
-<link rel="stylesheet" href="scenes/asking.css?v=10">
-<link rel="stylesheet" href="scenes/workgraph.css?v=10">
-<link rel="stylesheet" href="scenes/verdict.css?v=10">
-<link rel="stylesheet" href="scenes/nochat.css?v=10">
-<link rel="stylesheet" href="scenes/compound.css?v=10">
-<link rel="stylesheet" href="scenes/tools.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="appui.css?v=11">
+<link rel="stylesheet" href="scenes/asking.css?v=11">
+<link rel="stylesheet" href="scenes/workgraph.css?v=11">
+<link rel="stylesheet" href="scenes/verdict.css?v=11">
+<link rel="stylesheet" href="scenes/nochat.css?v=11">
+<link rel="stylesheet" href="scenes/compound.css?v=11">
+<link rel="stylesheet" href="scenes/tools.css?v=11">
+<link rel="stylesheet" href="scenes/backlog.css?v=11">
 <!--SCENE-CSS-->
 </head>
 <body>
@@ -24,9 +25,15 @@
 
 <main id="top">
   <section class="scene dark tall herohold" id="hero">
-    <h1 class="big">Your taste, at full scale.</h1>
-    <p class="sub">More ideas than hours. Now every one gets made, the way you would make it.</p>
+    <p class="hk">For everyone with a list called &ldquo;someday&rdquo;</p>
+    <h1 class="big">Your taste,<br>at full scale.</h1>
+    <p class="sub">You have more ideas than hours. Outcome Factory makes every one of them, the way you would make it.</p>
     <div class="btns"><a class="btn primary" data-repo="releases/latest/download/OutcomeFactory.dmg" href="#download">Download for Mac</a><a class="btn ghost" href="#story">Try the demo</a></div>
+    <a class="hcue" href="#vision" aria-label="See how">&darr;</a>
+  </section>
+
+  <section class="scene dark tall visionplay" id="vision">
+    <div class="backlog" role="img" aria-label="An old list of ideas is lifted into an ordered work graph, each idea gets its done-when lines, it asks one question, learns the answer, and builds them all."></div>
   </section>
 
   <section class="scene dark tall" id="nochat">
@@ -119,15 +126,16 @@
   <div class="frow"><span class="fname"><span class="wm">Outcome Factory</span></span><span class="fval">Your taste, at full scale.</span><span class="flinks"><a class="fgh" data-repo="issues" href="#download">Report an issue</a><a class="fgh" data-repo="" href="#download">Open source on GitHub</a></span></div>
 </footer>
 
-<script src="story.js?v=10"></script>
-<script src="scenes.js?v=10"></script>
-<script src="appui.js?v=10"></script>
-<script src="scenes/asking.js?v=10"></script>
-<script src="scenes/workgraph.js?v=10"></script>
-<script src="scenes/verdict.js?v=10"></script>
-<script src="scenes/nochat.js?v=10"></script>
-<script src="scenes/compound.js?v=10"></script>
-<script src="scenes/tools.js?v=10"></script>
+<script src="story.js?v=11"></script>
+<script src="scenes.js?v=11"></script>
+<script src="appui.js?v=11"></script>
+<script src="scenes/asking.js?v=11"></script>
+<script src="scenes/workgraph.js?v=11"></script>
+<script src="scenes/verdict.js?v=11"></script>
+<script src="scenes/nochat.js?v=11"></script>
+<script src="scenes/compound.js?v=11"></script>
+<script src="scenes/tools.js?v=11"></script>
+<script src="scenes/backlog.js?v=11"></script>
 <!--SCENE-JS-->
 </body>
 </html>

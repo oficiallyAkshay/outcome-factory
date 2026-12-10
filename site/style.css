@@ -655,3 +655,10 @@ h2.big { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.04
 .scene.closing2 { padding: 44px 20px clamp(80px, 12vh, 140px); text-align: center; }
 .scene.closing2 .cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
 .scene.closing2 .ff-bar { max-width: 620px; margin: 34px auto 0; text-align: left; }
+.herohold h1.big { font-size: clamp(56px, 10.5vw, 176px); line-height: .92; }
+.herohold .hk { margin: 0 0 26px; font-size: 14px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: #8a857c; }
+.herohold .sub { font-size: clamp(18px, 1.5vw, 22px); margin-top: 30px; }
+.herohold .hcue { position: absolute; bottom: 34px; left: 50%; transform: translateX(-50%); color: #6f6b63; font-size: 22px; text-decoration: none; animation: hcue 2.4s ease-in-out infinite; }
+@keyframes hcue { 50% { transform: translate(-50%, 8px); color: #cfcac1; } }
+@media (prefers-reduced-motion: reduce) { .herohold .hcue { animation: none; } }
+.scene.visionplay { border-top: 0; padding-top: 40px; padding-bottom: 80px; }
