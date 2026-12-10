@@ -150,3 +150,25 @@ test('the controller holds the joined runs until the shared question is answered
   assert.deepEqual(ran.slice(3).sort(), ['F-1', 'F-2', 'F-3']);
   assert.deepEqual(['F-1', 'F-2', 'F-3'].map(id => db.ticket(id).stage), ['done', 'done', 'done']);
 });
+
+test('a failure whose question cannot be stored waits with one alarm and asks on the next pass, never ending as failed', async () => {
+  const db = open(':memory:');
+  const run = start(db, 'C-1', build);
+  let broken = true;
+  const forRun = db.forRun.bind(db);
+  db.forRun = (...a) => { const h = forRun(...a); h.openQuestion = (...b) => { if (broken) throw new Error('the questions table refused the write'); return db.openQuestion(...b); }; return h; };
+  const res = await executeRun(db, run, { runbooks: { build }, adapters: { agent: { run: async () => { throw failedWith(); } } } });
+  assert.equal(res.state, 'waiting', JSON.stringify(res));
+  assert.equal(db.run(run).state, 'waiting');
+  assert.notEqual(db.ticket('C-1').stage, 'stopped', 'no Canceled without his Drop it');
+  assert.equal(db.openQuestion('C-1'), null);
+  const alarms = db.alarms().filter(a => a.key === `engine:ask:${run}`);
+  assert.equal(alarms.length, 1);
+  assert.match(alarms[0].text, /could not be asked.*the questions table refused the write/);
+  broken = false;
+  again(db, run);
+  const next = await executeRun(db, run, { runbooks: { build }, adapters: { agent: { run: async () => { throw new Error('the agent must not run again before he answers'); } } } });
+  assert.equal(next.state, 'waiting', JSON.stringify(next));
+  assert.match(db.openQuestion('C-1').body.text, /could not finish this: the API has no such endpoint/);
+  assert.equal(db.alarms().filter(a => a.key === `engine:ask:${run}`).length, 0, 'the alarm clears once the question is stored');
+});

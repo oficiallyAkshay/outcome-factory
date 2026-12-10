@@ -59,6 +59,7 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
     db.setStep(run, sid, 'waiting', { failure, asked: round });
     return { round, fresh: !before };
   });
+  try { db.clearAlarm(`engine:ask:${run}`); } catch {} // the question is stored: an alarm that it could not be goes
   if (made.joins) {
     db.addEntry({ ticket, kind: 'note', key: `joins:${run}:${sid}:${made.joins.ticket}:${made.joins.round}`, body: { text: `The same fault stopped ${made.joins.ticket}. This ticket waits on question ${made.joins.round} there and takes its answer.` } });
     return { state: 'waiting', step: sid, joins: made.joins };
