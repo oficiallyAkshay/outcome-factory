@@ -4,7 +4,7 @@
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
 import { modeOf } from './lanes.mjs';
 
-// ctx (optional, from plan): byId, every ticket by id; asked, the ids with any question; billed, the repositories with
+// ctx (optional, from plan): byId, every ticket by id; asked, the ids with an open question; billed, the repositories with
 // an open billing alarm. Saves a query per ticket.
 const heldBy = t => ((t.intent ?? 'open') !== 'open' ? `held: its intent is ${t.intent}` : null);
 
@@ -44,12 +44,14 @@ export function holdReason(db, t, ctx) {
     p = a.parent;
   }
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
-  // A child that reads Done but has an open question is open work: a tracker that shows it Done (a ticket taken back for the
-  // owner's pick still reads Done there) never lets its outcome review before the owner has answered.
-  const n = kids.filter(k => !isGate(k) && (!['done', 'stopped'].includes(k.stage) || (k.stage === 'done' && (ctx ? ctx.asked.has(k.id) : db.openQuestion(k.id) !== null)))).length;
+  // A child that reads Done but has an open question is open work: the tracker showing back a Done the engine pushed before it took
+  // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
+  // (src/questions.mjs), so only the planner's list of asked tickets is read here, never a query per child.
+  const n = kids.filter(k => !isGate(k) && (!['done', 'stopped'].includes(k.stage) || (k.stage === 'done' && !!ctx?.asked.has(k.id)))).length;
   if (n) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
-  if ((!ctx || ctx.asked.has(t.id)) && db.openQuestion(t.id) !== null) return { code: 'question', text: 'Waits for your answer' };
+  // The stored stage already says waiting for a ticket with an open question; the planner's list catches a running ticket it reads as ready.
+  if (ctx?.asked.has(t.id)) return { code: 'question', text: 'Waits for your answer' };
   return null;
 }
 
