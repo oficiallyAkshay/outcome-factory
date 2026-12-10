@@ -1,6 +1,6 @@
 {
   "version": "1.1",
-  "generated": "2026-12-09",
+  "generated": "2026-12-10",
   "footfall_config": "1.0",
   "sources": {
     "clonometer": {
@@ -12,12 +12,23 @@
     }
   },
   "metrics": {
+    "clonometer.unique_cloners": {
+      "display": "150",
+      "label": "clonometer.unique_cloners",
+      "kind": "count",
+      "exact": true,
+      "as_of": "2026-12-10",
+      "stale_after_days": 7,
+      "bound": "exact",
+      "owner_excluded": false,
+      "source": "clonometer"
+    },
     "clonometer.clones_7d": {
-      "display": "407",
+      "display": "1913",
       "label": "clonometer.clones_7d",
       "kind": "count",
       "exact": true,
-      "as_of": "2026-12-09",
+      "as_of": "2026-12-10",
       "stale_after_days": 7,
       "bound": "exact",
       "owner_excluded": false,
@@ -25,27 +36,16 @@
       "hidden": true
     },
     "clonometer.clones_total": {
-      "display": "407",
+      "display": "1913",
       "label": "clonometer.clones_total",
       "kind": "count",
       "exact": true,
-      "as_of": "2026-12-09",
+      "as_of": "2026-12-10",
       "stale_after_days": 7,
       "bound": "exact",
       "owner_excluded": false,
       "source": "clonometer",
       "hidden": true
-    },
-    "clonometer.unique_cloners": {
-      "display": "< 10",
-      "label": "clonometer.unique_cloners",
-      "kind": "count",
-      "exact": false,
-      "as_of": "2026-12-09",
-      "stale_after_days": 7,
-      "bound": "exact",
-      "owner_excluded": false,
-      "source": "clonometer"
     }
   }
 }
