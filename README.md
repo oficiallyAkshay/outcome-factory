@@ -105,7 +105,7 @@ It uses the logins you already have: your coding agent's own login, the GitHub C
 
 - ❌ sends your files anywhere. Your code goes only to the coding agent you chose
 - ✅ updates itself by default: a minute after start and then every 6 hours, `serve` checks the latest GitHub release, installs a newer one and restarts on it. Turn it off with `"update": { "auto": false }` in the config
-- ❌ sends telemetry. It talks only to your tracker, GitHub, your chat and your coding agent
+- ✅ sends usage data only if you turn it on: anonymized counts and timings, never your words, code or names. The Mac app asks once during setup, shares once a day, and stays off until you confirm. Otherwise it talks only to your tracker, GitHub, your chat and your coding agent
 - ❌ runs in a cloud. Its memory is one local file on your machine
 
 The coding agent runs unattended in its own git worktree, with leave to edit files and run commands there (tests, commits, pushes) without asking. Set `adapters.agent.permissionMode` to a stricter mode if you want a prompt, but an unattended run then stops at the first command.

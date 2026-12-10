@@ -2,6 +2,7 @@
 
 ## Next
 
+- README: it no longer says it sends no telemetry. The Mac app can share anonymized usage once a day, only if you turn it on during setup.
 - A new outcome listed in a workstream shows at once. It needs no engine restart.
 
 - API 0.9.6 (was 0.9.5). A research or plan result comes to the owner as a report document on a question (owner, 2026-12-09), with 2 to 4 ways to apply it and no repository change. A blocked agent or an outcome review attaches a Markdown file it wrote at `.report/<name>.md`; the engine keeps it with its title, and `GET /api/blobs/:hash?name=<name>` serves it as `text/markdown` under that name. The agent that reads the answer gets the report's text with it, and a child's report reaches the outcome review. A run with no repository works in a folder of its own. `"noChange": true` in a RESULT ends a build with no push and no pull request. The `.report/` folder is never committed. The shipped `build.md` and `review.md` say all this; an install with its own index files gets the rule from the run contract.
