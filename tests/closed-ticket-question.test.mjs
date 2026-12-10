@@ -1,0 +1,139 @@
+// His move of a ticket to Done, Canceled or Backlog in the tracker closes its open question; the engine's own write never does.
+// The start check reads the stored stage and the planner's list of asked tickets, never a question query per ticket.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { ask, settleClosedAsks } from '../src/questions.mjs';
+import { holdReason, plan } from '../src/router.mjs';
+
+const Q = (text, choices) => ({ text, choices: choices.map(label => ({ label, description: 'It changes the next step.' })), suggestion: choices[0], evidence: ['the run log'] });
+const T = (id, o = {}) => ({ id, source: 'linear', job: 'ship', outcome: id, ...o });
+const runbooks = { ship: { id: 'ship', steps: [{ id: 'merge', kind: 'wait', until: 'merged' }] } };
+const lanes = [{ id: 'main', catchAll: true, slots: 2 }];
+
+function board() {
+  let t = 1000;
+  const db = open(':memory:', { now: () => ++t });
+  const c = createController(db, { lanes, slots: 2, runbooks, waits: { merged: () => false } });
+  return { db, c };
+}
+// A ticket whose run could not finish and asks "Try again" or "Drop it": its run waits for him (src/failure.mjs).
+function failedAsk(db, id) {
+  db.upsertTicket(T(id));
+  assert.ok(db.startRun({ id: `r-${id}`, ticket: id, job: 'ship', lane: 'main' }));
+  const round = ask(db, id, Q('The run could not finish. Try again?', ['Try again', 'Drop it']));
+  assert.ok(db.moveRun(`r-${id}`, ['running'], 'waiting'));
+  assert.equal(db.ticket(id).stage, 'waiting');
+  return round;
+}
+const read = (db, id, intent, n = 1) => db.addEvent({ key: `linear:${id}:${n}`, source: 'linear', type: 'ticket.upsert', ticket: id, payload: { id, intent } });
+const turn = async c => { await c.tick(); await c.settle(); };
+
+for (const [intent, stage, word] of [['cancelled', 'stopped', 'cancelled'], ['closed', 'done', 'closed']]) {
+  test(`his move to ${intent} closes the open question with a settled note`, async () => {
+    const { db, c } = board();
+    const round = failedAsk(db, 'A-1');
+    read(db, 'A-1', intent);
+    await turn(c);
+    assert.equal(db.openQuestion('A-1'), null);
+    assert.equal(db.ticket('A-1').stage, stage);
+    const note = db.entries('A-1', 'note').find(e => e.key === `settled:A-1:${round}`);
+    assert.match(note.body.text, new RegExp(`the ticket was ${word} in the tracker`));
+    assert.equal(db.entries('A-1', 'answer').length, 0, 'no answer is written in his name');
+  });
+}
+
+test('his move of a waiting ticket to Backlog withdraws the question and its waiting run: the ticket reads new', async () => {
+  const { db, c } = board();
+  db.upsertTicket(T('B-1'));
+  assert.ok(db.startRun({ id: 'r-B-1', ticket: 'B-1', job: 'ship', lane: 'main' }));
+  const round = ask(db, 'B-1', Q('Which way should this go?', ['Left', 'Right']));
+  assert.ok(db.moveRun('r-B-1', ['running'], 'waiting'));
+  assert.equal(db.ticket('B-1').stage, 'waiting');
+  read(db, 'B-1', 'held');
+  await turn(c);
+  assert.equal(db.openQuestion('B-1'), null);
+  assert.equal(db.run('r-B-1').state, 'cancelled');
+  assert.equal(db.run('r-B-1').end_reason, 'withdrawn');
+  assert.equal(db.ticket('B-1').stage, 'new');
+  // Back to Todo: it is ready, and a new ask is a new open question.
+  read(db, 'B-1', 'open', 2);
+  await turn(c);
+  assert.equal(db.runsOf('B-1').length, 2, 'a new run starts');
+  const again = ask(db, 'B-1', Q('Which way now?', ['Left', 'Right']));
+  assert.ok(again > round);
+  assert.equal(db.openQuestion('B-1').round, again);
+});
+
+test('a parked ticket whose last run failed reads new, not stopped', async () => {
+  const { db, c } = board();
+  db.upsertTicket(T('B-2'));
+  assert.ok(db.startRun({ id: 'r-B-2', ticket: 'B-2', job: 'ship', lane: 'main' }));
+  assert.ok(db.moveRun('r-B-2', ['running'], 'failed'));
+  ask(db, 'B-2', Q('The run failed. Try again?', ['Try again', 'Drop it']));
+  read(db, 'B-2', 'held');
+  await turn(c);
+  assert.equal(db.openQuestion('B-2'), null);
+  assert.equal(db.ticket('B-2').stage, 'new');
+});
+
+test('the tracker showing back a Done the engine pushed itself keeps the question open', async () => {
+  const { db, c } = board();
+  db.upsertTicket(T('C-1'));
+  assert.ok(db.startRun({ id: 'r-C-1', ticket: 'C-1', job: 'ship', lane: 'main' }));
+  assert.ok(db.moveRun('r-C-1', ['running'], 'done'));
+  assert.equal(db.ticket('C-1').stage, 'done', 'the engine wrote Done');
+  ask(db, 'C-1', Q('Which findings should be fixed?', ['One', 'Two', 'Three']));
+  read(db, 'C-1', 'closed');
+  await turn(c);
+  assert.notEqual(db.openQuestion('C-1'), null, 'the Done is the engine\'s own write');
+});
+
+test('an engine write of the intent, and a read that does not change it, close nothing', async () => {
+  const { db, c } = board();
+  failedAsk(db, 'D-1');
+  db.upsertTicket({ id: 'D-1', source: 'linear', intent: 'held' }); // not a tracker read: no event
+  assert.notEqual(db.openQuestion('D-1'), null);
+  failedAsk(db, 'D-2');
+  read(db, 'D-2', 'open');
+  await turn(c);
+  assert.notEqual(db.openQuestion('D-2'), null);
+});
+
+test('questions left open on closed, cancelled and parked tickets close once at start', () => {
+  const { db } = board();
+  for (const [id, intent] of [['E-1', 'closed'], ['E-2', 'cancelled'], ['E-3', 'held'], ['E-4', 'open']]) {
+    failedAsk(db, id);
+    db.upsertTicket({ id, source: 'linear', intent });
+  }
+  assert.equal(settleClosedAsks(db), 3);
+  assert.deepEqual(db.openQuestionIds(), ['E-4']);
+  assert.equal(settleClosedAsks(db), 0, 'once');
+  assert.deepEqual(['E-1', 'E-2', 'E-3'].map(id => db.ticket(id).stage), ['done', 'stopped', 'new']);
+});
+
+test('the start check gives the same holds with no question query per ticket', () => {
+  const { db } = board();
+  failedAsk(db, 'F-1'); // waits for his answer
+  db.upsertTicket(T('F-2')); // ready
+  db.upsertTicket(T('P-1', { outcome: 'P-1', job: 'review' }));
+  db.upsertTicket(T('K-1', { parent: 'P-1', outcome: 'P-1' }));
+  db.upsertTicket(T('K-2', { parent: 'P-1', outcome: 'P-1' }));
+  assert.ok(db.startRun({ id: 'r-K-1', ticket: 'K-1', job: 'ship', lane: 'main' }));
+  assert.ok(db.moveRun('r-K-1', ['running'], 'done'));
+  ask(db, 'K-1', Q('Which findings should be fixed?', ['One', 'Two', 'Three']));
+  db.upsertTicket({ id: 'K-1', source: 'linear', intent: 'closed' }); // a done child that still asks
+  db.upsertTicket({ id: 'K-2', source: 'linear', intent: 'closed' });
+  let queries = 0;
+  const counted = new Proxy(db, { get: (o, k) => (k === 'openQuestion' ? (...a) => { queries++; return o.openQuestion(...a); } : o[k]) });
+  const ctx = { byId: new Map(db.tickets().map(t => [t.id, t])), asked: new Set(db.openQuestionIds()), billed: new Set(), kids: new Map([['P-1', db.children('P-1')]]) };
+  assert.equal(holdReason(counted, db.ticket('F-1'), ctx).code, 'stage');
+  assert.equal(holdReason(counted, db.ticket('F-1')).code, 'stage');
+  assert.equal(holdReason(counted, { ...db.ticket('F-1'), stage: 'ready' }, ctx).code, 'question');
+  assert.equal(holdReason(counted, db.ticket('F-2'), ctx), null);
+  assert.equal(holdReason(counted, db.ticket('P-1'), ctx).code, 'kids', 'a done child that still asks is open work');
+  assert.equal(queries, 0);
+  assert.deepEqual(plan(counted, { key: 'repo', lanes, pools: [] }).map(p => p.ticket.id), ['F-2']);
+  assert.equal(queries, 0);
+});

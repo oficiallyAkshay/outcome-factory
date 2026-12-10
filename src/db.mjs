@@ -412,6 +412,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         return true;
       });
     },
+    // A parked ticket (held) whose earlier end the park lifts: it reads new, not stopped or done, until it runs again.
+    lift(id) {
+      return api.tx(() => {
+        if (api.ticket(id)?.intent !== 'held') return null;
+        st('UPDATE tickets SET opened=? WHERE id=?').run(now(), id);
+        return api.refreshStage(id);
+      });
+    },
     lines: outcome => st('SELECT line, text, detail, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
     // Pause or start a ticket (an outcome pauses everything under it). True when the ticket exists.
     setPaused(id, paused) {
