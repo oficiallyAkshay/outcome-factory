@@ -80,7 +80,25 @@ export function screened(adapters, { screen = {}, db } = {}) {
     cleared(db, ticket, stops);
   };
   const closed = async g => (await g.visibility?.()) === 'private'; // the destination repository is private
-  const say = (ticket, texts) => gate(ticket, screenText(texts, privateWords(screen.wordsFile)));
+  // A public repository's name is no private word, anywhere (owner, 2026-12-09): a listed word that is just that name is not read.
+  let open = null; // { names, until }
+  const publicNames = async () => {
+    if (open && open.until > Date.now()) return open.names;
+    const names = new Set();
+    let whole = true;
+    for (const g of [adapters.github, ...(adapters.githubs ?? [])].filter(g => g?.slug && g.visibility)) {
+      try { if (await g.visibility() === 'public') names.add(g.slug.split('/').pop().toLowerCase()); } catch { whole = false; }
+    }
+    if (whole) open = { names, until: Date.now() + 3600000 };
+    return names;
+  };
+  const listed = async () => {
+    const all = privateWords(screen.wordsFile);
+    if (!all.length) return all;
+    const names = await publicNames();
+    return all.filter(w => !names.has(w.source.replace(/\\b|^\^|\$$|\\(?=-)/g, '').toLowerCase()));
+  };
+  const say = async (ticket, texts) => gate(ticket, screenText(texts, await listed()));
   const wrap = (obj, fns) => obj && { ...obj, ...Object.fromEntries(Object.keys(fns).filter(k => obj[k]).map(k => [k, (...a) => fns[k](obj[k].bind(obj), ...a)])) };
   const made = new WeakMap(); // one screened wrapper for each adapter, so a hub stays one object
   const code = g => g && (made.get(g) ?? made.set(g, wrapCode(g)).get(g));
@@ -88,7 +106,7 @@ export function screened(adapters, { screen = {}, db } = {}) {
     // A private repository is no public place: its text and diff are not read for private words (the other rules still run).
     // A public one is: its pull request and release text is written again with a generic phrase before the screen reads it.
     async push(go, a) {
-      const words = await closed(g) ? [] : privateWords(screen.wordsFile), stops = screenText({ branch: a.branch }, words);
+      const words = await closed(g) ? [] : await listed(), stops = screenText({ branch: a.branch }, words);
       if (g.diff) {
         let diff;
         try { a = { ...a, commit: await g.tip?.(a) }; diff = await g.diff(a); }
@@ -104,22 +122,22 @@ export function screened(adapters, { screen = {}, db } = {}) {
     },
     async openPr(go, a) {
       if (await closed(g)) return go(a);
-      const w = privateWords(screen.wordsFile), clean = { ...a, title: generalize(a.title, w), body: generalize(a.body, w) };
-      say(a.ticket, { branch: a.branch, title: clean.title, body: clean.body });
+      const w = await listed(), clean = { ...a, title: generalize(a.title, w), body: generalize(a.body, w) };
+      await say(a.ticket, { branch: a.branch, title: clean.title, body: clean.body });
       return go(clean);
     },
     async release(go, a) {
       if (await closed(g)) return go(a);
-      const w = privateWords(screen.wordsFile), clean = { ...a, title: generalize(a.title, w), ...(a.notes != null && { notes: generalize(a.notes, w) }) };
-      say(a.ticket, { tag: a.tag, title: clean.title, notes: clean.notes });
+      const w = await listed(), clean = { ...a, title: generalize(a.title, w), ...(a.notes != null && { notes: generalize(a.notes, w) }) };
+      await say(a.ticket, { tag: a.tag, title: clean.title, notes: clean.notes });
       return go(clean);
     },
   });
   return {
     ...adapters,
     // screen.tracker false: the tracker is private, so its comments are not screened for private words.
-    tracker: wrap(adapters.tracker, { async comment(go, ticket, text, key) { if (screen.tracker !== false) say(ticket, { comment: text }); return go(ticket, text, key); } }),
-    chat: wrap(adapters.chat, { async post(go, text, o) { say(null, { post: text }); return go(text, o); } }),
+    tracker: wrap(adapters.tracker, { async comment(go, ticket, text, key) { if (screen.tracker !== false) await say(ticket, { comment: text }); return go(ticket, text, key); } }),
+    chat: wrap(adapters.chat, { async post(go, text, o) { await say(null, { post: text }); return go(text, o); } }),
     github: code(adapters.github),
     githubFor: adapters.githubFor && (t => code(adapters.githubFor(t))),
   };
