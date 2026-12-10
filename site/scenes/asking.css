@@ -1,0 +1,24 @@
+.asking { width: 100%; max-width: 1100px; margin: clamp(24px, 4vh, 48px) auto 0; }
+.asking .ak-fit { width: 100%; position: relative; border: 1px solid #1d1d1f; border-radius: 10px; overflow: hidden; background: #010102; }
+.asking .ak-stage { width: 1100px; height: 440px; transform-origin: 0 0; position: relative; transition: opacity .5s; }
+.asking .ak-stage.out { opacity: 0; }
+.asking .ak-stage .appui-canvas { position: absolute; left: 0; top: 0; }
+.asking .ak-cur { position: absolute; left: 0; top: 0; z-index: 20; pointer-events: none; margin: -2px 0 0 -2px; }
+.asking .ak-click { animation: akclick .35s; }
+@keyframes akclick { 50% { transform: scale(.97); } }
+.asking .ak-nh { display: flex; align-items: center; height: 28px; padding: 0 12px; background: rgba(224,164,88,.1); border-bottom: 1px solid rgba(224,164,88,.3); border-radius: 7px 7px 0 0; font-size: 12px; font-weight: 560; color: #E0A458; }
+.asking .qnode { width: 500px !important; max-height: none !important; }
+.asking .qnode .qbody { overflow: visible !important; padding: 10px 12px 12px; gap: 8px; }
+.asking .qnode .dq .id, .asking .qnode .npos { display: none; }
+.asking .qnode .dq h1 { font-size: 15px; line-height: 1.3; }
+.asking .qnode .opw:has(.op[data-key="other"]), .asking .qnode .qsec, .asking .qnode .qft .lnk { display: none; }
+.asking .qnode .att { flex-wrap: nowrap; }
+.asking .qnode .att a { flex: 1 1 0; min-width: 0; }
+.asking .qnode .att img { width: 100%; height: 90px; object-fit: cover; max-width: none; }
+.asking .qnode .qbody .qnote { display: none; }
+.asking .ak-chip { animation: akchip .6s cubic-bezier(.2,.75,.2,1); }
+@keyframes akchip { from { opacity: 0; transform: translateY(10px); } }
+.asking .ak-cap { margin-top: 20px; font-size: clamp(18px, 1.8vw, 24px); color: var(--ink); text-align: center; min-height: 1.4em; opacity: 0; transition: opacity .35s; }
+.asking .ak-cap.on { opacity: 1; }
+.asking .ak-tally { margin-top: 8px; text-align: center; font-size: 14px; color: var(--muted); min-height: 1.4em; font-variant-numeric: tabular-nums; }
+@media (max-width: 819px) { .asking .ak-fit { border-radius: 8px; } }

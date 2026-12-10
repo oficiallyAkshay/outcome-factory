@@ -1,0 +1,23 @@
+/* Work graph scene. Prefix wk. The first three nodes are the app's real node cards (.appui); the sprawl is drawn on a canvas. */
+.workgraph { width: min(100%, 1240px); margin-top: clamp(28px, 5vh, 56px); }
+.workgraph .wkstage { position: relative; height: 640px; background: #050505; border: 1px solid #1c1c1c; border-radius: 12px; overflow: hidden; }
+.workgraph .wkstage > .appui-canvas { position: absolute; inset: 0; }
+.workgraph .wkstage .gcanvas { background-image: none !important; }
+.workgraph .wkdraw, .workgraph .wkconf { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.workgraph .wkconf { z-index: 9; }
+.workgraph .wkcap { margin-top: 22px; min-height: 2.6em; font-size: clamp(16px, 1.7vw, 22px); color: #cfcac1; text-align: center; transition: opacity .5s; }
+.workgraph .wkcap.off { opacity: 0; }
+.workgraph .wkn { transition: opacity .5s, transform .6s cubic-bezier(.2,.75,.2,1); transform-origin: 0 20px; }
+.workgraph .wkn.pre { opacity: 0; transform: scale(.6); }
+.workgraph .appui.appui .wkgreen .oc-card { background: #8fd08e; border-color: #8fd08e; transition: background .15s, border-color .15s; }
+.workgraph .appui.appui .wkgreen .oc-card > * { opacity: .2; }
+.workgraph .appui.appui .wkgreen .oc-tk { background: #6fb06e; box-shadow: none; }
+.workgraph .wkwire-done { stroke: #8fd08e !important; }
+@media (max-width: 760px) { .workgraph .wkstage { height: 460px; } }
+/* Card mode: inside .fcard the sprawl fills the card's stage; the card is the frame */
+.fcard .workgraph { position: absolute; inset: 0; width: auto; max-width: none; margin: 0; }
+.fcard .workgraph .wkstage { height: 100%; border: 0; border-radius: 0; background: transparent; }
+.fcard .workgraph .wkcap { position: absolute; left: 30px; right: 30px; bottom: 16px; margin: 0; min-height: 0; text-align: left; font-size: 15px; z-index: 10; }
+
+.fcard .workgraph .wkcap { display: none; }
+.fcard .workgraph { top: 52px; }

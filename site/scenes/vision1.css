@@ -1,0 +1,21 @@
+/* Vision 1: The thought. Kinetic typography, one sentence that keeps branching. Prefix v1. */
+.vh { font-size: clamp(40px, 6.4vw, 96px); font-weight: 600; letter-spacing: -.045em; line-height: .98; text-align: center; color: #f2efe9; }
+.vision1 { width: 100%; max-width: 1280px; margin: clamp(22px, 4vh, 40px) auto 0; font-family: "Inter Var", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+.v1-stage { position: relative; width: 100%; height: 560px; background: #050505; border: 1px solid #26241f; border-radius: 14px; overflow: hidden; transition: opacity .7s; }
+.v1-svg { position: absolute; left: 0; top: 20px; width: 100%; height: 520px; overflow: visible; }
+.v1-ln { fill: none; stroke: #3a3832; stroke-width: 1.5px; stroke-linecap: round; transition: stroke-dashoffset .12s linear; }
+.v1-tx { font-family: "Inter Var", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; font-weight: 500; letter-spacing: -.012em; transition: fill .6s; }
+.v1-tx.done { fill: #8fd08e !important; }
+.v1-tx.amber { fill: #E0A458 !important; animation: v1amber 1.5s ease-in-out infinite; }
+@keyframes v1amber { 50% { opacity: .55; } }
+.v1-st { fill: none; stroke: #8fd08e; stroke-width: 1.6px; stroke-linecap: round; transition: stroke-dashoffset .55s cubic-bezier(.3,0,.1,1), opacity .6s; }
+.v1-yours { font-size: 14px; font-weight: 600; font-style: italic; fill: #E0A458; letter-spacing: .02em; transition: opacity .4s; }
+.v1-cr { fill: #f2efe9; animation: v1blink 1s steps(1) infinite; }
+.v1-cr.amber { fill: #E0A458; }
+@keyframes v1blink { 50% { opacity: 0; } }
+.v1-cl { transition: opacity .9s; }
+.v1-fin .v1-cl:not(.v1-root) { opacity: .25; }
+.v1-fin .v1-root .v1-ln { opacity: 0; transition: opacity .6s; }
+.v1-shipped { font-weight: 600; fill: #8fd08e; opacity: 0; transition: opacity .8s; letter-spacing: -.02em; }
+.v1-cap { margin-top: 20px; min-height: 30px; text-align: center; font-size: clamp(16px, 1.6vw, 21px); color: #cfcac1; letter-spacing: -.01em; transition: opacity .3s; }
+.v1-still * { transition: none !important; animation: none !important; }

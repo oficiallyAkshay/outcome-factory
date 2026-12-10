@@ -1,0 +1,3 @@
+/* Work streams scene: one canvas that fills the card's stage; the card is the frame. */
+.streams { position: absolute; inset: 0; width: auto; max-width: none; margin: 0; }
+.streams canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }

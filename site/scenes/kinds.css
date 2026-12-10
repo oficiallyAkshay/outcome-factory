@@ -1,0 +1,26 @@
+/* Enhanced kinds grid (applies after kinds.js adds .kx) */
+.kinds.kx { width: min(1120px, 100%); grid-template-columns: repeat(4, 1fr); gap: 14px; align-items: stretch; }
+.kinds.kx li { position: relative; display: flex; flex-direction: column; padding: 22px 22px 24px; background: #0f0f0f; border: 1px solid #26241f; border-radius: 10px; transition: border-color .25s, background .25s; }
+.kinds.kx li:hover { border-color: #34322b; background: #121212; }
+.kinds.kx .ki { color: #8a857c; display: block; margin-bottom: 18px; flex: none; }
+.kinds.kx b { font-size: 19px; font-weight: 600; line-height: 1.25; }
+.kinds.kx .kd { margin-top: 10px; font-size: 15px; line-height: 1.45; color: #a9a59d; }
+.kinds.kx .kd i { display: block; font-style: normal; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: #6f6b63; margin-bottom: 4px; }
+.kinds.kx .kt { position: absolute; top: 22px; right: 22px; width: 16px; height: 16px; border: 1.5px solid #3a3832; border-radius: 4px; transition: background .25s, border-color .25s; }
+.kinds.kx .kt::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid #050505; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); opacity: 0; transition: opacity .2s; }
+.kinds.kx li:hover .kt, .kinds.kx li.own .kt { background: #8fd08e; border-color: #8fd08e; }
+.kinds.kx li:hover .kt::after, .kinds.kx li.own .kt::after { opacity: 1; }
+.kinds.kx li.own { grid-column: span 3; border-color: #2f5a33; }
+.kinds.kx li.own b { color: #8fd08e; }
+.kinds.kx li.own .ki { color: #8fd08e; }
+/* stagger in */
+.kinds.kx li { opacity: 0; transform: translateY(12px); }
+.kinds.kx.in li { opacity: 1; transform: none; transition: opacity .6s ease, transform .6s ease, border-color .25s, background .25s; transition-delay: calc(var(--i) * 45ms), calc(var(--i) * 45ms), 0s, 0s; }
+.kinds.kx.in li:hover { transition-delay: 0s; }
+@media (max-width: 1000px) { .kinds.kx { grid-template-columns: repeat(3, 1fr); } .kinds.kx li.own { grid-column: span 3; } }
+@media (max-width: 760px) { .kinds.kx { grid-template-columns: repeat(2, 1fr); } .kinds.kx li.own { grid-column: span 2; } }
+@media (max-width: 480px) { .kinds.kx { grid-template-columns: 1fr; } .kinds.kx li.own { grid-column: auto; } .kinds.kx li { padding: 18px 18px 20px; } }
+@media (prefers-reduced-motion: reduce) {
+  .kinds.kx li, .kinds.kx.in li { opacity: 1; transform: none; transition: none; }
+  .kinds.kx .kt, .kinds.kx .kt::after { transition: none; }
+}

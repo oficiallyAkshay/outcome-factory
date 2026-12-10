@@ -1,0 +1,43 @@
+/* Narrow screens: phone and tablet fixes. Loaded last. Every rule sits inside a max-width query, so desktop (above 1024) is untouched. */
+
+@media (max-width: 1024px) {
+  /* Nav: links get a 44px tap height; the bar itself stays slim */
+  .nav { padding-top: 6px; padding-bottom: 6px; }
+  .nav nav { display: flex; align-items: center; margin-right: -10px; }
+  .nav nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 10px; margin-left: 6px; font-size: 15px; }
+  .nav .brand { display: inline-flex; align-items: center; min-height: 44px; }
+
+  /* Hero: the arrow cue gets a real tap area */
+  .herohold .hcue { padding: 10px 16px; bottom: 24px; }
+
+  /* Small body text up to 15px */
+  .herohold .hk, .alphanote, .fval, .fgh { font-size: 15px; }
+  .eyebrow, .eyebrow span { font-size: 14px; }
+  .nlbl, .nsign { font-size: 14px; }
+  .tw-name { font-size: 15px; }
+  .scene.closing2 .ff-bar .l { font-size: 14px; }
+  .flinks a { display: inline-block; padding: 12px 0; }
+}
+
+@media (max-width: 1024px) and (min-width: 761px) {
+  /* Tablet: the four-tile section does not need a full screen of empty space */
+  #open.tall { min-height: 0; }
+}
+
+@media (max-width: 768px) {
+  /* Pinned story frame: stage, caption and bar share one centered block instead of a tiny stage lost in black */
+  .sx-pin { justify-content: center; }
+  .sx-fit { flex: 0 0 auto; height: calc(100vw * 9 / 16 + 24px); margin-top: 0; }
+  .sx-cap { height: auto; min-height: 84px; padding: 12px 22px 0; font-size: 19px; line-height: 1.35; }
+  #open.tall { min-height: 0; }
+}
+
+@media (max-width: 480px) {
+  /* Hero and closing buttons stack, full width, 44px+ */
+  .herohold .btns, .scene.closing2 .cta { flex-direction: column; align-items: stretch; gap: 12px; width: 100%; max-width: 340px; margin-left: auto; margin-right: auto; }
+  .herohold .btns .btn, .scene.closing2 .cta .btn { display: flex; justify-content: center; align-items: center; min-height: 52px; text-align: center; }
+  .herohold h1.big { font-size: clamp(44px, 14vw, 64px); }
+  .tw-tile { max-width: none; }
+  .tw-group { padding: 18px 0; }
+  .scene.closing2 .ff-bar { max-width: 100%; }
+}
