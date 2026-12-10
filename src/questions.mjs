@@ -211,6 +211,30 @@ export function settleRepicks(db) {
   return settled;
 }
 
+// The owner closed, cancelled or parked a ticket in the tracker: its open question closes with a note (no answer is written in his
+// name) and the stage is read again. A parked ticket's waiting run is withdrawn and the park lifts its earlier end, so it reads new;
+// a later failure or ask raises a new question. The tracker showing back a Done or Canceled that the engine pushed itself (the last
+// pushed stage before the question was asked) is no change of his. True when a question closed.
+const PUSHED = ['ready', 'running', 'done', 'stopped'];
+const SHOWN = { closed: 'done', cancelled: 'stopped' };
+const MOVED = { closed: 'closed', cancelled: 'cancelled', held: 'parked' };
+export function settleClosedAsk(db, ticket) {
+  const t = db.ticket(ticket), q = t && MOVED[t.intent] ? db.openQuestion(ticket) : null;
+  if (!q) return false;
+  if (SHOWN[t.intent] && db.entries(ticket, 'stage').findLast(e => e.at <= q.at && PUSHED.includes(e.body?.stage))?.body.stage === SHOWN[t.intent]) return false;
+  db.tx(() => {
+    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the ticket was ${MOVED[t.intent]} in the tracker.` } });
+    if (t.intent === 'held') {
+      for (const r of db.runsOf(ticket)) if (r.state === 'waiting') db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn' });
+      db.lift(ticket);
+    }
+    db.refreshStage(ticket);
+  });
+  return true;
+}
+// The questions left open on tickets he closed, cancelled or parked before this rule: closed once. Safe to run at every start.
+export const settleClosedAsks = db => db.openQuestionIds().filter(id => settleClosedAsk(db, id)).length;
+
 // ---- His pick is his yes (owner, 2026-12-09) -------------------------------------------------------------------------
 // A question that asks him, in a sentence that is a question, which changes to merge.
 const asksMerge = text => String(text ?? '').split(/(?<=[.?!])\s+|\n+/)
