@@ -2,6 +2,10 @@
 
 ## Next
 
+- The owner's words are never lost: for every question, a no that carries words ("Do not merge", "Refuse", "None of these", "Stop" at the review cap, or words that name no choice at the outbound screen) sends the work back with them instead of stopping it, each time.
+- The owner is never asked the same pick twice, nor for leave to push, post, open a pull request or merge: such an agent question is not shown and goes back to the agent with his earlier answer.
+- Agent runs may push (owner, 2026-12-09): their own branch and `review/<ticket>` branches the ticket names, never the default branch. A pre-push hook set only in the session's environment reads each push with the outbound screen; a stop refuses the push with the reason.
+- The outbound screen no longer reads an XML namespace, a document type or the bytes of a binary file as a new web address; secrets and private words are still read there.
 - "Do not merge" with a note sends the work back with the note; before, the run stopped and the note was lost. An agent no longer asks the owner to allow a push, which no answer could give.
 - A label that exists for the whole workspace is used instead of created again, which Linear refused and so stopped the filing of picks. A sent-back review or filing run goes on at once; before, it waited for ever.
 - Choices and pictures work together: a choice names an attached file by its name or a worktree file by its path, a picture question goes back to the agent once (loose before and after pairs and missing pictures together), "Fix none" needs no picture, plain "Yes" / "No" choices still need no description, and two attached files with the same bytes both stay.

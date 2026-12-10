@@ -42,4 +42,9 @@ test('a plain no still stops the run', async () => {
   assert.equal(out.state, 'failed');
 });
 
-test('the agent is told never to ask for a push', () => assert.match(CONTRACT, /Never ask the owner to allow or to do a push/));
+// The owner ruled that agent runs may push (2026-12-09), so the run pushes what its ticket asks and never asks leave.
+test('the agent is told to push by itself, never to ask, and never the default branch or a merge', () => {
+  assert.match(CONTRACT, /push this run's own branch or a review branch/);
+  assert.match(CONTRACT, /never ask the owner to allow it or to do it/);
+  assert.match(CONTRACT, /Never push the default branch and never merge/);
+});
