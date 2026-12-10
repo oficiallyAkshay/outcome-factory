@@ -12,7 +12,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { github } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize } from './screen.mjs';
-import { cleared, backfillQuestionViews, settleMergeAsks, settleRepicks } from './questions.mjs';
+import { cleared, backfillQuestionViews, settleMergeAsks, settleRepicks, settleClosedAsks } from './questions.mjs';
 import { backfillPickLabels } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
@@ -32,6 +32,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   if (db?.raw) backfillPickLabels(db);
   if (db?.raw) settleMergeAsks(db); // a merge question his earlier pick already answered closes, and its run goes on
   if (db?.raw) settleRepicks(db); // a pick he already made in the same review is not asked again
+  if (db?.raw) settleClosedAsks(db); // a question left open on a ticket he closed, cancelled or parked closes once
   db?.refreshStages?.();
   rescanOnce(db, 4); // a ticket with no repo now keeps its job (src/unstick.mjs): read the whole tracker once so stored ones take it
   const a = { ...cfg.adapters, ...(!cfg.adapters?.agent && Object.hasOwn(PRESETS, co.agent) && { agent: { preset: co.agent } }) };

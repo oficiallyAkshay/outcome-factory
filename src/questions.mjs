@@ -86,13 +86,17 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
 export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', classes } = {}) {
   const before = db.openQuestion(ticket);
   const round = ask(db, ticket, { classes, ...q });
-  if (before) return round;
+  if (!before) await post(db, ticket, round, { tracker, chat }, { base });
+  return round;
+}
+
+// Post a question that was just asked to the tracker and the chat. A failed post is owed, and repost sends it again.
+export async function post(db, ticket, round, { tracker, chat } = {}, { base = '' } = {}) {
   const text = questionText(ticket, round, db.openQuestion(ticket).body, base);
   await Promise.allSettled([
     toTracker(db, ticket, round, { tracker, base }),
     chat?.post?.(`${ticket}: ${text}`),
   ]);
-  return round;
 }
 
 // The tracker post is owed while the question is open and no qt: entry records that it landed (a failed post, or a crash before it,
@@ -141,7 +145,7 @@ export function choiceOf(question, a) {
 // The words of an answer beside the choices: what is left of it once every offered label is taken out. '' when it only named choices.
 const labelled = label => new RegExp(`(?<![\\p{L}\\p{N}])${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu');
 // Take every offered label out of a text, the longest first: the labels found, and what is left.
-function takeLabels(question, text) {
+export function takeLabels(question, text) {
   const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean).sort((x, y) => y.length - x.length);
   const found = [];
   const rest = labels.reduce((t, l) => { const next = t.replace(labelled(l), ' '); if (next !== t) found.push(l); return next; }, text);
@@ -206,6 +210,30 @@ export function settleRepicks(db) {
   }
   return settled;
 }
+
+// The owner closed, cancelled or parked a ticket in the tracker: its open question closes with a note (no answer is written in his
+// name) and the stage is read again. A parked ticket's waiting run is withdrawn and the park lifts its earlier end, so it reads new;
+// a later failure or ask raises a new question. The tracker showing back a Done or Canceled that the engine pushed itself (the last
+// pushed stage before the question was asked) is no change of his. True when a question closed.
+const PUSHED = ['ready', 'running', 'done', 'stopped'];
+const SHOWN = { closed: 'done', cancelled: 'stopped' };
+const MOVED = { closed: 'closed', cancelled: 'cancelled', held: 'parked' };
+export function settleClosedAsk(db, ticket) {
+  const t = db.ticket(ticket), q = t && MOVED[t.intent] ? db.openQuestion(ticket) : null;
+  if (!q) return false;
+  if (SHOWN[t.intent] && db.entries(ticket, 'stage').findLast(e => e.at <= q.at && PUSHED.includes(e.body?.stage))?.body.stage === SHOWN[t.intent]) return false;
+  db.tx(() => {
+    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the ticket was ${MOVED[t.intent]} in the tracker.` } });
+    if (t.intent === 'held') {
+      for (const r of db.runsOf(ticket)) if (r.state === 'waiting') db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn' });
+      db.lift(ticket);
+    }
+    db.refreshStage(ticket);
+  });
+  return true;
+}
+// The questions left open on tickets he closed, cancelled or parked before this rule: closed once. Safe to run at every start.
+export const settleClosedAsks = db => db.openQuestionIds().filter(id => settleClosedAsk(db, id)).length;
 
 // ---- His pick is his yes (owner, 2026-12-09) -------------------------------------------------------------------------
 // A question that asks him, in a sentence that is a question, which changes to merge.

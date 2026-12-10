@@ -52,6 +52,8 @@ A run's `state` is `running`, `waiting`, `interrupted`, `cancelling`, `cancelled
 A run's worktree is removed whenever the run ends; its ticket branch (`of/<ticket>` by default) stays while its pull request is open,
 and the next run of the ticket pushes to the same branch, so it updates the same pull request.
 
+A step that fails does not end its run: the step waits on a question to the owner, `Try again` or `Drop it` (`{ failure, asked }`, or `{ failure, joins: { ticket, round } }` when the same fault already asks on another ticket; one answer applies to every run that waits on it). `Try again` runs the step again with his note; only `Drop it` fails the run and stops the ticket. An agent RESULT of `failed` carries `result` (why), `tried` and `suggestion`.
+
 A failed step's output, and the `finding` entry of a failed run, carry `kind`: `transient`, `conflict`, `checks-failed`,
 `billing`, `refused` (a push the remote turned away), `silent` (an agent alive with no output for `adapters.agent.silent` seconds,
 default 1200, 0 = off: its process tree is stopped as hung) or `fatal`. A `transient` error (network, a GitHub 5xx or GraphQL error, a rate limit)

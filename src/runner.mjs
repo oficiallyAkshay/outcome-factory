@@ -13,6 +13,7 @@ import { isDocument, keepDocument, documentsOf, lostDocument } from './documents
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
+import { askFailure, failureAnswer } from './failure.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -88,9 +89,24 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
   for (const step of runbook.steps) {
     // A nested run of a runbook is scoped to the step that runs it, so a runbook twice in one run keeps two sets of rows.
     const sid = `${scope}${runbook.id}/${step.id}`;
-    const prior = db.step(run, sid);
+    let prior = db.step(run, sid);
     if (prior?.state === 'done') { outputs[step.id] = prior.output; continue; }
     if (shouldStop()) return { state: 'interrupted', step: sid };
+    // A failed step waits on the owner (src/failure.mjs): "Drop it" ends the run, any other answer runs the step again with his words.
+    if (prior?.state === 'waiting' && prior.output?.failure) {
+      const said = failureAnswer(db, ticket.id, prior.output);
+      if (!said) return { state: 'waiting', step: sid, ...(prior.output.joins ? { joins: prior.output.joins } : { asked: prior.output.asked }) };
+      const { failure } = prior.output;
+      if (said.ask) return askFailure(db, { ticket: ticket.id, run, sid, ...failure }, adapters, rules);
+      if (said.drop) {
+        db.setStep(run, sid, 'failed', { ...failure, dropped: true });
+        return { state: 'failed', step: sid, error: failure.error, kind: failure.kind ?? 'fatal', class: failure.class ?? 'other', dropped: true }; // the stop record keeps the failure
+      }
+      // An answer on another ticket reaches this ticket's agent as its own instruction.
+      if (said.where.ticket !== ticket.id) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${said.where.ticket}:${said.where.round}`, body: { text: answerInstruction(db.entries(said.where.ticket, 'question').find(x => x.round === said.where.round)?.body?.text, said.choice, said.words) } });
+      db.setStep(run, sid, 'redo'); // its retry and cut-off counts start again
+      prior = db.step(run, sid);
+    }
     const ctx = { db, run, ticket, outputs, key: `${run}/${sid}`, step: { ...step.with, ...step } };
     if (step.kind === 'wait') {
       const check = waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); });
@@ -389,6 +405,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };
         }
+        // A failed result says why, what was tried and what the agent recommends: a bare one is asked for once (src/failure.mjs).
+        if (e?.failed && step.kind === 'agent' && !(e.failed.tried && e.failed.suggestion)
+          && db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `fail-lacks:${run}:${sid}`, body: { text: `You ended with status failed (${String(e.failed.reason ?? '').slice(0, 1500)}) and left out ${[!e.failed.tried && 'what you tried ("tried")', !e.failed.suggestion && 'what you recommend ("suggestion")'].filter(Boolean).join(' and ')}. Try the work again; if you still cannot finish it, end failed with "result" (why), "tried" and "suggestion".` } })) continue;
         if (kindOf(e) === 'transient' && transientLeft(prior, policy, e))
           return holdTransient(db, { run, sid, prior, e, policy });
         const waiting = step.kind === 'agent' ? held() : null;
@@ -434,9 +453,9 @@ function holdTransient(db, { run, sid, prior, e, policy = {} }) {
 }
 
 function failStep(db, run, sid, e, classes) {
-  const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes);
-  db.setStep(run, sid, 'failed', { error, kind, class: cls });
-  return { state: 'failed', step: sid, error, kind, class: cls };
+  const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes), failed = e?.failed;
+  db.setStep(run, sid, 'failed', { error, kind, class: cls, ...(failed ? { failed } : {}) });
+  return { state: 'failed', step: sid, error, kind, class: cls, ...(failed ? { failed } : {}) };
 }
 
 // Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the same worktree.
@@ -493,9 +512,22 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     if (isLocalFault(e)) {
       // The cut-off step is marked interrupted, as a planned stop does, so the fault does not use up its resume budget.
       try { raw.interruptSteps(runId); } catch {}
+      clearInterval(timer);
       throw e; // a locked or full database or disk: the claim lapses and the run starts again
     }
     res = { state: 'failed', error: String(e.message ?? e) };
+  }
+  // A failure the owner has not dropped asks him (src/failure.mjs): the run waits, and the ticket is not cancelled. A question that
+  // cannot be asked (the run was taken over, the database refused it) leaves the failure as it was.
+  try {
+    if (res.state === 'failed' && !res.dropped && !cancelled && !lost) {
+      const sid = res.step ?? db.runSteps(runId).filter(s => ['failed', 'running'].includes(s.state)).at(-1)?.id ?? `${runbook.id}/${runbook.steps[0]?.id}`;
+      const adapters = engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters;
+      res = await askFailure(db, { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed }, adapters, engine.rules);
+    }
+  } catch (e) {
+    if (isLocalFault(e)) { try { raw.interruptSteps(runId); } catch {} throw e; }
+    log(`${runId} failure not asked: ${e.message ?? e}`);
   } finally {
     clearInterval(timer);
   }
