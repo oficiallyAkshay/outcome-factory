@@ -3,6 +3,7 @@
 // says so (kind 'gate') or its title matches one of gateTitles. pull brings nothing in: a person adds work with addGoal
 // (src/outcomes.mjs: the goal command or POST /api/goals).
 import { tickLine, doneWhenDetail } from '../../src/stage.mjs';
+import { withAsked } from '../../src/roles.mjs';
 
 export function nextId(db, prefix, taken = () => false) {
   const mine = t => t.id.startsWith(`${prefix}-`) && /^\d[^-]*$/.test(t.id.slice(prefix.length + 1));
@@ -33,7 +34,8 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
       return db.upsertTicket(childTicket(db, { job: defaultJob, ...t, kind })); // fileChild keeps the key's 'made' record
     },
     // The roles of a ticket: the `role:` labels it carries (a tracker with role records reads them from the tracker).
-    async roles(id) { return (db.ticket(id)?.labels ?? []).filter(l => String(l).startsWith('role:')).map(l => String(l).slice(5)); },
+    // A ticket whose text asks the owner has owner-review too (src/roles.mjs withAsked).
+    async roles(id) { const t = db.ticket(id); return withAsked((t?.labels ?? []).filter(l => String(l).startsWith('role:')).map(l => String(l).slice(5)), t); },
     async block(blocker, id) {
       const t = db.ticket(id);
       if (t && !t.blockers.includes(blocker)) db.upsertTicket({ ...t, blockers: [...t.blockers, blocker] });
