@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { ask, answer, reviewYes, settleMergeAsks, pickedBefore } from '../src/questions.mjs';
 import { builtins } from '../src/steps.mjs';
+import { runJob } from '../src/runner.mjs';
+import { local } from '../adapters/tracker/local.mjs';
 
 const pic = 'data:image/png;base64,AA';
 const world = () => {
@@ -74,4 +76,23 @@ test('a clean pick closes the question for its own ticket too, whatever words th
   assert.equal(pickedBefore(db, 'M', { own: true })?.said, 'One, Two');
   pick(db, 'M', 'One. Redo the phone view');
   assert.equal(pickedBefore(db, 'M', { own: true }), null);
+});
+
+test('after his pick, findings the agent lists again make no second pick and the change merges', async () => {
+  const db = world();
+  const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'arm', kind: 'code', run: 'github.pr.arm' }] };
+  let armed = 0, runs = 0;
+  const asked = { blocked: true, question: { text: 'Which of the 3 fixes do you approve to merge?', multi: true, choices: ['One', 'Two', 'Three'].map(label => ({ label, description: `${label} is seen.`, image: pic })), suggestion: 'One', evidence: ['e'] } };
+  const adapters = { tracker: local({ db }), github: { armMerge: async () => { armed++; return 'armed'; } },
+    agent: { run: async () => { if (!runs++) throw Object.assign(new Error('blocked'), structuredClone(asked)); return { status: 'done', result: 'For the owner to pick:', findings: [{ title: 'The one fix, in other words' }] }; } } };
+  const { code, waits } = builtins(adapters);
+  db.startRun({ id: 'r', ticket: 'M', job: 'build' });
+  db.setPr('r', 7);
+  const go = () => runJob(db, { run: 'r', runbook: BUILD, ticket: db.ticket('M'), code, waits, adapters });
+  await go();
+  answer(db, 'M', { round: db.openQuestion('M').round, text: 'One, Two' });
+  const out = await go();
+  assert.equal(db.openQuestion('M'), null);
+  assert.equal(out.state, 'done');
+  assert.equal(armed, 1);
 });
