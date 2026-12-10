@@ -209,9 +209,10 @@ export function createController(db, cfg) {
     return r => { const t = db.ticket(r.ticket); return !!t && (mayMove(t, B, L) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null))); };
   };
 
-  // Only the owner stops work that has begun: the tracker stopping the ticket, or the lane going off; the
-  // build goes back to ready, and one the tracker stopped stays stopped. A build that other work now outranks keeps
-  // going; the engine releases only a claim that has started no step. A waiting run is left alone: it holds no slot.
+  // Running work matches the owner's order at once: a build a fresh plan does not pick (its outcome must now wait on a
+  // blocker, or work placed higher takes its slot) is withdrawn. Its worktree keeps its commits, its ticket is ready again,
+  // and its next run carries on from that branch. The tracker stopping the ticket stops it for good. Kept: a run with a pull
+  // request (it merges), and an outcome's own run while only its open children hold it. A waiting run holds no slot.
   function withdraw() {
     const keep = new Set(ideal(db, inMode('live')).map(p => p.ticket.id));
     const checking = db.checkingRuns();
@@ -219,11 +220,12 @@ export function createController(db, cfg) {
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null) || keep.has(t.id)) continue;
-      if (moves(r) && db.runSteps(r.id).length) continue;
+      const own = r.job === FILING_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
+      if (moves(r) && (db.pr(r.id) !== null || own)) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn' })) continue;
-      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : 'other work ranks ahead of it now'}`);
+      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : 'the order changed: it waits for its turn'}`);
     }
   }
 
