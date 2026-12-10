@@ -1,0 +1,74 @@
+// Bad ticket data never waits in silence: the repository is taken from the tickets beside, and work nothing can move is asked about.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { unstick } from '../src/unstick.mjs';
+import { answer } from '../src/questions.mjs';
+import { layoutOf } from '../src/lanes.mjs';
+import { schedule } from '../src/router.mjs';
+
+const L = layoutOf([{ id: 'oss', slots: 3, mode: 'live', outcomes: ['O', 'P'] }], 3, []);
+const rules = { repos: ['web', 'api'] };
+const board = (...rows) => {
+  const db = open();
+  for (const [id, parent, extra = {}] of rows) db.upsertTicket({ id, parent, source: 'local', title: id, job: 'build', blockers: [], ...extra });
+  return db;
+};
+
+test('a ticket with no repository takes its parent\'s, else the one its siblings share, and starts', async () => {
+  const db = board(['O', null, { job: 'review', repo: 'web' }], ['O-1', 'O'], ['P', null, { job: 'review' }], ['P-1', 'P', { repo: 'api', intent: 'closed' }], ['P-2', 'P']);
+  await unstick(db, L, {}, rules);
+  assert.equal(db.ticket('O-1').repo, 'web');
+  assert.equal(db.ticket('P-2').repo, 'api');
+  assert.equal(db.openQuestionIds().length, 0);
+});
+
+test('with nothing to go by, he is asked which repository, once, and the answer sets it', async () => {
+  const db = board(['O', null, { job: 'review' }], ['O-1', 'O']);
+  await unstick(db, L, {}, rules);
+  await unstick(db, L, {}, rules);
+  assert.equal(db.entries('O-1', 'question').length, 1);
+  assert.ok(!schedule(db, L).some(p => p.ticket.id === 'O-1'), 'it does not start while he is asked');
+  answer(db, 'O-1', { round: 1, text: 'api' });
+  await unstick(db, L, {}, rules);
+  assert.equal(db.ticket('O-1').repo, 'api');
+  assert.ok(schedule(db, L).some(p => p.ticket.id === 'O-1'));
+});
+
+const parked = () => board(['O', null, { job: 'review', repo: 'web' }], ['O-1', 'O', { repo: 'web', intent: 'held' }], ['O-2', 'O', { repo: 'web', blockers: ['O-1'] }],
+  ['P', null, { job: 'review', repo: 'web', blockers: ['O'] }], ['P-1', 'P', { repo: 'web' }]);
+
+test('an outcome others wait on, with only parked tickets left, is asked about once', async () => {
+  const db = parked();
+  await unstick(db, L, {}, rules);
+  assert.deepEqual(db.openQuestionIds(), ['O']);
+  assert.match(db.openQuestion('O').body.text, /O-1: O-1/);
+  assert.match(db.openQuestion('O').body.text, /2 tickets wait behind it|1 ticket waits behind it/);
+  answer(db, 'O', { round: 1, choice: 'Leave them parked' });
+  await unstick(db, L, {}, rules);
+  await unstick(db, L, {}, rules);
+  assert.equal(db.entries('O', 'question').length, 1, 'not asked again for the same tickets');
+  assert.equal(db.ticket('O-1').intent, 'held');
+});
+
+test('"Do them now" moves the parked tickets to To Do in the tracker, "Drop them" cancels them', async () => {
+  for (const [choice, state, intent] of [['Do them now', 'Todo', 'open'], ['Drop them', 'Canceled', 'cancelled']]) {
+    const db = parked();
+    for (const t of db.tickets()) db.upsertTicket({ id: t.id, source: 'local', title: t.title });
+    const moved = [];
+    const tracker = { moveTo: async (id, s) => { moved.push([id, s]); return true; } };
+    db.raw.prepare("UPDATE tickets SET source='linear'").run();
+    await unstick(db, L, { tracker }, rules);
+    answer(db, 'O', { round: 1, choice });
+    await unstick(db, L, { tracker }, rules);
+    assert.deepEqual(moved, [['O-1', state]]);
+    assert.equal(db.ticket('O-1').intent, intent);
+  }
+});
+
+test('nothing is asked while some open work in the outcome can still move', async () => {
+  const db = parked();
+  db.upsertTicket({ id: 'O-3', parent: 'O', source: 'local', title: 'O-3', job: 'build', repo: 'web', blockers: [] });
+  await unstick(db, L, {}, rules);
+  assert.equal(db.openQuestionIds().length, 0);
+});
