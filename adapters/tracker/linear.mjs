@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { intentOf as intentOfState, tickLine } from '../../src/stage.mjs';
 import { PUSH_TRIES } from '../../src/policy.mjs';
-import { rolesOf, ROLE_HOST } from '../../src/roles.mjs';
+import { rolesOf, withAsked, ROLE_HOST } from '../../src/roles.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -301,11 +301,11 @@ export function linear({
       }
     },
     // The roles of a ticket, read now from its role-record links (src/roles.mjs). A read that fails throws: the caller never
-    // takes a ticket that was not read for one with no role.
+    // takes a ticket that was not read for one with no role. A ticket filed by hand whose text asks the owner has owner-review too (withAsked).
     async roles(issueId) {
-      const { issue } = await gql(`query($id:String!){issue(id:$id){attachments(first:100){nodes{url createdAt}}}}`, { id: issueId });
+      const { issue } = await gql(`query($id:String!){issue(id:$id){title description attachments(first:100){nodes{url createdAt}}}}`, { id: issueId });
       if (!issue) throw new Error(`linear: no issue ${issueId}`);
-      return rolesOf(issue.attachments?.nodes);
+      return withAsked(rolesOf(issue.attachments?.nodes), { title: issue.title, body: issue.description });
     },
     async moveTo(issueId, stateName) {
       const s = await stateId(stateName, teamOfId(issueId));
