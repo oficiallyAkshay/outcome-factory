@@ -13,7 +13,7 @@ import { isDocument, keepDocument, documentsOf, lostDocument } from './documents
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
-import { askFailure, failureAnswer } from './failure.mjs';
+import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -492,8 +492,18 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   if (!run || !ticket) return { state: 'failed', error: `no run ${runId}` };
   const runbook = db.runbookOf(runId) ?? engine.runbooks?.[run.job]; // the run's own copy first
   if (!runbook) {
-    finishRun(db, runId, 'failed'); log(`no runbook ${run.job}`);
-    return { state: 'failed', error: `no runbook ${run.job}` };
+    // No runbook asks the owner like a failed step (src/failure.mjs): only his "Drop it" ends the run as failed.
+    const error = `no runbook ${run.job}`, at = { ticket: ticket.id, run: runId, sid: `${run.job}/runbook`, error };
+    log(error);
+    const word = heldFailure(db, at);
+    if (word === 'drop') { finishRun(db, runId, 'failed'); return { state: 'failed', step: at.sid, error, dropped: true }; }
+    let res = { state: 'waiting', step: at.sid };
+    if (word === 'ask') {
+      try { res = await askFailure(db, at, engine.adapters, engine.rules); }
+      catch (e) { if (isLocalFault(e)) throw e; log(`${runId} failure not asked: ${e.message ?? e}`); res = holdFailure(db, at, e); }
+    }
+    finishRun(db, runId, 'waiting');
+    return res;
   }
   let cancelled = false, lost = false;
   const epoch = run.epoch ?? 0;
@@ -533,12 +543,8 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     if (isLocalFault(e)) { try { raw.interruptSteps(runId); } catch {} throw e; }
     log(`${runId} failure not asked: ${e.message ?? e}`);
     if (!e?.lost) {
-      try { raw.alarm({ key: `engine:ask:${runId}`, ticket: ticket.id, text: `the failure of ${ticket.id} could not be asked, the run waits and asks again: ${String(e.message ?? e).slice(0, 300)}` }); } catch {}
-      const held = db.step(runId, sid)?.output;
-      try {
-        if (!(held?.failure && (held.asked != null || held.joins))) db.setStep(runId, sid, 'waiting', { failure: { error: String(res.error ?? ''), kind: res.kind ?? null, class: res.class ?? null, ...(res.failed ? { failed: res.failed } : {}) } });
-        res = { state: 'waiting', step: sid };
-      } catch { res = { state: 'interrupted', step: sid }; } // the step could not be held: the run resumes on the next pass
+      try { res = holdFailure(db, { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed }, e, raw); }
+      catch { res = { state: 'interrupted', step: sid }; } // the step could not be held: the run resumes on the next pass
     }
   } finally {
     clearInterval(timer);
@@ -558,7 +564,8 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   else if (res.state === 'waiting') finishRun(db, runId, 'waiting');
   else if (res.state === 'interrupted') {
     db.moveRun(runId, ['running'], 'interrupted');
-  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: { kind: 'fatal', class: 'other', ...res } }); finishRun(db, runId, 'failed'); }
+  } else if (res.dropped) { db.addEntry({ ticket: ticket.id, kind: 'finding', body: { kind: 'fatal', class: 'other', ...res } }); finishRun(db, runId, 'failed'); }
+  else { db.moveRun(runId, ['running'], 'interrupted'); res = { ...res, state: 'interrupted' }; } // a failure not dropped never ends the run: it resumes and asks
   // A run that ended (done, failed or cancelled) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
   if (['done', 'failed', 'cancelled'].includes(res.state)) {
