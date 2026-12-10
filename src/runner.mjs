@@ -315,8 +315,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         const readOnly = !!push && await changedNothing(adapters, db.ticket(ticket.id) ?? ticket, out, push);
         out = capOutput(out, cap);
         if ((required || readOnly || untouched) && !found.length && out && typeof out === 'object') out = { ...out, noChange: true };
-        // A pick he made once in this review is not asked again by a later ticket of it (src/questions.mjs, pickedBefore).
-        const had = found.length && runbook.id !== 'audit' && runbook.asks !== true ? pickedBefore(db, ticket.id) : null;
+        // A pick he made once on this ticket or in its review is not asked again (src/questions.mjs, pickedBefore).
+        const had = found.length && runbook.id !== 'audit' && runbook.asks !== true ? pickedBefore(db, ticket.id, { own: true }) : null;
         if (had) {
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `picked-before:${run}:${sid}`, body: { text: `No new pick: you already picked on ${had.ticket} (${had.said}). ${found.length} listed again: ${found.map(f => f.title || f.key).join('; ')}`.slice(0, 1500) } });
           if (readOnly && out && typeof out === 'object') out = { ...out, noChange: true };
