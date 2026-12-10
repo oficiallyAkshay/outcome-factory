@@ -2,6 +2,7 @@
 
 ## Next
 
+- README: it no longer says it sends no telemetry. The Mac app can share anonymized usage once a day, only if you turn it on during setup.
 - Choices and pictures work together: a choice names an attached file by its name or a worktree file by its path, a picture question goes back to the agent once (loose before and after pairs and missing pictures together), "Fix none" needs no picture, plain "Yes" / "No" choices still need no description, and two attached files with the same bytes both stay.
 - API 0.9.5 (was 0.9.4). Machine meters (owner, 2026-12-09): `GET /api/meters` gives the processor, load, memory and disk of the machine the engine runs on and whether it is hot or cool. New config field `meters`: a `command` or `file` source for `thermal`, `units` and `credit`. An engine older than this refuses the field and does not start, so add it only after the update.
 - A Done-when line the engine adds goes after the lines already there, also when the tracker keeps a blank line under the heading; before, the older lines disappeared.
