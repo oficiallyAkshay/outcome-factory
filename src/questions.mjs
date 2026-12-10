@@ -86,13 +86,17 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
 export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', classes } = {}) {
   const before = db.openQuestion(ticket);
   const round = ask(db, ticket, { classes, ...q });
-  if (before) return round;
+  if (!before) await post(db, ticket, round, { tracker, chat }, { base });
+  return round;
+}
+
+// Post a question that was just asked to the tracker and the chat. A failed post is owed, and repost sends it again.
+export async function post(db, ticket, round, { tracker, chat } = {}, { base = '' } = {}) {
   const text = questionText(ticket, round, db.openQuestion(ticket).body, base);
   await Promise.allSettled([
     toTracker(db, ticket, round, { tracker, base }),
     chat?.post?.(`${ticket}: ${text}`),
   ]);
-  return round;
 }
 
 // The tracker post is owed while the question is open and no qt: entry records that it landed (a failed post, or a crash before it,
@@ -141,7 +145,7 @@ export function choiceOf(question, a) {
 // The words of an answer beside the choices: what is left of it once every offered label is taken out. '' when it only named choices.
 const labelled = label => new RegExp(`(?<![\\p{L}\\p{N}])${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu');
 // Take every offered label out of a text, the longest first: the labels found, and what is left.
-function takeLabels(question, text) {
+export function takeLabels(question, text) {
   const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean).sort((x, y) => y.length - x.length);
   const found = [];
   const rest = labels.reduce((t, l) => { const next = t.replace(labelled(l), ' '); if (next !== t) found.push(l); return next; }, text);

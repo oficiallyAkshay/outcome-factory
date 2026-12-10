@@ -13,6 +13,7 @@ import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason } fro
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer } from './questions.mjs';
+import { waitsOnJoin } from './failure.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal } from './outcomes.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
@@ -406,7 +407,9 @@ export function createController(db, cfg) {
         continue;
       }
       const out = held?.output ?? {};
-      const due = !held || db.now() >= waitAt(held) || (!out.retryAt && (db.entries(r.ticket, 'answer').some(a => a.at >= held.at)
+      // A run that waits on the same fault's question on another ticket goes on once that question is answered or closed.
+      if (waitsOnJoin(db, out)) continue;
+      const due = !!out.joins || !held || db.now() >= waitAt(held) || (!out.retryAt && (db.entries(r.ticket, 'answer').some(a => a.at >= held.at)
         || (out.wake && db.eventSeen(r.ticket, held.at, out.wake))));
       if (!due) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
@@ -503,6 +506,7 @@ export function createController(db, cfg) {
       if (db.openQuestion(r.ticket) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
       if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) continue;
+      if (waitsOnJoin(db, held?.output)) continue;
       at.push(waitAt(held));
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;
