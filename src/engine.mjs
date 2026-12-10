@@ -20,6 +20,9 @@ import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
 import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
 
+// Every outcome a workstream lists: the tracker reads it and its tickets.
+export const laneOutcomes = cfg => (cfg.lanes ?? []).flatMap(l => l.outcomes ?? []);
+
 export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const co = cfg.companions ?? {};
   // Every lesson writer is held to the screen's word list, read at each check.
@@ -58,6 +61,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     githubFor: a.repos ? (t => { const r = repoOf(a.repos, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy }); }) : null,
     chat: chat({ policy: pol, ...(a.chat ?? {}) }),
   };
+  adapters.tracker?.include?.(laneOutcomes(cfg));
   const rules = {
     screen: cfg.screen ?? {},
     ...(cfg.filing && { filing: cfg.filing }),

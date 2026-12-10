@@ -2,6 +2,8 @@
 
 ## Next
 
+- A new outcome listed in a workstream shows at once. It needs no engine restart.
+
 - The owner's words are never lost: for every question, a no that carries words ("Do not merge", "Refuse", "None of these", "Stop" at the review cap, or words that name no choice at the outbound screen) sends the work back with them instead of stopping it, each time.
 - The owner is never asked the same pick twice, nor for leave to push, post, open a pull request or merge: such an agent question is not shown and goes back to the agent with his earlier answer.
 - Agent runs may push (owner, 2026-12-09): their own branch and `review/<ticket>` branches the ticket names, never the default branch. A pre-push hook set only in the session's environment reads each push with the outbound screen; a stop refuses the push with the reason.

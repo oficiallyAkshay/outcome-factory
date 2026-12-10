@@ -97,6 +97,7 @@ export function linear({
   const stageFor = s => map.in[s?.name] ?? map.in[s?.type];
 
   const scope = new Map();
+  let reread = false; // a newly listed outcome: the next pull reads the team whole, for its tickets did not change
   // A ticket the engine already holds is in scope, and so is a ticket under one: an outcome the engine files (and its whole tree) is
   // its own work, whether or not the config lists it in `outcomes`.
   const known = (db, id) => !!(id && db?.ticket?.(id));
@@ -130,6 +131,13 @@ export function linear({
   }
 
   const api = {
+    // The outcomes the workstreams list (the config reloads live): they are in scope at once, with no restart.
+    include(ids) {
+      if (!outcomes) return;
+      const add = ids.filter(id => !outcomes.includes(id));
+      if (!add.length) return;
+      outcomes = [...outcomes, ...add]; scope.clear(); reread = true;
+    },
     name: 'linear', parentJob, defaultJob,
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
@@ -153,7 +161,8 @@ export function linear({
       // The tickets held before roles were stored have none: the first pull that reads the role links is a full pull (the event key names them, so a
       // ticket that has not changed is not skipped as a repeat), and the flag below says it ran.
       const rolesRead = !db || db.kv('linear:roles-read') !== null;
-      const since = rolesRead ? db?.kv('linear:since') ?? null : null;
+      const whole = reread;
+      const since = rolesRead && !whole ? db?.kv('linear:since') ?? null : null;
       let after = null, newest = since;
       do {
         const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };
@@ -179,6 +188,7 @@ export function linear({
       events.commit = () => {
         if (db && newest && newest !== db.kv('linear:since')) db.kv('linear:since', newest);
         if (db && !rolesRead) db.kv('linear:roles-read', 1);
+        if (whole) reread = false;
       };
       return events;
     },
