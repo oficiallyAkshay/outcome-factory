@@ -1,7 +1,8 @@
 // Bad ticket data never waits in silence (owner, 2026-12-10). Two rules, plain code:
 // 1. A ticket with no repository takes its parent's, else the one its sibling tickets share. With neither, and only when it would
 //    start otherwise, the owner is asked which one.
-// 2. An outcome that others wait on, with only parked tickets left in it, can never finish: the owner is asked, once for that set.
+// 2. An outcome with only parked tickets left in it can never finish: the owner is asked, once for that set, whether or not
+//    other work waits on it.
 import { board, holdReason, mayMove, isGate, settled } from './router.mjs';
 import { modeOf } from './lanes.mjs';
 import { raise } from './questions.mjs';
@@ -74,24 +75,28 @@ function leavesOf(id, idx, memo, path = new Set()) {
 
 const under = (id, top, idx) => { for (let t = idx.byId.get(id), hops = 0; t && hops < 50; t = idx.byId.get(t.parent), hops++) if (t.parent === top) return true; return false; };
 
+// Every listed, live outcome whose open work is all parked tickets under it asks once for that set, whether or not other work waits on it.
+// An outcome inside one that is itself all parked is left to the outer one: one question for the whole tree.
 function parkedRule(db, L, B, idx, adapters, rules, todo) {
-  const waited = new Set();
-  for (const t of idx.all) if (open(t)) for (const b of t.blockers ?? []) waited.add(b);
   const memo = new Map();
-  for (const id of waited) {
+  const stuck = new Map();
+  for (const { id } of db.outcomes()) {
     const x = idx.byId.get(id);
     if (!open(x) || x.intent === 'held' || x.paused || !idx.kids.has(id)) continue;
     const lane = [...L.lanes, ...L.pools].find(l => l.id === B.route(x));
     if (!lane || modeOf(lane) !== 'live') continue;
     const leaves = [...leavesOf(id, idx, memo)].sort();
-    if (!leaves.every(l => l !== id && idx.byId.get(l).intent === 'held' && !idx.byId.get(l).paused && under(l, id, idx))) continue;
-    const set = leaves.join(',');
+    if (leaves.every(l => l !== id && idx.byId.get(l).intent === 'held' && !idx.byId.get(l).paused && under(l, id, idx))) stuck.set(id, leaves);
+  }
+  for (const [id, leaves] of stuck) {
+    if ([...stuck.keys()].some(o => o !== id && under(id, o, idx))) continue;
+    const x = idx.byId.get(id), set = leaves.join(',');
     if (db.keyed(`unstick:${id}:`).some(e => e.key.endsWith(':parked') && setOf(e) === set) || db.openQuestion(id)) continue;
     const behind = idx.all.filter(t => open(t) && t.id !== id && !under(t.id, id, idx) && [...leavesOf(t.id, idx, memo)].some(l => leaves.includes(l))).length;
     todo.push(() => put(db, id, 'parked', set, {
-      text: [`Only parked tickets are left in "${x.title}", so it cannot finish. ${behind} ticket${behind === 1 ? '' : 's'} wait${behind === 1 ? 's' : ''} behind it.`,
+      text: [`Only parked tickets are left in "${x.title}", so it cannot finish.${behind ? ` ${behind} ticket${behind === 1 ? '' : 's'} wait${behind === 1 ? 's' : ''} behind it.` : ''}`,
         ...leaves.slice(0, 8).map(l => `- ${l}: ${idx.byId.get(l).title}`), ...(leaves.length > 8 ? [`- and ${leaves.length - 8} more`] : [])].join('\n'),
-      choices: [{ label: NOW, description: 'They move to To Do and start.' }, { label: DROP_ALL, description: 'They are cancelled, and the waiting work goes on.' }, { label: KEEP, description: 'Nothing changes. Not asked again for these.' }],
+      choices: [{ label: NOW, description: 'They move to To Do and start.' }, { label: DROP_ALL, description: `They are cancelled${behind ? ', and the waiting work goes on' : ''}.` }, { label: KEEP, description: 'Nothing changes. Not asked again for these.' }],
       suggestion: NOW, evidence: `Parked: ${leaves.join(', ')}`,
     }, adapters, rules));
   }
