@@ -3,7 +3,7 @@
   'use strict';
   var U = window.AppUI; if (!U) return;
   var reduced = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
-  var VW = 1400, VH = 760, NW = 276;
+  var VW = 1400, VH = 760, NW = 276, CARD = false;
   var el = function (t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
   var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   var NODES = [
@@ -16,28 +16,70 @@
   ];
   var WIRES = [['art', 'build'], ['art', 'store'], ['build', 'play'], ['store', 'trailer'], ['play', 'apple'], ['trailer', 'apple']];
   var TOTAL = 41;
+  // copy for the three demo stories (card mode only); game is the default and what every other mount shows
+  var K = ['art', 'build', 'play', 'store', 'trailer', 'apple'];
+  var STORIES = {
+    game: null,
+    app: { ws: 'Invoicing app', u1: 'Is billing done yet?', q: 'Monthly price or one-off?', a: 'Monthly, $9', b: 'One-off, $49',
+      da: 'Steady income. Easy to start for a freelancer.', db: 'One payment. Simpler, but no steady income.',
+      n: { art: ['The app', 'Invoices send in 1 tap', 'Looks right on a phone'], build: ['Landing page', 'Page is live', 'Sign-up button works'], play: ['Help docs', '8 guides written', 'Search finds them'],
+        store: ['Billing', 'Card payments work', 'Receipts sent'], trailer: ['Sign-up emails', 'Welcome email ready', 'Tips email ready'], apple: ['First 20 customers', '20 people signed up', '5 say they pay'] } },
+    growth: { ws: 'Studio growth', u1: 'Are the emails ready?', q: 'Who do we go after first?', a: 'Funded startups', b: 'Agencies',
+      da: 'Bigger budgets. They decide faster.', db: 'More of them. Slower to answer.',
+      n: { art: ['The numbers', 'Last year counted', 'Best clients found'], build: ['Outreach', '40 emails written', 'Sent in batches'], play: ['Replies', 'Replies sorted', 'Hot ones flagged'],
+        store: ['Who to reach', 'List of 200 names', 'Ranked by fit'], trailer: ['The offer', 'Offer in one page', 'Price agreed'], apple: ['Ten calls a month', 'Calls booked weekly', 'Ten held in a month'] } }
+  };
+  var GAME = { ws: 'Games', u1: 'Is it done yet?', q: 'Which picture leads the store page?', a: 'The summit at sunrise', b: 'A jump in mid-air',
+    da: 'The biggest moment of the climb. It reads well even when small.', db: 'Shows the game being played, but it is busier.', n: {} };
+  NODES.forEach(function (d) { GAME.n[d.k] = [d.title].concat(d.lines); });
+  var S = GAME;
+  function useStory(id) {
+    var st = STORIES[id] || null; S = st || GAME;
+    NODES.forEach(function (d) { var n = S.n[d.k]; d.title = n[0]; d.lines = [n[1], n[2]]; });
+    QTITLE = S.q; REALMAIN[2] = ['u', S.u1];
+  }
   var CAPS = ['One chat. It stops every time it needs you.', 'Six pieces of work. Six chats to babysit.', 'Same work. Each chat is now one card.', 'It asks only when it needs you. Nothing else waits.', 'No chat. One map. It calls you.', 'The work is a map, not a chat. It calls you only when it needs you.'];
   var QTITLE = 'Which picture leads the store page?';
   var SLOW = +(new URLSearchParams(location.search).get('slow')) || 1;
   var CELL = { w: 420, h: 270, gx: 24, gy: 24, x0: 46, y0: 96 };
-  function cellPos(i) { return { x: CELL.x0 + (i % 3) * (CELL.w + CELL.gx), y: CELL.y0 + Math.floor(i / 3) * (CELL.h + CELL.gy) }; }
+  var CARDPOS = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 2], [1, 2]]; // card mode: art, build, play, store, trailer, apple in 2 columns x 3 rows
+  function cellPos(i) { if (CARD) return { x: CELL.x0 + CARDPOS[i][0] * (CELL.w + CELL.gx), y: CELL.y0 + CARDPOS[i][1] * (CELL.h + CELL.gy) }; return { x: CELL.x0 + (i % 3) * (CELL.w + CELL.gx), y: CELL.y0 + Math.floor(i / 3) * (CELL.h + CELL.gy) }; }
   var REALMAIN = { 2: ['u', 'Is it done yet?'], 5: ['a', 'Still working on it…'], 9: ['u', 'Sorry, I lost track. Where were we?'], 13: ['u', 'Can you paste that again?'], 17: ['a', 'Still working on it…'] };
 
   function qcard() {
     return U.question({ kind: 'single', as: 'node', id: 'OF-4', title: QTITLE, pos: { n: 1, of: 1 },
-      choices: [{ key: 'A', label: 'The summit at sunrise', detail: 'The biggest moment of the climb. It reads well even when small.' }, { key: 'B', label: 'A jump in mid-air', detail: 'Shows the game being played, but it is busier.' }], suggestion: 'A' });
+      choices: [{ key: 'A', label: S.a, detail: S.da }, { key: 'B', label: S.b, detail: S.db }], suggestion: 'A' });
   }
 
   function init(root) {
     var fit = el('div', 'ncfit'), stage = el('div', 'ncstage'), cap = el('p', 'nccap');
+    CARD = !!root.closest('.closer');
+    if (CARD) { useStory(document.documentElement.dataset.story || 'game'); CAPS = ['One chat. It stops every time it needs you.', 'Six pieces of work. Six chats to babysit.', 'Close the chats.', 'It asks only what is yours.', 'Then it carries on.', 'Keep the work.']; }
     U.stage(stage); stage.style.width = VW + 'px'; stage.style.height = VH + 'px';
     fit.appendChild(stage); root.appendChild(fit); root.appendChild(cap);
     var scale = 1;
-    function size() { scale = Math.min(1, (root.clientWidth || VW) / VW); stage.style.transform = 'scale(' + scale + ')'; fit.style.height = (VH * scale) + 'px'; }
+    // card mode (inside .closer): the stage is laid out at scale 1 to fill the framed canvas, 2 columns x 3 rows of cards
+    function cardGeom() {
+      VW = root.clientWidth || 690; VH = Math.max(420, (root.clientHeight || 640) - 112); fit.style.top = '104px';
+      NODES.forEach(function (d, i) { d.x = 0; d.y = 0; });
+      var gx = Math.round((VW - 2 * NW) / 3), top = 92, pitch = Math.floor((VH - top - 12) / 3);
+      CELL = { w: NW, h: pitch - 12, gx: gx, gy: 12, x0: gx, y0: top };
+      NODES.forEach(function (d, i) { var p = cellPos(i); d.x = p.x; d.y = p.y; });
+      stage.style.width = VW + 'px'; stage.style.height = VH + 'px'; fit.style.height = VH + 'px';
+    }
+    function size() {
+      if (CARD) { scale = 1; stage.style.transform = 'none'; cardGeom(); return; }
+      scale = Math.min(1, (root.clientWidth || VW) / VW); stage.style.transform = 'scale(' + scale + ')'; fit.style.height = (VH * scale) + 'px';
+    }
     size(); window.addEventListener('resize', size);
     var M, cv, tb, nodes, chats, gen = 0, live = false;
 
     function setCap(t, instant) {
+      if (CARD) { // beat-aligned headline: swap at the beat with a short slide-up
+        if (cap.textContent === t) return; cap.textContent = t;
+        if (t && !instant && cap.animate && !reduced) cap.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
+        return;
+      }
       if (instant) { cap.textContent = t; return; }
       cap.classList.add('off'); setTimeout(function () { cap.textContent = t; cap.classList.remove('off'); }, 280);
     }
@@ -52,7 +94,7 @@
       M = {}; nodes = {};
       cv = U.canvas({ width: VW, height: VH, view: { x: 0, y: 0, k: 1 } });
       cv.el.classList.add('nccv'); stage.appendChild(cv.el);
-      tb = cv.toolbar({ title: 'Games', bits: [], workstream: { label: 'Games', count: 6 } });
+      tb = cv.toolbar({ title: S.ws, bits: [], workstream: { label: S.ws, count: 6 } });
       tb.title.style.opacity = reduced ? 1 : 0; tb.title.style.transition = 'opacity .5s';
       NODES.forEach(function (d) {
         M[d.k] = d.n.map(function (c) { var a = []; for (var i = 0; i < c; i++) a.push('todo'); return a; });
@@ -67,7 +109,15 @@
     function showNode(k, anim) {
       var n = nodes[k]; n.shown = true; n.el.style.opacity = 1;
       if (anim === true && n.el.animate) n.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 450, easing: 'ease-out' });
-      WIRES.forEach(function (w) { if (nodes[w[0]].shown && nodes[w[1]].shown && (w[0] === k || w[1] === k)) cv.wire(nodes[w[0]], nodes[w[1]], { draw: anim ? 700 : 0 }); });
+      WIRES.forEach(function (w) {
+        if (!(nodes[w[0]].shown && nodes[w[1]].shown && (w[0] === k || w[1] === k))) return;
+        var A = nodes[w[0]], B = nodes[w[1]];
+        if (CARD && A.d.y !== B.d.y) { // card mode: a straight connector down the gutter between stacked cards, never an S across them
+          var NS = 'http://www.w3.org/2000/svg', pth = document.createElementNS(NS, 'path'), cx = A.d.x + NW / 2, y1 = A.d.y + A.el.offsetHeight, y2 = B.d.y;
+          pth.setAttribute('d', 'M' + cx + ' ' + y1 + ' L' + cx + ' ' + y2); pth.setAttribute('stroke-width', 1.5); pth.setAttribute('fill', 'none'); pth.setAttribute('class', 'nccw');
+          cv.svg.appendChild(pth); if (anim && pth.animate) pth.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 600 });
+        } else cv.wire(A, B, { draw: anim ? 700 : 0 });
+      });
       bits(false);
     }
     function nodeRect(n) { var sr = stage.getBoundingClientRect(), r = n.el.getBoundingClientRect(); return { x: (r.left - sr.left) / scale, y: (r.top - sr.top) / scale, w: r.width / scale, h: r.height / scale }; }
@@ -186,12 +236,13 @@
       Object.keys(dn).forEach(function (k) { dn[k].forEach(function (a, li) { a.forEach(function (i) { M[k][li][i] = 'done'; nodes[k].setLineTicket(li, i, 'done'); }); }); });
       TT('build', 1, [0, 1], 'running'); TT('play', 0, [0, 1], 'running');
       M.store[1][0] = 'question'; nodes.store.setLineTicket(1, 0, 'question'); nodes.store.setQuestionPill(1); bits(true); tb.setNeeds(1);
-      cv.askNode(nodes.store, qcard(), { dx: 70 }); cv.setView({ x: 0, y: -40, k: 1 }, 0);
+      cv.askNode(nodes.store, qcard(), { dx: CARD ? -14 : 70 }); cv.setView({ x: CARD ? -130 : 0, y: CARD ? 0 : -40, k: 1 }, 0);
       setCap(CAPS[5], true);
     }
 
     async function play(ok) {
       while (ok()) {
+        if (CARD) size();
         var it = { on: true }, alive = function () { return ok() && it.on; };
         stage.textContent = ''; chats = []; buildMap(); setCap('', true);
         var cur = el('div', 'nccur'); cur.innerHTML = ''; var NS = 'http://www.w3.org/2000/svg', sv = document.createElementNS(NS, 'svg'), pa = document.createElementNS(NS, 'path');
@@ -200,13 +251,13 @@
         var old = el('div', 'ncold', 'The old way'); stage.appendChild(old);
 
         // 1. one chat, it stalls
-        var main = mkChat('Chat', { x: 270, y: 70, w: 860, h: 620, v: 380, rows: 90, seed: 7, real: REALMAIN });
+        var main = mkChat('Chat', CARD ? { x: 10, y: 10, w: VW - 20, h: VH - 20, v: 380, rows: 90, seed: 7, real: REALMAIN } : { x: 270, y: 70, w: 860, h: 620, v: 380, rows: 90, seed: 7, real: REALMAIN });
         ticker(alive);
         await wait(1700); if (!alive()) return;
         main.frozen = true; setCap(CAPS[0]);
         var wb = el('div', 'ncwait'); wb.appendChild(el('p', null, 'Waiting for you: ' + QTITLE.toLowerCase().replace('which', 'which') + ''));
-        wb.firstChild.textContent = 'Waiting for you: which picture leads the store page?';
-        var ops = el('div', 'ncopts'), bA = el('button', 'ncopt', 'The summit at sunrise'), bB = el('button', 'ncopt', 'A jump in mid-air'); bA.type = bB.type = 'button';
+        wb.firstChild.textContent = 'Waiting for you: ' + S.q.charAt(0).toLowerCase() + S.q.slice(1);
+        var ops = el('div', 'ncopts'), bA = el('button', 'ncopt', S.a), bB = el('button', 'ncopt', S.b); bA.type = bB.type = 'button';
         ops.appendChild(bA); ops.appendChild(bB); wb.appendChild(ops); main.body.appendChild(wb);
         await wait(1300); if (!alive()) return;
         var sr = stage.getBoundingClientRect(), br = bA.getBoundingClientRect();
@@ -221,10 +272,10 @@
         var cells = NODES.map(function (d, i) { return i === 3 ? main : null; });
         main.win.classList.add('mv', 'sm'); var p3 = cellPos(3);
         main.win.style.cssText = 'left:' + p3.x + 'px;top:' + p3.y + 'px;width:' + CELL.w + 'px;height:' + CELL.h + 'px';
-        main.title.textContent = 'Store page';
+        main.title.textContent = NODES[3].title;
         NODES.forEach(function (d, i) {
           if (i === 3) return;
-          var p = cellPos(i), c = mkChat(d.title, { x: p.x, y: p.y, w: CELL.w, h: CELL.h, v: 120 + i * 23, rows: 50, seed: 11 + i * 7, sm: true, real: i % 2 ? { 3: ['u', 'Is it done yet?'], 8: ['a', 'Still working on it…'] } : { 4: ['u', 'Can you paste that again?'], 10: ['a', 'Still working on it…'] } });
+          var p = cellPos(i), c = mkChat(d.title, { x: p.x, y: p.y, w: CELL.w, h: CELL.h, v: 120 + i * 23, rows: 50, seed: 11 + i * 7, sm: true, real: i % 2 ? { 3: ['u', S.u1], 8: ['a', 'Still working on it…'] } : { 4: ['u', 'Can you paste that again?'], 10: ['a', 'Still working on it…'] } });
           c.win.classList.add('pre', 'mv'); cells[i] = c;
           setTimeout(function () { c.win.classList.remove('pre'); }, 250 + i * 110);
         });
@@ -238,7 +289,7 @@
         await wait(100); if (!alive()) return;
 
         // 3. each chat window IS its card: one object morphs from chat box to node box
-        old.classList.remove('on'); setCap(CAPS[2]); cv.el.classList.add('on');
+        old.classList.remove('on'); setCap(CAPS[2]); if (CARD) setTimeout(function () { if (alive()) setCap(CAPS[5]); }, 1100 * SLOW); cv.el.classList.add('on');
         cells.forEach(function (c, i) { flag(c, false); setTimeout(function () { if (alive()) morph(c, NODES[i], i); }, 100 + i * 110 * SLOW); });
         await wait(2750 * SLOW); if (!alive()) return;
         tb.title.style.opacity = 1; bits(true);
@@ -256,11 +307,11 @@
         var s0 = performance.now();
         for (var i = 0; i < ev.length; i++) { var w = ev[i][0] - (performance.now() - s0); if (w > 0) await wait(w); if (!alive()) return; ev[i][1](); }
         await wait(400); if (!alive()) return;
-        var q = qcard(), box = cv.askNode(nodes.store, q, { dx: 70 }); cv.setView({ x: 0, y: -40, k: 1 }, 900);
+        var q = qcard(), box = cv.askNode(nodes.store, q, { dx: CARD ? -14 : 70 }); cv.setView({ x: CARD ? -130 : 0, y: CARD ? 0 : -40, k: 1 }, 900);
         await wait(600); if (!alive()) return;
         TT('build', 0, [2, 3], 'done'); met('build', 0); TT('build', 1, [0, 1], 'running'); TT('trailer', 0, [1, 2], 'done'); met('trailer', 0); TT('play', 0, [0, 1], 'running');
         await wait(800); if (!alive()) return; q.pick('A');
-        await wait(600); if (!alive()) return; q.pressSend();
+        await wait(600); if (!alive()) return; q.pressSend(); if (CARD) setCap(CAPS[4]);
         await wait(500); if (!alive()) return;
         box.close(); cv.setView({ x: 0, y: 0, k: 1 }, 900);
         T('store', 1, 0, 'done'); T('store', 1, 1, 'running'); nodes.store.setQuestionPill(0); tb.setNeeds(0);
@@ -278,8 +329,18 @@
     }
 
     if (reduced) { stillState(); return; }
+    var vis = false;
+    if (CARD) document.addEventListener('of:story', function (ev) {
+      var id = (ev.detail && ev.detail.id) || document.documentElement.dataset.story || 'game';
+      root.style.transition = 'opacity .35s'; root.style.opacity = 0;
+      setTimeout(function () {
+        useStory(id); var g = ++gen;
+        if (vis) { live = true; play(function () { return live && g === gen; }); }
+        root.style.opacity = 1;
+      }, 380);
+    });
     new IntersectionObserver(function (es) {
-      var e = es[0];
+      var e = es[0]; vis = e.isIntersecting;
       if (e.isIntersecting && !live) { live = true; var g = ++gen; play(function () { return live && g === gen; }); }
       else if (!e.isIntersecting) live = false;
     }, { threshold: 0.3 }).observe(root);

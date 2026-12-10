@@ -1,0 +1,165 @@
+/* The demo on v3. The window holds the app's own canvas, toolbar, cards, question boxes and wires (appui kit, lifted from the web app),
+   and a Learnings column built from the app's learnings view (web/learning.css). Every rule is scoped to .v3demo .story. */
+.v3demo .story .win { overflow: hidden; }
+.v3demo .story .titlebar { height: 28px; }
+.v3demo .story .titlebar .wtitle { color: #8a8f98; }
+.v3demo .story .wbody { display: flex; flex: 1; min-height: 0; }
+.v3demo .story .wbody > .appui-canvas { flex: 1; min-width: 0; height: auto; position: relative; }
+.v3demo .story .wbody .graph, .v3demo .story .wbody .gbody { height: 100%; }
+.v3demo .story .gn.ocn { transition: opacity .45s; }
+.v3demo .story .gn.ocn:not(.oc-keep) { opacity: 0; pointer-events: none; }
+.v3demo .story .gwires path.dw { transition: opacity .45s; }
+.v3demo .story .gn.ocn .oc-badges, .v3demo .story .fbh .oc-badges { left: 50%; right: auto; translate: -50% -50%; flex-direction: row; }
+.v3demo .story .appui.appui .oc-badge { max-width: none; }
+.v3demo .story .appui.appui .oc-badge.rev > span { overflow: visible; text-overflow: clip; }
+.v3demo .story .appui.appui .oc { --row-h: 32px; }
+.v3demo .story .appui.appui .oc-row { padding-top: 5px; padding-bottom: 5px; }
+.v3demo .story .appui.appui .oc-row .lb { -webkit-line-clamp: unset; display: block; overflow: visible; }
+.v3demo .story .appui.appui .oc-row .tks { min-width: 0; width: auto; }
+
+/* The thinking badge on the outcome panel and on a card that does not exist yet. */
+.v3demo .story .fbh { position: absolute; left: 0; right: 0; top: 0; height: 0; visibility: hidden; pointer-events: none; z-index: 5; }
+.v3demo .story .fbh.on { visibility: visible; }
+.v3demo .story .fbh .gn.gn.gn { position: absolute; left: 0; top: 0; width: 100% !important; background: transparent; border: 0; opacity: 1; }
+.v3demo .story .fbh .oc-card { display: none; }
+.v3demo .story .onode { overflow: visible; }
+.v3demo .story .onode.thinking .qwhere { visibility: hidden; }
+.v3demo .story .fbh.gb { z-index: 9; }
+
+/* Demo controls in the app's floating bar. */
+.v3demo .story .dctl { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 9; }
+.v3demo .story .dctl .dbar { position: static; }
+.v3demo .story .tbtn.pulse { box-shadow: 0 0 0 2px var(--acc), 0 0 18px rgba(224,164,88,.45); }
+.v3demo .story .tbtn.active { color: var(--text); background: rgba(255,255,255,.1); }
+
+/* A question: the real card, plus where its suggestion comes from. */
+.v3demo .story .qnode .why { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 2px 0; font-size: 12.5px; color: var(--muted); }
+.v3demo .story .qnode .why .wl { color: var(--faint); }
+.v3demo .story .qnode .why .wc { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 12px; border: 1px solid var(--acc-line); background: var(--acc-wash); color: var(--text); font-size: 12.5px; }
+.v3demo .story .qnode .why .wc i { width: 6px; height: 6px; border-radius: 50%; background: var(--acc); }
+.v3demo .story .qnode .qopts.pulse { outline: 2px solid var(--acc); outline-offset: 3px; border-radius: 8px; }
+.v3demo .story .qnode.answered .op:not(.pick) { opacity: .45; }
+
+/* The add-work card. */
+.v3demo .story .qadd-card { position: absolute; left: 16px; top: 84px; width: 340px; z-index: 6; background: var(--surf); border: 1px solid var(--line3); border-radius: 8px; box-shadow: var(--shadow-lg); opacity: 0; transform: translateY(6px); pointer-events: none; transition: opacity .3s, transform .3s; }
+.v3demo .story .qadd-card.on { opacity: 1; transform: none; pointer-events: auto; }
+.v3demo .story .qadd-card .nh { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; border-bottom: 1px solid var(--line2); background: rgba(255,255,255,.04); border-radius: 8px 8px 0 0; }
+.v3demo .story .qadd-card .nname { font-weight: 590; color: var(--text); font-size: 13px; }
+.v3demo .story .qadd-card .qwhere { margin-left: auto; font-size: 12px; color: var(--muted); }
+.v3demo .story .qadd-card .qbody { display: grid; gap: 10px; padding: 12px; }
+.v3demo .story .qadd-card .field { min-height: 40px; padding: 8px 10px; border: 1px solid var(--line2); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.4; }
+.v3demo .story .qadd-card .typed { opacity: 0; transition: opacity .4s; }
+.v3demo .story .qadd-card.typed .typed { opacity: 1; }
+.v3demo .story .qadd-card .ideas { display: grid; gap: 4px; }
+.v3demo .story .qadd-card .ilbl2 { font-size: 12px; color: var(--faint); }
+.v3demo .story .qadd-card .idea { display: block; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 6px; font-size: 13px; color: var(--dim); cursor: pointer; }
+.v3demo .story .qadd-card .idea.pick { border-color: var(--acc-line); background: var(--acc-wash); color: var(--text); }
+.v3demo .story .qadd-card .prm { display: flex; gap: 10px; font-size: 12.5px; color: var(--muted); }
+.v3demo .story .qadd-card .prm .k { color: var(--faint); }
+.v3demo .story .qadd-card .qsubmit { display: flex; justify-content: flex-end; }
+.v3demo .story .qadd-card .qadd { display: inline-block; padding: 6px 12px; border-radius: 6px; background: var(--acc); color: var(--acc-ink); font-weight: 590; font-size: 13px; cursor: pointer; }
+.v3demo .story .qadd-card .qadd.pulse { box-shadow: 0 0 0 3px rgba(224,164,88,.45); }
+.v3demo .story .qadd-card .ideas.pulse { outline: 2px solid var(--acc); outline-offset: 2px; border-radius: 6px; }
+
+/* The Learnings column: the star of the right side. */
+.v3demo .story .inspector.lpanel { width: 360px; flex: none; padding: 0; gap: 0; background: var(--side, #0A0B0C); border-left: 1px solid var(--line, #23252A); overflow: hidden; }
+.v3demo .story .lpanel .lrn { height: 100%; display: flex; flex-direction: column; padding: 14px 0 0; overflow: hidden; }
+.v3demo .story .lpanel .lh { display: flex; align-items: baseline; justify-content: space-between; padding: 0 18px 10px; border-bottom: 1px solid var(--sep); }
+.v3demo .story .lpanel .lh b { font-size: 15px; font-weight: 590; color: var(--text); }
+.v3demo .story .lpanel .lh span { font-size: 13px; color: var(--faint); }
+.v3demo .story .lpanel .lgrp { padding: 10px 0 4px; border-bottom: 1px solid var(--sep); }
+.v3demo .story .lpanel .lgrp h2 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0 18px; font-size: 13px; font-weight: 590; color: var(--text); }
+.v3demo .story .lpanel .lgrp h2 span { color: var(--faint); font-weight: 400; }
+.v3demo .story .lpanel .lmean { margin: 1px 0 4px; padding: 0 18px; font-size: 12.5px; color: var(--faint); line-height: 1.35; }
+.v3demo .story .lpanel .lrow { position: relative; display: grid; gap: 2px; padding: 7px 18px; border-top: 1px solid var(--sep); color: var(--text); }
+.v3demo .story .lpanel .lrow .tx { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.v3demo .story .lpanel .lrow .lt { font-size: 14px; line-height: 1.35; color: var(--text); min-width: 0; }
+.v3demo .story .lpanel .lrow .tag { flex: none; margin-left: auto; font-size: 11.5px; color: var(--faint); border: 1px solid var(--line2); border-radius: 4px; padding: 0 6px; line-height: 18px; }
+.v3demo .story .lpanel .lrow .n { font-size: 12px; color: var(--faint); }
+.v3demo .story .lpanel .lrow .usedby { display: none; position: absolute; right: 18px; bottom: 7px; font-size: 11.5px; color: var(--acc); border: 1px solid var(--acc-line); background: var(--acc-wash); border-radius: 9px; padding: 0 7px; line-height: 17px; }
+.v3demo .story .lpanel .lrow .usedby.on { display: inline-block; }
+.v3demo .story .lpanel .lnone { padding: 5px 18px 7px; font-size: 13px; color: var(--edge); border-top: 1px solid var(--sep); }
+.v3demo .story .lpanel .lrow.fresh { animation: lfresh 1.6s ease-out; }
+.v3demo .story .lpanel .lrow.using { background: rgba(224,164,88,.13); box-shadow: inset 2px 0 0 var(--acc); transition: background .3s; }
+@keyframes lfresh { 0% { background: rgba(224,164,88,.5); } 100% { background: rgba(224,164,88,0); } }
+.v3demo .story .lchip { position: absolute; left: 0; top: 0; z-index: 40; pointer-events: none; transition: transform .8s cubic-bezier(.4,.1,.2,1); }
+.v3demo .story .lchip .pill { height: 28px; font-size: 13.5px; color: var(--text); background: var(--surf2); border-color: var(--acc); box-shadow: 0 6px 20px rgba(0,0,0,.5); white-space: nowrap; }
+.v3demo .story .lchip .pill i { background: var(--acc); }
+.v3demo .story .dlink { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; z-index: 30; opacity: 0; transition: opacity .35s; overflow: visible; }
+.v3demo .story .dlink.on { opacity: 1; }
+.v3demo .story .dlink path { fill: none; stroke: var(--acc, #E0A458); stroke-width: 1.2; opacity: .85; }
+.v3demo .story .dconf { position: absolute; left: 0; top: 0; z-index: 60; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .v3demo .story .lpanel .lrow.fresh { animation: none; } }
+
+.v3demo .story .oover { position: absolute; left: 0; top: 28px; right: 360px; bottom: 0; pointer-events: none; z-index: 4; }
+.v3demo .story .oover .onode { pointer-events: auto; }
+.v3demo .story .lpanel .lrn { overflow-y: auto; scrollbar-width: thin; }
+
+/* ---- Idle: the app's chrome with skeleton placeholders, and the story chooser ---- */
+.v3demo .story .stage.idle.idle .win > * { opacity: 1; filter: none; }
+.v3demo .story .stage.idle.idle .hhead { display: none; }
+.v3demo .story .stage:not(.idle) .ptrack { display: none; }
+.v3demo .story .skn, .v3demo .story .sksvg { display: none; }
+.v3demo .story .stage.idle .skn, .v3demo .story .stage.idle .sksvg { display: block; }
+.v3demo .story .sksvg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.v3demo .story .sksvg path { fill: none; stroke: rgba(255,255,255,.08); stroke-width: 1.5; }
+.v3demo .story .skn { position: absolute; box-sizing: border-box; border: 1px solid rgba(255,255,255,.07); border-radius: 10px; background: rgba(255,255,255,.025); padding: 14px 14px; pointer-events: none; }
+.v3demo .story .skn i { display: block; height: 9px; border-radius: 5px; background: rgba(255,255,255,.09); margin: 0 0 17px; animation: sk-shim 2.6s ease-in-out infinite; }
+.v3demo .story .skn .skh { width: 46%; height: 11px; margin-bottom: 20px; }
+.v3demo .story .stage.idle .gn.ocn, .v3demo .story .stage.idle .dw { visibility: hidden; }
+.v3demo .story .stage.idle .gtitle .gt, .v3demo .story .stage.idle .gtitle .gsum { color: transparent; background: rgba(255,255,255,.09); border-radius: 5px; width: 120px; height: 11px; overflow: hidden; animation: sk-shim 2.6s ease-in-out infinite; }
+.v3demo .story .stage.idle .gtitle .gsum { width: 170px; height: 9px; margin-top: 8px; }
+.v3demo .story .stage.idle .gtitle .gsum * { display: none; }
+.v3demo .story .stage.idle .lpanel .lrow, .v3demo .story .stage.idle .lpanel .lnone { display: none; }
+.v3demo .story .stage.idle .lpanel .lgrp::after { content: ''; display: block; height: 62px; margin: 12px 16px 6px; border-radius: 5px;
+  background: linear-gradient(rgba(255,255,255,.09) 0 0) 0 0 / 72% 9px no-repeat, linear-gradient(rgba(255,255,255,.09) 0 0) 0 21px / 92% 9px no-repeat, linear-gradient(rgba(255,255,255,.09) 0 0) 0 42px / 58% 9px no-repeat;
+  animation: sk-shim 2.6s ease-in-out infinite; }
+.v3demo .story .stage.idle .lpanel .lh span, .v3demo .story .stage.idle .lpanel .lgrp h2 span { visibility: hidden; }
+@keyframes sk-shim { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .v3demo .story .skn i, .v3demo .story .stage.idle .gtitle .gt, .v3demo .story .stage.idle .gtitle .gsum, .v3demo .story .stage.idle .lpanel .lgrp::after { animation: none; }
+}
+.v3demo .story .another { display: none; }
+.v3demo .story .stage.ended .another { display: inline-flex; }
+
+.v3demo .story .ptrack { position: absolute; z-index: 7; pointer-events: none; }
+.v3demo .story .pick { position: sticky; width: min(780px, 94%); margin: 0 auto; text-align: center; pointer-events: auto; }
+.v3demo .story .pick .ph { margin: 0; font-size: clamp(26px, 2.8vw, 40px); line-height: 1.12; font-weight: 600; letter-spacing: -.02em; color: #f2efe9; text-shadow: 0 2px 18px rgba(0,0,0,.6); }
+.v3demo .story .pick .psub { margin: 6px 0 14px; font-size: 15px; color: #a9a7a1; }
+.v3demo .story .pcards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.v3demo .story .pcard { display: flex; flex-direction: column; gap: 10px; text-align: left; font: inherit; color: #f2efe9; padding: 12px 14px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,.14); background: rgba(24,24,26,.96); cursor: pointer; box-shadow: 0 10px 30px rgba(0,0,0,.45); transition: border-color .15s, transform .15s, background .15s; }
+.v3demo .story .pcard:hover { border-color: #E0A458; transform: translateY(-2px); background: rgba(32,30,26,.98); }
+.v3demo .story .pcard .pr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.v3demo .story .pcard .pt { font-size: 16px; font-weight: 600; white-space: nowrap; }
+.v3demo .story .pcard .ptag { font-size: 12px; color: #a9a7a1; border: 1px solid rgba(255,255,255,.16); border-radius: 999px; padding: 2px 9px; }
+.v3demo .story .pcard .pg { font-size: 14px; line-height: 1.4; color: #cfccc5; }
+.v3demo .story .pcard .pgo { font-size: 14px; font-weight: 600; color: #E0A458; margin-top: 2px; }
+@media (max-width: 720px) { .v3demo .story .pcards { grid-template-columns: 1fr; } }
+.v3demo .story .stage .composer { z-index: 9; left: calc(50% - 180px); width: min(720px, calc(100% - 460px)); }
+
+/* Idle: toolbar controls and the panel's own words become grey blocks too; only the title bar stays real. */
+.v3demo .story .stage.idle .gbar { background: transparent; border-color: rgba(255,255,255,.07); }
+.v3demo .story .stage.idle .gbar > * { color: transparent; background: rgba(255,255,255,.09); border-color: transparent; border-radius: 7px; box-shadow: none; animation: sk-shim 2.6s ease-in-out infinite; }
+.v3demo .story .stage.idle .gbar > * * { visibility: hidden; }
+.v3demo .story .stage.idle .gbar > .sep, .v3demo .story .stage.idle .gbar > [class*="sep"] { background: rgba(255,255,255,.05); }
+.v3demo .story .stage.idle .dctl { visibility: hidden; }
+.v3demo .story .stage.idle .lpanel .lh b { display: inline-block; width: 96px; height: 12px; border-radius: 5px; color: transparent; overflow: hidden; background: rgba(255,255,255,.09); animation: sk-shim 2.6s ease-in-out infinite; }
+.v3demo .story .stage.idle .lpanel .lgrp h2 { color: transparent; position: relative; }
+.v3demo .story .stage.idle .lpanel .lgrp h2::after { content: ''; position: absolute; left: var(--s5, 16px); top: 50%; width: 78px; height: 11px; margin-top: -5px; border-radius: 5px; background: rgba(255,255,255,.09); animation: sk-shim 2.6s ease-in-out infinite; }
+.v3demo .story .stage.idle .lpanel .lmean { color: transparent; background: linear-gradient(rgba(255,255,255,.06) 0 0) var(--s5, 16px) 50% / 62% 8px no-repeat; animation: sk-shim 2.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .v3demo .story .stage.idle .gbar > *, .v3demo .story .stage.idle .lpanel .lh b, .v3demo .story .stage.idle .lpanel .lgrp h2::after, .v3demo .story .stage.idle .lpanel .lmean { animation: none; }
+}
+
+/* The outcome is the app's own outcome card; this wrapper only places it. */
+.v3demo .story .onode { background: none; border: 0; box-shadow: none; width: auto; border-radius: 0; }
+.v3demo .story .onode .gn.gn.gn { position: relative; left: auto; top: auto; opacity: 1; }
+.v3demo .story .onode .gn.ocn:not(.oc-keep) { opacity: 1; }
+
+/* The goal: one left-aligned flowing paragraph; the caret is inline, glued to the last word. */
+.v3demo .story .cfield { text-align: left; }
+.v3demo .story .cfield .caret { display: inline; width: 0; height: auto; background: none; border-left: 2px solid var(--amber); margin-left: 2px; vertical-align: baseline; }
+.v3demo .story .cfield .hl { display: inline; }
+
+/* A question's reasons sit inside the suggested option's own row, under its title. */
+.v3demo .story .qnode .opw .ot .why { margin: 6px 0 2px 0; }

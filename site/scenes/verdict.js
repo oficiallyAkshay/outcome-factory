@@ -4,7 +4,13 @@
   if (!U || !root) return;
   var reduced = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
   function el(t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; }
-  var W = 1200, H = 640, CARD = { x: 40, y: 120 }, TK = [{ x: 520, y: 400 }, { x: 520, y: 510 }], QP = { x: 770, y: 56 };
+  var card = !!root.closest('.fcard');
+  var T = function (a, b) { return card ? b : a; }, side = false;
+  var W = card ? 640 : 1200, H = card ? 530 : 640, NW = card ? 600 : 420, TW = 270, CARD = card ? { x: 20, y: 18 } : { x: 40, y: 120 }, TK = [{ x: 520, y: 400 }, { x: 520, y: 510 }], QP = { x: 770, y: 56 }, NB = 0;
+  function vpath(x, y1, y2, cls) {
+    var p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('fill', 'none'); if (cls) p.setAttribute('class', cls);
+    var m = (y2 - y1) / 2; p.setAttribute('d', 'M' + x + ' ' + y1 + 'C' + x + ' ' + (y1 + m) + ' ' + x + ' ' + (y2 - m) + ' ' + x + ' ' + y2); S.cv.svg.appendChild(p); return p;
+  }
 
   var box = el('div', 'vdbox appui'), sc = el('div', 'vdscale'), turn = el('div', 'vdturn'), turnTxt = el('span', null, 'Turn 1'), cap = el('p', 'vdcap');
   turn.appendChild(el('i')); turn.appendChild(turnTxt);
@@ -19,22 +25,38 @@
   if (window.ResizeObserver) new ResizeObserver(fit).observe(box);
 
   var S = null;
+
+  var ORIG = { title: 'The Climb is live on the App Store', lines: ['The game plays start to end', 'The store page is approved by Apple', 'Twenty players finished level one'], ev1: '8 of 8 levels finished', why2: 'Apple sent the store page back: age rating missing', why3: 'Only 12 of 20 players finished: crash on older iPhones', ev2: 'Approved on the App Store', ev3: '20 of 20 players finished level one', t2: 'Fix the crash on older iPhones', t1: 'Cut the trailer to 30 seconds', ask: 'Pick an age rating', qt: 'Apple asks for an age rating. Which one?', qa: ['9+', 'For ages 9 and up.', 'No violence, no chat'], qb: ['12+', 'For ages 12 and up.'], pk: '9+' };
+  var STORIES = {
+    game: { title: 'The Climb is on the App Store', lines: ['Plays start to end', 'Apple approved the page', '20 players beat level one'], ev1: '8 of 8 levels finished', why2: 'Apple wants an age rating', why3: 'Crash on older iPhones: 12 of 20', ev2: 'Approved on the App Store', ev3: '20 of 20 beat level one', t2: 'Fix the older iPhone crash', t1: 'Cut trailer to 30 seconds', ask: 'Pick an age rating', qt: 'Apple asks for an age rating. Which one?', qa: ['9+', 'For ages 9 and up.', 'No violence, no chat'], qb: ['12+', 'For ages 12 and up.'], pk: '9+' },
+    app: { title: 'Tally has 20 paying users', lines: ['Welcome email sent', 'Checkout approved', '20 freelancers paying'], ev1: 'Sent to 20 of 20 signups', why2: 'Refund policy page missing', why3: 'Only 6 freelancers paying', ev2: 'Provider approved checkout', ev3: '20 of 20 paying', t2: 'Resubmit to the provider', t1: 'Write the refund policy', ask: 'Pick a trial', qt: 'Free trial or a live demo?', qa: ['Live demo, no sign-up', 'Seen in ten seconds.', 'Fewer steps to try'], qb: ['14-day trial', 'Full access for two weeks.'], pk: 'Live demo, no sign-up' },
+    growth: { title: 'Ten sales calls a month', lines: ['Emails sound like me', 'Emails reach the inbox', '10 calls booked'], ev1: '20 of 20 read as mine', why2: 'Emails landed in spam', why3: 'Only 2 calls booked', ev2: 'Inbox placement above 95%', ev3: '10 calls booked', t2: 'Warm the inbox a week', t1: 'Set up the sending domain', ask: 'Pick a discount rule', qt: 'A reply asks for a discount. Offer one?', qa: ['No, a smaller first project', 'Keeps your rate intact.', 'Still wins the work'], qb: ['10% off', 'Quick yes, lower rate.'], pk: 'No, a smaller first project' }
+  };
+  var ST = ORIG;
+  function storyId() { var id = document.documentElement.dataset.story; return STORIES[id] ? id : 'game'; }
   function setTurn(n) { turnTxt.textContent = 'Turn ' + n; turnTxt.classList.remove('vdflip'); void turnTxt.offsetWidth; if (!reduced) turnTxt.classList.add('vdflip'); }
   var capT = 0;
+  var beat = null;
+  if (card) { var hd = root.closest('.fcard').querySelector('.fhead'); beat = hd.querySelector('.fbeat') || hd.appendChild(Object.assign(document.createElement('p'), { className: 'fbeat' })); }
+  function bc(t) { if (card) setCap(t); }
   function setCap(t, now) {
+    if (beat) { clearTimeout(capT); if (now || reduced) { beat.textContent = t; return; } beat.classList.add('swap'); capT = setTimeout(function () { beat.textContent = t; beat.classList.remove('swap'); }, 180); return; }
     clearTimeout(capT);
     if (now || reduced) { cap.textContent = t; cap.style.opacity = 1; return; }
     cap.style.opacity = 0; capT = setTimeout(function () { cap.textContent = t; cap.style.opacity = 1; }, 230);
   }
 
   function build() {
+    if (card) { W = Math.max(480, root.clientWidth - 28); H = Math.max(380, root.clientHeight - 14); NW = 420; TW = 212; side = W >= 700; CARD = { x: Math.max(8, Math.round((W - (side ? 662 : 436)) / 2)), y: Math.max(6, Math.round((H - (side ? 400 : 500)) / 2)) }; sc.style.width = W + 'px'; sc.style.height = H + 'px'; fit(); }
+    ST = card ? STORIES[storyId()] : ORIG;
     sc.textContent = '';
     var cv = U.canvas({ width: W, height: H }); cv.el.classList.add('vdcanvas'); sc.appendChild(cv.el);
     var n = U.outcomeNode({
-      id: 'OF-40', title: 'The Climb is live on the App Store', width: 420, stage: 'live', running: true, open: true,
-      lines: [{ text: 'The game plays start to end', tickets: ['d', 'd', 'd', 'r'] }, { text: 'The store page is approved by Apple' }, { text: 'Twenty players finished level one' }]
+      id: 'OF-40', title: ST.title, width: NW, stage: 'live', running: true, open: true,
+      lines: [{ text: ST.lines[0], tickets: ['d', 'd', 'd', 'r'] }, { text: ST.lines[1] }, { text: ST.lines[2] }]
     });
     cv.add(n, CARD.x, CARD.y);
+    if (card) { NB = CARD.y + (n.el.offsetHeight || 200); if (side) { TK = [{ x: CARD.x + NW + 30, y: CARD.y + 30 }, { x: CARD.x + NW + 30, y: CARD.y + 136 }]; QP = { x: CARD.x, y: NB + 62 }; } else { TK = [{ x: CARD.x, y: NB + 62 }, { x: CARD.x + 224, y: NB + 62 }]; QP = { x: Math.round((W - 440) / 2), y: NB + 62 + 84 }; } }
     var scan = el('div', 'vdscan'); n.el.appendChild(scan);
     S = { cv: cv, n: n, scan: scan, ev: null, extra: [], words: ['', '', ''] };
     // The kit's line has only "No ticket yet" / "Met at review" in the state slot; write our own word in the same element.
@@ -63,7 +85,7 @@
   function evShow(i, kind, head, text) {
     evHide();
     var r = rowW(i), e = el('div', 'vdev ' + kind); e.appendChild(el('b', null, head)); e.appendChild(document.createTextNode(' ' + text));
-    e.style.left = (CARD.x + 420 + 16) + 'px'; e.style.top = r.y + 'px';
+    if (card) { e.style.left = CARD.x + 'px'; e.style.top = (NB + 8) + 'px'; e.style.width = NW + 'px'; e.style.boxSizing = 'border-box'; } else { e.style.left = (CARD.x + 420 + 16) + 'px'; e.style.top = r.y + 'px'; }
     S.cv.world.appendChild(e); S.ev = e;
   }
   function evHide() { if (S.ev && S.ev.parentNode) S.ev.parentNode.removeChild(S.ev); S.ev = null; }
@@ -82,14 +104,15 @@
   }
 
   function mkTicket(i, id, title) {
-    var t = U.ticketCard({ id: id, title: title, state: 'r', meta: 'Filed by the review', x: TK[i].x, y: TK[i].y });
+    var t = U.ticketCard({ id: id, title: title, state: 'r', meta: 'Filed by the review', x: TK[i].x, y: TK[i].y, width: undefined });
     t.el.classList.add('vdhide', 'vdshow'); S.cv.add(t, TK[i].x, TK[i].y); return t;
   }
   function mkQuestion(picked) {
-    return U.question({
-      kind: 'single', as: 'node', id: 'OF-40', title: 'Apple asks for an age rating. Which one?', suggestion: 'A', picks: picked ? ['A'] : [],
-      choices: [{ key: 'A', label: '9+', detail: 'For ages 9 and up.', pros: ['No violence, no chat'] }, { key: 'B', label: '12+', detail: 'For ages 12 and up.' }]
+    var qq = U.question({
+      kind: 'single', as: 'node', id: 'OF-40', title: ST.qt, suggestion: 'A', picks: picked ? ['A'] : [],
+      choices: [{ key: 'A', label: ST.qa[0], detail: ST.qa[1], pros: [ST.qa[2]] }, { key: 'B', label: ST.qb[0], detail: ST.qb[1] }]
     });
+    return qq;
   }
   function ask(i) { return null; }
 
@@ -97,23 +120,24 @@
   function still() {
     build(); S.cv.el.classList.add('in');
     var n = S.n; S.words[0] = 'Passed'; n.setRunning(false); n.setLine(0, 'met'); n.setLine(1, ['r']); n.setLine(2, ['r']); n.setQuestionPill(1);
-    var a = mkTicket(0, 'OF-41', 'Cut the trailer to 30 seconds'), b = mkTicket(1, 'OF-42', 'Fix the crash on older iPhones');
+    var a = mkTicket(0, 'OF-41', ST.t1), b = mkTicket(1, 'OF-42', ST.t2);
     a.el.classList.remove('vdhide'); b.el.classList.remove('vdhide');
     var r2 = rowW(1), r3 = rowW(2);
-    S.cv.wire({ el: n.el, portY: r2.y - CARD.y }, a, {}); S.cv.wire({ el: n.el, portY: r3.y - CARD.y }, b, {});
+    if (card && !side) { vpath(TK[0].x + 106, NB, TK[0].y); vpath(TK[1].x + 106, NB, TK[1].y); } else { S.cv.wire({ el: n.el, portY: r2.y - CARD.y }, a, {}); S.cv.wire({ el: n.el, portY: r3.y - CARD.y }, b, {}); }
     var q = mkQuestion(false); S.cv.add(q.el, QP.x, QP.y);
     var p = S.cv.svg.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'path'));
-    p.setAttribute('class', 'askw'); p.setAttribute('d', U.curveD(CARD.x + 420, r2.y, QP.x, QP.y + 13));
+    p.setAttribute('class', 'askw'); p.setAttribute('d', card ? 'M' + AXX() + ' ' + NB + 'L' + AXX() + ' ' + QP.y : U.curveD(CARD.x + 420, r2.y, QP.x, QP.y + 13));
     setTurn(1); setCap('Filed 2 itself. Asked you 1.', true);
   }
 
+  function AXX() { return side ? CARD.x + 40 : CARD.x + 218; }
   var gen = 0, live = false;
   function sleep(ms, ok) { return new Promise(function (r) { setTimeout(r, ms); }).then(function () { return ok(); }); }
 
   async function run(ok) {
     while (ok()) {
       build(); setTurn(1); setCap('The turn ends. Now it checks every line.', true);
-      var n = S.n, cv = S.cv, cx = CARD.x + 420;
+      var n = S.n, cv = S.cv, cx = CARD.x + NW;
       var Z = function (ms) { return sleep(ms, ok); };
       if (!await Z(800)) return;
       n.setLineTicket(0, 3, 'd');                                   // the last running ticket is done
@@ -121,30 +145,30 @@
       n.setRunning(false); n.setBadge('review');                      // the badge, alone
       if (!await Z(1700)) return;
       // judge line 1: passed
-      n.setReviewStep('Reading line 1'); scanTo(0);
+      n.setReviewStep('Reading line 1'); scanTo(0); bc('It checks line one.');
       if (!await Z(850)) return;
-      S.words[0] = 'Passed'; n.setLine(0, 'met'); evShow(0, 'met', 'Evidence.', '8 of 8 levels finished');
+      S.words[0] = 'Passed'; n.setLine(0, 'met'); evShow(0, 'met', 'Evidence.', ST.ev1);
       if (!await Z(1800)) return;
       // line 2: not passed, and why
-      evHide(); n.setReviewStep('Reading line 2'); scanTo(1);
+      evHide(); n.setReviewStep('Reading line 2'); scanTo(1); bc('Line two.');
       if (!await Z(850)) return;
-      S.words[1] = 'Not passed'; S.sync(); evShow(1, 'gap', 'Why.', 'Apple sent the store page back: age rating missing');
+      S.words[1] = 'Not passed'; S.sync(); evShow(1, 'gap', 'Why.', ST.why2);
       if (!await Z(1900)) return;
       // line 3: not passed, and why
-      evHide(); n.setReviewStep('Reading line 3'); scanTo(2);
+      evHide(); n.setReviewStep('Reading line 3'); scanTo(2); bc('Line three.');
       if (!await Z(850)) return;
-      S.words[2] = 'Not passed'; S.sync(); evShow(2, 'gap', 'Why.', 'Only 12 of 20 players finished: crash on older iPhones');
+      S.words[2] = 'Not passed'; S.sync(); evShow(2, 'gap', 'Why.', ST.why3);
       if (!await Z(1900)) return;
       evHide(); S.scan.style.opacity = 0;
       n.setReviewStep('1 passed. 2 not passed.');
       setCap('One line passed. Two did not.');
       if (!await Z(1900)) return;                                     // the pause on the verdict
-      n.setReviewStep('Filing what is missing');
+      n.setReviewStep('Filing what is missing'); bc('It files the missing work.');
       if (!await Z(900)) return;
       var items = [
-        { text: 'Fix the crash on older iPhones', row: 2, slot: 1, id: 'OF-42', line: 2 },
-        { text: 'Cut the trailer to 30 seconds', row: 1, slot: 0, id: 'OF-41', line: 1 },
-        { text: 'Pick an age rating', row: 1, ask: true }
+        { text: ST.t2, row: 2, slot: 1, id: 'OF-42', line: 2 },
+        { text: ST.t1, row: 1, slot: 0, id: 'OF-41', line: 1 },
+        { text: ST.ask, row: 1, ask: true }
       ];
       var tix = {};
       for (var k = 0; k < items.length; k++) {
@@ -152,7 +176,7 @@
         scanTo(it.row);                                               // the source line lights
         if (!await Z(500)) return;
         var tk = null, w = null;
-        if (!it.ask) { tk = mkTicket(it.slot, it.id, it.text); w = cv.wire({ el: n.el, portY: r.y - CARD.y }, tk, {}); w.draw(1100); }
+        if (!it.ask) { tk = mkTicket(it.slot, it.id, it.text); if (card && !side) { w = vpath(TK[it.slot].x + 106, NB, TK[it.slot].y); w.style.opacity = 0; w.style.transition = 'opacity .6s'; (function (q) { requestAnimationFrame(function () { q.style.opacity = 1; }); })(w); } else { w = cv.wire({ el: n.el, portY: r.y - CARD.y }, tk, {}); w.draw(1100); } }
         ch = el('div', 'vdchip' + (it.ask ? ' ask' : ''), it.text); cv.world.appendChild(ch);
         await fly(ch, cx + 6, r.y, it.ask ? QP.x : TK[it.slot].x, (it.ask ? QP.y : TK[it.slot].y) + 13, 1250, ok);
         if (!ok()) return;
@@ -161,7 +185,7 @@
           n.setQuestionPill(1);
           var q = mkQuestion(false); S.q = q; cv.add(q.el, QP.x, QP.y);
           var p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('class', 'askw vdask'); p.style.opacity = 0;
-          p.setAttribute('d', U.curveD(cx, r.y, QP.x, QP.y + 13)); cv.svg.appendChild(p); S.askw = p; requestAnimationFrame(function () { p.style.opacity = 1; });
+          p.setAttribute('d', card ? 'M' + AXX() + ' ' + NB + 'L' + AXX() + ' ' + QP.y : U.curveD(cx, r.y, QP.x, QP.y + 13)); cv.svg.appendChild(p); S.askw = p; requestAnimationFrame(function () { p.style.opacity = 1; });
         }
         ch.classList.add('gone');
         if (!await Z(700)) return;
@@ -169,7 +193,7 @@
       S.scan.style.opacity = 0; n.setBadge(null);
       setCap('Filed 2 itself. Asked you 1.');
       if (!await Z(2200)) return;                                     // hold
-      S.q.pick('9+');
+      S.q.pick(ST.pk);
       if (!await Z(1000)) return;
       S.q.pressSend();
       if (!await Z(500)) return;
@@ -187,11 +211,11 @@
       if (!await Z(900)) return;
       n.setReviewStep('Reading line 2'); scanTo(1);
       if (!await Z(550)) return;
-      S.words[1] = 'Passed'; n.setLine(1, 'met'); evShow(1, 'met', 'Evidence.', 'Approved on the App Store');
+      S.words[1] = 'Passed'; n.setLine(1, 'met'); evShow(1, 'met', 'Evidence.', ST.ev2);
       if (!await Z(900)) return;
       evHide(); n.setReviewStep('Reading line 3'); scanTo(2);
       if (!await Z(550)) return;
-      S.words[2] = 'Passed'; n.setLine(2, 'met'); evShow(2, 'met', 'Evidence.', '20 of 20 players finished level one');
+      S.words[2] = 'Passed'; n.setLine(2, 'met'); evShow(2, 'met', 'Evidence.', ST.ev3);
       if (!await Z(1100)) return;
       evHide(); S.scan.style.opacity = 0; n.setBadge(null);
       n.setReached('Reached just now'); n.setOpen(true);
@@ -203,6 +227,12 @@
   }
 
 
+  if (card) document.addEventListener('of:story', function () {
+    if (reduced) { still(); return; }
+    var g = ++gen, was = live;
+    if (S && S.cv) S.cv.el.classList.remove('in');
+    if (was) setTimeout(function () { if (g === gen && live) run(function () { return live && g === gen; }); }, 650);
+  });
   if (reduced) { still(); return; }
   new IntersectionObserver(function (es) {
     var e = es[0];

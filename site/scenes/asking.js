@@ -8,49 +8,97 @@
   const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
   const stage = root.querySelector('.ak-stage'), fit = root.querySelector('.ak-fit');
   const cap = root.querySelector('.ak-cap'), tally = root.querySelector('.ak-tally');
-  const W = 1100, H = 440;
-  let cv, node, askBox, cur, scale = 1, curTimer;
+  const card = !!root.closest('.fcard');
+  const T = (a, b) => (card ? b : a);
+  let side = false, gen = 0, live = false;
+  let W = card ? 640 : 1100, H = card ? 530 : 440;
+  let gx = 30, gy = 70, cv, node, askBox, cur, scale = 1, curTimer;
 
-  const CYCLES = [
-    { label: 'Pick one', line: 1, q: { kind: 'single', id: 'OF-51', title: 'Should the game cost money up front, or be free with one purchase inside?', suggestion: 'A',
+  const CYCLES0 = [
+    { label: 'Pick one', line: 1, q: { kind: 'single', id: 'OF-51', title: T('Should the game cost money up front, or be free with one purchase inside?', 'Free to download, or pay up front?'), suggestion: 'A',
         choices: [{ label: 'Free, pay once inside', pros: ['9 of 10 games like yours do this', 'More people try it'], cons: ['Needs a purchase screen'] }, { label: 'Pay up front', pros: ['Simplest'], cons: ['Fewer downloads'] }, { label: 'Free for now' }] },
       pick: 'A', cap: 'You picked. The plan grew a line.',
-      apply() { const i = node.addLine('The one purchase works on every device', 'none'); node.setLine(i, { text: 'The one purchase works on every device', tickets: ['todo', 'todo', 'todo'] }); } },
+      apply() { const i = node.addLine(T('The one purchase works on every device', 'One purchase, every device'), 'none'); node.setLine(i, { text: T('The one purchase works on every device', 'One purchase, every device'), tickets: ['todo', 'todo', 'todo'] }); } },
     { label: 'Look and choose', line: 1, q: { kind: 'single', id: 'OF-52', title: 'Which look is your game?', choices: ['Pen sketch', 'Pixel', 'Painted'],
         files: [{ name: 'Pen sketch', image: true, href: base + 'sketch-s.jpg' }, { name: 'Pixel', image: true, href: base + 'pixel.png' }, { name: 'Painted', image: true, href: base + 'game-s.jpg' }] },
       pick: 'C', cap: 'You chose the look. Eight levels follow it.',
-      apply() { node.setLine(1, { text: 'Every level is painted like the drawing', tickets: ['running', 'todo', 'todo', 'todo'] }); } },
-    { label: 'Go on or stop', line: 2, q: { kind: 'cap', id: 'OF-53', title: 'Three tries at a smooth level 8 and it still stutters. Keep going?', suggestion: 'Ship without level 8',
+      apply() { node.setLine(1, { text: T('Every level is painted like the drawing', 'Levels are painted'), tickets: ['running', 'todo', 'todo', 'todo'] }); } },
+    { label: 'Go on or stop', line: 2, q: { kind: 'cap', id: 'OF-53', title: T('Three tries at a smooth level 8 and it still stutters. Keep going?', 'Level 8 still stutters. Keep going?'), suggestion: 'Ship without level 8',
         choices: [{ label: 'Ship without level 8', detail: 'Seven levels pass every check' }, { label: 'Keep going', detail: 'Three more tries' }] },
       pick: 'Ship without level 8', cap: 'You called it. The work moved on.',
-      apply() { node.setLine(2, { text: 'Seven levels run smoothly', met: true, tickets: ['done', 'done', 'done'] }); chip(); } },
+      apply() { node.setLine(2, { text: T('Seven levels run smoothly', 'Seven levels run smooth'), met: true, tickets: ['done', 'done', 'done'] }); chip(); } },
   ];
+  let CYCLES = CYCLES0, chipTitle = 'Level 8: next update';
+  const NODES = {
+    game: { title: 'The Climb is on the App Store', lines: ['Plays on any iPhone', 'Levels match the sketch', 'Seven levels run smooth'], chip: 'Level 8: next update' },
+    app: { title: 'Tally has 20 paying users', lines: ['Invoices match the sheet', 'Card payments work', '20 freelancers paying'], chip: 'Resubmit to the provider' },
+    growth: { title: 'Ten sales calls a month', lines: ['200 companies that fit', 'Emails sound like me', '10 calls booked'], chip: 'Set up the sending domain' }
+  };
+  const storyId = () => (NODES[document.documentElement.dataset.story] ? document.documentElement.dataset.story : 'game');
+  function cyclesFor(id) {
+    if (id === 'game') return CYCLES0;
+    const N = NODES[id].lines;
+    const line3 = () => node.setLine(2, { text: N[2], met: true, tickets: ['done', 'done', 'done'] });
+    if (id === 'app') return [
+      { label: 'Pick one', line: 1, q: { kind: 'single', id: 'OF-51', title: 'Free trial or a live demo?', suggestion: 'A',
+          choices: [{ label: 'Live demo, no sign-up', pros: ['Seen in ten seconds'], cons: ['No saved work'] }, { label: '14-day trial', pros: ['Real data'], cons: ['Needs sign-up'] }] },
+        pick: 'A', cap: 'You picked. The plan grew a line.', apply() { const t = 'Demo link on the home page'; const i = node.addLine(t, 'none'); node.setLine(i, { text: t, tickets: ['todo', 'todo', 'todo'] }); } },
+      { label: 'Pick one', line: 1, q: { kind: 'single', id: 'OF-52', title: 'Which price per month?', choices: ['$9', '$19', '$29'] },
+        pick: 'A', cap: 'You chose the price. Checkout follows it.', apply() { node.setLine(1, { text: N[1], tickets: ['running', 'todo', 'todo', 'todo'] }); } },
+      { label: 'Go on or stop', line: 2, q: { kind: 'cap', id: 'OF-53', title: 'The provider refused checkout twice. Keep going?', suggestion: 'Fix and resubmit',
+          choices: [{ label: 'Fix and resubmit', detail: 'Add the refund page, retry' }, { label: 'Use another provider', detail: 'A week longer' }] },
+        pick: 'Fix and resubmit', cap: 'You called it. The work moved on.', apply() { line3(); chip(); } }
+    ];
+    return [
+      { label: 'Pick one', line: 1, q: { kind: 'single', id: 'OF-51', title: 'A reply asks for a discount. Offer one?', suggestion: 'A',
+          choices: [{ label: 'No, a smaller first project', pros: ['Keeps your rate'], cons: ['Smaller deal'] }, { label: '10% off', pros: ['Quick yes'] }, { label: 'Ask me each time' }] },
+        pick: 'A', cap: 'You picked. The plan grew a line.', apply() { const t = 'Replies answered same day'; const i = node.addLine(t, 'none'); node.setLine(i, { text: t, tickets: ['todo', 'todo', 'todo'] }); } },
+      { label: 'Pick one', line: 1, q: { kind: 'single', id: 'OF-52', title: 'Which opening line?', choices: ['A question', 'A quick win', 'A short story'] },
+        pick: 'A', cap: 'You chose the opener. Emails follow it.', apply() { node.setLine(1, { text: N[1], tickets: ['running', 'todo', 'todo', 'todo'] }); } },
+      { label: 'Go on or stop', line: 2, q: { kind: 'cap', id: 'OF-53', title: 'Emails landed in spam twice. Keep going?', suggestion: 'Warm the inbox',
+          choices: [{ label: 'Warm the inbox', detail: 'A week, then resend' }, { label: 'Switch sending tools', detail: 'Two days of setup' }] },
+        pick: 'Warm the inbox', cap: 'You called it. The work moved on.', apply() { line3(); chip(); } }
+    ];
+  }
 
   function build() {
+    if (card) { W = Math.max(480, root.clientWidth - 28); H = Math.max(380, root.clientHeight - 14); stage.style.width = W + 'px'; stage.style.height = H + 'px'; side = W >= 940; gx = Math.max(8, Math.round((W - (side ? 910 : 460)) / 2)) + (side ? 0 : 20); gy = side ? Math.max(8, Math.round((H - 330) / 2)) : Math.max(6, Math.round((H - 500) / 2)); }
     stage.replaceChildren();
     cv = U.canvas({ width: W, height: H });
     stage.append(cv.el);
-    node = U.outcomeNode({ id: 'OF-50', title: 'The Climb is live on the App Store', width: 420, running: true, open: true,
-      lines: [{ text: 'It plays on iPhones from 2019 on', met: true, tickets: ['done', 'done'] },
-              { text: 'Every level matches the drawing', tickets: ['running', 'todo', 'todo'] },
-              { text: 'Seven levels run smoothly', tickets: ['done', 'done', 'done', 'todo'] }] });
-    cv.add(node, 30, 70);
+    const nd = card ? NODES[storyId()] : null;
+    node = U.outcomeNode({ id: 'OF-50', title: nd ? nd.title : 'The Climb is live on the App Store', width: nd ? 420 : 420, running: true, open: true,
+      lines: [{ text: nd ? nd.lines[0] : 'It plays on iPhones from 2019 on', met: true, tickets: ['done', 'done'] },
+              { text: nd ? nd.lines[1] : 'Every level matches the drawing', tickets: ['running', 'todo', 'todo'] },
+              { text: nd ? nd.lines[2] : 'Seven levels run smoothly', tickets: ['done', 'done', 'done', 'todo'] }] });
+    cv.add(node, card ? (side ? gx : Math.round((W - 420) / 2)) : 30, card ? gy : 70);
     cur = el('div', 'ak-cur'); const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 20 24'); s.setAttribute('width', 20); s.setAttribute('height', 24);
     const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', 'M2 1 L2 18 L6.5 14 L10 22 L13 20.5 L9.5 13 L16 13 Z'); p.setAttribute('fill', '#fff'); p.setAttribute('stroke', '#000'); p.setAttribute('stroke-width', '1.4'); p.setAttribute('stroke-linejoin', 'round'); s.append(p); cur.append(s);
     stage.append(cur); cur.style.opacity = 0;
     askBox = null; layout();
   }
+  function vpath(x, y1, y2, cls) {
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('fill', 'none'); if (cls) p.setAttribute('class', cls);
+    const m = (y2 - y1) / 2; p.setAttribute('d', 'M' + x + ' ' + y1 + 'C' + x + ' ' + (y1 + m) + ' ' + x + ' ' + (y2 - m) + ' ' + x + ' ' + y2); cv.svg.append(p); return p;
+  }
   function chip() {
-    const t = U.ticketCard({ id: 'OF-54', title: 'Level 8: next update', state: 'n', width: 212 });
-    const y = 96;
-    cv.add(t, 540, y); cv.wire(node, t); t.el.classList.add('ak-chip');
+    const t = U.ticketCard({ id: 'OF-54', title: chipTitle, state: 'n', width: 212 });
+    if (card && !side) {
+      const y = gy + node.el.offsetHeight + 44; cv.add(t, Math.round(W / 2 - 106), y); t.el.classList.add('ak-chip');
+      const pth = vpath(W / 2, gy + node.el.offsetHeight, y); pth.classList.add('ak-chip'); return;
+    }
+    const y = card ? gy + 26 : 96;
+    cv.add(t, card ? gx + 450 : 540, y); cv.wire(node, t); t.el.classList.add('ak-chip');
   }
   function layout() {
     scale = Math.min(1, fit.clientWidth / W);
     stage.style.transform = 'scale(' + scale + ')';
     fit.style.height = Math.ceil(H * scale) + 'px';
   }
-  function say(t) { cap.classList.remove('on'); setTimeout(() => { cap.textContent = t; cap.classList.add('on'); }, reduced ? 0 : 200); }
+  let beat = null;
+  if (card) { const hd = root.closest('.fcard').querySelector('.fhead'); beat = hd.querySelector('.fbeat') || hd.appendChild(Object.assign(document.createElement('p'), { className: 'fbeat' })); }
+  function say(t) {
+    if (beat) { beat.classList.add('swap'); setTimeout(() => { beat.textContent = t; beat.classList.remove('swap'); }, reduced ? 0 : 180); return; } cap.classList.remove('on'); setTimeout(() => { cap.textContent = t; cap.classList.add('on'); }, reduced ? 0 : 200); }
   function setTally(n, d) { tally.textContent = n + (n === 1 ? ' question' : ' questions') + ' for you · ' + d + ' decisions it made itself'; }
   function moveCur(target, ms) {
     const s = stage.getBoundingClientRect(), r = target.getBoundingClientRect();
@@ -63,7 +111,13 @@
     node.setQuestionPill(1);
     const q = U.question(Object.assign({ as: 'node' }, c.q));
     const nh = el('div', 'ak-nh'); nh.append(el('b', null, c.label)); q.el.insertBefore(nh, q.el.firstChild);
-    askBox = cv.askNode(node, q, { dx: 70 });
+    if (card && !side) {
+      const nb = gy + node.el.offsetHeight, qy = nb + 40;
+      cv.add(q.el, Math.round((W - 460) / 2), qy); const w = vpath(W / 2, nb, qy, 'askw'); node.el.classList.add('focus');
+      askBox = { el: q.el, close() { if (q.el.parentNode) q.el.parentNode.removeChild(q.el); w.remove(); node.el.classList.remove('focus'); } };
+      return q;
+    }
+    askBox = cv.askNode(node, q, { dx: card ? 30 : 70 });
     return q;
   }
   async function cycle(c, i, ok) {
@@ -94,6 +148,7 @@
   async function loop(ok) {
     try {
       while (ok()) {
+        if (card) { CYCLES = cyclesFor(storyId()); chipTitle = NODES[storyId()].chip; }
         build(); stage.classList.remove('out'); setTally(0, 0); cap.textContent = ''; cap.classList.remove('on');
         await tick(500, ok);
         for (let i = 0; i < CYCLES.length; i++) await cycle(CYCLES[i], i, ok);
@@ -104,11 +159,17 @@
     } catch (e) { /* left the screen */ }
   }
   function still() {
+    if (card) { CYCLES = cyclesFor(storyId()); chipTitle = NODES[storyId()].chip; }
     build(); layout(); openQuestion(CYCLES[0], 0); cap.textContent = 'Something needs you.'; cap.classList.add('on'); setTally(1, 0);
   }
+
   addEventListener('resize', layout);
+  if (card) document.addEventListener('of:story', () => {
+    if (reduced) { still(); return; }
+    const g = ++gen; stage.classList.add('out');
+    if (live) setTimeout(() => { if (g === gen && live) loop(() => live && g === gen); }, 650);
+  });
   if (reduced) { still(); return; }
-  let gen = 0, live = false;
   new IntersectionObserver(([e]) => {
     if (e.isIntersecting && !live) { live = true; const g = ++gen; loop(() => live && g === gen); }
     else if (!e.isIntersecting) live = false;

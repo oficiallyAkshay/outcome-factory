@@ -1,0 +1,19 @@
+.scene.closer { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: center; min-height: 100vh; max-width: none; margin: 0; padding: 0 20px; box-sizing: border-box; text-align: left; overflow: hidden; border-top: 0; }
+.closer .closer-l, .closer .closer-r { min-width: 0; }
+.closer .closer-l { padding: 40px 0 40px clamp(0px, 2.5vw, 40px); }
+.closer h2.big { font-size: clamp(48px, 5.2vw, 92px); line-height: .94; text-align: left; }
+.closer .sub { margin: 24px 0 0; font-size: 19px; color: #a9a59d; max-width: 30em; text-align: left; }
+.closer .cta { margin-top: 32px; justify-content: flex-start; flex-wrap: wrap; gap: 12px; }
+.closer .alphanote { margin-top: 16px; text-align: left; }
+.closer .ffwrap { text-align: left; }
+.closer .closer-r { position: relative; height: max(600px, 78vh); overflow: hidden; border: 1px solid #26241f; border-radius: 18px; background-color: #0b0b0b; background-image: radial-gradient(circle, #1c1c1c 1px, transparent 1.3px); background-size: 22px 22px; background-position: 11px 11px; }
+.closer .nochat { position: absolute; inset: 0; margin: 0; max-width: none; width: auto; }
+.closer .nochat .ncfit { position: absolute; left: 0; top: 0; width: 100%; }
+.closer .nochat .ncstage { border: 0; border-radius: 0; background: transparent; }
+.closer .nochat .nccap { position: absolute; z-index: 5; left: 30px; top: 26px; bottom: auto; margin: 0; min-height: 0; max-width: 16em; text-align: left; font-size: clamp(26px, 2.2vw, 32px); line-height: 1.12; font-weight: 600; letter-spacing: -.02em; color: #f2efe9; transition: none; }
+@media (max-width: 1000px) {
+  .scene.closer { grid-template-columns: 1fr; min-height: 0; padding: 90px 20px 60px; gap: 40px; }
+  .closer .closer-l { padding: 0; }
+  .closer .closer-r { height: max(600px, 70vh); }
+}
+.closer .btn.big { padding: 14px 18px; font-size: 16px; }

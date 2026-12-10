@@ -14,3 +14,10 @@
 .workgraph .appui.appui .wkgreen .oc-tk { background: #6fb06e; box-shadow: none; }
 .workgraph .wkwire-done { stroke: #8fd08e !important; }
 @media (max-width: 760px) { .workgraph .wkstage { height: 460px; } }
+/* Card mode: inside .fcard the sprawl fills the card's stage; the card is the frame */
+.fcard .workgraph { position: absolute; inset: 0; width: auto; max-width: none; margin: 0; }
+.fcard .workgraph .wkstage { height: 100%; border: 0; border-radius: 0; background: transparent; }
+.fcard .workgraph .wkcap { position: absolute; left: 30px; right: 30px; bottom: 16px; margin: 0; min-height: 0; text-align: left; font-size: 15px; z-index: 10; }
+
+.fcard .workgraph .wkcap { display: none; }
+.fcard .workgraph { top: 52px; }
