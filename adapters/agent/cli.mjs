@@ -8,8 +8,9 @@ import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
 import { pushGuard } from './push-guard.mjs';
-import { readFileSync, realpathSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
+import { isDocument } from '../../src/documents.mjs';
 
 export { PRESETS };
 
@@ -27,6 +28,9 @@ function inside(root, paths) {
     try { const f = realpathSync(resolve(top, String(p))); return f.startsWith(top + sep) ? [f] : []; } catch { return []; }
   });
 }
+
+// The reports a question names that are not files of the folder: the owner would get no report.
+const lostIn = (root, paths) => (Array.isArray(paths) ? paths : []).filter(p => isDocument(p) && !inside(root, [p]).length).map(String);
 
 // A choice without its picture (`image` may be a data address, too large for a prompt).
 const wordsOf = choices => choices?.map(c => (typeof c === 'string' ? c : (({ image, ...words }) => words)(c)));
@@ -49,8 +53,11 @@ function fitBudget(parts, budget) {
   return { parts: out, cut };
 }
 
-export function cliAgent(cfg = {}) {
+// scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
+export function cliAgent(cfg = {}, { scratch } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules } = cfg; // pushRules: set by the engine, no config key
+  // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
+  const folderOf = runId => (!wt && scratch && runId ? join(scratch, String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The index file lives in the install folder (home), outside the worktree the agent works in, so its text goes into
   // the prompt: the agent never needs leave to read it.
   const indexText = index => { try { return readFileSync(resolve(home, index), 'utf8'); } catch { return null; } };
@@ -92,6 +99,9 @@ export function cliAgent(cfg = {}) {
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches. Only this session's git sees it.
       const guard = dir ? await pushGuard(dir, { ...pushRules, remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)) }) : null;
+      const own = folderOf(runId);
+      if (own) mkdirSync(own, { recursive: true });
+      const folder = dir ?? own ?? cwd ?? repo;
       const text = index ? indexText(index) : null;
       const merged = merges.map(m => `#${m.number} ${m.title}`).join('\n');
       const commit = db && dir && !db.run(runId)?.repo_commit ? await wt.head(runId) : null;
@@ -105,7 +115,7 @@ export function cliAgent(cfg = {}) {
         `Earlier step outputs: ${parts.outputs}\n${CONTRACT}`;
       if (db && runId) db.recordInputs(runId, step.id ?? '', { runbook: runbook && JSON.stringify(runbook), rules: text, brief: `${ticket.title ?? ''}\n${ticket.body ?? ''}`, lessons: lessons.length ? lessons.join('\n') : null, merges: merged || null, labels: ticket.labels?.join('\n') || null, prompt, lockfile: lockfile(dir) });
       return env(async (vars, account) => {
-        const { text, stream, raw } = await call(prompt, { dir, step, vars: { ...vars, ...guard }, account, signal, onAct: db && runId ? t => { try { db.noteAct(runId, t); } catch {} } : undefined });
+        const { text, stream, raw } = await call(prompt, { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard }, account, signal, onAct: db && runId ? t => { try { db.noteAct(runId, t); } catch {} } : undefined });
         if (db && runId) db.recordInputs(runId, step.id ?? '', { transcript: String(raw).slice(-256 * 1024) }); // the end holds the result; the proof entry holds cost and usage
         let proof;
         if (stream) {
@@ -118,7 +128,7 @@ export function cliAgent(cfg = {}) {
           if (isError) throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(apiStatus ? { status: apiStatus } : /^error_/.test(stream.subtype ?? '') ? { kind: 'fatal' } : {}) });
         }
         const r = parseResult(text);
-        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.multi ? { multi: true } : {}), ...(typeof r.command === 'string' && r.command.trim() ? { command: r.command } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(dir ?? cwd ?? repo ?? '.', r.attachments) } } : {}) });
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.multi ? { multi: true } : {}), ...(typeof r.command === 'string' && r.command.trim() ? { command: r.command } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
         // The run's worktree branch holds the commits, whatever branch the agent names. One the agent moved to another branch stops the run:
         // the engine pushes only the branch it made. With no worktree only the engine's own branch name stands.
         if (dir) {
@@ -130,8 +140,12 @@ export function cliAgent(cfg = {}) {
         return proof ? { ...r, proof } : r; // the proof entry: the runner writes it, here and on a failed step (error.proof)
       });
     },
-    dir: ({ run: runId }) => (wt && runId ? wt.path(runId) : cwd ?? repo ?? null),
-    async finish({ run: runId, done = false, ticket }) { if (wt) await wt.close(runId, { done, ticket: ticket?.id }); },
+    dir: ({ run: runId }) => (wt && runId ? wt.path(runId) : folderOf(runId) ?? cwd ?? repo ?? null),
+    async finish({ run: runId, done = false, ticket }) {
+      if (wt) return wt.close(runId, { done, ticket: ticket?.id });
+      const own = folderOf(runId);
+      if (own) rmSync(own, { recursive: true, force: true });
+    },
     async reply({ ticket, text, question }) {
       const prompt = `A person asked a question on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +
         `Open question to them: ${JSON.stringify(question && { ...question, choices: wordsOf(question.choices), picks: wordsOf(question.picks)?.map(({ picture, ...p }) => p) })}.\nTheir question: ${JSON.stringify(text)}\nAnswer it in a few plain lines.`;

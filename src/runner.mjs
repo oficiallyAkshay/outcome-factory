@@ -3,12 +3,13 @@
 import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
-import { basename, extname } from 'node:path';
+import { basename, dirname, extname } from 'node:path';
 import { keep, pictured, unpictured, ASK_AGAIN } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, wordsOf, sendBack, answeredAsks } from './questions.mjs';
 import { httpError } from './http-error.mjs';
-import { choiceFaults, pairFaults, askAgain, isThing, settledFaults, askSettled } from './choice-rules.mjs';
+import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
+import { isDocument, keepDocument, documentsOf, lostDocument } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
@@ -30,12 +31,16 @@ const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
 // Did a build change nothing? A ticket with no repository has nothing to push. Else the ticket's branch is compared with its
 // base, as the push step does. A read that fails says no: the push step then reads it again, and no work is skipped.
 async function changedNothing(adapters, ticket, out, step) {
-  if (adapters.githubFor && !ticket.repo) return true;
+  return (await branchMoved(adapters, ticket, out, step)) === false;
+}
+// true: the branch holds work. false: it holds none. null: it cannot be read now.
+async function branchMoved(adapters, ticket, out, step) {
+  if (adapters.githubFor && !ticket.repo) return false;
   try {
     const hub = adapters.githubFor?.(ticket) ?? adapters.github;
     const branch = step.branch ?? out.branch ?? branchFor(ticket.id, adapters.agent?.branchPrefix);
-    return (await hub?.changed?.({ branch, base: step.base, cwd: step.cwd, ticket: ticket.id })) === false;
-  } catch { return false; }
+    return (await hub?.changed?.({ branch, base: step.base, cwd: step.cwd, ticket: ticket.id })) ?? null;
+  } catch { return null; }
 }
 
 // The kind of a step's error decides retry or stop: transient (the step waits and tries again), conflict and checks-failed (the run goes
@@ -266,6 +271,24 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const dir = await dirOf();
           shots = out.attachments.map(f => keep(db, dir, f)).filter(Boolean);
           if (shots.length) db.recordInputs(run, step.id, { pictures: JSON.stringify(shots) });
+          // A report of one piece of an outcome: kept with its result, for the review that puts the whole report to the owner.
+          const documents = out.attachments.map(f => keepDocument(db, dir, f)).filter(Boolean);
+          if (documents.length) db.recordInputs(run, step.id, { documents: JSON.stringify({ result: String(out.result ?? '').slice(0, 1000), documents }) });
+        }
+        // An agent whose ticket says no repository change says `noChange`: nothing is pushed and no pull request opens. A branch
+        // that does hold commits goes back to it once, then fails, so such a change never goes out.
+        const later = runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push');
+        const claimed = step.kind === 'agent' && out?.status === 'done' && out.noChange === true && !!later;
+        let untouched = false;
+        if (claimed) {
+          const moved = await branchMoved(adapters, db.ticket(ticket.id) ?? ticket, out, later);
+          if (moved === true) {
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `no-change:${run}:${sid}`, body: { text: 'You ended with "noChange": true, and your branch holds commits. If the ticket says no repository change, take your commits back (reset the branch to where it started, keep your report uncommitted) and end the same way. If the change is wanted, leave out "noChange".' } })) continue;
+            return failStep(db, run, sid, Object.assign(new Error('the agent said noChange and its branch holds commits; nothing is pushed'), { kind: 'fatal' }), rules.classes);
+          }
+          untouched = moved === false;
+          const { noChange, ...rest } = out;
+          out = rest; // set again below, after the output is cut to its cap
         }
         const before = step.kind === 'agent' ? held() : null;
         if (before && !found.length) return await askPicks(before.found, capOutput(before.out, cap), before.shots);
@@ -290,7 +313,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         const push = step.kind === 'agent' && Array.isArray(out?.findings) && out.status === 'done' ? runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push') : null;
         const readOnly = !!push && await changedNothing(adapters, db.ticket(ticket.id) ?? ticket, out, push);
         out = capOutput(out, cap);
-        if ((required || readOnly) && !found.length && out && typeof out === 'object') out = { ...out, noChange: true };
+        if ((required || readOnly || untouched) && !found.length && out && typeof out === 'object') out = { ...out, noChange: true };
         if (found.length && (required || readOnly || before || await pickGated(adapters, ticket, runbook, gatedBy))) {
           const dir = found.some(f => f.image) ? await dirOf() : null;
           found = found.map(f => pictured(db, dir, f));
@@ -307,8 +330,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (isLocalFault(e)) throw e;
         noteProof(db, ticket, `${run}:${step.id}`, e?.proof);
         if (e?.blocked && e.question?.text) {
-          const { files = [], attachments: kept = [], ...q } = e.question;
-          const attached = [...kept, ...files.map(f => ({ hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }))];
+          const { files = [], attachments: kept = [], lost = [], ...q } = e.question;
+          // A report is kept with its title. One that is named and cannot be kept goes back to the agent: a question without it is no review.
+          const read = files.map(f => (isDocument(f) ? keepDocument(db, dirname(f), basename(f)) ?? { lost: basename(f) } : { hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
+          const missing = [...lost, ...read.filter(a => a.lost).map(a => a.lost)];
+          if (missing.length && step.kind === 'agent') {
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-report:${run}:${sid}`, body: { text: `${lostDocument(missing)} Your question was: ${q.text.slice(0, 1500)}` } })) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's report is not there: ${missing.join(', ')}`), { kind: 'fatal' }), rules.classes);
+          }
+          const attached = [...kept, ...read.filter(a => !a.lost)];
           // A choice names its picture: an attached file by its name (the page draws it), or a file of the worktree, which is kept.
           const dir = (q.choices ?? []).some(c => c?.image) ? await dirOf() : null;
           const given = q.choices ?? [];
@@ -331,11 +361,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked again what is settled: ${settled.join('; ')}`), { kind: 'fatal' }), rules.classes);
           }
           // One choice for each thing, each with its impact (src/choice-rules.mjs): an agent that bundles them is asked once more.
-          const faults = step.kind === 'agent' ? choiceFaults(q, { strict: true }) : [];
+          const faults = step.kind === 'agent' ? choiceFaults({ ...q, report: documentsOf({ attachments }).length > 0 }, { strict: true }) : [];
           if (faults.length) {
             if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-choices:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, body: { text: askAgain(q.text, faults) } })) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's question was refused twice: ${faults.join('; ')}`), { kind: 'fatal' }), rules.classes);
           }
+          // A report with no ways to apply it goes back once; after that the question is asked as it is, report and all.
+          const unapplied = step.kind === 'agent' ? reportFaults(q, documentsOf({ attachments }).length) : [];
+          if (unapplied.length && db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-apply:${run}:${sid}`, body: { text: askAgain(q.text, unapplied) } })) continue;
           // Pictures go back once for each question, whatever is wrong with them: pairs attached with no choice for each (the guess
           // reads file names), or a pick of several seen things with a picture missing. Then the question is asked as it is.
           const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];

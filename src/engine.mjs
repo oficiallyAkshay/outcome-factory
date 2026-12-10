@@ -12,7 +12,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { github } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize } from './screen.mjs';
-import { cleared, backfillQuestionViews } from './questions.mjs';
+import { cleared, backfillQuestionViews, settleMergeAsks } from './questions.mjs';
 import { backfillPickLabels } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
@@ -30,6 +30,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   // A question stored in the older wording gets its plain view at start (the entry itself never changes).
   if (db?.questionsWithoutView) backfillQuestionViews(db, { words: () => privateWords(cfg.screen?.wordsFile) });
   if (db?.raw) backfillPickLabels(db);
+  if (db?.raw) settleMergeAsks(db); // a merge question his earlier pick already answered closes, and its run goes on
   db?.refreshStages?.();
   rescanOnce(db, 3); // a derived job, a cancelled issue and a parent change the older pull skipped: read the whole tracker once
   const a = { ...cfg.adapters, ...(!cfg.adapters?.agent && Object.hasOwn(PRESETS, co.agent) && { agent: { preset: co.agent } }) };
@@ -154,8 +155,8 @@ const repoOf = (repos, name) => (Object.hasOwn(repos, name) ? repos[name] : unde
 export function routedAgent(repos, cfg) {
   const made = {};
   const forRepo = name => {
-    // An outcome review has no repository of its own: it reads and writes tickets only, so it runs in a plain folder.
-    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, cwd: cfg.cwd ?? tmpdir() }));
+    // An outcome review has no repository of its own: it runs in a plain folder, one for each run, where it may write its report.
+    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined }, cfg.cwd ? {} : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo') }));
     const r = repoOf(repos, name);
     if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
     return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined }));
@@ -167,7 +168,7 @@ export function routedAgent(repos, cfg) {
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
     finish: async ctx => {
-      if (repoOf(repos, ctx.ticket?.repo)) return forRepo(ctx.ticket.repo).finish?.(ctx);
+      if (!ctx.ticket?.repo || repoOf(repos, ctx.ticket.repo)) return forRepo(ctx.ticket?.repo).finish?.(ctx);
       for (const a of Object.values(made)) await a.finish?.(ctx);
     },
     limitMs: step => cliAgent(cfg).limitMs(step),

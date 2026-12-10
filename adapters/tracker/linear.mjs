@@ -98,6 +98,7 @@ export function linear({
 
   const scope = new Map();
   let reread = false; // a newly listed outcome: the next pull reads the team whole, for its tickets did not change
+  const sought = new Set(); // listed outcomes the engine did not hold, each asked for with one whole read
   // A ticket the engine already holds is in scope, and so is a ticket under one: an outcome the engine files (and its whole tree) is
   // its own work, whether or not the config lists it in `outcomes`.
   const known = (db, id) => !!(id && db?.ticket?.(id));
@@ -161,7 +162,8 @@ export function linear({
       // The tickets held before roles were stored have none: the first pull that reads the role links is a full pull (the event key names them, so a
       // ticket that has not changed is not skipped as a repeat), and the flag below says it ran.
       const rolesRead = !db || db.kv('linear:roles-read') !== null;
-      const whole = reread;
+      const missing = (db && outcomes ? outcomes : []).filter(id => !sought.has(id) && !known(db, id));
+      const whole = reread || missing.length > 0;
       const since = rolesRead && !whole ? db?.kv('linear:since') ?? null : null;
       let after = null, newest = since;
       do {
@@ -188,7 +190,7 @@ export function linear({
       events.commit = () => {
         if (db && newest && newest !== db.kv('linear:since')) db.kv('linear:since', newest);
         if (db && !rolesRead) db.kv('linear:roles-read', 1);
-        if (whole) reread = false;
+        if (whole) { reread = false; for (const id of missing) sought.add(id); }
       };
       return events;
     },
