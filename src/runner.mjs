@@ -362,7 +362,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // The owner is never asked what no answer can change, nor the same thing twice (src/choice-rules.mjs): the question is not
           // shown, and the agent gets it back with what he already said.
           const settled = step.kind === 'agent' ? settledFaults(q, answeredAsks(db, ticket.id)) : [];
-          const had = step.kind === 'agent' && asksWhichFixes(q) ? pickedBefore(db, ticket.id) : null;
+          const had = step.kind === 'agent' && asksWhichFixes(q) ? pickedBefore(db, ticket.id, { own: true }) : null;
           if (had) settled.push(`the owner already picked on ${had.ticket}: ${had.said}`);
           if (settled.length) {
             if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-settled:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, body: { text: askSettled(q.text, settled) } })) continue;

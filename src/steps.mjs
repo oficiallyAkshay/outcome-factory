@@ -1,7 +1,7 @@
 import { resolve as resolvePath } from 'node:path';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { raise, ruling, sendBack, answeredAsks, pickedYes } from './questions.mjs';
+import { raise, ruling, sendBack, answeredAsks, pickedYes, reviewYes } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { keep } from './pictures.mjs';
@@ -27,11 +27,13 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
   // A no with words is work to do, not a stop (ruling): the run goes back with them, and the next change is asked about again.
   const r = ruling(db, ticket.id, q, ['Merge it']);
   if (r?.go) return;
-  if (r?.stop) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
-  if (r && !r.sent) throw sendBack(Object.assign(new Error('the owner sent the change back'), { kind: 'fatal' }), ticket.id, q.round, r, 'The merge is not approved. Change this branch and commit.');
-  const yes = pickedYes(db, run, ticket.id);
+  // A no he has answered past is spent: sending its words back after a later answer asked him the same pick again (owner, 2026-12-10).
+  const spent = r && !r.go && !r.sent && db.entries(ticket.id, 'answer').some(x => x.round > q.round);
+  if (r?.stop && !spent) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
+  if (r && !r.sent && !spent) throw sendBack(Object.assign(new Error('the owner sent the change back'), { kind: 'fatal' }), ticket.id, q.round, r, 'The merge is not approved. Change this branch and commit.');
+  const yes = pickedYes(db, run, ticket.id) ?? reviewYes(db, ticket.id);
   if (yes) {
-    const key = `pick-yes:${ticket.id}:${n}`, text = `No merge question: your pick on question ${yes.round} (${yes.picked.join(', ')}) is your yes. Pull request ${n} merges.`;
+    const key = `pick-yes:${ticket.id}:${n}`, text = `No merge question: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes. Pull request ${n} merges.`;
     // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
     if (db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text } })) try { await adapters.tracker?.comment?.(ticket.id, text, key); } catch {}
     return;
