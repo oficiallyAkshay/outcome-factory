@@ -172,8 +172,8 @@ test('a running build whose ticket the tracker stops ends at once and stays stop
   assert.equal(db.ticket('w2').stage, 'stopped');
 });
 
-test('work that moves ahead never stops a build that has begun: it takes the slot when the build ends; equal work never swaps', async () => {
-  // Only the owner stops a ticket's work: the tracker, or a lane switched off. Other work ranking ahead waits for the slot.
+test('work placed ahead takes the slot of a build that has begun, which runs again later; equal work never swaps', async () => {
+  // The owner's order applies at once: the build that work placed ahead outranks stops and is ready again.
   const db = open(':memory:', { now: clock() });
   // Ported to lanes as rows: work moves ahead when its outcome is placed ahead in the same lane (it was a higher-ranked lane).
   db.upsertTicket(T('low', 'x', { outcome: 'b' }));
@@ -189,12 +189,12 @@ test('work that moves ahead never stops a build that has begun: it takes the slo
   db.upsertTicket(T('high', 'x', { outcome: 'a' }));
   db.placeOutcome('a', { order: 0 });
   await ctl.tick();
-  assert.equal(db.run(db.runs().find(r => r.ticket === 'low').id).state, 'running', 'work ranked ahead does not stop a build that has begun');
+  assert.equal(db.run(db.runs().find(r => r.ticket === 'low').id).state, 'cancelling', 'work placed ahead stops a build that has begun');
   for (const f of Object.values(rel)) f();
   await ctl.settle();
-  assert.equal(db.ticket('low').stage, 'done');
-  for (let i = 0; i < 20 && db.ticket('high').stage !== 'done'; i++) { await ctl.tick(); await new Promise(r => setTimeout(r, 10)); for (const f of Object.values(rel)) f(); await ctl.settle(); }
+  for (let i = 0; i < 20 && ['high', 'low'].some(t => db.ticket(t).stage !== 'done'); i++) { await ctl.tick(); await new Promise(r => setTimeout(r, 10)); for (const f of Object.values(rel)) f(); await ctl.settle(); }
   assert.equal(db.ticket('high').stage, 'done');
+  assert.equal(db.ticket('low').stage, 'done', 'the stopped build runs again by itself');
 });
 
 test('a claim that has begun no step is released when other work ranks ahead of it', async () => {
