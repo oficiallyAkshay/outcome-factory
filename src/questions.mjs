@@ -152,6 +152,61 @@ export function wordsOf(question, a) {
   return /[\p{L}\p{N}]/u.test(takeLabels(question, said).rest) ? said : '';
 }
 
+// ---- A review's pick is asked once (owner, 2026-12-10) ----------------------------------------------------------------
+// One review for his look is several tickets: its highest ticket with the role owner-review, and everything under it.
+function reviewOf(db, ticket) {
+  let root = ticket;
+  for (const seen = new Set([ticket.id]); ;) {
+    const up = root.parent && !seen.has(root.parent) ? db.ticket(root.parent) : null;
+    if (!up?.roles?.includes('owner-review')) break;
+    seen.add(up.id); root = up;
+  }
+  const ids = [root.id];
+  for (let i = 0; i < ids.length; i++) ids.push(...db.children(ids[i]).map(c => c.id).filter(c => !ids.includes(c)));
+  return ids;
+}
+
+// The pick he already made on another ticket of this ticket's review: { ticket, said }, or null (a ticket's own repeats are
+// settledFaults' and pickedYes' business). It is his latest decision there that was a pick
+// of the offered choices. A later answer with words of its own asked for something else, so a new pick may follow it.
+export function pickedBefore(db, id) {
+  const t = db.ticket(id);
+  if (!t?.roles?.includes('owner-review') || t.roles.includes('audit-pick')) return null;
+  const decided = reviewOf(db, t).flatMap(ticket => {
+    const questions = db.entries(ticket, 'question');
+    return db.entries(ticket, 'answer').flatMap(a => {
+      const q = questions.findLast(x => x.round === a.round)?.body;
+      if (!q || q.screen || q.approval || q.cap) return [];
+      const shown = { ...q, ...(db.questionView?.(ticket, a.round) ?? {}) };
+      if (wordsOf(shown, a.body)) return [{ at: a.at }];
+      const { found } = takeLabels(shown, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
+      return found.length && (shown.multi || shown.choices?.length >= 3) ? [{ at: a.at, ticket, said: found.join(', ') }] : [];
+    });
+  }).sort((x, y) => x.at - y.at).at(-1);
+  return decided?.said && decided.ticket !== id ? { ticket: decided.ticket, said: decided.said } : null;
+}
+
+// A question that asks him which fixes, as a list to pick from.
+export const asksWhichFixes = q => (q?.multi === true || q?.choices?.length >= 3)
+  && /\b(?:which|pick|tick|choose)\b/i.test(q.text ?? '') && /\b(?:fix(?:es)?|changes?|findings?|faults?)\b/i.test(q.text ?? '');
+
+export const pickClosed = (db, ticket, round) => db.entries(ticket, 'note').some(e => e.key === `settled:${ticket}:${round}`);
+
+// An open pick that asks again what he already picked in the same review closes with a note, and its run goes on. No answer is
+// written in his name. Safe to run at every start.
+export function settleRepicks(db) {
+  let settled = 0;
+  for (const ticket of db.openQuestionIds()) {
+    const q = db.openQuestion(ticket);
+    const had = q.body?.picks?.length ? pickedBefore(db, ticket) : null;
+    if (!had || !db.runsOf(ticket).some(r => r.state === 'waiting' && db.waitingStep(r.id)?.output?.picks?.round === q.round)) continue;
+    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: you already picked on ${had.ticket} (${had.said}).` } });
+    db.refreshStage(ticket);
+    settled++;
+  }
+  return settled;
+}
+
 // ---- His pick is his yes (owner, 2026-12-09) -------------------------------------------------------------------------
 // A question that asks him, in a sentence that is a question, which changes to merge.
 const asksMerge = text => String(text ?? '').split(/(?<=[.?!])\s+|\n+/)
