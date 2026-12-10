@@ -168,7 +168,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (!p) return p;
       const rollup = required(p.statusCheckRollup);
       const { failing, pending } = summarizeChecks(rollup);
-      return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
+      return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', clean: p.mergeStateStatus === 'CLEAN', mergeState: p.mergeStateStatus ?? null,
         checks: { failing, pending, cancelled: (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => c.detailsUrl) }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
@@ -269,6 +269,15 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
             throw e2;
           }
         }
+      }
+      throw last;
+    },
+    // Merges now, with the same checks as merge(): each method the repository allows in turn.
+    async mergeNow(number) {
+      let last;
+      for (const m of await allowed()) {
+        try { return await this.merge(number, { method: m }); }
+        catch (e) { last = e; if (isRateFault(e) || !NOT_ALLOWED.test(String(e.message))) throw e; }
       }
       throw last;
     },

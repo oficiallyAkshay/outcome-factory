@@ -31,6 +31,8 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
     suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [] } });
 }
 
+const MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60;
+
 export function builtins(adapters, rules = {}) {
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
   const timeoutOf = step => step.timeout ? step.timeout * 1000 : rules.policy?.stepTimeout;
@@ -90,8 +92,8 @@ export function builtins(adapters, rules = {}) {
     'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const n = pullOf(db, run);
-      const { state, conflicting, behind, checks, branch, head } = await hub(ticket).pr(n);
-      if (state === 'merged') { if (branch) await hub(ticket).deleteBranch?.(branch); return true; }
+      const { state, conflicting, behind, clean, mergeState, checks, branch, head } = await hub(ticket).pr(n);
+      if (state === 'merged') { db.clearAlarm(`merge-stuck:${ticket.id}`); if (branch) await hub(ticket).deleteBranch?.(branch); return true; }
       if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
       if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
@@ -122,6 +124,20 @@ export function builtins(adapters, rules = {}) {
         return false;
       }
       if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket).armMerge(n);
+      // No wait is endless or silent. A host can leave a green, armed pull request open for hours with no event to wake the
+      // run: the engine then merges it itself. Whatever else holds a merge for an hour is said as an alarm on the ticket.
+      const past = (key, minutes) => {
+        const a = db.alarmed(key);
+        if (!a.count) db.alarm({ key, until: db.now() + minutes * 60000 });
+        return !!a.count && db.now() >= a.until;
+      };
+      let why = checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}` : `the host says ${String(mergeState ?? 'nothing').toLowerCase()}`;
+      const armed = Object.values(outputs).some(o => o === 'armed' || o === MERGE_LATER);
+      if (armed && clean && !checks.pending.length && !checks.failing.length && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES)) {
+        try { await hub(ticket).mergeNow?.(n); }
+        catch (e) { if (e.kind === 'transient') throw e; why = e.message; }
+      }
+      if (past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}` });
       return false;
     }),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {

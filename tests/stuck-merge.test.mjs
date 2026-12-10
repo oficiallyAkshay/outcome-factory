@@ -1,0 +1,39 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { builtins } from '../src/steps.mjs';
+import { open } from '../src/db.mjs';
+
+const setup = (view) => {
+  let t = 1_000_000, merged = 0;
+  const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'T', source: 's', title: 'T', intent: 'open' });
+  db.startRun({ id: 'r', ticket: 'T', job: 'build' });
+  db.setPr('r', 7);
+  const pr = { state: 'open', conflicting: false, behind: false, clean: true, mergeState: 'CLEAN', checks: { failing: [], pending: [], cancelled: [] }, branch: 'b', head: 'h', ...view };
+  const { waits } = builtins({ github: { pr: async () => pr, checks: async () => ({}), mergeNow: async () => { merged++; return 'merged'; } } });
+  const look = arm => waits['github.pr.merged'].check ? waits['github.pr.merged'].check({ db, run: 'r', ticket: db.ticket('T'), outputs: { arm } }) : waits['github.pr.merged']({ db, run: 'r', ticket: db.ticket('T'), outputs: { arm } });
+  return { db, look, later: m => { t += m * 60000; }, merged: () => merged };
+};
+
+test('a green armed pull request the host leaves open is merged by the engine after the grace', async () => {
+  const s = setup();
+  await s.look('armed');
+  assert.equal(s.merged(), 0);
+  s.later(11);
+  await s.look('armed');
+  assert.equal(s.merged(), 1);
+});
+
+test('one the run never armed is not merged, and a merge held for an hour raises an alarm', async () => {
+  const s = setup({ clean: false, mergeState: 'BLOCKED' });
+  await s.look('armed');
+  s.later(61);
+  await s.look('armed');
+  assert.equal(s.merged(), 0);
+  assert.match(s.db.alarms('T')[0].text, /pull request 7 has not merged in 60 minutes: the host says blocked/);
+  const u = setup();
+  await u.look(null);
+  u.later(11);
+  await u.look(null);
+  assert.equal(u.merged(), 0);
+});
