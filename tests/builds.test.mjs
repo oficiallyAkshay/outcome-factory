@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
+import { answer } from '../src/questions.mjs';
 import { runJob, executeRun, kindOf, backoff } from '../src/runner.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 import { createController } from '../src/controller.mjs';
@@ -241,7 +242,13 @@ test("a run's worktree is removed whenever the run ends: done, failed or cancell
   db.moveRun('T-stop#1', ['running'], 'cancelling');
   await executeRun(db, 'T-stop#1', engine);
   assert.equal(db.run('T-stop#1').state, 'cancelled');
-  assert.deepEqual(gone, [['T-ok#1', true], ['T-bad#1', false], ['T-stop#1', false]], 'a waiting run keeps its worktree');
+  assert.deepEqual(gone, [['T-ok#1', true], ['T-stop#1', false]], 'a waiting run keeps its worktree, and so does a failed one that asks the owner');
+  // A failure ends only when the owner drops it (src/failure.mjs); then its worktree goes.
+  answer(db, 'T-bad', { round: db.openQuestion('T-bad').round, choice: 'Drop it' });
+  db.moveRun('T-bad#1', ['waiting'], 'running', { claimUntil: db.now() + 60_000 });
+  await executeRun(db, 'T-bad#1', engine);
+  assert.equal(db.run('T-bad#1').state, 'failed');
+  assert.deepEqual(gone.at(-1), ['T-bad#1', false]);
 });
 
 test('a cancelled run leaves no step in state running', async () => {
