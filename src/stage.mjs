@@ -40,12 +40,13 @@ export function stageOf(ticket, { open = null, last = null, asked = false } = {}
 }
 
 // The one definition of an open question: a ticket's question of its highest round (the latest one written if a round
-// repeats) that has no answer of the same round. ids = null reads every ticket.
+// repeats) that has no answer of the same round and that the engine did not close (`settled:`, src/questions.mjs). ids = null reads every ticket.
 export function openQuestionRows(raw, ids = null) {
   const only = ids ? `AND q.ticket IN (${ids.map(() => '?').join(',')})` : '';
   return raw.prepare(`SELECT q.* FROM entries q WHERE q.kind='question' ${only}
       AND q.rowid = (SELECT rowid FROM entries WHERE ticket=q.ticket AND kind='question' ORDER BY round DESC, rowid DESC LIMIT 1)
       AND NOT EXISTS (SELECT 1 FROM entries a WHERE a.ticket=q.ticket AND a.kind='answer' AND a.round=q.round)
+      AND NOT EXISTS (SELECT 1 FROM entries s WHERE s.key='settled:' || q.ticket || ':' || q.round)
     ORDER BY q.at, q.rowid`).all(...(ids ?? []));
 }
 
