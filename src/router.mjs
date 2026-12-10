@@ -46,12 +46,13 @@ export function holdReason(db, t, ctx) {
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
   // A child that reads Done but has an open question is open work: the tracker showing back a Done the engine pushed before it took
   // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
-  // (src/questions.mjs), so only the planner's list of asked tickets is read here, never a query per child.
-  const n = kids.filter(k => !isGate(k) && (!['done', 'stopped'].includes(k.stage) || (k.stage === 'done' && !!ctx?.asked.has(k.id)))).length;
+  // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
+  const asked = id => (ctx ? ctx.asked.has(id) : db.openQuestion(id) !== null);
+  const n = kids.filter(k => !isGate(k) && (!['done', 'stopped'].includes(k.stage) || (k.stage === 'done' && asked(k.id)))).length;
   if (n) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
-  // The stored stage already says waiting for a ticket with an open question; the planner's list catches a running ticket it reads as ready.
-  if (ctx?.asked.has(t.id)) return { code: 'question', text: 'Waits for your answer' };
+  // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
+  if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
   return null;
 }
 
