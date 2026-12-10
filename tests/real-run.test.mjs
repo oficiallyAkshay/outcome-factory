@@ -248,10 +248,10 @@ test('a ticket with children is an outcome, never build work', () => {
   assert.equal(t.toTicket({ ...base, identifier: 'T-2', children: { nodes: [] } }).job, 'build');
 });
 
-test('in an install that spans repos, a ticket with no known repo is not build work', () => {
+test('in an install that spans repos, a ticket that names an unknown repo is not build work; one that names none keeps its job (src/unstick.mjs finds it)', () => {
   const t = linear({ apiKey: 'k', team: 'T', repos: ['tool-a'], fetchImpl: async () => ({}) });
   const base = { title: 'x', sortOrder: 1, state: { name: 'To Do', type: 'unstarted' }, project: null, inverseRelations: { nodes: [] }, parent: null };
-  assert.equal(t.toTicket({ ...base, identifier: 'T-1', labels: { nodes: [] } }).job, null);
+  assert.equal(t.toTicket({ ...base, identifier: 'T-1', labels: { nodes: [] } }).job, 'build');
   assert.equal(t.toTicket({ ...base, identifier: 'T-2', labels: { nodes: [{ name: 'repo:nope' }] } }).job, null);
   assert.equal(t.toTicket({ ...base, identifier: 'T-3', labels: { nodes: [{ name: 'repo:tool-a' }] } }).job, 'build');
 });

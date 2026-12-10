@@ -2,6 +2,7 @@
 // A tick never waits on a job. Each job runs in its own process when `process` is set (in this process otherwise),
 // renews its claim with a heartbeat, and writes its own end state. A run whose job died resumes at its first
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
+import { unstick } from './unstick.mjs';
 import { reapJob } from './proc-start.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -422,6 +423,11 @@ export function createController(db, cfg) {
     const room = load?.busy ? null : roomOnDisk();
     if (room) log(`${room}, no new slots`);
     db.setGuardReason(load?.busy ? `busy: ${load.reason}` : room);
+    // Before the picks: a ticket takes the repository it lacks, and work that nothing can move becomes a question to the owner.
+    try {
+      const owed = unstick(db, layoutOf(lanes, slots, pools), adapters, rules);
+      if (owed) await bound(owed);
+    } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
     const picks = schedule(db, layoutOf(lanes, slots, pools), { busy: load?.busy || !!room || outage });
     for (const { ticket, lane } of picks) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
