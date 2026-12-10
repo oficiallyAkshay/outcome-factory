@@ -1,7 +1,7 @@
 import { resolve as resolvePath } from 'node:path';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { raise, ruling, sendBack, answeredAsks } from './questions.mjs';
+import { raise, ruling, sendBack, answeredAsks, pickedYes } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { keep } from './pictures.mjs';
@@ -19,6 +19,7 @@ const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull requ
 const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.noChange === true);
 
 // Work for the owner's look merges only after his yes (owner, 2026-12-09: a review ticket merged 13 page changes with no pick).
+// A pick of the pictured fixes to merge is that yes, so it is not asked a second time (pickedYes).
 async function ownerYes(db, run, ticket, outputs, n, adapters) {
   if (!ticket.roles?.includes('owner-review')) return;
   const approval = `merge:${ticket.id}:${n}`;
@@ -28,6 +29,13 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
   if (r?.go) return;
   if (r?.stop) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
   if (r && !r.sent) throw sendBack(Object.assign(new Error('the owner sent the change back'), { kind: 'fatal' }), ticket.id, q.round, r, 'The merge is not approved. Change this branch and commit.');
+  const yes = pickedYes(db, run, ticket.id);
+  if (yes) {
+    const key = `pick-yes:${ticket.id}:${n}`, text = `No merge question: your pick on question ${yes.round} (${yes.picked.join(', ')}) is your yes. Pull request ${n} merges.`;
+    // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
+    if (db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text } })) try { await adapters.tracker?.comment?.(ticket.id, text, key); } catch {}
+    return;
+  }
   const make = Object.values(outputs).find(o => o?.attachments?.length);
   const dir = make && (await adapters.agent?.dir?.({ run, ticket }));
   // A redo (a merge of main) may name no picture: the newest pictures any run of this ticket kept go with the question.
