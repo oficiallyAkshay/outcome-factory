@@ -42,6 +42,8 @@ test('the pull cadence is a live config key, and --every must be a positive numb
   assert.equal(pullSeconds(undefined, {}), 30);
   assert.equal(pullSeconds(undefined, { pullEverySeconds: 120 }), 120);
   assert.equal(pullSeconds('5', { pullEverySeconds: 120 }), 5, 'the flag overrides the config');
+  assert.equal(pullSeconds(undefined, {}, { pollSeconds: 60 }), 60, 'with no config value, the tracker\'s own poll timing');
+  assert.equal(pullSeconds(undefined, { pullEverySeconds: 120 }, { pollSeconds: 60 }), 120, 'the config overrides the tracker');
   for (const bad of ['abc', '0', '-3', '', 'Infinity']) assert.throws(() => pullSeconds(bad, {}), /--every must be a positive number/, bad);
 });
 
