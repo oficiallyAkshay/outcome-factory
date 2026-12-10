@@ -2,6 +2,7 @@
 
 ## Next
 
+- A failed run no longer cancels its ticket by itself (owner, 2026-12-10). When the agent could not finish, or the run kept breaking after its retries, you get a question with the reason: "Try again" runs it again with any note you add, and "Drop it" stops it and marks the ticket Canceled. Outages and rate limits still wait and ask nothing. The same fault on several tickets asks once, and your answer applies to all of them. A RESULT of `failed` now carries `tried` and `suggestion`; one without them is asked for once.
 - Agents are told that a plan is strategy and architecture only, with no build steps, and reaches you only after three review rounds in a row find nothing major (owner, 2026-12-10).
 - A ticket with no repo label no longer sits for ever without a job: it takes its parent's repository, else the one its sibling tickets share, and when there is neither you are asked which (owner, 2026-12-10).
 - An outcome that other work waits on, with only parked tickets left in it, is now a question to you: do them now, drop them, or leave them (owner, 2026-12-10).

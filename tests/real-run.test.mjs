@@ -176,7 +176,7 @@ test('failed checks send the run back to its build step with the failing checks 
   assert.match(seen.join(' '), /checks failed on pull request 7: gate/);
 });
 
-test('a conflict with no onConflict still stops the ticket', async () => {
+test('a conflict with no onConflict asks Try again or Drop it and does not stop the ticket', async () => {
   const { createController } = await import('../src/controller.mjs');
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
@@ -184,7 +184,9 @@ test('a conflict with no onConflict still stops the ticket', async () => {
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits });
   db.upsertTicket({ id: 'C-2', source: 's', job: 'build', intent: 'open' });
   await c.tick(); await c.settle();
-  assert.equal(db.ticket('C-2').stage, 'stopped');
+  assert.equal(db.ticket('C-2').stage, 'waiting');
+  assert.match(db.openQuestion('C-2').body.text, /merge conflict on pull request 7/);
+  assert.deepEqual(db.openQuestion('C-2').body.choices.map(c => c.label), ['Try again', 'Drop it']);
 });
 
 test('a repo: label routes the ticket, and steps reach that repository', async () => {

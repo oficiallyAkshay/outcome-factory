@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { executeRun } from '../src/runner.mjs';
+import { answer } from '../src/questions.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,6 +19,10 @@ async function stop(db, id, engine) {
   if (!db.ticket(id)) db.upsertTicket({ id, source: 'test', job: 'bad' });
   const run = `${id}#${db.runsOf(id).length + 1}`;
   db.startRun({ id: run, ticket: id, job: 'bad' });
+  await executeRun(db, run, engine);
+  // A failure asks first (src/failure.mjs); only Drop it stops the ticket and writes the stop record.
+  answer(db, id, { round: db.openQuestion(id).round, choice: 'Drop it' });
+  db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 });
   await executeRun(db, run, engine);
 }
 
