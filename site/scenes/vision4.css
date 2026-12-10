@@ -1,0 +1,14 @@
+.vision4{width:100%;max-width:1280px;margin:0 auto}
+.vision4 .vh,.vh{font-size:clamp(40px,6.4vw,96px);font-weight:600;letter-spacing:-.045em;text-align:center;color:#f2efe9;line-height:1.02}
+.v4-stage{position:relative;width:100%;height:560px;background:#050505;border:1px solid #26241f;border-radius:14px;overflow:hidden;perspective:1500px;perspective-origin:50% 30%}
+.v4-tilt{position:absolute;inset:0;transform:rotateX(13deg) scale(.97);transform-origin:50% 62%;transition:opacity 1s cubic-bezier(.3,0,.1,1)}
+.v4-tilt svg{width:100%;height:100%;display:block;overflow:visible}
+.v4-dawn{position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse 55% 70% at 90% 50%,rgba(255,196,120,.20),rgba(255,196,120,0) 70%);opacity:0}
+.v4-cap{margin-top:22px;text-align:center;font-size:20px;color:#cfcac1;min-height:30px;transition:opacity .3s cubic-bezier(.3,0,.1,1)}
+.v4-lab{font-family:"Bradley Hand","Segoe Print","Noteworthy","Comic Sans MS",cursive;font-size:16px;fill:#cdc3ae;paint-order:stroke;stroke:#050505;stroke-width:4px;stroke-linejoin:round}
+.v4-end{font-family:"Bradley Hand","Segoe Print","Noteworthy","Comic Sans MS",cursive;font-size:23px;fill:#f6f2e8;paint-order:stroke;stroke:#050505;stroke-width:5px;stroke-linejoin:round}
+.v4-dot{fill:#7a6f5c;transition:fill .6s cubic-bezier(.3,0,.1,1)}
+.v4-halo{fill:#7a6f5c;opacity:.15;transition:fill .6s cubic-bezier(.3,0,.1,1),opacity .6s}
+.v4-wp.go .v4-dot{fill:#8fd08e}.v4-wp.go .v4-halo{fill:#8fd08e;opacity:.3}
+.v4-wp.warn .v4-dot{fill:#E0A458}.v4-wp.warn .v4-halo{fill:#E0A458;opacity:.4}
+.v4-lights{filter:drop-shadow(0 0 5px rgba(255,170,60,.95))}
