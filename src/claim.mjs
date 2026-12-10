@@ -83,6 +83,18 @@ export function lock({ home = engineHome(), pid = process.pid, except = [] } = {
   return false;
 }
 
+// A stopping engine closes its API at once and holds the lock until its work is put down (60 s at most, src/restart.mjs). It marks
+// the lock, so a start in that window waits for it instead of standing down: quitting and reopening the app showed an error screen.
+export function markStopping({ home = engineHome(), pid = process.pid } = {}) {
+  try {
+    const [held, started] = readFileSync(lockFile(home), 'utf8').split('\n');
+    if (Number(held) === pid) writeFileSync(lockFile(home), `${held}\n${started ?? ''}\nstopping\n`);
+  } catch {}
+}
+export function isStopping(home = engineHome()) {
+  try { return readFileSync(lockFile(home), 'utf8').split('\n')[2] === 'stopping'; } catch { return false; }
+}
+
 export function release({ home = engineHome(), pid = process.pid } = {}) {
   let done = false;
   if (readClaim(home)?.pid === pid) { rmSync(claimFile(home), { force: true }); done = true; }
