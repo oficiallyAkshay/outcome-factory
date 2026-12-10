@@ -64,8 +64,9 @@ export function titled(q) {
 export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, command = null, commands = null, class: cls, classes }) {
   const cmds = commandsOf({ commands, command });
   if (cmds.length) text = plainTitle(text, cmds);
-  // `visible` is the picture check's word, not the question's: the schema refuses it, and the run would fail.
-  const typed = choices.map(c => (typeof c === 'string' ? { label: c } : (({ visible, ...kept }) => kept)(c)));
+  // `visible` is the picture check's word, not the question's, and an address past the schema's limit is no picture: either one
+  // would fail the schema and the run, so the question is stored without it.
+  const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c && (({ visible, image, ...kept }) => (image === undefined || image?.length > 1_500_000 ? kept : { ...kept, image }))(c)));
   // The open-question check and the new question are one transaction: two asks at once make one question.
   return db.tx(() => {
     const open = db.openQuestion(ticket);
