@@ -64,14 +64,15 @@ export function titled(q) {
 export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, command = null, commands = null, class: cls, classes }) {
   const cmds = commandsOf({ commands, command });
   if (cmds.length) text = plainTitle(text, cmds);
-  const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c));
+  // `visible` is the picture check's word, not the question's: the schema refuses it, and the run would fail.
+  const typed = choices.map(c => (typeof c === 'string' ? { label: c } : (({ visible, ...kept }) => kept)(c)));
   // The open-question check and the new question are one transaction: two asks at once make one question.
   return db.tx(() => {
     const open = db.openQuestion(ticket);
     if (open) return open.round;
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
-    const faults = picks || screen || approval || cap || quoted ? [] : choiceFaults({ text, choices: typed, multi });
+    const faults = picks || screen || approval || cap || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi });
     if (faults.length) throw Object.assign(new Error(`the question is refused: ${faults.join('; ')}`), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
     db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });

@@ -4,10 +4,11 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
+import { keep, pictured, unpictured, ASK_AGAIN } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled } from './questions.mjs';
 import { httpError } from './http-error.mjs';
-import { choiceFaults, pairFaults, askAgain } from './choice-rules.mjs';
+import { choiceFaults, pairFaults, askAgain, isThing } from './choice-rules.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
@@ -194,6 +195,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text) } });
     }
     let tries = 0;
+    const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
+    // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
+    const heldKey = `pick-pictures:${run}:${sid}`;
+    const held = () => { const e = db.entries(ticket.id, 'instruction').find(x => x.key === heldKey); return e?.body?.note ? JSON.parse(e.body.note) : null; };
+    const askPicks = async (found, out, shots) => {
+      const round = await raise(db, ticket.id, pickQuestion(found, { repo: ticket.repo, shots }), adapters, rules);
+      db.setStep(run, sid, 'waiting', { picks: { round, out } });
+      return { state: 'waiting', step: sid, asked: round };
+    };
     for (;;) {
       db.setStep(run, sid, 'running');
       try {
@@ -240,6 +250,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         noteProof(db, ticket, `${run}:${step.id}`, out?.proof);
         // The findings are read before the output is cut to its cap: the question holds their full text.
         let found = step.kind === 'agent' && out?.status === 'done' ? findingsOf(out) : [];
+        // The run's pictures are kept as they are made: the worktree goes, and a later redo may name none.
+        let shots = [];
+        if (step.kind === 'agent' && out?.status === 'done' && Array.isArray(out.attachments) && out.attachments.length) {
+          const dir = await dirOf();
+          shots = out.attachments.map(f => keep(db, dir, f)).filter(Boolean);
+          if (shots.length) db.recordInputs(run, step.id, { pictures: JSON.stringify(shots) });
+        }
+        const before = step.kind === 'agent' ? held() : null;
+        if (before && !found.length) return await askPicks(before.found, capOutput(before.out, cap), before.shots);
         // The last agent step of a job whose ticket must ask the owner never ends with nothing to ask (src/picks.mjs, pickRequired): a numbered
         // list in the result is read as the findings; a result with no readable findings and no plain "no findings" fails the step. It never goes to done.
         let required = false;
@@ -262,10 +281,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         const readOnly = !!push && await changedNothing(adapters, db.ticket(ticket.id) ?? ticket, out, push);
         out = capOutput(out, cap);
         if ((required || readOnly) && !found.length && out && typeof out === 'object') out = { ...out, noChange: true };
-        if (found.length && (required || readOnly || await pickGated(adapters, ticket, runbook, gatedBy))) {
-          const round = await raise(db, ticket.id, pickQuestion(found, { repo: ticket.repo }), adapters, rules);
-          db.setStep(run, sid, 'waiting', { picks: { round, out } });
-          return { state: 'waiting', step: sid, asked: round };
+        if (found.length && (required || readOnly || before || await pickGated(adapters, ticket, runbook, gatedBy))) {
+          const dir = found.some(f => f.image) ? await dirOf() : null;
+          found = found.map(f => pictured(db, dir, f));
+          const bare = unpictured(found);
+          if (bare.length && db.addEntry({ ticket: ticket.id, kind: 'instruction', key: heldKey, body: {
+            text: `${ASK_AGAIN(bare.map(f => f.title || f.key))} Your list was: ${JSON.stringify(found.map(({ picture, image, text, plain, ...f }) => ({ ...f, problem: plain ?? text }))).slice(0, 8000)}`,
+            note: JSON.stringify({ found, out: { status: 'done', result: String(out?.result ?? '').slice(0, 4000) }, shots }) } })) continue;
+          return await askPicks(found, out, shots);
         }
         db.setStep(run, sid, 'done', out);
         outputs[step.id] = out;
@@ -274,8 +297,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (isLocalFault(e)) throw e;
         noteProof(db, ticket, `${run}:${step.id}`, e?.proof);
         if (e?.blocked && e.question?.text) {
-          const { files = [], ...q } = e.question;
-          const attachments = files.map(f => ({ hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }));
+          const { files = [], attachments: kept = [], ...q } = e.question;
+          const attached = [...kept, ...files.map(f => ({ hash: db.putBlob(readFileSync(f), typeOf(f)), name: basename(f), type: typeOf(f) }))];
+          // A choice names its picture: an attached file by its name (the page draws it), or a file of the worktree, which is kept.
+          const dir = (q.choices ?? []).some(c => c?.image) ? await dirOf() : null;
+          const given = q.choices ?? [];
+          const shown = given.map(c => (typeof c === 'string' ? { label: c } : c)).map(c => (attached.some(a => a.name === c.image) ? c : pictured(db, dir, c)));
+          // A plain word stays a plain word: the choice rules let a "Yes" / "No" pair go without descriptions.
+          q.choices = shown.map((c, i) => (typeof given[i] === 'string' ? given[i] : { label: c.label, ...(c.description ? { description: c.description } : {}), ...(c.image ? { image: c.image } : {}) }));
+          const attachments = [...new Map([...attached, ...shown.map(c => c.picture).filter(Boolean)].map(a => [`${a.hash}:${a.name}`, a])).values()];
           // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
           // one retry that says what is missing; a second bare question fails the step with that reason.
           const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
@@ -289,15 +319,22 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-choices:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, body: { text: askAgain(q.text, faults) } })) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's question was refused twice: ${faults.join('; ')}`), { kind: 'fatal' }), rules.classes);
           }
-          // Pairs attached with no choice for each are sent back once; the guess reads file names, so a second time it goes through.
+          // Pictures go back once for each question, whatever is wrong with them: pairs attached with no choice for each (the guess
+          // reads file names), or a pick of several seen things with a picture missing. Then the question is asked as it is.
           const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
-          if (loose.length && db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-pairs:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, body: { text: askAgain(q.text, loose) } })) continue;
+          const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
+          if (loose.length || bare.length) {
+            const text = [loose.length && askAgain(q.text, loose), bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(shown.map(({ label, description }) => ({ label, description }))).slice(0, 8000)}`].filter(Boolean).join(' ');
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-pictures:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, body: { text } })) continue;
+          }
           const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments }, adapters, rules);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };
         }
         if (kindOf(e) === 'transient' && transientLeft(prior, policy, e))
           return holdTransient(db, { run, sid, prior, e, policy });
+        const waiting = step.kind === 'agent' ? held() : null;
+        if (waiting) return await askPicks(waiting.found, waiting.out, waiting.shots);
         if (tries++ < (step.retries ?? 0)) continue;
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail,

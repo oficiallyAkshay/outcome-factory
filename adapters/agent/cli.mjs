@@ -128,7 +128,7 @@ export function cliAgent(cfg = {}) {
     async finish({ run: runId, done = false, ticket }) { if (wt) await wt.close(runId, { done, ticket: ticket?.id }); },
     async reply({ ticket, text, question }) {
       const prompt = `A person asked a question on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +
-        `Open question to them: ${JSON.stringify(question && { ...question, choices: wordsOf(question.choices) })}.\nTheir question: ${JSON.stringify(text)}\nAnswer it in a few plain lines.`;
+        `Open question to them: ${JSON.stringify(question && { ...question, choices: wordsOf(question.choices), picks: wordsOf(question.picks)?.map(({ picture, ...p }) => p) })}.\nTheir question: ${JSON.stringify(text)}\nAnswer it in a few plain lines.`;
       return env(async (vars, account) => (await call(prompt, { vars, account, purpose: 'interpret', step: { timeout: policy.pushTimeout / 1000 } })).text.trim());
     },
     async complete(prompt, { signal } = {}) {

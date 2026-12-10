@@ -22,6 +22,8 @@ const BARE = new RegExp(`^(?:yes,?\\s+)?(?:${VERB}\\s+(?:all|everything|some|onl
 // "None of these", "Fix none", "Something else": no thing of its own.
 const NO_THING = /^(?:(?:fix|keep|file|change|do)\s+)?(?:none(?:\s+of\s+(?:these|them))?|nothing|neither|something else|other)[.!]?$/i;
 
+export const isThing = c => !NO_THING.test(String(c?.label ?? '').trim());
+
 // The count of findings a question asks the owner to decide among, or null. A count that is only told ("This fixes 3 bugs. Merge it?")
 // asks nothing about them.
 function countAsked(text, labels) {
@@ -48,7 +50,7 @@ function countAsked(text, labels) {
 export function choiceFaults({ text, choices = [], multi = false } = {}, { strict = false } = {}) {
   const list = (choices ?? []).map(c => (typeof c === 'string' ? { label: c, bare: true } : c)).filter(c => typeof c?.label === 'string');
   const labels = list.map(c => c.label.trim());
-  const things = list.filter(c => !NO_THING.test(c.label.trim()));
+  const things = list.filter(isThing);
   const faults = [];
   const bundled = labels.filter(l => BUNDLES.some(p => p.test(l)) || (labels.length > 1 && BARE.test(l)));
   if (bundled.length) faults.push(`the choice ${bundled.map(l => `"${l}"`).join(', ')} bundles several things into one: give one choice for each thing and set "multi": true`);
