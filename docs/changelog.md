@@ -2,6 +2,7 @@
 
 ## Next
 
+- Agents are told that a plan is strategy and architecture only, with no build steps, and reaches you only after three review rounds in a row find nothing major (owner, 2026-12-10).
 - A ticket with no repo label no longer sits for ever without a job: it takes its parent's repository, else the one its sibling tickets share, and when there is neither you are asked which (owner, 2026-12-10).
 - An outcome that other work waits on, with only parked tickets left in it, is now a question to you: do them now, drop them, or leave them (owner, 2026-12-10).
 - Quitting and opening the app again no longer ends on "stopped with an error": a start waits while the last engine is still stopping.
