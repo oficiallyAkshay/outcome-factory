@@ -90,6 +90,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   }, e => { if (isRateFault(e)) throw e; return METHODS; });
   return {
     name: 'github',
+    slug: repo,
     // 'private' or 'public'; null when GitHub cannot say (the screen then treats the repository as public).
     async visibility() {
       if (!repo) return null;
