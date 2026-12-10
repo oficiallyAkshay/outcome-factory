@@ -2,6 +2,7 @@
 
 ## Next
 
+- Quitting and opening the app again no longer ends on "stopped with an error": a start waits while the last engine is still stopping.
 - Findings an agent lists again after your pick on the same ticket make no second pick (owner, 2026-12-10).
 - An agent can no longer ask which fixes you want on a ticket where you already picked and wrote nothing to change, however it words the question (owner, 2026-12-10).
 - A "Do not merge" note you have answered past is no longer sent to the agent again; before, it could ask you the same pick a second time (owner, 2026-12-10).
