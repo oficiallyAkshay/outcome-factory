@@ -642,3 +642,4 @@ h2.big { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.04
 .alpha { margin-left: 10px; padding: 2px 7px; border: 1px solid var(--amber, #e0a458); border-radius: 6px; color: var(--amber, #e0a458); font-size: 11px; font-weight: 600; vertical-align: 2px; }
 .alphanote { margin-top: 18px; font-size: 14px; color: #a9a59d; }
 .brandrow { display: inline-flex; align-items: center; }
+.btn .abadge { display: inline-block; margin-left: 10px; padding: 2px 8px; border-radius: 999px; font-size: .62em; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; border: 1px solid currentColor; opacity: .7; vertical-align: middle; }
