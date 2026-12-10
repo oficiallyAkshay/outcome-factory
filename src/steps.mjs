@@ -1,11 +1,12 @@
+import { resolve as resolvePath } from 'node:path';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { raise } from './questions.mjs';
+import { raise, choiceOf } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
 import { fileTree } from './outcome-file.mjs';
-import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, preferencesFor, filingContext, accountedKeys, usesCovers } from './filing.mjs';
+import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 
@@ -13,6 +14,22 @@ const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull requ
 
 // No pull request is due: a step said so (NO_CHANGE), or an audit ended with its pick or with no findings (`noChange`: an audit changes nothing, so no push, no pull request, no title for the outbound screen to stop on).
 const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.noChange === true);
+
+// Work for the owner's look merges only after his yes (owner, 2026-12-09: a review ticket merged 13 page changes with no pick).
+async function ownerYes(db, run, ticket, outputs, n, adapters) {
+  if (!ticket.roles?.includes('owner-review')) return;
+  const approval = `merge:${ticket.id}:${n}`;
+  const q = db.entries(ticket.id, 'question').find(e => e.body?.approval === approval);
+  const a = q && db.entries(ticket.id, 'answer').find(x => x.round === q.round);
+  if (choiceOf(q?.body, a?.body) === 'Merge it') return;
+  if (a) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
+  const make = Object.values(outputs).find(o => o?.attachments?.length);
+  const dir = make && (await adapters.agent?.dir?.({ run, ticket }));
+  throw Object.assign(new Error(`pull request ${n} waits for the owner's yes`), { blocked: true, question: { approval, class: 'brand',
+    text: `This change is for your look. Merge it? ${ticket.title ?? ticket.id}`,
+    choices: [{ label: 'Merge it', description: 'The change goes live as shown.' }, { label: 'Do not merge', description: 'Nothing changes. The run stops.' }],
+    suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [] } });
+}
 
 export function builtins(adapters, rules = {}) {
   const hub = ticket => adapters.githubFor?.(ticket) ?? adapters.github;
@@ -48,7 +65,12 @@ export function builtins(adapters, rules = {}) {
       db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1]));
       return url;
     },
-    'github.pr.arm': async ({ db, run, ticket, outputs }) => (noPr(outputs) ? null : hub(ticket).armMerge(pullOf(db, run))),
+    'github.pr.arm': async ({ db, run, ticket, outputs }) => {
+      if (noPr(outputs)) return null;
+      const n = pullOf(db, run);
+      await ownerYes(db, run, ticket, outputs, n, adapters);
+      return hub(ticket).armMerge(n);
+    },
     'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket).merge(pullOf(db, run), { auto: !!step.auto }),
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
@@ -161,8 +183,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const owedSet = new Set(owed), names = namesOf(pending);
     const target = picksTarget(rules, db, ticket.id);
     const picksOpts = { beside: target.beside, approved: true };
+    const titled = plan => (target.title ? { ...plan, title: target.title } : plan);
     for (const x of plans) x.picks = x.ok && (only || [...accountedKeys(x.plan)].some(k => owedSet.has(k)));
-    for (const x of plans) if (x.picks) x.plan = namePicksPlan(x.plan, { sourceTitle: ticket.title ?? ticket.id, names });
+    for (const x of plans) if (x.picks) x.plan = titled(namePicksPlan(x.plan, { sourceTitle: ticket.title ?? ticket.id, names }));
     for (const { plan, line, answer, i, picks } of plans) {
       const x = await fileTree(db, adapters, rules, { key: `outcome:${run}:${i}`, parent: ticket.id, source: ticket.id, plan, answer, line, candidates: seen, ...(picks ? { ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: null } : {}) });
       filed.push(x); refused.push(...x.refused);
@@ -178,15 +201,17 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // A pick the plan left out (after the re-ask) is filed by the fallback.
     if (missing.length) {
       const left = pending.flatMap(p => p.findings.filter(f => missing.includes(f.key)));
-      if (left.length) filed.push(await fileTree(db, adapters, rules, { key: `outcome:${run}:rest`, parent: ticket.id, source: ticket.id, plan: picksPlan({ auditTitle: ticket.title ?? ticket.id, sourceTitle: ticket.title ?? ticket.id, findings: left, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) }), candidates: seen, screened: true, ...picksOpts, into: picksTarget(rules, db, ticket.id).into }));
+      if (left.length) filed.push(await fileTree(db, adapters, rules, { key: `outcome:${run}:rest`, parent: ticket.id, source: ticket.id, plan: titled(picksPlan({ auditTitle: ticket.title ?? ticket.id, sourceTitle: ticket.title ?? ticket.id, findings: left, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) })), candidates: seen, screened: true, ...picksOpts, into: picksTarget(rules, db, ticket.id).into }));
     }
     // The owner's picks: marked filed by the plan's first outcome, or filed by the fallback (per the audit-pick preference) when the review gave no plan. Never dropped.
+    // Only a plan of the review stands for several picks: a pick the fallback files never stands for the next one.
+    const planned = plans[0]?.plan, plannedHead = planned ? filed[0]?.head : undefined;
     for (const p of pending) {
-      const key = pickNeedKey(p.ticket, p.round);
-      if (db.entries(p.ticket, 'need').some(n => n.key === key)) continue;
-      let head = filed[0]?.head, plan = plans[0]?.plan;
+      if (pickFiled(db, p.ticket, p.round)) continue;
+      const first = pickNeedKey(p.ticket, p.round), key = db.entries(p.ticket, 'need').some(n => n.key === first) ? `${first}:again` : first;
+      let head = plannedHead, plan = planned;
       if (!head) {
-        plan = picksPlan({ auditTitle: p.title ?? p.ticket, sourceTitle: ticket.title ?? ticket.id, findings: p.findings, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) });
+        plan = titled(picksPlan({ auditTitle: p.title ?? p.ticket, sourceTitle: ticket.title ?? ticket.id, findings: p.findings, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) }));
         const x = await fileTree(db, adapters, rules, { key: `pick:${p.ticket}:${p.round}`, parent: ticket.id, source: p.ticket, answer: p.answer, plan, candidates: seen, need: false, screened: true, ...picksOpts, into: picksTarget(rules, db, ticket.id).into });
         filed.push(x); head = x.head;
         // The link from this source to the outcome, so the next pick extends it.
@@ -212,7 +237,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const unmet = judged.filter(l => l.state !== 'met');
     if (!unmet.length) {
       await raise(db, ticket.id, { text: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
-        choices: ['Review again'], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
+        choices: [{ label: 'Review again', description: 'One more review run. No ticket is filed until it names one.' }], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
       return { verdict: 'ask', keepOpen: true };
     }
     r = { ...r, tickets: unmet.map(l => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line,
@@ -224,7 +249,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (!made && reviewRounds(db, ticket.id, run) >= rounds) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
     await raise(db, ticket.id, { text: `This outcome has had ${rounds} review rounds and is not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`,
-      choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters, rules);
+      choices: [{ label: 'Go on', description: 'The wanted work is filed and the review rounds count again from zero.' }, { label: 'Stop', description: 'No more tickets are filed. The review run ends.' }], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters, rules);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
   // A review never files a ticket that waits on an open pick question: the pick files its own tickets when the owner answers (owner, 2026-12-09:
@@ -232,6 +257,12 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   const waitsOnPick = t => (t.blockedBy ?? []).some(b => !/^#\d+$/.test(b) && db.openQuestion(b)?.body?.picks?.length);
   const left = r.tickets.filter(waitsOnPick);
   if (left.length) db.addEntry({ ticket: ticket.id, kind: 'note', key: `pickwait:${run}`, body: { text: `Not filed, because it waits on an owner pick that is still open: ${left.map(t => t.title).join('; ').slice(0, 400)}` } });
+  // A child filed while this review ran was not judged: filing on the old tree makes a second ticket for the same work.
+  const judgedKids = outputs.children && new Set(outputs.children.map(c => c.id));
+  if (judgedKids && db.children(ticket.id).some(c => c.kind !== 'gate' && !judgedKids.has(c.id))) {
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `stale:${run}`, body: { text: 'No ticket filed: tickets were added while this review ran. The next review judges them too.' } });
+    return { verdict: 'more', made: [], keepOpen: true };
+  }
   const kept = r.tickets.filter(t => !waitsOnPick(t));
   screenChildren(db, rules.screen, ticket.id, kept);
   const ids = [], at = new Map();

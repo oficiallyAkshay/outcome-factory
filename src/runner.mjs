@@ -16,7 +16,7 @@ const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream
 // The question a pick makes when its repository is not in the config.
 const repoQuestion = ({ title, repo, known = [] }, again = false) => ({
   text: `${again ? 'Your answer did not name a repository in the list. ' : ''}File under which repository? The finding "${title}" names ${repo}, and the config does not list it. Pick one.`,
-  choices: known.map(label => ({ label })), class: 'other', suggestion: known[0], evidence: [`${title}: names repository ${repo}`],
+  choices: known.map(label => ({ label, description: `The finding is filed as work in ${label}.` })), class: 'other', suggestion: known[0], evidence: [`${title}: names repository ${repo}`],
 });
 
 // The repository paths a ticket's text names: words with a slash or a file extension, never a link.
@@ -86,7 +86,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // its finding entry is the hold.
         if (kindOf(e) === 'billing') {
           if (!billingHold(db, ticket.repo)) {
-            const round = await raise(db, ticket.id, { text: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: ['Billing fixed'], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
+            const round = await raise(db, ticket.id, { text: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: [{ label: 'Billing fixed', description: 'Work starts again there. Until then, none starts.' }], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
             db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
           }
           return failStep(db, run, sid, e, rules.classes);

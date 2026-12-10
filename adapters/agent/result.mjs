@@ -5,7 +5,8 @@
 import { SCHEMAS, assertValid } from '../../src/schema.mjs';
 
 export const CONTRACT = 'End with one line: RESULT: {"status":"done"|"blocked"|"failed","result":"<short result>"} ' +
-  '(add the fields the index file asks for). Use "blocked" when you need something you cannot get or a call only the owner can make: "result" is then your question to the owner, with a "suggestion" (your recommendation) and "evidence" (what you found that backs it; a question without both is refused), its "class" (money, client data, brand, security, release or other), "choices" and "attachments" (paths of files in your worktree, such as screenshots) when you have them.';
+  '(add the fields the index file asks for). Use "blocked" when you need something you cannot get or a call only the owner can make: "result" is then your question to the owner, with a "suggestion" (your recommendation) and "evidence" (what you found that backs it; a question without both is refused), its "class" (money, client data, brand, security, release or other), "choices" and "attachments" (paths of files in your worktree, such as screenshots) when you have them. ' +
+  'Every choice or finding the owner reads states its impact: each choice is {"label","description"}, and its description says what picking it changes for him, with a number (time, money, count, lines) when you have one, else the effect that is felt. Never invent a number. When he decides on several things, give one choice for each thing (never one "all of them" choice), set "multi": true, and give each choice its picture in "image" (a data address) when the thing can be seen.';
 
 export function parseResult(text) {
   const line = String(text).split('\n').filter(l => /^\s*RESULT:/.test(l)).at(-1);

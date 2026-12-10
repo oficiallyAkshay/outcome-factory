@@ -124,7 +124,7 @@ export function pickQuestion(findings, { again = false, repo = null } = {}) {
   const list = labelled(findings.map(f => { let k = f.key, n = 2; while (seen.has(k)) k = `${f.key}-${n++}`; seen.add(k); return { ...f, key: k }; }));
   return {
     text: `${again ? 'Your answer did not match a finding. ' : ''}The audit${repo ? ` of ${String(repo).split('/').pop()}` : ''} found ${list.length} thing${list.length === 1 ? '' : 's'} to fix. Pick the ones to fix, or pick none.`,
-    choices: [...list.map(f => { const d = plainOf(f, f.label); return d ? { label: f.label, description: d } : { label: f.label }; }), { label: NONE }, { label: ELSE, description: 'Type what to file instead' }],
+    choices: [...list.map(f => { const d = plainOf(f, f.label); return d ? { label: f.label, description: d } : { label: f.label }; }), { label: NONE, description: 'Nothing is filed. The findings stay unfixed.' }, { label: ELSE, description: 'Type what to file instead' }],
     multi: true, class: 'other', suggestion: list[0].label,
     evidence: list.map(f => `${f.label}: ${f.text}`),
     picks: list.map(({ key, label, title, text, plain, detail, repo, done, line }) => ({ key, label, title, text, ...(plain ? { plain } : {}), ...(detail ? { detail } : {}), ...(repo ? { repo } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}) })),

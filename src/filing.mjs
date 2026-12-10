@@ -200,7 +200,13 @@ export function namePicksPlan(plan, { sourceTitle, names = null }) {
 
 // Where the owner's picks are filed (owner ruling, 2026-12-09): into the ONE compound fix outcome the config names (`filing.compound`),
 // never a new top outcome per audit. With none named, or it closed, the outcome an earlier filing from this source made beside it, else a new one beside it.
+// A source that `filing.apart` names (or any ticket under it) keeps a fix outcome of its own, under that title, and never
+// feeds the compound (owner, 2026-12-09: the CI audit, the full audit and the design reviews each get their own).
 export function picksTarget(rules, db, source) {
+  for (let at = source, n = 0; at && n < 8; at = db.ticket(at)?.parent, n++) {
+    const title = rules?.filing?.apart?.[at];
+    if (title) return { into: db.tickets().find(t => open(t) && t.title?.endsWith(title))?.id ?? null, beside: true, title };
+  }
   const id = rules?.filing?.compound, t = id ? db.ticket(id) : null;
   if (t && open(t)) return { into: id, beside: false };
   return { into: fixOutcomeFor(db, source), beside: true };
@@ -236,10 +242,13 @@ export function itemPlan(item) {
 // for the outcome review of the outcome that holds the audit, which decides the shape. A `need` entry on the audit ticket with the
 // same round marks it filed (fileOutcome writes it).
 export const pickNeedKey = (ticket, round) => `need:pick:${ticket}:${round}`;
+// A pick is filed when its need record holds the plan it was filed by. A record with no plan was written for a pick that never got a
+// ticket (OSS-1824, 2026-12-09: only the first answered audit was filed); it is filed again and recorded under the ':again' key.
+export const pickFiled = (db, ticket, round) => db.entries(ticket, 'need').some(n => (n.key === pickNeedKey(ticket, round) && n.body?.plan) || n.key === `${pickNeedKey(ticket, round)}:again`);
 
 export function pendingPicks(db, outcome) {
   const out = [];
-  const walk = id => { for (const c of db.children(id)) { walk(c.id); for (const e of db.entries(c.id, 'pick')) if (!db.entries(c.id, 'need').some(n => n.key === pickNeedKey(c.id, e.body.round))) out.push(e.body); } };
+  const walk = id => { for (const c of db.children(id)) { walk(c.id); for (const e of db.entries(c.id, 'pick')) if (!pickFiled(db, c.id, e.body.round)) out.push(e.body); } };
   walk(outcome);
   return out;
 }
@@ -289,7 +298,7 @@ export function pendingByHolder(db) {
   const out = new Map();
   for (const e of db.keyed('picked:')) {
     const b = e.body;
-    if (!b?.ticket || db.entries(b.ticket, 'need').some(n => n.key === pickNeedKey(b.ticket, b.round))) continue;
+    if (!b?.ticket || pickFiled(db, b.ticket, b.round)) continue;
     const holder = db.ticket(b.ticket)?.parent;
     if (!holder || !db.ticket(holder)) continue;
     if (!out.has(holder)) out.set(holder, []);

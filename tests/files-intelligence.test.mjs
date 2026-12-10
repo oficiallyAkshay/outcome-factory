@@ -375,3 +375,14 @@ test('the owner\'s picks are filed into the one compound fix outcome the config 
   const astra = kids.find(k => k.id !== 'X-2');
   assert.deepEqual(w.db.children(astra.id).map(t => t.title).sort(), ['CI runs no leak scan', 'The repository has no SECURITY.md']);
 });
+
+test('a source named in filing.apart keeps a fix outcome of its own, never the compound, and later picks extend it', async () => {
+  const w = world({ rules: { filing: { compound: 'X-1', apart: { 'C-1': 'CI audit findings are fixed' } } } });
+  w.db.upsertTicket({ id: 'X-1', source: 'test', title: 'Every audit finding is fixed', job: 'review', intent: 'open', body: 'Goal.\n\n## Done when\n- Fixed' });
+  await audited(w);
+  await review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'x' }] }).go();
+  assert.deepEqual(w.db.children('X-1'), []);
+  const own = w.db.tickets().filter(t => t.title === 'CI audit findings are fixed');
+  assert.equal(own.length, 1);
+  assert.ok(w.db.children(own[0].id).length);
+});
