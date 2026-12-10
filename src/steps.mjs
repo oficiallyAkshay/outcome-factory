@@ -3,6 +3,7 @@ import { resolve as resolvePath } from 'node:path';
 import { exec } from '../adapters/exec.mjs';
 import { raise, choiceOf } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
+import { choiceFaults, askAgain } from './choice-rules.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
 import { fileTree } from './outcome-file.mjs';
@@ -25,10 +26,12 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
   if (a) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
   const make = Object.values(outputs).find(o => o?.attachments?.length);
   const dir = make && (await adapters.agent?.dir?.({ run, ticket }));
+  // A redo (a merge of main) may name no picture: the newest pictures any run of this ticket kept go with the question.
+  const kept = make ? [] : db.runsOf(ticket.id).flatMap(r => db.runInputs(r.id)).filter(i => i.role === 'pictures').slice(-1).flatMap(i => JSON.parse(String(db.blob(i.hash).data)));
   throw Object.assign(new Error(`pull request ${n} waits for the owner's yes`), { blocked: true, question: { approval, class: 'brand',
     text: `This change is for your look. Merge it? ${ticket.title ?? ticket.id}`,
     choices: [{ label: 'Merge it', description: 'The change goes live as shown.' }, { label: 'Do not merge', description: 'Nothing changes. The run stops.' }],
-    suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [] } });
+    suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [], ...(kept.length ? { attachments: kept } : {}) } });
 }
 
 const MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60;
@@ -153,6 +156,12 @@ export function builtins(adapters, rules = {}) {
 // An error the review step is sent back for once: `reask` is the instruction its agent reads on the second try.
 const reask = (message, text) => Object.assign(new Error(message), { reask: text });
 
+// A review's question that bundles its choices goes back to the review step (src/choice-rules.mjs); with no redo left the step fails.
+function refuseChoices(q) {
+  const faults = choiceFaults(q, { strict: true });
+  if (faults.length) throw reask(`the review's question was refused: ${faults.join('; ')}`, `${askAgain(q.text, faults)} Send the whole RESULT line again.`);
+}
+
 // met: the outcome closes, with its gates, and the blocks it holds are released. ask: the question goes on the outcome. more: each ticket
 // is made once per run, under the outcome, with its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner.
 async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds = REVIEW_ROUNDS } = {}) {
@@ -193,6 +202,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const accounted = new Set(plans.filter(x => x.ok).flatMap(x => [...accountedKeys(x.plan)]));
     const missing = plans.some(x => x.ok && usesCovers(x.plan)) ? owed.filter(k => !accounted.has(k)) : [];
     if (missing.length && !asked) throw reask(`the plan leaves out picked findings: ${missing.join(', ')}`, `Your plan does not account for these picked findings: ${missing.join(', ')}. Cover each in a ticket's \`covers\`, list it in \`skipped\` (with why), or ask about it in \`ask\`. Send the whole RESULT line again.`);
+    // A question in the plan is checked before anything is filed, so a refused one leaves no half-filed plan.
+    for (const x of plans) if (x.ok && x.plan.ask) refuseChoices(x.plan.ask);
     const filed = [], refused = [];
     // A plan for the owner's picks (a filing-only run, or a plan that accounts for a pick) is the fixing goal: it sits BESIDE this
     // outcome, extends the fix outcome an earlier filing made, and files approved work (owner, 2026-12-09).
@@ -211,7 +222,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       if (!ok || !plan.ask) continue;
       const key = `asked:${run}:${i}`;
       if (db.entries(ticket.id, 'note').some(e => e.key === key)) continue;
-      await raise(db, ticket.id, { text: plan.ask.text, choices: plan.ask.choices ?? [], suggestion: plan.ask.suggestion, evidence: plan.ask.evidence, class: 'other' }, adapters, rules);
+      await raise(db, ticket.id, { text: plan.ask.text, choices: plan.ask.choices ?? [], suggestion: plan.ask.suggestion, evidence: plan.ask.evidence, multi: plan.ask.multi === true, class: 'other' }, adapters, rules);
       db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text: `Asked the owner instead of filing: ${(plan.ask.covers ?? []).join(', ') || plan.ask.text.slice(0, 80)}` } });
     }
     // A pick the plan left out (after the re-ask) is filed by the fallback.
@@ -243,7 +254,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   }
   if (r.verdict === 'ask') {
     const q = r.question ?? {};
-    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, command: q.command, commands: q.commands }, adapters, rules);
+    refuseChoices({ ...q, text: q.text ?? r.result });
+    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, command: q.command, commands: q.commands }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
   if (r.verdict !== 'more') throw reask('the review gave no verdict: met, more, ask or files', 'Your RESULT had no verdict. End with a verdict of met, more, ask or files.');
@@ -252,7 +264,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (!r.tickets?.length) {
     const unmet = judged.filter(l => l.state !== 'met');
     if (!unmet.length) {
-      await raise(db, ticket.id, { text: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
+      await raise(db, ticket.id, { quoted: true, text: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
         choices: [{ label: 'Review again', description: 'One more review run. No ticket is filed until it names one.' }], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
       return { verdict: 'ask', keepOpen: true };
     }

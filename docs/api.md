@@ -219,6 +219,25 @@ choice the question does not offer or for neither a choice nor text. A free note
 
 Claim-to-done is `ended - started` of runs that ended `done`, newest first: the last 5, then the 5 before.
 
+## Meters
+
+`GET /api/meters` reads the machine the engine runs on. Values are read when asked and kept for a few seconds; nothing runs on a timer.
+
+```json
+{
+  "host": { "cores": 12 },
+  "cpu": { "busy": 30 },
+  "load": { "one": 5.1, "five": 6.0, "fifteen": 6.4 },
+  "memory": { "total": 17179869184, "free": 8589934592 },
+  "disk": { "total": 494384795648, "free": 43227361280 },
+  "thermal": { "state": "cool", "since": 1796860800000, "exact": true, "from": "engine" },
+  "units": { "total": 400, "left": 135, "used": 165, "unread": 100, "accounts": [], "out": [] },
+  "credit": { "usd": 120.5, "keys": [{ "label": "1", "usd": 120.5, "nextAt": null }] }
+}
+```
+
+`thermal` comes from the load guard unless the config names a source. `units` and `credit` are present only with a source under `meters` in the config (see the template README); until the first answer they say `{ "reading": true }`, and a source that cannot be read says `{ "error": "..." }` in a fixed sentence. A source's period is `everySec` (units 120 s, credit 600 s, thermal 10 s). `procs` lists the five programs using the most processor and memory, by name only.
+
 ## Stream
 
 `GET /api/stream` keeps the connection open and sends one message per changed row:

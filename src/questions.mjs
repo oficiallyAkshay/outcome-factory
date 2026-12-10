@@ -3,6 +3,7 @@
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
 import { approvalKey, refusal, KEY_SHAPES, screenText } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
+import { choiceFaults } from './choice-rules.mjs';
 
 const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
@@ -38,21 +39,44 @@ export function tidyQuestion(text) {
   return kept.join('\n');
 }
 
+// An agent's question has a short title (owner, 2026-12-09: "god awful long unredable question title"). A paragraph is split: the first
+// question that fits is the title (else the first sentence, cut at a word), and the rest is the first evidence. `asked` keeps the whole
+// words, for the agent that reads the answer.
+export const TITLE_CHARS = 120;
+export function titled(q) {
+  const cmds = commandsOf(q);
+  const whole = tidyQuestion(cmds.length ? plainTitle(q.text, cmds) : q.text);
+  if (whole.length <= TITLE_CHARS && !whole.includes('\n')) return q;
+  const parts = whole.split(/\n|(?<=[.?!])\s+(?=[A-Z("'])/);
+  const at = parts.findIndex(p => p.endsWith('?') && p.length <= TITLE_CHARS);
+  const head = parts[Math.max(at, 0)];
+  const short = head.length <= TITLE_CHARS;
+  const title = short ? head : `${head.slice(0, TITLE_CHARS - 3).replace(/\s+\S*$/, '')}...`;
+  const rest = short ? parts.filter((p, i) => i !== Math.max(at, 0)).join(' ') : whole;
+  return { ...q, text: title, asked: whole, evidence: [rest, ...[q.evidence ?? []].flat()].filter(Boolean) };
+}
+
 // A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and returns the open round.
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
 // screen: the approval key of an outbound screen stop; its answer approves those lines only.
-export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, command = null, commands = null, class: cls, classes }) {
+// quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
+// A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
+export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, command = null, commands = null, class: cls, classes }) {
   const cmds = commandsOf({ commands, command });
   if (cmds.length) text = plainTitle(text, cmds);
-  const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c));
+  // `visible` is the picture check's word, not the question's, and an address past the schema's limit is no picture: either one
+  // would fail the schema and the run, so the question is stored without it.
+  const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c && (({ visible, image, ...kept }) => (image === undefined || image?.length > 1_500_000 ? kept : { ...kept, image }))(c)));
   // The open-question check and the new question are one transaction: two asks at once make one question.
   return db.tx(() => {
     const open = db.openQuestion(ticket);
     if (open) return open.round;
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
+    const faults = picks || screen || approval || cap || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi });
+    if (faults.length) throw Object.assign(new Error(`the question is refused: ${faults.join('; ')}`), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
-    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
     db.refreshStage(ticket);
     return round;
   });
@@ -122,7 +146,7 @@ export function answer(db, ticket, { round, choice = null, text = '', note }) {
     const named = choiceOf(q.body, { choice, text });
     db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice: named ?? choice, text } : { choice: named ?? choice, text, note }, key: `a:${ticket}:${round}` });
     // The runner writes the same key for a step that waited on this round, so the two never both deliver.
-    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.text, named ?? choice, text) } });
+    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? q.body.text, named ?? choice, text) } });
     db.refreshStage(ticket);
     return true;
   });
@@ -268,6 +292,8 @@ export function rewriteQuestion(db, ticket, { round, text, choices, suggestion, 
     const cmds = Array.isArray(commands) ? commandsOf({ commands }) : commandsOf({ commands: open.body.commands, command: open.body.command });
     const title = cmds.length ? plainTitle(text, cmds) : text.trim();
     if (!title) throw refuse(400, 'text must say in plain words what to do, without the command');
+    const faults = choiceFaults({ text: title, choices: next, multi: typeof multi === 'boolean' ? multi : open.body.multi === true });
+    if (faults.length) throw refuse(400, `the question is refused: ${faults.join('; ')}`);
     db.setQuestionView(ticket, round, { ...(db.questionView(ticket, round) ?? {}), text: title, ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), choices: next, suggestion: sug, evidence: ev, ...(typeof multi === 'boolean' ? { multi } : {}), ...(picks.length ? { picks } : {}) });
     db.addEntry({ ticket, kind: 'note', key: `q-rewrite:${ticket}:${round}:${db.now()}`, body: { text: `The question of round ${round} was written again in plain words. It first read: ${String(open.body.text ?? '').replace(/\s+/g, ' ').slice(0, 300)}` } });
     db.refreshStage?.(ticket);

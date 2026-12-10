@@ -55,6 +55,12 @@ export const envNames = name => {
   return [...new Set([name, `OF_${up}`, up])];
 };
 
+// The load guard's one rule, also read by the machine meters: load is per core, freeRatio is free memory of the total.
+export function busyReason({ load, freeRatio }, { maxLoad = 1.75, minFree = 0.05 } = {}) {
+  return load > maxLoad ? `cpu load ${load.toFixed(2)} per core > ${maxLoad}`
+    : freeRatio < minFree ? `free memory ${(freeRatio * 100).toFixed(1)}% < ${minFree * 100}%` : null;
+}
+
 export function createPlatform({
   os = nodeOs.platform(), home = nodeOs.homedir(), run = exec, env = process.env, spawnImpl = spawn,
   sys = nodeOs, uid = nodeOs.userInfo().uid, pid = process.pid,
@@ -157,11 +163,10 @@ export function createPlatform({
   }
 
   // maxLoad 1.75 per CPU: a Mac in normal use stays under it. minFree is a share of the total memory.
-  async function busy({ maxLoad = 1.75, minFree = 0.05 } = {}) {
+  async function busy(limits) {
     const load = sys.loadavg()[0] / Math.max(1, sys.cpus().length);
     const freeRatio = (await freeBytes()) / sys.totalmem();
-    const reason = load > maxLoad ? `cpu load ${load.toFixed(2)} per core > ${maxLoad}`
-      : freeRatio < minFree ? `free memory ${(freeRatio * 100).toFixed(1)}% < ${minFree * 100}%` : null;
+    const reason = busyReason({ load, freeRatio }, limits);
     return { busy: !!reason, reason, load, freeRatio };
   }
 
@@ -191,5 +196,5 @@ export function createPlatform({
     get holds() { return holds; },
   };
 
-  return { os, logPath, secret, envSecret, service, rotateLog, busy, awake };
+  return { os, logPath, secret, envSecret, service, rotateLog, busy, freeBytes, awake };
 }
