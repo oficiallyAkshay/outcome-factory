@@ -1,38 +1,21 @@
-/* Vision 1: ten ahead, one for you. Prefix v1. */
+/* Vision 1: The thought. Kinetic typography, one sentence that keeps branching. Prefix v1. */
 .vh { font-size: clamp(40px, 6.4vw, 96px); font-weight: 600; letter-spacing: -.045em; line-height: .98; text-align: center; color: #f2efe9; }
 .vision1 { width: 100%; max-width: 1280px; margin: clamp(22px, 4vh, 40px) auto 0; font-family: "Inter Var", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
-.v1-stage { position: relative; width: 100%; height: 560px; background: #050505; border: 1px solid #26241f; border-radius: 14px; overflow: hidden; transition: opacity .6s; }
-.v1-world { position: absolute; left: 0; top: 0; width: 1280px; height: 560px; transform-origin: 0 0; }
-.v1-world, .v1-world * { box-sizing: border-box; }
-.v1-wires { position: absolute; left: 0; top: 0; width: 1280px; height: 560px; overflow: visible; pointer-events: none; }
-.v1-wires path { fill: none; stroke: #34343A; stroke-width: 1.5px; stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset .5s cubic-bezier(.3,0,.1,1), stroke .6s; }
-.v1-wires path.on { stroke-dashoffset: 0; }
-.v1-wires path.fed { stroke: #4f7a4f; }
-.v1-hd { position: absolute; top: 58px; width: 100px; text-align: center; font-size: 13.5px; line-height: 16px; color: #8A8F98; opacity: 0; transition: opacity .5s; }
-.v1-hd.on { opacity: 1; }
-.v1-c { position: absolute; width: 100px; height: 52px; background: #141516; border: 1px solid #2c2e34; border-radius: 8px; color: #F7F8F8; opacity: 0; transform: translateX(-34px) scale(.92); transition: opacity .5s cubic-bezier(.3,0,.1,1), transform .5s cubic-bezier(.3,0,.1,1), border-color .4s, background-color .4s; }
-.v1-c.in { opacity: .42; transform: none; }
-.v1-c.run, .v1-c.amber, .v1-c.done { opacity: 1; }
-.v1-c.run { border-color: #78B778; box-shadow: 0 0 0 1px #78B778 inset; }
-.v1-c.amber { border-color: #E0A458; box-shadow: 0 0 0 1px #E0A458 inset; }
-.v1-c.done { border-color: #2c2e34; }
-.v1-t { position: absolute; left: 8px; right: 6px; top: 9px; font-size: 13.5px; line-height: 17px; font-weight: 500; white-space: nowrap; overflow: hidden; letter-spacing: -.012em; }
-.v1-q { position: absolute; left: 8px; bottom: 9px; display: flex; gap: 5px; }
-.v1-q i { width: 12px; height: 12px; border-radius: 3px; background: #191A1B; box-shadow: inset 0 0 0 1px #3E3E44; transition: background-color .35s, box-shadow .35s; }
-.v1-c.run .v1-q i.f { background: #78B778; box-shadow: inset 0 0 0 1px #78B778; }
-.v1-c.amber .v1-q i.f { background: #E0A458; box-shadow: inset 0 0 0 1px #E0A458; }
-.v1-c.done .v1-q i, .v1-c.done .v1-q i.f { background: #2A2E35; box-shadow: inset 0 0 0 1px #2A2E35; }
-.v1-ck { position: absolute; right: 8px; bottom: 9px; width: 14px; height: 14px; border-radius: 3px; background: #2A2E35; opacity: 0; transition: opacity .35s; }
-.v1-ck::after { content: ""; position: absolute; left: 4.5px; top: 1.5px; width: 4px; height: 8px; border: solid #C9D1DD; border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.v1-c.done .v1-ck { opacity: 1; }
-.v1-c.goal { height: 64px; opacity: 1; transform: none; border-color: #4a4d56; }
-.v1-c.goal .v1-t { white-space: normal; font-size: 14px; line-height: 18px; font-weight: 600; top: 11px; }
-.v1-ring { position: absolute; width: 112px; height: 64px; border: 2px solid #f2efe9; border-radius: 12px; opacity: 0; pointer-events: none; transition: left 1s cubic-bezier(.3,0,.1,1), top 1s cubic-bezier(.3,0,.1,1), opacity .5s; }
-.v1-ring.on { opacity: 1; }
-.v1-ring.pulse { animation: v1pulse .8s cubic-bezier(.3,0,.1,1); }
-@keyframes v1pulse { 0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(242,239,233,.5); } 50% { transform: scale(1.12); box-shadow: 0 0 0 10px rgba(242,239,233,0); } 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(242,239,233,0); } }
-.v1-ring b { position: absolute; left: 8px; top: -11px; padding: 0 6px; background: #050505; font-size: 13px; line-height: 20px; font-weight: 600; color: #f2efe9; }
-.v1-ctr { position: absolute; right: 16px; top: 14px; height: 30px; padding: 0 14px; display: inline-flex; align-items: center; border-radius: 15px; background: #191A1B; border: 1px solid #34343A; color: #F7F8F8; font-size: 14px; font-weight: 560; font-variant-numeric: tabular-nums; white-space: nowrap; opacity: 0; transition: opacity .5s; z-index: 5; }
-.v1-ctr.on { opacity: 1; }
+.v1-stage { position: relative; width: 100%; height: 560px; background: #050505; border: 1px solid #26241f; border-radius: 14px; overflow: hidden; transition: opacity .7s; }
+.v1-svg { position: absolute; left: 0; top: 20px; width: 100%; height: 520px; overflow: visible; }
+.v1-ln { fill: none; stroke: #3a3832; stroke-width: 1.5px; stroke-linecap: round; transition: stroke-dashoffset .12s linear; }
+.v1-tx { font-family: "Inter Var", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; font-weight: 500; letter-spacing: -.012em; transition: fill .6s; }
+.v1-tx.done { fill: #8fd08e !important; }
+.v1-tx.amber { fill: #E0A458 !important; animation: v1amber 1.5s ease-in-out infinite; }
+@keyframes v1amber { 50% { opacity: .55; } }
+.v1-st { fill: none; stroke: #8fd08e; stroke-width: 1.6px; stroke-linecap: round; transition: stroke-dashoffset .55s cubic-bezier(.3,0,.1,1), opacity .6s; }
+.v1-yours { font-size: 14px; font-weight: 600; font-style: italic; fill: #E0A458; letter-spacing: .02em; transition: opacity .4s; }
+.v1-cr { fill: #f2efe9; animation: v1blink 1s steps(1) infinite; }
+.v1-cr.amber { fill: #E0A458; }
+@keyframes v1blink { 50% { opacity: 0; } }
+.v1-cl { transition: opacity .9s; }
+.v1-fin .v1-cl:not(.v1-root) { opacity: .25; }
+.v1-fin .v1-root .v1-ln { opacity: 0; transition: opacity .6s; }
+.v1-shipped { font-weight: 600; fill: #8fd08e; opacity: 0; transition: opacity .8s; letter-spacing: -.02em; }
 .v1-cap { margin-top: 20px; min-height: 30px; text-align: center; font-size: clamp(16px, 1.6vw, 21px); color: #cfcac1; letter-spacing: -.01em; transition: opacity .3s; }
 .v1-still * { transition: none !important; animation: none !important; }
