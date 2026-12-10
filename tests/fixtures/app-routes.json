@@ -18,6 +18,10 @@
     },
     {
       "method": "GET",
+      "path": "/api/meters"
+    },
+    {
+      "method": "GET",
       "path": "/api/metrics"
     },
     {
