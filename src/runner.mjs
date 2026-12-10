@@ -24,6 +24,17 @@ const namedPaths = text => [...new Set(String(text).split(/[\s`'"()<>,;]+/)
   .map(w => w.replace(/[.:]+$/, '')).filter(w => !w.includes('://') && /^[\w.-]+(\/[\w.-]*)*$/.test(w) && (w.includes('/') || /\w\.[a-z]{1,5}$/i.test(w))))];
 
 
+// Did a build change nothing? A ticket with no repository has nothing to push. Else the ticket's branch is compared with its
+// base, as the push step does. A read that fails says no: the push step then reads it again, and no work is skipped.
+async function changedNothing(adapters, ticket, out, step) {
+  if (adapters.githubFor && !ticket.repo) return true;
+  try {
+    const hub = adapters.githubFor?.(ticket) ?? adapters.github;
+    const branch = step.branch ?? out.branch ?? branchFor(ticket.id, adapters.agent?.branchPrefix);
+    return (await hub?.changed?.({ branch, base: step.base, cwd: step.cwd, ticket: ticket.id })) === false;
+  } catch { return false; }
+}
+
 // The kind of a step's error decides retry or stop: transient (the step waits and tries again), conflict and checks-failed (the run goes
 // back to fix them), billing (the repository takes no new work until the owner answers), refused (a push the remote turned away),
 // silent (hung) or fatal. An adapter sets the kind on its error; an error with none is fatal.
@@ -243,9 +254,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A plain "no findings" is recorded, so the card shows why the audit ended with no question (never a silent done).
         if (required && !found.length) db.addEntry({ ticket: ticket.id, kind: 'note', key: `no-findings:${run}`, body: { text: `No findings. ${String(out?.result ?? '').replace(/\s+/g, ' ').slice(0, 400)}`.trim() } });
         const gatedBy = found.length ? { result: out?.result } : null; // the text the gate reads, before the cap cuts it
+        // A build that returns a findings list and changed nothing is a read-only piece of work: its findings are the owner's to pick,
+        // and with an empty list it ends. Neither has anything to push.
+        const push = step.kind === 'agent' && Array.isArray(out?.findings) && out.status === 'done' ? runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push') : null;
+        const readOnly = !!push && await changedNothing(adapters, db.ticket(ticket.id) ?? ticket, out, push);
         out = capOutput(out, cap);
-        if (required && !found.length && out && typeof out === 'object') out = { ...out, noChange: true };
-        if (found.length && (required || await pickGated(adapters, ticket, runbook, gatedBy))) {
+        if ((required || readOnly) && !found.length && out && typeof out === 'object') out = { ...out, noChange: true };
+        if (found.length && (required || readOnly || await pickGated(adapters, ticket, runbook, gatedBy))) {
           const round = await raise(db, ticket.id, pickQuestion(found, { repo: ticket.repo }), adapters, rules);
           db.setStep(run, sid, 'waiting', { picks: { round, out } });
           return { state: 'waiting', step: sid, asked: round };
