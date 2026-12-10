@@ -92,7 +92,7 @@ export function builtins(adapters, rules = {}) {
     'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const n = pullOf(db, run);
-      const { state, conflicting, behind, clean, mergeState, checks, branch, head } = await hub(ticket).pr(n);
+      const { state, conflicting, behind, checks, branch, head } = await hub(ticket).pr(n);
       if (state === 'merged') { db.clearAlarm(`merge-stuck:${ticket.id}`); if (branch) await hub(ticket).deleteBranch?.(branch); return true; }
       if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
       if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
@@ -131,10 +131,10 @@ export function builtins(adapters, rules = {}) {
         if (!a.count) db.alarm({ key, until: db.now() + minutes * 60000 });
         return !!a.count && db.now() >= a.until;
       };
-      let why = checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}` : `the host says ${String(mergeState ?? 'nothing').toLowerCase()}`;
+      let why = checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}` : 'the host does not merge it';
       const armed = Object.values(outputs).some(o => o === 'armed' || o === MERGE_LATER);
-      if (armed && clean && !checks.pending.length && !checks.failing.length && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES)) {
-        try { await hub(ticket).mergeNow?.(n); }
+      if (armed && !checks.pending.length && !checks.failing.length && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES)) {
+        try { const said = await hub(ticket).mergeIfReady?.(n); if (said && said !== 'merged') why = said; }
         catch (e) { if (e.kind === 'transient') throw e; why = e.message; }
       }
       if (past(`held:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}` });
