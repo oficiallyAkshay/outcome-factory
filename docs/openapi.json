@@ -46,11 +46,15 @@
           "line": { "type": "integer", "description": "Its place in the Done-when list, from 1." },
           "text": { "type": "string", "description": "The line's short title: the list item's text." },
           "detail": { "type": ["string", "null"], "description": "The line's longer description: the indented rows under the list item in the ticket text, joined with a space; null when it has none. Changing it alone does not reopen the line." },
-          "state": { "type": "string", "enum": ["open", "met", "not met"] },
+          "state": { "type": "string", "enum": ["open", "met", "wait", "not met"], "description": "wait: the value is not there yet; the engine looks again at next, or on a wake event, until due." },
           "value": { "type": ["string", "null"] },
           "evidence": { "type": ["string", "null"] },
           "run": { "type": ["string", "null"], "description": "The review run that judged it." },
-          "at": { "type": ["integer", "null"] }
+          "at": { "type": ["integer", "null"] },
+          "method": { "type": ["string", "null"], "description": "How the review measured the value; the next look measures the same way." },
+          "next": { "type": ["integer", "null"], "description": "A line at wait: when the next look is due (ms since the epoch)." },
+          "wake": { "type": ["string", "null"], "description": "A line at wait: the events that start the next look early, as JSON {events, ticket}." },
+          "due": { "type": ["integer", "null"], "description": "The line's date (ms since the epoch): from its text, else 30 days after it was stored. Null once the owner stopped watching it." }
         }
       },
       "Ticket": {

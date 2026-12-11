@@ -62,7 +62,7 @@ export function titled(q) {
 // screen: the approval key of an outbound screen stop; its answer approves those lines only.
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
 // A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
-export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, command = null, commands = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, command = null, commands = null, watch = null, class: cls, classes }) {
   const cmds = commandsOf({ commands, command });
   if (cmds.length) text = plainTitle(text, cmds);
   // `visible` is the picture check's word, not the question's, and an address past the schema's limit is no picture: either one
@@ -78,10 +78,10 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     if (open) return open.round;
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
-    const faults = picks || screen || approval || cap || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
+    const faults = picks || screen || approval || cap || watch || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
     if (faults.length) throw Object.assign(new Error(`the question is refused: ${faults.join('; ')}`), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
-    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
     db.refreshStage(ticket);
     return round;
   });
@@ -357,9 +357,9 @@ export const sendBack = (error, ticket, round, { choice = null, words = '' } = {
 });
 
 // The questions of a ticket the owner already answered, for the rule that he is never asked the same thing twice (src/choice-rules.mjs).
-// An outbound-screen stop, a merge approval and a round cap are the engine's own and are bound to their own change.
+// An outbound-screen stop, a merge approval, a round cap and a watch's last look are the engine's own and are bound to their own change.
 export function answeredAsks(db, ticket) {
-  return db.entries(ticket, 'question').filter(q => !q.body?.screen && !q.body?.approval && !q.body?.cap).flatMap(q => {
+  return db.entries(ticket, 'question').filter(q => !q.body?.screen && !q.body?.approval && !q.body?.cap && !q.body?.watch).flatMap(q => {
     const a = db.entries(ticket, 'answer').find(x => x.round === q.round);
     if (!a) return [];
     const shown = { ...q.body, ...(db.questionView?.(ticket, q.round) ?? {}) };

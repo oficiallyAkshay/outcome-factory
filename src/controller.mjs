@@ -10,6 +10,7 @@ import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason } from './router.mjs';
+import { watchDue } from './watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, settleClosedAsk } from './questions.mjs';
@@ -522,6 +523,9 @@ export function createController(db, cfg) {
       if (h?.child) at.push(now + (h.cancelAt ? Math.max(0, h.cancelAt + pol('cancelKill') + 1 - Date.now()) : 0));
       else if (!h) at.push(r.claim_until ?? 0);
     }
+    // A watched outcome's next look (src/watch.mjs) starts a review with no event to wake the loop.
+    const watch = paused || idle ? null : watchDue(db);
+    if (watch != null) at.push(watch);
     let wanted;
     const moves = mover();
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
