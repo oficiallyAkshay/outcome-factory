@@ -24,7 +24,7 @@ const KIDS = [
 ];
 const SPEC = { key: 'k1', parent: 'C-1', title: 'Fix the leaks', why: 'Close every leak found.', children: KIDS, source: 'C-2', answer: 'yes, file them', line: 1 };
 
-test('fileOutcome files a head under the parent that holds the goal and one Done-when line per child, never the work', async () => {
+test('fileOutcome files a head under the parent that holds the goal and one Done-when line for the head (a line holds many tickets), never the work', async () => {
   const { db, adapters, rules } = world();
   const r = await fileOutcome(db, adapters, rules, SPEC);
   const h = db.ticket(r.head);
@@ -33,7 +33,7 @@ test('fileOutcome files a head under the parent that holds the goal and one Done
   assert.equal(h.job, 'review');
   assert.equal(h.intent, 'open');
   assert.equal(h.line, 1, 'the head serves the parent line it names');
-  assert.deepEqual(doneWhenDetail(h.body).map(l => l.text), ['Fixed: Rotate the leaked key', 'Fixed: Add a leak scan to CI']);
+  assert.deepEqual(doneWhenDetail(h.body).map(l => l.text), ['Fix the leaks']);
   assert.doesNotMatch(h.body, /sits in the history/, 'the work is in the children');
 });
 
@@ -41,7 +41,7 @@ test('each child of a filed outcome serves a line, has its own Done-when, its re
   const { db, adapters, rules } = world();
   const r = await fileOutcome(db, adapters, rules, SPEC);
   const kids = r.children.map(id => db.ticket(id));
-  assert.deepEqual(kids.map(k => [k.parent, k.line, k.repo, k.intent, k.job, k.blockers]), [[r.head, 1, 'ensemble', 'open', 'build', []], [r.head, 2, 'astra', 'open', 'build', []]]);
+  assert.deepEqual(kids.map(k => [k.parent, k.line, k.repo, k.intent, k.job, k.blockers]), [[r.head, 1, 'ensemble', 'open', 'build', []], [r.head, 1, 'astra', 'open', 'build', []]]);
   assert.deepEqual(doneWhenDetail(kids[0].body).map(l => l.text), ['The key is rotated', 'The old key is refused']);
   assert.match(doneWhenDetail(kids[1].body)[0].text, /a check proves it/, 'the fallback line when the child names none');
 });
@@ -168,23 +168,43 @@ test('the owner\'s pick is filed as a fixing outcome beside the audit conductor 
   assert.equal(head.parent ?? null, db.ticket('C-1').parent ?? null, 'beside the conductor');
   const [repo] = db.children(head.id);
   assert.equal(repo.title, 'Fix Ensemble findings');
-  assert.deepEqual(db.children(repo.id).map(k => [k.title, k.line]), [['A key leaked', 1], ['A port is open', 2]]);
+  assert.deepEqual(db.children(repo.id).map(k => [k.title, k.line]), [['A key leaked', 1], ['A port is open', 1]]);
   const [need] = db.entries('C-2', 'need');
   assert.deepEqual([need.body.kind, need.body.source, need.body.answer, need.body.outcome], ['new-outcome', 'C-2', 'a-leak; b-port', head.id]);
 });
 
-test('a child serves a line of its own head even when the head has more lines than the outcome above it', async () => {
+test('a child serves a line of its own head even when the head has more lines than the outcome above it, and with no lines named every child serves the head\'s one line', async () => {
   const { db, adapters, rules } = world(); // the conductor has two lines; the head below has three
   const kids = ['one', 'two', 'three'].map(k => ({ key: k, title: `Fix ${k}`, body: k }));
   const r = await fileOutcome(db, adapters, rules, { ...SPEC, children: kids });
-  assert.deepEqual(r.children.map(id => db.ticket(id).line), [1, 2, 3]);
+  assert.deepEqual(r.children.map(id => db.ticket(id).line), [1, 1, 1]);
+  assert.deepEqual(doneWhenDetail(db.ticket(r.head).body).map(l => l.text), ['Fix the leaks'], 'a new head with no lines gets one line');
 });
 
 test('a reused head on the local board gains the new Done-when lines', async () => {
   const { db, adapters, rules } = world();
-  const first = await fileOutcome(db, adapters, rules, SPEC);
-  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', reuse: first.head, children: [{ key: 'c', title: 'Close the open port', body: 'Port 22.' }] });
+  const first = await fileOutcome(db, adapters, rules, { ...SPEC, lines: ['Rotate the leaked key', 'Scan in CI'], children: KIDS.map((k, i) => ({ ...k, line: i + 1 })) });
+  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', reuse: first.head, lines: ['Close the open port'], children: [{ key: 'c', title: 'Close the open port', body: 'Port 22.', line: 1 }] });
   assert.equal(second.head, first.head);
-  assert.deepEqual(doneWhenDetail(db.ticket(first.head).body).map(l => l.text), ['Fixed: Rotate the leaked key', 'Fixed: Add a leak scan to CI', 'Fixed: Close the open port']);
+  assert.deepEqual(doneWhenDetail(db.ticket(first.head).body).map(l => l.text), ['Rotate the leaked key', 'Scan in CI', 'Close the open port']);
   assert.equal(db.ticket(second.children[0]).line, 3);
+});
+
+test('a reused head whose plan repeats an existing line is not given it twice: a ticket on the repeated text serves the existing line, a ticket on the new line gets the appended number', async () => {
+  const { db, adapters, rules } = world();
+  const first = await fileOutcome(db, adapters, rules, { ...SPEC, lines: ['Rotate the leaked key', 'Scan in CI'], children: KIDS.map((k, i) => ({ ...k, line: i + 1 })) });
+  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', reuse: first.head, lines: ['Scan in CI', 'Close the open port'],
+    children: [{ key: 'x', title: 'Scan the second repository in CI', body: 'No scan.', line: 1 }, { key: 'y', title: 'Close the open port', body: 'Port 22.', line: 2 }] });
+  assert.equal(second.head, first.head);
+  assert.deepEqual(doneWhenDetail(db.ticket(first.head).body).map(l => l.text), ['Rotate the leaked key', 'Scan in CI', 'Close the open port']);
+  assert.deepEqual(second.children.map(id => db.ticket(id).line), [2, 3]);
+});
+
+test('a head with exactly one Done-when line ties a ticket that names no line to it', async () => {
+  const { db, adapters, rules } = world();
+  const r = await fileOutcome(db, adapters, rules, { ...SPEC, lines: ['Every leak is fixed'], children: KIDS });
+  assert.deepEqual(r.children.map(id => db.ticket(id).line), [1, 1]);
+  const again = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', reuse: r.head, children: [{ key: 'c', title: 'Close the open port', body: 'Port 22.' }] });
+  assert.deepEqual(doneWhenDetail(db.ticket(r.head).body).map(l => l.text), ['Every leak is fixed']);
+  assert.equal(db.ticket(again.children[0]).line, 1, 'a reused head holding one line serves it too');
 });

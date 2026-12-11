@@ -234,7 +234,8 @@ test('every filed title, head and leaf, is a readable sentence-case title, never
   assert.deepEqual([r.head, ...r.children].map(id => w.db.ticket(id).title), ['Make the version check strict', 'Make the version check require a newer version', 'Lowercase sentence stays']);
   assert.equal(readable('no-security-policy'), 'No security policy');
   assert.equal(readable('Already a Sentence.'), 'Already a Sentence.');
-  assert.deepEqual(w.db.ticket(r.head).body.match(/Fixed: .*/g), ['Fixed: Make the version check require a newer version', 'Fixed: Lowercase sentence stays']);
+  assert.deepEqual(doneWhenDetail(w.db.ticket(r.head).body).map(l => l.text), ['Make the version check strict'], 'one line for the head, both tickets serve it');
+  assert.deepEqual(r.children.map(id => w.db.ticket(id).line), [1, 1]);
 });
 
 test('candidates: open heads of the workstream, the parent subtree first, ranked by word overlap and repo, capped at ten, never the parent or its ancestors', () => {
@@ -371,7 +372,8 @@ test('the owner\'s picks are filed into the one compound fix outcome the config 
   const kids = w.db.children('X-1');
   assert.deepEqual(kids.map(k => [k.title, k.repo, k.intent]).sort(), [['Fix Astra findings', 'astra', 'open'], ['Fix Ensemble findings', 'ensemble', 'open']]);
   assert.deepEqual(w.db.children('X-2').map(t => [t.title, t.intent]), [['A key leaked into the history', 'open']], 'the existing repository outcome got the ticket');
-  assert.ok(doneWhenDetail(w.db.ticket('X-2').body).map(l => l.text).includes('Fixed: A key leaked into the history'), 'and a Done-when line');
+  assert.ok(doneWhenDetail(w.db.ticket('X-2').body).map(l => l.text).includes('Every picked finding in Ensemble is fixed'), 'and a Done-when line');
+  assert.deepEqual(w.db.children('X-2').map(t => t.line), [2], 'the ticket serves that new line');
   const astra = kids.find(k => k.id !== 'X-2');
   assert.deepEqual(w.db.children(astra.id).map(t => t.title).sort(), ['CI runs no leak scan', 'The repository has no SECURITY.md']);
 });
