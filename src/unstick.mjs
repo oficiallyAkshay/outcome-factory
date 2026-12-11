@@ -45,7 +45,8 @@ function labels(db, adapters, todo) {
 
 function repoRule(db, L, B, idx, adapters, rules, todo) {
   for (const t of idx.all) {
-    if (t.repo || !t.job || isGate(t) || !open(t) || idx.kids.has(t.id) || idx.moving.has(t.id)) continue;
+    // An outcome (a head: children, or the parent job) never gets a guessed repository: with no repo label it sits in the catch-all lane.
+    if (t.repo || !t.job || t.job === (adapters.tracker?.parentJob ?? 'review') || isGate(t) || !open(t) || idx.kids.has(t.id) || idx.moving.has(t.id)) continue;
     const found = guessRepo(t, idx, rules.repos);
     if (found) {
       db.upsertTicket({ id: t.id, source: t.source, repo: found });

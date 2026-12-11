@@ -36,7 +36,8 @@ only what is its tracker's own.
      reads the ticket before and after, and stores the read as a ticket event: only a tracker read sets a ticket's
      intent. A status the owner set since the last read is kept. It also writes the intents the engine owes the tracker
      (a gate its outcome closed, a restart), queued by `db.setIntent(id, intent, trackerName)`.
-   - `outcomeScope`: the `outcomes` list of a scoped install.
+   - `outcomeScope`: the `outcomes` list of a scoped install. Give it `createdOf(id)` (an ISO time) and call `start(db, name, now)`
+     at each pull: a top-level ticket made after the first pull is a new outcome and comes in with its tree, with no listing.
 3. Config: the user sets the key, the team and only status overrides (`states.in`, `states.out`); everything else has
    your adapter's default. An existing config keeps working unchanged.
 4. Declare `stage: 'alpha'` or `'stable'` and a `maintainer`. A stable adapter names its maintainer. There are no
