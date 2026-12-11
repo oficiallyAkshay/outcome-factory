@@ -20,7 +20,8 @@ function configRepo() {
   cpSync(join(root, 'template'), dir, { recursive: true });
   return dir;
 }
-const okRun = async () => 'ok\n';
+const okRun = async (cmd, args) => (args?.[0] === 'auth' ? JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }) : 'ok\n');
+const here = { home: '/h', exists: p => p === '/bin/claude' }; // the agent check finds claude without touching the real machine
 
 test('install checks its tools and writes the service', async () => {
   const src = configRepo(), home = tmp('of-home-');
@@ -55,9 +56,9 @@ test('install clones a config repository from a git url, and pulls it the next t
 
 test('doctor passes a good setup and names the fix for each failure', async () => {
   const src = configRepo();
-  const good = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k' }, node: '22.13.0' });
+  const good = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
   assert.deepEqual(good.lines.filter(l => !l.ok).map(l => l.name), []);
-  assert.deepEqual(good.lines.map(l => l.name), ['node', 'node:sqlite', 'gh auth', 'agent cli', 'tracker key', 'config', 'outbound screen', 'engine faults', 'port']);
+  assert.deepEqual(good.lines.map(l => l.name), ['node', 'node:sqlite', 'gh auth', 'agent cli', 'agent login', 'tracker key', 'config', 'outbound screen', 'engine faults', 'port']);
 
   const busy = createServer().listen(0, '127.0.0.1');
   await new Promise(r => busy.once('listening', r));
@@ -65,7 +66,7 @@ test('doctor passes a good setup and names the fix for each failure', async () =
   cfg.port = busy.address().port;
   cfg.adapters.tracker = { kind: 'linear', team: 'TEAM' }; // a tracker that needs a key
   writeFileSync(join(src, 'outcome-factory.json'), JSON.stringify(cfg));
-  const bad = await doctor(join(src, 'outcome-factory.json'), { run: async () => { throw new Error('no'); }, env: {}, node: '20.1.0' });
+  const bad = await doctor(join(src, 'outcome-factory.json'), { run: async () => { throw new Error('no'); }, env: {}, node: '20.1.0', ...here, exists: () => false });
   busy.close();
   const failed = Object.fromEntries(bad.lines.filter(l => !l.ok).map(l => [l.name, l.fix]));
   assert.deepEqual(Object.keys(failed), ['node', 'gh auth', 'agent cli', 'tracker key', 'port']);
@@ -77,14 +78,14 @@ test('doctor finds the tracker key in the environment', async () => {
   const src = configRepo();
   const file = join(src, 'outcome-factory.json');
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), adapters: { tracker: { kind: 'linear', team: 'TEAM' } } }));
-  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k' }, node: '22.13.0' });
+  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
   assert.ok(r.lines.find(l => l.name === 'tracker key').ok);
 });
 
 test('doctor fails a config whose agent step names a missing index file', async () => {
   const src = configRepo();
   writeFileSync(join(src, 'runbooks/build.json'), readFileSync(join(src, 'runbooks/build.json'), 'utf8').replace('index/build.md', 'index/gone.md'));
-  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k' }, node: '22.13.0' });
+  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
   const line = r.lines.find(l => l.name === 'config');
   assert.equal(line.ok, false);
   assert.match(line.detail, /gone\.md/);

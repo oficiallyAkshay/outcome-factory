@@ -53,7 +53,7 @@ outcome-factory serve
 outcome-factory goal "Add a dark mode. Done when: every page reads well in dark mode."
 ```
 
-`of` is a short name for `outcome-factory`. The goal becomes ticket `G-1`, and its review writes the build tickets `G-1-1`, `G-1-2` and so on. `outcome-factory status` shows the board. A front end lists it with `GET /api/tickets` and types a goal with `POST /api/goals`. To use Linear as the board, set `LINEAR_API_KEY` and run `init` with `--team <team key>`.
+`of` is a short name for `outcome-factory`. The goal becomes ticket `G-1`, and its review writes the build tickets `G-1-1`, `G-1-2` and so on. `outcome-factory status` shows the board. A front end lists it with `GET /api/tickets` and types a goal with `POST /api/goals`. `outcome-factory claude` checks that Claude Code is found and signed in, whatever way you installed it. To use Linear as the board, set `LINEAR_API_KEY` and run `init` with `--team <team key>`.
 
 </details>
 
