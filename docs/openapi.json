@@ -2286,6 +2286,26 @@
         }
       }
     },
+    "/api/notes": {
+      "get": {
+        "summary": "What is new: the notes feed of the newest release, app and engine notes, newest first. With since, only the entries of versions newer than it, so the app shows what is new since it was last opened. A good read is kept 5 minutes.",
+        "parameters": [{ "name": "since", "in": "query", "required": false, "description": "A version such as 1.4.0 (a leading v is allowed): only entries of newer versions come back. Without it, every entry.", "schema": { "type": "string", "pattern": "^v?\\d+\\.\\d+\\.\\d+$" } }],
+        "responses": {
+          "200": { "description": "The entries, newest first. Empty when there is no release or the release has no feed.", "content": { "application/json": { "schema": { "type": "object", "required": ["entries"], "properties": {
+            "entries": { "type": "array", "items": { "type": "object", "required": ["version", "date", "line", "audience", "media"], "properties": {
+              "version": { "type": "string", "description": "The release that first shipped the change." },
+              "date": { "type": "string", "description": "The release date, YYYY-MM-DD." },
+              "line": { "type": "string", "description": "The note: the new power, in one line." },
+              "audience": { "type": "string", "enum": ["app", "developer"], "description": "app for a change in the app, developer for one in the engine." },
+              "media": { "type": "object", "required": ["kind"], "description": "A motion or still of the change, or none.", "properties": {
+                "kind": { "type": "string", "enum": ["motion", "still", "none"] },
+                "url": { "type": "string", "description": "An https link to the file; absent when kind is none." } } } } } } } } } } },
+          "400": { "description": "since is not a version.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "This engine has no updater.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "502": { "description": "The feed could not be read from the release.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/next": {
       "get": {
         "summary": "What the router would start next.",

@@ -63,6 +63,14 @@ export function serial(onError = () => {}) {
 // success of the same thing clears it. A database too broken to take the alarm leaves the log line only.
 export function fault(db, what, e) { try { db.alarm({ key: `engine:${what}`, text: `${what}: ${e?.message ?? e}` }); } catch {} }
 export function healed(db, what) { try { db.clearAlarm(`engine:${what}`); } catch {} }
+// A config key that changed since the engine started and applies only after a restart: one alarm each, "restart needed: <key>".
+// A key changed back, or a restart, clears it.
+export function restartNeeded(db, keys) {
+  try {
+    for (const a of db.alarms()) if (a.key.startsWith('engine:restart:') && !keys.includes(a.key.slice(15))) db.clearAlarm(a.key);
+    for (const k of keys) if (!db.alarmed(`engine:restart:${k}`).count) db.alarm({ key: `engine:restart:${k}`, text: `restart needed: ${k}` });
+  } catch {}
+}
 export function tickFinished(db) { try { db.meta('tick', db.now()); } catch { return; } healed(db, 'tick'); healed(db, 'stalled'); }
 export function tickAge(db) { const at = Number(db.meta('tick') ?? 0); return at ? db.now() - at : null; }
 export function watchTick(db, limit) { const age = tickAge(db); if (age > limit) fault(db, 'stalled', `no tick finished for ${Math.round(age / 60_000)} minutes`); }

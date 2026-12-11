@@ -19,6 +19,9 @@ the rule it breaks.
    phrasal verbs and no idioms. Ids, file names, numbers and commands stay as they are.
 6. **Nothing private** (checked: the leak scan's words). Public text holds no personal name, e-mail address, path,
    machine detail or key. The leak scan (`scripts/leak-scan.mjs`) refuses the same words in a note as in a file.
+7. **Says what changes** (checked for a note: a note made only of words that fit any change fails). A note says what
+   a user can now do and names the thing it acts on: "Export a board as CSV", not "Improves your workflow.". The
+   outcome review also fails a note that is vague in other words, and a motion that does not show the change.
 
 ## The jargon list
 

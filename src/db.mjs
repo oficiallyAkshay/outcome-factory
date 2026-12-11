@@ -107,6 +107,8 @@ function addExtras(db) {
   if (!has('tickets', 'signed')) db.exec('ALTER TABLE tickets ADD COLUMN signed INTEGER NOT NULL DEFAULT 0');
   if (has('tickets', 'paused')) db.exec('ALTER TABLE tickets DROP COLUMN paused');
   if (!has('tickets', 'roles')) db.exec(`ALTER TABLE tickets ADD COLUMN roles TEXT NOT NULL DEFAULT '[]'`);
+  // The blockers the tracker reports closed (done or cancelled): one the board never read holds nothing (src/router.mjs).
+  if (!has('tickets', 'closedBlockers')) db.exec(`ALTER TABLE tickets ADD COLUMN closedBlockers TEXT NOT NULL DEFAULT '[]'`);
   if (!has('runs', 'act')) db.exec('ALTER TABLE runs ADD COLUMN act TEXT');
   if (!has('runs', 'act_at')) db.exec('ALTER TABLE runs ADD COLUMN act_at INTEGER');
   db.exec('CREATE TABLE IF NOT EXISTS question_views (ticket TEXT NOT NULL, round INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (ticket, round))');
@@ -242,7 +244,7 @@ function migrate(db, path) {
     // The extras are added without a new schema number (an older build then still opens the database and ignores the column): a database at this
     // number that lacks one takes it here, under one write lock.
     const cols = db.prepare('PRAGMA table_info(tickets)').all().map(x => x.name);
-    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused')) {
+    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers')) {
       db.exec('BEGIN IMMEDIATE');
       try { addExtras(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
     }
@@ -287,6 +289,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (r) { r.blockers = r.blockers === '[]' ? [] : r.blockers ? JSON.parse(r.blockers) : undefined; if (r.labels) r.labels = JSON.parse(r.labels); if (typeof r.roles === 'string') r.roles = r.roles === '[]' ? [] : JSON.parse(r.roles); }
     if (r && typeof r.line === 'string') r.line = r.line.split(',').map(Number).filter(n => Number.isInteger(n) && n >= 1); // a ticket may serve several lines
     if (r && 'signed' in r) { if (r.signed) r.signed = true; else delete r.signed; } // only a signed outcome carries the field
+    if (r && typeof r.closedBlockers === 'string') { if (r.closedBlockers === '[]') delete r.closedBlockers; else r.closedBlockers = JSON.parse(r.closedBlockers); } // only a ticket with one carries the field
     return r;
   };
 
@@ -359,7 +362,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const own = s => s === 'ui' || s === 'cli' || s === 'local';
       if (cur.source && own(t.source) && !own(cur.source)) throw new Error(`ticket ${t.id} is owned by ${cur.source}`);
       if (t.seen && cur.seen && t.seen < cur.seen) return api.ticket(t.id);
-      const m = { rank: 0, priority: 0, blockers: [], labels: [], roles: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
+      const m = { rank: 0, priority: 0, blockers: [], closedBlockers: [], labels: [], roles: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
       const intent = t.intent ?? cur.intent ?? 'open';
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
@@ -375,11 +378,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // A key in the title decides the line on every read; a title that names none keeps the stored line and is flagged.
       const tie = o && m.kind !== 'gate' ? tieOf(m.title, have) : { line: null, flag: null };
       if (tie.line) line = tie.line;
-      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,line,updated,labels,roles,signed)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
+      st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,line,updated,labels,roles,signed,closedBlockers)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
-        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels, roles=excluded.roles, signed=excluded.signed`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels), JSON.stringify(withAsked(m.roles ?? [], m)) /* a ticket whose text asks the owner is his to review, however it was filed */, m.signed ? 1 : 0);
+        lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels, roles=excluded.roles, signed=excluded.signed, closedBlockers=excluded.closedBlockers`)
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels), JSON.stringify(withAsked(m.roles ?? [], m)) /* a ticket whose text asks the owner is his to review, however it was filed */, m.signed ? 1 : 0, JSON.stringify(m.closedBlockers ?? []));
       if ((cur.tie ?? null) !== tie.flag) st('UPDATE tickets SET tie=? WHERE id=?').run(tie.flag, m.id);
       if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body));
       api.refreshStage(t.id);

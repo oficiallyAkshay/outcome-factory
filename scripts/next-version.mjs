@@ -24,17 +24,18 @@ export function nextVersion(tags, kinds, first = '0.1.0') {
   return kinds.includes('feature') ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`;
 }
 
-// The kinds of the pull requests merged into a repository after a time (ISO). The REST list, not search: search lags, and the
+// The pull requests merged into a repository after a time (ISO), and their kinds. The REST list, not search: search lags, and the
 // pull request whose merge started this release must count. Sorted by update, newest first: a merge updates the pull request,
 // so the list stops at the first page that reaches back past the time.
-export function mergedKinds(repo, since, gh) {
-  const kinds = [];
+export function mergedPulls(repo, since, gh) {
+  const merged = [];
   for (let page = 1; ; page++) {
     const prs = JSON.parse(gh(['api', `repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`]));
-    for (const p of prs) if (p.merged_at && p.merged_at > since) kinds.push(kindOf(p.body) ?? 'fix');
-    if (prs.length < 100 || prs.at(-1).updated_at <= since) return kinds;
+    for (const p of prs) if (p.merged_at && p.merged_at > since) merged.push(p);
+    if (prs.length < 100 || prs.at(-1).updated_at <= since) return merged;
   }
 }
+export const mergedKinds = (repo, since, gh) => mergedPulls(repo, since, gh).map(p => kindOf(p.body) ?? 'fix');
 
 // The kinds of the app pull requests recorded after a time (ISO), from the names of the refs under refs/app-kinds/.
 export const APP_KINDS = 'refs/app-kinds/';

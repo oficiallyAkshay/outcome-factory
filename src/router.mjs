@@ -55,10 +55,12 @@ export function holdReason(db, t, ctx) {
   const own = new Set();
   for (let a = t, hops = 0; a && !own.has(a.id) && hops < 50; a = a.parent ? get(a.parent) : null, hops++) own.add(a.id);
   // A blocker the tracker cancelled holds nothing (owner, 2026-12-10): its work will never be done, so waiting on it waits forever.
-  const waits = bs => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : cancelled(get(b)) ? [] : [b])))];
+  // A blocker the board never read that the tracker reports closed (done or cancelled) holds nothing either; one it reports open, or
+  // whose state it never said, still holds.
+  const waits = (bs, closed = []) => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : cancelled(get(b)) || (!get(b) && closed.includes(b)) ? [] : [b])))];
   // A blocker stopped for any other reason (failed, gave up) still holds; its name says so, and src/unstick.mjs asks the owner once.
   const named = ids => ids.map(b => (get(b)?.stage === 'stopped' ? `${b} (stopped)` : b)).join(', ');
-  const open = waits(t.blockers ?? []);
+  const open = waits(t.blockers ?? [], t.closedBlockers);
   if (open.length) return { code: 'blocked', text: `Blocked by ${named(open)}`, open };
   // A blocked outcome holds everything under it, however deep: an outcome's blockers mean its work waits, not only its
   // review. A blocker that is this ticket, a ticket between it and that outcome, or a child of that outcome is its own work, never a hold.
@@ -70,7 +72,7 @@ export function holdReason(db, t, ctx) {
     // Its own work, at any depth, never holds it, so a blocker behind a finished one that sits under it does not either.
     const inside = id => { for (let x = get(id), n = 0; x && n < 50; x = x.parent ? get(x.parent) : null, n++) if (x.parent === a.id) return true; return false; };
     const direct = (a.blockers ?? []).filter(b => !path.has(b) && get(b)?.parent !== a.id);
-    const up = waits(direct).filter(b => !path.has(b) && (direct.includes(b) || !inside(b)));
+    const up = waits(direct, a.closedBlockers).filter(b => !path.has(b) && (direct.includes(b) || !inside(b)));
     if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${named(up)}`, open: up };
     p = a.parent;
   }

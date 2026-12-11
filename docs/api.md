@@ -161,6 +161,15 @@ Answers `201 { key, added: true }`. Send the same `key` again and nothing more i
 Without a key the server makes one. The next tick reads the note as an answer to an open question, a new question, or an
 instruction. A comment on the tracker is never read.
 
+## What's new
+
+`GET /api/notes?since=1.4.0` answers `{ entries }`: the notes feed of the newest release (shape: `schemas/notes.json`), app and engine
+notes, newest first, with only the entries of versions newer than `since`. Without `since`, every entry. Each entry holds `version`,
+`date`, `line` (the note), `audience` (`app` or `developer`) and `media` (`{ kind: "motion" | "still", url }` or `{ kind: "none" }`).
+The app keeps the version it last showed and sends it as `since`, so it shows what is new since it was last opened. The engine reads
+the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
+or no feed answers an empty list; a `since` that is not a version is `400`, a failed read `502`, an engine with no updater `409`.
+
 ## Graph writes
 
 - `PUT /api/tickets/:id/sign` with `{ "signed": true }` or `{ "signed": false }` puts a stop sign on an outcome or takes it off. The sign is the outcome's Backlog state in its tracker: on moves the outcome to Backlog; off moves it to In Progress when any ticket under it has a run or is Done, else to To Do. Nothing about the old state is stored. The outcome's open question closes and its waiting run is withdrawn, as a move to Backlog by hand does. A move out of Backlog by hand lifts the sign the same way. A signed outcome holds itself, every ticket under it and every card reached after it along the links, a Done one included (`explain` says `held: the stop sign on <id>`): nothing starts, a running run stops and keeps its commits (one whose pull request waits to merge still merges), no note is read and no question is posted or reposted there, and the tracker push writes no status over Backlog or a held ticket except Done (the write is owed until the sign is off). Other held states (Triage, any unmapped state) are no sign. Every ticket carries `signed`; an outcome head also carries `holdsWork`, true when it is signed and no card that links into it is open. 400 when `signed` is not true or false, or with code `not_outcome` when the ticket is not an outcome; 404 when the ticket is unknown; 502 when the tracker refuses the move.
