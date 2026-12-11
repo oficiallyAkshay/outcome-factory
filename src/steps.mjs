@@ -145,7 +145,11 @@ export function builtins(adapters, rules = {}) {
       if (!checks.pending.length && !db.entrySeq(`ci:${run}:${head}`)) await noteCi(db, run, ticket, hub(ticket), n);
       if (checks.failing.length && !checks.pending.length) {
         await hub(ticket).checks(n);
-        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head });
+        // The failing tests go with the error, so the redo can name them. A log that cannot be read never fails the step:
+        // the redo then goes without names (owner, 2026-12-10).
+        let failedTests = [];
+        try { failedTests = ((await hub(ticket).failedTests?.(n)) ?? []).filter(t => t?.name).slice(0, 20); } catch { failedTests = []; }
+        throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failedTests });
       }
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date.
       // One that falls behind again and again (other pull requests merge first, each update starts the checks again) is

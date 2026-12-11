@@ -490,3 +490,42 @@ test('the engine push runs no hook the agent planted in the repository', async (
   assert.equal(g(join(d, 'remote.git'), 'rev-parse', '--verify', 'refs/heads/of/u').trim().length, 40);
   assert.equal(existsSync(join(d, 'ran')), false);
 });
+
+// A failed check's log names the failing tests; the redo text carries them (owner, 2026-12-10).
+const NODE_LOG = [
+  'test (ubuntu-latest, 22)\tRun tests\t2026-12-10T10:00:00.0000000Z ✔ other test (1.2ms)',
+  'test (ubuntu-latest, 22)\tRun tests\t2026-12-10T10:00:01.0000000Z ✖ the kernel imports only leaves (3.4ms)',
+  'test (ubuntu-latest, 22)\tRun tests\t2026-12-10T10:00:02.0000000Z ✖ failing tests:',
+  'test (ubuntu-latest, 22)\tRun tests\t2026-12-10T10:00:02.0000000Z test at tests/import-graph.test.mjs:12:1',
+  'test (ubuntu-latest, 22)\tRun tests\t2026-12-10T10:00:02.0000000Z ✖ the kernel imports only leaves (3.4ms)',
+  'test (ubuntu-latest, 22)\tRun tests\t2026-12-10T10:00:03.0000000Z not ok 4 - second one',
+  'test (ubuntu-latest, 22)\tRun tests\t2026-12-10T10:00:04.0000000Z FAIL tests/other.test.mjs',
+].join('\n');
+
+test('failed test names and files are read out of a CI log, once each, at most 20', async () => {
+  const { failedTestsIn } = await import('../adapters/github.mjs');
+  const got = failedTestsIn(NODE_LOG);
+  assert.deepEqual(got.map(t => t.name), ['the kernel imports only leaves', 'second one', 'tests/other.test.mjs']);
+  assert.equal(got[0].file, 'tests/import-graph.test.mjs');
+  assert.equal(got[2].file, 'tests/other.test.mjs');
+  assert.equal(failedTestsIn(Array.from({ length: 50 }, (_, i) => `✖ t${i}`).join('\n')).length, 20);
+  assert.deepEqual(failedTestsIn(''), []);
+});
+
+test('the GitHub adapter reads the failed jobs logs of a pull request', async () => {
+  const red = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/5/job/95' };
+  const { g, calls } = gh([['pr view', { statusCheckRollup: [red] }], ['run view 5 --log-failed', NODE_LOG]]);
+  const got = await g.failedTests(3);
+  assert.equal(got[0].name, 'the kernel imports only leaves');
+  assert.ok(calls.some(c => c.includes('run view 5 --log-failed')));
+  const bad = gh([['pr view', { statusCheckRollup: [red] }], ['run view', new Error('boom')]]);
+  assert.deepEqual(await bad.g.failedTests(3), []);
+});
+
+test('the checks-failed error carries the failing tests, and a failed log read falls back to none', async () => {
+  const pr = async () => view({ head: 'abc', checks: { failing: ['gate'], pending: [], cancelled: [] } });
+  const tests = [{ name: 'the kernel imports only leaves', file: 'tests/import-graph.test.mjs' }];
+  await assert.rejects(builtins({ github: fakeHub({ pr, failedTests: async () => tests }) }).waits['github.pr.merged'](ctx()), e => e.checksFailed && e.failedTests.length === 1 && e.failedTests[0].file === 'tests/import-graph.test.mjs');
+  await assert.rejects(builtins({ github: fakeHub({ pr, failedTests: async () => { throw new Error('no log'); } }) }).waits['github.pr.merged'](ctx()), e => e.checksFailed && e.kind === 'checks-failed' && e.failedTests.length === 0);
+  await assert.rejects(builtins({ github: fakeHub({ pr }) }).waits['github.pr.merged'](ctx()), e => e.checksFailed && e.failedTests.length === 0);
+});

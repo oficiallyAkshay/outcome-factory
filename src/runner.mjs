@@ -153,9 +153,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         if ((e?.conflict || e?.checksFailed) && step.onConflict) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head,
+            // The checks text names the failing tests when the logs showed them, and sends the agent to the full suite: a
+            // fix that runs only its own test files left an unrelated test red twice (owner, 2026-12-10).
             text: e.conflict
-              ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run only the test files of the files you changed, by path, and commit. ${String(e.message ?? e)}`
-              : `The pull request's checks failed. Read each failing check's log, fix the cause in this branch, run only the test files of the files you changed, by path, and commit. ${String(e.message ?? e)}` });
+              ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main and resolve the conflicts. Then run the repository's full test command, not only the test files of the files you changed, and fix what fails before you commit. ${String(e.message ?? e)}`
+              : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}Read each failing check's log and fix the cause in this branch. Run the failing tests first, by path. Then run the repository's full test command, and do not report done while any test fails, even one in a file you did not change. Commit when it passes. ${String(e.message ?? e)}` });
           if (r) return r;
         }
         return failStep(db, run, sid, e, rules.classes);

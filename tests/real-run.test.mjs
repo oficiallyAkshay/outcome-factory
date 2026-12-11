@@ -649,3 +649,24 @@ test('a failed command keeps its failure lines even when a long passing tail fol
   const script = 'echo "not ok 3 - parses a quoted path"; for i in $(seq 1 300); do echo "  ok  [case-$i] passes"; done; exit 1';
   await assert.rejects(exec('sh', ['-c', script]), e => /not ok 3 - parses a quoted path/.test(e.message) && /case-300/.test(e.message));
 });
+
+test('the redo after failed checks names the failing tests and asks for the full test command; a conflict does too', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  for (const conflict of [false, true]) {
+    const db = open(':memory:');
+    let checked = 0;
+    const seen = [];
+    const runbooks = { build: { id: 'build', steps: [
+      { id: 'make', kind: 'agent', index: '/i.md' },
+      { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] } };
+    const agent = { run: async ({ instructions }) => { seen.push(...instructions); return { status: 'done', result: 'ok' }; } };
+    const waits = { merged: () => { if (++checked === 1) throw Object.assign(new Error(conflict ? 'merge conflict on pull request 7' : 'checks failed on pull request 7: gate'), conflict ? { conflict: true } : { checksFailed: true, failedTests: [{ name: 'the kernel imports only leaves', file: 'tests/import-graph.test.mjs' }] }); return true; } };
+    const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits, adapters: { agent } });
+    db.upsertTicket({ id: 'C-9', source: 's', job: 'build', intent: 'open' });
+    for (let i = 0; i < 3 && db.ticket('C-9').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
+    const text = seen.join(' ');
+    assert.match(text, /full test command/);
+    if (!conflict) { assert.match(text, /"the kernel imports only leaves" \(tests\/import-graph\.test\.mjs\)/); assert.match(text, /do not report done while any test fails/); }
+    else assert.doesNotMatch(text, /run only the test files/);
+  }
+});

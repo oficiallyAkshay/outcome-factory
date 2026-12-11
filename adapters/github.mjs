@@ -188,6 +188,16 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       }
       return sum;
     },
+    // The failing tests named in the logs of the failed jobs, as [{ name, file }]: at most 3 runs are read, and a read that
+    // fails is skipped, so the answer is only ever shorter (owner, 2026-12-10).
+    async failedTests(number) {
+      const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
+      const { failing } = summarizeChecks(rollup);
+      const ids = [...new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean))].slice(0, 3);
+      const found = [];
+      for (const id of ids) { try { found.push(...failedTestsIn(await gh('run', 'view', id, '--log-failed'))); } catch { /* the log is not there: the redo goes without names */ } }
+      return dedupeTests(found);
+    },
     async rerunFailed(number) {
       const rollup = required((await json('pr', 'view', String(number), '--json', 'statusCheckRollup'))?.statusCheckRollup);
       const { failing } = summarizeChecks(rollup);
@@ -307,6 +317,32 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       return out.trim().split('\n').at(-1);
     },
   };
+}
+
+// The failing tests in a CI log: node:test's "✖ name" lines (its "failing tests:" block names the file in "test at path:1:1"),
+// TAP "not ok N - name", and "FAIL path" lines. The host's "job<TAB>step<TAB>time " prefix is dropped first.
+// Bounded: the first 20 names, 300 characters each (owner, 2026-12-10).
+export const MAX_FAILED_TESTS = 20;
+export function failedTestsIn(log) {
+  const lines = String(log ?? '').split('\n').map(l => l.replace(/^[^\t\n]*\t[^\t\n]*\t/, '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').replace(/\x1b\[[0-9;]*m/g, '').trimEnd());
+  const file = /((?:[\w.@-]+\/)*[\w.@-]+\.(?:test|spec)\.[cm]?[jt]sx?)/;
+  const out = [];
+  lines.forEach((l, i) => {
+    const t = l.trim();
+    let name = /^✖\s+(.+?)(?:\s+\([\d.]+m?s\))?$/.exec(t)?.[1] ?? /^not ok \d+ - (.+?)(?:\s+#.*)?$/.exec(t)?.[1];
+    let at = null;
+    const fail = /^(?:FAIL|✕)\s+(\S+)/.exec(t);
+    if (fail && !name) { name = fail[1]; at = file.exec(fail[1])?.[1] ?? null; }
+    if (!name || /^failing tests:?$/i.test(name) || /^\d+\s+(?:tests?\s+)?failed/i.test(name)) return;
+    at ??= file.exec(name)?.[1] ?? lines.slice(i + 1, i + 8).map(x => /\btest at (\S+?)(?::\d+)*$/.exec(x.trim())?.[1] ?? null).find(Boolean)?.replace(/^file:\/\/.*?\/(?=tests?\/)/, '') ?? null;
+    out.push({ name: name.slice(0, 300), file: at });
+  });
+  return dedupeTests(out);
+}
+function dedupeTests(list) {
+  const seen = new Map();
+  for (const t of list) { const k = t.name; if (!seen.has(k) || (!seen.get(k).file && t.file)) seen.set(k, t); }
+  return [...seen.values()].slice(0, MAX_FAILED_TESTS);
 }
 
 // pass: all done and none failed; fail: any failed (named); pending: some still run; none: no checks yet.
