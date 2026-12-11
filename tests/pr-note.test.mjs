@@ -81,3 +81,39 @@ test('the build runbook tells the agent to write the note and capture the motion
   assert.match(build, /"motionFailed"/);
   assert.match(build, /\.github\/notes\//);
 });
+
+test('a note that breaks the plain-writing guide fails the gate check, naming the rule it breaks', async () => {
+  const { noteFaults } = await import('../scripts/plain-note.mjs');
+  const body = note => `Note: ${note}\nMotion: .github/notes/export.gif\nKind: feature`;
+  const twoSentences = 'Export a board as CSV. It opens in any spreadsheet.';
+  assert.deepEqual(noteFaults(twoSentences, []), ['Rule 1, one sentence: the note has 2 sentences.']);
+  let r = gate(body(twoSentences));
+  assert.equal(r.code, 1);
+  assert.match(r.out, /plain-writing\.md/);
+  assert.match(r.out, /Rule 1, one sentence/);
+
+  // A made-up private word, given the way the leak scan reads its list.
+  const leaky = 'Export a board as CSV for zorblaxian';
+  assert.deepEqual(noteFaults(leaky, ['zorblax']), ['Rule 6, nothing private: the note holds a word or address the leak scan forbids.']);
+  assert.deepEqual(noteFaults(`Send the board to someone${'@'}example.org`, []), ['Rule 6, nothing private: the note holds a word or address the leak scan forbids.']);
+  try { execFileSync('node', ['scripts/pr-kind.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, PR_BODY: body(leaky), OF_LEAK_WORDS: 'zorblax' }, encoding: 'utf8', stdio: 'pipe' }); assert.fail('passed'); }
+  catch (e) { assert.equal(e.status, 1); assert.match(String(e.stderr), /Rule 6, nothing private/); }
+
+  assert.match(noteFaults('The board is exported as CSV', [])[0], /^Rule 3, active voice: "is exported"/);
+  assert.match(noteFaults('Leverage a seamless export of a board', [])[0], /^Rule 5, no jargon: the note uses "leverage", "seamless"/);
+  assert.match(noteFaults(Array(26).fill('word').join(' '), [])[0], /^Rule 2, short sentences: the note has 26 words/);
+});
+
+test('a plain one-line note passes; a dot inside a version or file name ends no sentence', async () => {
+  const { noteFaults } = await import('../scripts/plain-note.mjs');
+  for (const note of ['Export a board as CSV', 'Export a board as CSV.', 'Open v1.2 boards and attach a.gif files to a card'])
+    assert.deepEqual(noteFaults(note, ['zorblax']), [], note);
+  assert.deepEqual(gate('Note: Export a board as CSV\nMotion: .github/notes/export.gif\nKind: feature'), { code: 0, out: 'kind: feature\n' });
+});
+
+test('the plain-writing guide is public, in docs/, and lists the rules the check names', () => {
+  const guide = read('docs/plain-writing.md');
+  for (const rule of ['One sentence', 'Short sentences', 'Active voice', 'One name per thing', 'No jargon', 'Nothing private'])
+    assert.match(guide, new RegExp(`\\*\\*${rule}\\*\\*`), rule);
+  assert.match(read('AGENTS.md'), /docs\/plain-writing\.md/);
+});
