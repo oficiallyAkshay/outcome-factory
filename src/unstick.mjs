@@ -1,7 +1,8 @@
 // Bad ticket data never waits in silence (owner, 2026-12-10). Two rules, plain code:
 // 1. A ticket with no repository takes one as src/child.mjs repoFrom says (its "Repository:" line, its parent, the tickets that serve
 //    its Done-when line, the tickets beside it), and the tracker ticket gets it as a repo:<name> label. With none, and only when it
-//    would start otherwise, the owner is asked which one; his answer is written as the label too.
+//    would start otherwise, the owner is asked which one, the repository its text names suggested first; his answer is written as
+//    the label too. A repository set after the ask (his label in the tracker, or a guess) closes the question with no answer.
 // 2. An outcome with only parked tickets left in it can never finish: the owner is asked, once for that set, whether or not
 //    other work waits on it.
 // 3. A blocker that stopped for a reason other than a cancel (failed, gave up) asks once, on each ticket that waits on it: drop the
@@ -23,6 +24,7 @@ export function unstick(db, L, adapters = {}, rules = {}) {
   const kids = new Map();
   for (const t of all) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
   const B = board(db, L, all);
+  settleRepoAsks(db);
   if (rules.repos?.length) repoRule(db, L, B, { byId, kids, all, moving }, adapters, rules, todo);
   parkedRule(db, L, B, { byId, kids, all }, adapters, rules, todo);
   blockerRule(db, { byId, all }, adapters, rules, todo);
@@ -46,6 +48,26 @@ function labels(db, adapters, todo) {
   }
 }
 
+// The repositories a ticket's title and text name, each as a whole name (api, not web-api), in the order of the list.
+const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const namedRepos = (t, repos) => {
+  const text = `${t.title ?? ''}\n${t.body ?? ''}`;
+  return repos.filter(r => new RegExp(`(^|[^\\w.-])${escape(r)}(?![\\w-])`, 'i').test(text));
+};
+
+// An open "which repository" question on a ticket that now has a repository closes with a note: its cause is gone.
+function settleRepoAsks(db) {
+  for (const id of db.openQuestionIds()) {
+    const t = db.ticket(id), q = t?.repo ? db.openQuestion(id) : null;
+    if (!q || !db.keyed(`unstick:${id}:${q.round}:repo`).length) continue;
+    db.tx(() => {
+      db.addEntry({ ticket: id, kind: 'note', round: q.round, key: `settled:${id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the ticket now has the repo:${t.repo} label.` } });
+      db.addEntry({ ticket: id, kind: 'note', key: `unstuck:${id}:${q.round}`, body: { text: `Settled: repo:${t.repo}` } });
+      db.refreshStage(id);
+    });
+  }
+}
+
 function repoRule(db, L, B, idx, adapters, rules, todo) {
   for (const t of idx.all) {
     // An outcome (a head: children, or the parent job) never gets a guessed repository: with no repo label it sits in the catch-all lane.
@@ -62,11 +84,13 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
     const near = new Set();
     const walk = x => { if (x.repo && rules.repos.includes(x.repo)) near.add(x.repo); for (const k of idx.kids.get(x.id) ?? []) walk(k); };
     walk(top);
-    const choices = [...near].sort().slice(0, 3);
+    const named = namedRepos(t, rules.repos);
+    const choices = [...new Set([...named, ...[...near].sort()])].slice(0, 3);
     todo.push(() => put(db, t.id, 'repo', '', {
-      text: `Which repository is "${t.title}" for? It has no repo label, so it cannot start. Pick one or type its name.`,
-      choices: [...choices.map(label => ({ label })), { label: DROP }],
-      suggestion: choices[0] ?? 'Type the repository name', evidence: choices.length ? `Other tickets of ${top.id} use ${choices.join(', ')}` : `No ticket of ${top.id} names a repository`,
+      text: `Which repository is "${t.title}" for? It has no repo label, so it cannot start. Pick one or type its name. A repo label added in the tracker also closes this question.`,
+      choices: [...choices.map(label => ({ label, description: `The ticket gets the repo:${label} label and starts in ${label}.` })), { label: DROP, description: 'The ticket is cancelled and never starts.' }],
+      suggestion: choices[0] ?? 'Type the repository name',
+      evidence: [named.length ? `Its text names ${named.join(', ')}.` : '', near.size ? `Other tickets of ${top.id} use ${[...near].sort().join(', ')}.` : `No ticket of ${top.id} names a repository.`].filter(Boolean).join(' '),
     }, adapters, rules));
   }
 }
