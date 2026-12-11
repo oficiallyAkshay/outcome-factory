@@ -117,3 +117,26 @@ test('the plain-writing guide is public, in docs/, and lists the rules the check
     assert.match(guide, new RegExp(`\\*\\*${rule}\\*\\*`), rule);
   assert.match(read('AGENTS.md'), /docs\/plain-writing\.md/);
 });
+
+test('the review runbook holds the feature-note rule, and its fixed examples pass or fail the note check as it says', async () => {
+  const { vagueNote } = await import('../scripts/plain-note.mjs');
+  const review = read('template/index/review.md');
+  assert.match(review, /## Feature note/);
+  assert.match(review, /motion must show that change/);
+  const rows = [...review.matchAll(/^\| (.+?) \| (fail: vague|pass) \|$/gm)].map(m => [m[1], m[2]]);
+  assert.ok(rows.some(([note, verdict]) => note === 'Improves your workflow.' && verdict === 'fail: vague'), 'the runbook fails "Improves your workflow." as vague');
+  assert.ok(rows.filter(r => r[1] === 'pass').length >= 2 && rows.filter(r => r[1] !== 'pass').length >= 2, 'both kinds of example are listed');
+  for (const [note, verdict] of rows) assert.equal(vagueNote(note) ? 'fail: vague' : 'pass', verdict, note);
+});
+
+test('the note step fails "Improves your workflow." as vague and passes a specific note, in the review check and the gate', async () => {
+  const { vagueNote, noteFaults } = await import('../scripts/plain-note.mjs');
+  assert.match(vagueNote('Improves your workflow.'), /^Rule 7, says what changes/);
+  assert.equal(vagueNote('Export a board as CSV'), null);
+  assert.deepEqual(noteFaults('Improves your workflow.', []), [vagueNote('Improves your workflow.')]);
+  const r = gate('Note: Improves your workflow.\nMotion: .github/notes/export.gif\nKind: feature');
+  assert.equal(r.code, 1);
+  assert.match(r.out, /Rule 7, says what changes/);
+  assert.deepEqual(gate('Note: Export a board as CSV\nMotion: .github/notes/export.gif\nKind: feature'), { code: 0, out: 'kind: feature\n' });
+  assert.match(read('docs/plain-writing.md'), /\*\*Says what changes\*\*/);
+});
