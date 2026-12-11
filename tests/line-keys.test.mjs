@@ -146,3 +146,28 @@ test('keys are made from the first words, unique in the text, and a title key is
   assert.deepEqual(tieOf('Fix [x] thing', [{ line: 1, key: 'fix' }]), { line: null, flag: 'none' }, 'a one-letter bracket is no key');
   assert.deepEqual(tieOf('Anything', [{ line: 1, key: null }]), { line: null, flag: null }, 'an outcome with no keys yet flags nothing');
 });
+
+test('a key the tracker stored with escaped brackets is read, and a line that carries its key many times is written back with one', async () => {
+  // Linear stores `[key]` in a description as `\[key\]`. Read back, it is the same key: no second key is stamped.
+  const escaped = 'Goal.\n\n## Done when\n- [ ] Linear wins \\[linear-wins\\]\n      Detail row.\n- [X] Ties survive \\[ties-survive\\]\n';
+  assert.deepEqual(doneWhenDetail(escaped).map(l => [l.text, l.key, l.detail]), [['Linear wins', 'linear-wins', 'Detail row.'], ['Ties survive', 'ties-survive', null]]);
+  assert.equal(stampKeys(escaped), escaped, 'an escaped key is a key: nothing is stamped again');
+  // An earlier engine appended a key on every pass: the line is cleaned to one key and keeps its checkbox and detail.
+  const repeated = 'Goal.\n\n## Done when\n- [ ] Linear wins \\[linear-wins\\] \\[linear-wins\\] \\[linear-wins\\]\n      Detail row.\n- [X] Ties survive [ties-survive] \\[ties-survive\\]\n';
+  assert.equal(stampKeys(repeated), 'Goal.\n\n## Done when\n- [ ] Linear wins [linear-wins]\n      Detail row.\n- [X] Ties survive [ties-survive]\n');
+  // Through the engine: the outcome is cleaned once, sent once, and stays put when the tracker hands it back escaped.
+  const db = open(':memory:');
+  outcome(db, repeated);
+  keyLines(db);
+  const clean = db.ticket('G').body;
+  assert.equal(clean, stampKeys(repeated));
+  const sent = [];
+  const tracker = { name: 'linear', updateBody: async (id, body) => sent.push(body), setTitle: async () => {} };
+  await sendKeys(db, tracker);
+  assert.equal(sent.length, 1);
+  db.upsertTicket({ id: 'G', source: 'linear', body: clean.replace(/\[([a-z0-9-]+)\]/g, '\\[$1\\]') });
+  keyLines(db);
+  await sendKeys(db, tracker);
+  assert.equal(sent.length, 1, 'the escaped copy the tracker hands back is not stamped or sent again');
+  assert.deepEqual(db.lines('G').map(l => l.key), ['linear-wins', 'ties-survive']);
+});

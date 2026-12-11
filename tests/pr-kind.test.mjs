@@ -47,8 +47,9 @@ test('gate.yml runs the kind check on each pull request, again on an edited desc
 
 test('the release sets the version from merged kinds, the app repository too, and asks no one to raise package.json', () => {
   const wf = read('.github/workflows/release.yml');
-  assert.match(wf, /args=\(--repo "\$GITHUB_REPOSITORY"\); if \[ -n "\$APP_REPO" \]; then args\+=\(--also "\$APP_REPO"\); fi/);
-  assert.match(wf, /next-version\.mjs "\$\{args\[@\]\}" "\$\{tagv\[@\]\}"/);
+  assert.match(wf, /next-version\.mjs --repo "\$GITHUB_REPOSITORY" "\$\{tagv\[@\]\}"/);
+  assert.doesNotMatch(wf, /APP_REPO|ALSO_TOKEN|APP_READ_TOKEN/, 'the app kinds come from refs here, with no app token');
+  assert.doesNotMatch(read('scripts/next-version.mjs'), /::warning::/, 'the release no longer warns that the app repository is not read');
   assert.match(wf, /pull-requests: read/);
   for (const f of ['.github/workflows/release.yml', 'docs/guides/release.md', '.github/CONTRIBUTING.md', 'README.md', 'docs/changelog.md', 'scripts/next-version.mjs'])
     assert.doesNotMatch(read(f), /by hand (?:in|for)[^.\n]*package\.json|package\.json by hand|raise[sd]? package\.json/i, `${f} asks for a hand raise`);
