@@ -51,8 +51,9 @@ export function keyLines(db, { parentJob = REVIEW_JOB } = {}) {
   const all = db.tickets(), parents = new Set(all.map(t => t.parent).filter(Boolean));
   for (const t of all) {
     if (settled(t) || isGate(t) || !(parents.has(t.id) || t.job === parentJob)) continue;
-    const lines = db.lines(t.id);
-    if (lines.length && lines.some(l => !l.key)) db.rebody(t.id, stampKeys(t.body));
+    if (!db.lines(t.id).length) continue;
+    const body = stampKeys(t.body);
+    if (body !== t.body) db.rebody(t.id, body);
   }
   for (const { id } of all) {
     const t = db.ticket(id);
