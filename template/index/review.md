@@ -23,6 +23,22 @@ An outcome whose goal is research or a plan ends with a report for the owner. Wh
 
 A child with `pull` merged a pull request marked `kind` feature or fix; the release sets the version from it. A feature gives an app user or a developer using the public API more power (a new screen, setting, command, route or field); a fix is a fix or internal work. Read each pull request in a line you judge (`gh pr view <number> -R <owner>/<repo>`) and check its kind against what it changed. A pull request marked fix that gives a user more power, one marked feature that gives none, or one with no kind fails: the line it serves is not met, its `evidence` names the pull request, its kind and the power it gives or lacks ("pull request 12 is marked fix but adds the export route"), and you write one ticket that sets it right; a missed feature is set right by a ticket whose pull request is marked feature, so the next release raises the minor.
 
+## Feature note
+
+No person approves a feature's note; you do. A pull request marked feature carries `Note:` and `Motion:` (or `Still:` and `Motion failed:`) in its description. The note must say what this change lets a user do and name the thing it acts on (a screen, command, setting, field or file): a note that could describe any change fails as vague. The motion must show that change: look at it (or at the still) and check that the thing the note names does what the note says; a motion of another screen, of nothing happening, or of a file that does not open fails. A vague note or a motion that does not show the change fails like a wrong kind: the line it serves is not met, `evidence` names the pull request and the fault ("pull request 12: the note 'Improves your workflow.' is vague"), and you write one ticket that sets the note or the motion right.
+
+The examples (the tests check each one against the note check):
+
+| Note | Verdict |
+| --- | --- |
+| Improves your workflow. | fail: vague |
+| Various improvements and fixes | fail: vague |
+| Makes things better and faster | fail: vague |
+| A better experience for users | fail: vague |
+| Export a board as CSV | pass |
+| Filter the tickets on a board by label | pass |
+| Pause one lane from the settings screen | pass |
+
 ## Line review
 
 When the item of kind `lines` has `judge` (a list of line numbers), this is a line review: those lines' own tickets are finished while other lines still have open work. Judge only the lines in `judge`, and give a result for each. Say met when they all hold (the lines are ticked; the outcome stays open until every line is met), more with tickets whose `line` is one of them, wait, or ask. Never judge or write tickets for another line. Tie each ticket to the line it moves most; never ask for a new line for one ticket.

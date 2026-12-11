@@ -8,6 +8,21 @@ export const JARGON = ['utilize', 'utilise', 'leverage', 'facilitate', 'enable',
 // "is opened", "was given", "are being sent": a form of "be" then a past participle (regular, or a common irregular one).
 const PASSIVE = /\b(?:is|are|was|were|be|been|being)\s+(?:\w+ed|given|made|done|sent|shown|taken|written|built|kept|found|run|set|held|known|seen)\b/i;
 
+// Rule 7, says what changes: words that fit any change. A note made only of these names nothing a user can now do,
+// so it is vague ("Improves your workflow."). The outcome review judges the rest of the rule (template/index/review.md).
+export const VAGUE = ['a', 'an', 'the', 'your', 'you', 'our', 'its', 'it', 'and', 'or', 'of', 'to', 'for', 'with', 'in', 'on', 'is', 'are',
+  'more', 'much', 'lots', 'all', 'some', 'many', 'several', 'various', 'misc', 'minor', 'general', 'overall', 'new', 'now',
+  'better', 'easier', 'faster', 'smoother', 'nicer', 'improve', 'improves', 'improved', 'improvement', 'improvements',
+  'enhance', 'enhances', 'enhanced', 'enhancement', 'enhancements', 'update', 'updates', 'updated', 'change', 'changes',
+  'fix', 'fixes', 'tweak', 'tweaks', 'polish', 'thing', 'things', 'stuff', 'everything', 'something', 'workflow', 'workflows',
+  'experience', 'usability', 'quality', 'performance', 'productivity', 'life', 'work', 'make', 'makes', 'help', 'helps',
+  'support', 'way', 'ways', 'user', 'users', 'app', 'tool', 'product', 'system'];
+export function vagueNote(note) {
+  const words = String(note ?? '').toLowerCase().match(/[a-z0-9]+(?:[.'-][a-z0-9]+)*/g) ?? [];
+  return words.every(w => VAGUE.includes(w))
+    ? 'Rule 7, says what changes: the note could describe any change; name what a user can now do and what it acts on.' : null;
+}
+
 const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const jargonIn = text => JARGON.filter(w => new RegExp(`(?<![\\w-])${escape(w)}(?![\\w-])`, 'i').test(text));
 // Sentences: text ending in . ! or ? and followed by space and more text. A dot inside a word or number (v1.2, a.gif)
@@ -27,5 +42,7 @@ export function noteFaults(note, words = leakWords()) {
   const jargon = jargonIn(text);
   if (jargon.length) faults.push(`Rule 5, no jargon: the note uses ${jargon.map(w => `"${w}"`).join(', ')}.`);
   if (leaksIn(text, words).length) faults.push('Rule 6, nothing private: the note holds a word or address the leak scan forbids.');
+  const vague = vagueNote(text);
+  if (vague) faults.push(vague);
   return faults;
 }
