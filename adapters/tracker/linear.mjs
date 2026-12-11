@@ -121,6 +121,12 @@ export function linear({
   let self; // the id of the account that owns the API key
   const teamStates = {}, teamIds = {};
   const TYPE_OF = { Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Canceled: 'canceled' };
+  // A label's id by name, created in the team when it is missing. Linear keeps one label of a name, whatever its case, across the
+  // team and the whole workspace: a workspace label is used, because creating a team one beside it is refused as a duplicate.
+  async function labelId(teamId, name) {
+    return (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{name:{eqIgnoreCase:$n},or:[{team:{id:{eq:$t}}},{team:{null:true}}]}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
+      ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
+  }
   async function teamIdOf(key) {
     const id = teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id;
     if (!id) throw new Error(`linear: no team ${key}`);
@@ -239,10 +245,7 @@ export function linear({
       const uuid = async ident => (await gql(`query($id:String!){issue(id:$id){id}}`, { id: ident })).issue.id;
       const team = teamOfId(parent ?? teamFrom);
       const teamId = await teamIdOf(team);
-      // Linear keeps one label of a name, whatever its case, across the team and the whole workspace: a workspace label is used,
-      // because creating a team one beside it is refused as a duplicate.
-      const label = async name => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{name:{eqIgnoreCase:$n},or:[{team:{id:{eq:$t}}},{team:{null:true}}]}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
-        ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
+      const label = name => labelId(teamId, name);
       let labelIds;
       if (kind === 'gate') { if (gateLabels.length) labelIds = [await label(gateLabels[0])]; job = null; }
       else if (job && job !== defaultJob) labelIds = [await label(`job:${job}`)];
@@ -306,6 +309,15 @@ export function linear({
       const { issue } = await gql(`query($id:String!){issue(id:$id){title description attachments(first:100){nodes{url createdAt}}}}`, { id: issueId });
       if (!issue) throw new Error(`linear: no issue ${issueId}`);
       return withAsked(rolesOf(issue.attachments?.nodes), { title: issue.title, body: issue.description });
+    },
+    // The ticket's repository as its repo:<name> label (src/unstick.mjs: a repository the engine took for it). The label is made
+    // when missing; another repo: label on the ticket goes, so toTicket reads one repository back.
+    async setRepo(issueId, repo) {
+      const { issue } = await gql(`query($id:String!){issue(id:$id){id team{id} labels{nodes{id name}}}}`, { id: issueId });
+      if (!issue) throw new Error(`linear: no issue ${issueId}`);
+      const want = await labelId(issue.team.id, `repo:${repo}`);
+      const kept = (issue.labels?.nodes ?? []).filter(l => !String(l.name).toLowerCase().startsWith('repo:')).map(l => l.id);
+      await gql(`mutation($i:String!,$l:[String!]!){issueUpdate(id:$i,input:{labelIds:$l}){success}}`, { i: issue.id, l: [...kept, want] });
     },
     async moveTo(issueId, stateName) {
       const s = await stateId(stateName, teamOfId(issueId));

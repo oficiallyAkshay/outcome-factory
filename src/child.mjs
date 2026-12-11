@@ -10,6 +10,17 @@ export function screenChildren(db, screen, parent, specs) {
   cleared(db, parent, screenText(Object.fromEntries(specs.flatMap((t, i) => [[`ticket ${i + 1} title`, t.title], [`ticket ${i + 1} body`, t.body]])), privateWords(screen?.wordsFile)));
 }
 
+// The repository a ticket with none of its own takes (owner, 2026-12-10): a "Repository: <name>" line in its text, else its parent's,
+// else the one shared by the tickets that serve its Done-when line, else the one shared by the tickets beside it. Only a name in
+// repos counts (null: any). None, or two that disagree: null.
+export function repoFrom(t, parent, beside, repos = null) {
+  const known = r => (r && (!repos || repos.includes(r)) ? r : null);
+  const one = list => { const s = new Set(list.map(k => known(k.repo)).filter(Boolean)); return s.size === 1 ? [...s][0] : null; };
+  const said = String(t.body ?? '').match(/^[\s>*_-]*repository[*_]*:[*_]*\s*`?([\w.-]+)`?[\s.]*$/im)?.[1];
+  const work = beside.filter(k => k.kind !== 'gate');
+  return known(said) ?? known(parent?.repo) ?? (t.line != null ? one(work.filter(k => k.line === t.line)) : null) ?? one(work);
+}
+
 // A `key` already recorded on the parent returns its id and files nothing. The caller screens the text first.
 export async function fileChild(db, adapters, parent, spec) {
   // under: where the ticket sits in the tracker when that is not `parent` (a filed outcome placed beside its source has the source's
@@ -18,10 +29,11 @@ export async function fileChild(db, adapters, parent, spec) {
   const place = under === undefined ? parent : under;
   const had = key && db.entries(parent, 'made').find(e => e.key === key);
   if (had) return had.body.id;
-  // A ticket filed under an outcome carries its repository: its own, else its parent's (a filed ticket with no repo label gets no job and never runs;
-  // OSS-1987, 1995, 1996, 1997). A gate, and a head over several repositories (noRepo), have none. A ticket meant for the owner's look
+  // A ticket filed under an outcome carries its repository: its own, else one taken as repoFrom says (a filed ticket with no repo label
+  // gets no job and never runs). A gate, and a head over several repositories (noRepo), have none. A ticket meant for the owner's look
   // (its text asks him, src/roles.mjs asksOwner, or a parent for his look) carries the owner-review role.
-  const repo = t.kind === 'gate' || t.noRepo ? null : t.repo ?? db.ticket(place)?.repo ?? db.ticket(parent)?.repo ?? null;
+  const repo = t.kind === 'gate' || t.noRepo ? null
+    : t.repo ?? repoFrom(t, db.ticket(place) ?? db.ticket(parent), place ? db.children(place) : []) ?? db.ticket(parent)?.repo ?? null;
   const reviewed = asksOwner(t) || db.ticket(parent)?.roles?.includes('owner-review');
   const roles = t.roles?.length ? t.roles : reviewed && t.kind !== 'gate' ? ['owner-review'] : [];
   const made = await adapters.tracker.create({ ...t, ...(repo ? { repo } : {}), ...(roles.length ? { roles } : {}), parent: place, ...(under === undefined ? {} : { teamFrom: parent }), key });
