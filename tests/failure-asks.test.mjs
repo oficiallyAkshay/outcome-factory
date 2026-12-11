@@ -172,3 +172,33 @@ test('a failure whose question cannot be stored waits with one alarm and asks on
   assert.match(db.openQuestion('C-1').body.text, /could not finish this: the API has no such endpoint/);
   assert.equal(db.alarms().filter(a => a.key === `engine:ask:${run}`).length, 0, 'the alarm clears once the question is stored');
 });
+
+// "Try again" on a wait that sends work back to an agent step is a new agent round, not another look at the same conflict (owner, 2026-12-10).
+test('Try again on a wait whose redo count is spent runs a new agent round with his words, and asks again only after it', async () => {
+  const db = open(':memory:');
+  const merge = { id: 'merge', steps: [{ id: 'make', kind: 'agent', index: 'make.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make', maxRedo: 1 }] };
+  const run = start(db, 'W-1', merge);
+  let rounds = 0;
+  const agent = { run: async () => { rounds++; return { status: 'done', result: 'ok' }; } };
+  const waits = { merged: () => { throw Object.assign(new Error('pull request 7 conflicts with main'), { conflict: true, kind: 'conflict' }); } };
+  const engine = { runbooks: { merge }, adapters: { agent }, waits };
+  const pass = () => { if (db.run(run).state === 'waiting') again(db, run); return executeRun(db, run, engine); };
+  const first = await executeRun(db, run, engine);
+  assert.equal(first.redo, 'make', 'the first conflict takes the one redo');
+  for (let i = 0; i < 4 && !db.openQuestion('W-1'); i++) await pass();
+  const q1 = db.openQuestion('W-1');
+  assert.match(q1.body.text, /keeps breaking/, 'the redo count is spent: he is asked');
+  const before = rounds;
+  assert.ok(answer(db, 'W-1', { round: q1.round, choice: 'Try again', text: 'fix the blocker and try again' }));
+  const res = await pass();
+  assert.equal(res.redo, 'make', 'his answer sends the run back to the agent step');
+  assert.equal(db.openQuestion('W-1'), null, 'no new question before the agent round has run');
+  assert.equal(rounds, before, 'the agent has not run yet');
+  const sent = db.entries('W-1', 'instruction').filter(x => x.key.startsWith(`redo:${run}:merge/merged:`)).at(-1);
+  assert.match(sent.body.text, /pull request 7 conflicts with main/);
+  assert.match(sent.body.text, /fix the blocker and try again/, 'his words are in the instruction');
+  for (let i = 0; i < 4 && !db.openQuestion('W-1'); i++) await pass();
+  assert.equal(rounds, before + 2, 'his round ran, then the count (1) started again and its one redo ran');
+  const q2 = db.openQuestion('W-1');
+  assert.ok(q2 && q2.round !== q1.round, 'the wait failed again after the round: he is asked again');
+});

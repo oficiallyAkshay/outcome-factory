@@ -106,6 +106,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       }
       // An answer on another ticket reaches this ticket's agent as its own instruction.
       if (said.where.ticket !== ticket.id) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${said.where.ticket}:${said.where.round}`, body: { text: answerInstruction(db.entries(said.where.ticket, 'question').find(x => x.round === said.where.round)?.body?.text, said.choice, said.words) } });
+      // "Try again" on a step that sends work back to an agent step (onConflict, onFail) starts a new agent round with the failure and his
+      // words, and the redo count starts again from his answer; before, the wait only looked again and asked again in seconds (owner, 2026-12-10).
+      const back = step.onConflict ?? step.onFail;
+      if (back && !failure.failed) {
+        const r = redo(db, { run, runbook, ticket, step, sid, scope, to: back, owner: `redo:${run}:${sid}:retry:${said.where.ticket}:${said.where.round}`,
+          text: `The step failed and the owner asked you to try again. ${failure.error}${said.words ? `\nThe owner said: ${said.words}` : ''}` });
+        if (r) return r;
+      }
       db.setStep(run, sid, 'redo'); // its retry and cut-off counts start again
       prior = db.step(run, sid);
     }
@@ -471,8 +479,11 @@ function failStep(db, run, sid, e, classes) {
 // owner that sends the work back; each answer does so once and is not counted, since only a new answer makes another.
 function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner }) {
   const target = runbook.steps.findIndex(s => s.id === to);
-  const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
-  if (target < 0 || (owner ? db.entrySeq(owner) : redos >= (step.maxRedo ?? 2))) return null;
+  const made = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
+  const redos = made.length;
+  // The count starts again after the owner's last "Try again" (a key with :retry:), which is no redo of its own.
+  const fresh = made.length - (made.findLastIndex(x => x.key.includes(':retry:')) + 1);
+  if (target < 0 || (owner ? db.entrySeq(owner) : fresh >= (step.maxRedo ?? 2))) return null;
   // The instruction and every step reset are one transaction: a cut part-way (a lost claim, SQLITE_BUSY, a crash)
   // leaves no redo at all, never a reset agent step with the push and pull request steps still done.
   db.tx(() => {
