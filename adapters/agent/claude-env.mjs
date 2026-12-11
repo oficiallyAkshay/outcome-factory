@@ -14,6 +14,7 @@ export { KEY_VARS, ROUTING_VARS };
 
 const split = p => String(p ?? '').split(delimiter).filter(Boolean);
 const START = '__OF_ENV_START__', END = '__OF_ENV_END__';
+const SPENT = /hit your (\w+[ -])*limit|usage limit|limit reached|rate.?limit|(weekly|session|5-hour|daily) limit|overloaded/i;
 const INSTALL_FIX = 'Install Claude Code: curl -fsSL https://claude.ai/install.sh | bash';
 
 // The user's shell as an interactive login shell (zsh, bash and fish all read their rc files that way), with its environment
@@ -187,6 +188,9 @@ export async function claudeStatus({ env = process.env, run = exec, home = homed
   if (!check) return out;
   const error = await liveCall(wrap[0], wrap.slice(1), { run, env });
   if (!error) return { ...out, works: true };
+  // A plan limit that resets is a login that works and is spent for now: connected, and the engine waits it out (or moves to
+  // another login). An empty credit balance is no such thing: it needs the person, so it stays a failure.
+  if (SPENT.test(error)) return { ...out, works: true, error };
   const signedOut = CLAUDE_AUTH_TEXT.test(error);
   return { ...out, works: false, error, loggedIn: !signedOut, ...(signedOut ? { next: 'login', fix: 'Sign in: outcome-factory claude login' } : { fix: error }) };
 }

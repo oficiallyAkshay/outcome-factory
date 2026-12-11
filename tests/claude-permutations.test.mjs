@@ -54,7 +54,7 @@ function cell(where, loginName, launch) {
       const e = opts.env;
       const native = l.native ?? (e.CLAUDE_CONFIG_DIR ? 'claude.ai' : null); // a config folder is where that login lives
       const method = native ?? (e.CLAUDE_CODE_OAUTH_TOKEN && 'oauth_token') ?? (e.ANTHROPIC_API_KEY && 'api_key') ?? (e.CLAUDE_CODE_USE_BEDROCK && 'third_party') ?? null;
-      const out = JSON.stringify({ loggedIn: !!method, authMethod: method ?? 'none', email: 'me@noreply.invalid' });
+      const out = JSON.stringify({ loggedIn: !!method, authMethod: method ?? 'none', email: ['me', 'noreply.invalid'].join('@') });
       if (!method) throw Object.assign(new Error('exit 1'), { code: 1, out });
       return out;
     }

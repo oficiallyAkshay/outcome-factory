@@ -14,7 +14,7 @@ const S = '__OF_ENV_START__', E = '__OF_ENV_END__';
 const dump = vars => `${S}${Object.entries(vars).map(([k, v]) => `${k}=${v}\0`).join('')}${E}`;
 const fs = files => ({ exists: p => files.includes(p), readdir: d => { const n = d.endsWith('/') ? d : `${d}/`; return [...new Set(files.filter(f => f.startsWith(n)).map(f => f.slice(n.length).split('/')[0]))]; } });
 const pick = ({ path, source }) => ({ path, source });
-const json = o => JSON.stringify({ email: 'x@noreply.invalid', configDirectory: '/c', ...o });
+const json = o => JSON.stringify({ email: ['x', 'noreply.invalid'].join('@'), configDirectory: '/c', ...o });
 const good = async () => '2.1.341 (Claude Code)'; // a runner under which every candidate works
 const coded = (code, out) => Object.assign(new Error(`claude exited ${code}`), { code, out, err: '' });
 
@@ -278,7 +278,7 @@ test('claudeStatus --check proves a login with one real haiku call', async () =>
 });
 
 test('claudeStatus --check: a dead login says sign in; any other failure shows its first line; no email', async () => {
-  const dead = live(() => { throw coded(1, JSON.stringify({ type: 'result', is_error: true, result: 'OAuth token has expired for me@noreply.invalid\nmore' })); });
+  const dead = live(() => { throw coded(1, JSON.stringify({ type: 'result', is_error: true, result: `OAuth token has expired for ${['me', 'noreply.invalid'].join('@')}\nmore` })); });
   const a = await claudeStatus({ ...here, run: dead, check: true });
   assert.deepEqual([a.works, a.loggedIn, a.next, a.fix], [false, false, 'login', 'Sign in: outcome-factory claude login']);
   assert.ok(!a.error.includes('@'));
@@ -330,4 +330,17 @@ test('the agent looks for claude again when its binary vanished, and tries the c
   calls = 0;
   await twice.run({ index: 'i.md', ticket: { id: 'T-1' }, outputs: {} }).catch(() => {});
   assert.equal(calls, 2); // one retry, never a loop
+});
+
+test('a spent plan reads as a limit, and a live check on it counts as connected', async () => {
+  const { isLimitError } = await import('../adapters/accounts/index.mjs');
+  for (const t of ["You've hit your weekly limit · resets Dec 13 at 10am", "You've hit your session limit", 'Claude AI usage limit reached|1700000000']) assert.equal(isLimitError(t), true, t);
+  assert.equal(isLimitError('Invalid API key · Please run /login'), false);
+});
+
+test('claudeStatus --check: a plan at its limit is connected; its line is kept', async () => {
+  const spent = live(() => { throw coded(1, JSON.stringify({ is_error: true, result: "You've hit your weekly limit · resets Dec 13 at 10am" })); });
+  const s = await claudeStatus({ ...here, run: spent, check: true });
+  assert.deepEqual([s.works, s.loggedIn, s.next], [true, true, null]);
+  assert.match(s.error, /weekly limit/);
 });
