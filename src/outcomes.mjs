@@ -85,13 +85,15 @@ export function capDecision(db, outcomeId) {
   return r && (r.go || r.stop) ? r.choice : null;
 }
 
-export function reviewRounds(db, outcomeId, run) {
+// line: count only the rounds that wrote work for that Done-when line, or for no line (null: every round counts).
+export function reviewRounds(db, outcomeId, run, line = null) {
   const cap = db.entries(outcomeId, 'question').filter(q => q.body?.cap).at(-1);
   const answered = cap && capDecision(db, outcomeId) === 'Go on';
   const runs = new Set();
-  for (const { key } of db.entriesAfter(answered ? db.entrySeq(cap.key) : 0, { ticket: outcomeId, kind: 'made' })) {
+  for (const { key, body } of db.entriesAfter(answered ? db.entrySeq(cap.key) : 0, { ticket: outcomeId, kind: 'made' })) {
     const r = key.match(/^made:(.*):\d+$/)?.[1];
-    if (r && r !== run) runs.add(r);
+    const lines = [db.ticket(body?.id)?.line ?? []].flat();
+    if (r && r !== run && (line === null || !lines.length || lines.includes(line))) runs.add(r);
   }
   return runs.size;
 }
