@@ -4,7 +4,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
-import { keep, pictured, unpictured, ASK_AGAIN } from './pictures.mjs';
+import { keep, pictured, unpictured, stitched, ASK_AGAIN, ASK_SPLIT } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, wordsOf, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
@@ -364,12 +364,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           }
           const attached = [...kept, ...read.filter(a => !a.lost)];
           // A choice names its picture: an attached file by its name (the page draws it), or a file of the worktree, which is kept.
-          const dir = (q.choices ?? []).some(c => c?.image) ? await dirOf() : null;
+          // A choice may carry several labeled screens in `images`, each drawn the same way, in order.
+          const dir = (q.choices ?? []).some(c => c?.image || c?.images?.length) ? await dirOf() : null;
           const given = q.choices ?? [];
-          const shown = given.map(c => (typeof c === 'string' ? { label: c } : c)).map(c => (attached.some(a => a.name === c.image) ? c : pictured(db, dir, c)));
+          const names = attached.map(a => a.name);
+          const shown = given.map(c => (typeof c === 'string' ? { label: c } : c)).map(c => pictured(db, dir, c, names));
           // A plain word stays a plain word: the choice rules let a "Yes" / "No" pair go without descriptions.
-          q.choices = shown.map((c, i) => (typeof given[i] === 'string' ? given[i] : { label: c.label, ...(c.description ? { description: c.description } : {}), ...(c.image ? { image: c.image } : {}) }));
-          const attachments = [...new Map([...attached, ...shown.map(c => c.picture).filter(Boolean)].map(a => [`${a.hash}:${a.name}`, a])).values()];
+          q.choices = shown.map((c, i) => (typeof given[i] === 'string' ? given[i] : { label: c.label, ...(c.description ? { description: c.description } : {}), ...(c.image ? { image: c.image } : {}), ...(c.images ? { images: c.images } : {}) }));
+          const attachments = [...new Map([...attached, ...shown.flatMap(c => [c.picture, ...(c.pictures ?? [])]).filter(Boolean)].map(a => [`${a.hash}:${a.name}`, a])).values()];
           // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
           // one retry that says what is missing; a second bare question fails the step with that reason.
           const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
@@ -397,6 +399,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (unapplied.length && db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-apply:${run}:${sid}`, body: { text: askAgain(q.text, unapplied) } })) continue;
           // Pictures go back once for each question, whatever is wrong with them: pairs attached with no choice for each (the guess
           // reads file names), or a pick of several seen things with a picture missing. Then the question is asked as it is.
+          // A very wide picture on a choice is several screens stitched into one strip: it goes back once, to be split.
+          const refs = new Set(shown.flatMap(c => [c.image, ...(c.images ?? []).map(x => x.image)]));
+          const wide = step.kind === 'agent' ? [...new Set(attachments.filter(a => (refs.has(a.hash) || refs.has(a.name)) && stitched(db.blob(a.hash)?.data)).map(a => a.name))] : [];
+          if (wide.length && db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-split:${run}:${sid}`, body: { text: `${ASK_SPLIT(wide)} Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(given).slice(0, 8000)}` } })) continue;
           const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
           const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
           if (loose.length || bare.length) {
