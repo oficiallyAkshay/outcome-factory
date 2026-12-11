@@ -1,0 +1,77 @@
+// A Done-when line whose own tickets are all finished is reviewed while other lines still have open tickets. That run judges
+// only the finished lines: a met line is ticked, a line not met gets new tickets tied to it, and the outcome never closes.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { holdReason } from '../src/router.mjs';
+
+const REVIEW = { id: 'review', steps: [
+  { id: 'children', kind: 'code', run: 'outcome.children' },
+  { id: 'review', kind: 'agent', index: '/review.md' },
+  { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
+const LANES = [{ id: 'l', catchAll: true, slots: 4 }];
+const BODY = '## Done when\n- first\n- second';
+
+// G has two lines: A (line 1) is done, B (line 2) is open and never runs (it has no job).
+function world(answer) {
+  const db = open(':memory:');
+  const ticks = [], seen = [];
+  const tracker = { ...local({ db }), tick: async (id, line) => { ticks.push(line); } };
+  const agent = { run: async a => { seen.push(a.outputs.children?.find(c => c.kind === 'lines')?.judge); return answer(a); } };
+  const adapters = { tracker, agent };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW }, code, waits, adapters });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
+  db.upsertTicket({ id: 'A', source: 's', parent: 'G', job: 'review', intent: 'closed', line: 1 });
+  db.upsertTicket({ id: 'B', source: 's', parent: 'G', intent: 'open', line: 2 });
+  return { db, c, ticks, seen };
+}
+const runsOf = (db, id) => db.raw.prepare('SELECT COUNT(*) n FROM runs WHERE ticket=?').get(id).n;
+
+test('a finished line makes the outcome review ready while another line still has an open ticket', () => {
+  const { db } = world(() => ({}));
+  assert.equal(db.ticket('A').stage, 'done');
+  assert.equal(holdReason(db, db.ticket('G')), null);
+  // With no ticket finished for any line, the open child still holds the review.
+  db.upsertTicket({ id: 'A', source: 's', intent: 'open' });
+  assert.equal(holdReason(db, db.ticket('G'))?.code, 'kids');
+});
+
+test('a met finished line is ticked, the other line is not judged, and the outcome stays open', async () => {
+  const { db, c, ticks, seen } = world(() => ({ status: 'done', result: 'line 1 holds', verdict: 'met', lines: [{ line: 1, result: 'met', value: 'yes', evidence: 'merged' }] }));
+  await c.tick(); await c.settle();
+  assert.deepEqual(seen, [[1]], 'the run is told to judge line 1 only');
+  assert.deepEqual(db.lines('G').map(l => l.state), ['met', 'open']);
+  assert.deepEqual(ticks, [1]);
+  assert.notEqual(db.ticket('G').stage, 'done', 'a line review never closes the outcome');
+  // The line was judged since its ticket finished: no second review starts while B is open.
+  const before = runsOf(db, 'G');
+  for (let i = 0; i < 4; i++) { await c.tick(); await c.settle(); }
+  assert.equal(runsOf(db, 'G'), before);
+  assert.equal(holdReason(db, db.ticket('G'))?.code, 'kids');
+});
+
+test('a finished line not met gets a new ticket tied to that line only', async () => {
+  const { db, c } = world(() => ({ status: 'done', result: 'line 1 is short', verdict: 'more', lines: [{ line: 1, result: 'not met', value: 'no', evidence: 'none' }] }));
+  await c.tick(); await c.settle();
+  const fresh = db.children('G').filter(k => !['A', 'B'].includes(k.id));
+  assert.equal(fresh.length, 1);
+  assert.equal(fresh[0].line, 1);
+  assert.deepEqual(db.lines('G').map(l => l.state), ['not met', 'open']);
+});
+
+test('the review round cap counts per line', async () => {
+  let n = 0;
+  const { db, c } = world(() => ({ status: 'done', result: `try ${++n}`, verdict: 'more', lines: [{ line: 1, result: 'not met', value: 'no', evidence: 'none' }], tickets: [{ title: `Try ${n}`, line: 1 }] }));
+  // Three earlier rounds wrote work for line 2 only: they do not count toward line 1.
+  for (const r of ['r1', 'r2', 'r3']) {
+    db.upsertTicket({ id: `W-${r}`, source: 's', parent: 'G', intent: 'closed', line: 2 });
+    db.addEntry({ ticket: 'G', kind: 'made', key: `made:${r}:0`, body: { id: `W-${r}` } });
+  }
+  await c.tick(); await c.settle();
+  assert.equal(db.entries('G', 'question').length, 0, 'line 1 has had no round yet');
+  assert.ok(db.children('G').some(k => k.title === 'Try 1' && k.line === 1));
+});

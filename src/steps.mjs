@@ -11,6 +11,7 @@ import { screenChildren, fileChild } from './child.mjs';
 import { fileTree } from './outcome-file.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
+import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { shapeFaults, judgedRows, applyWatchAnswer, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
@@ -112,9 +113,11 @@ export function builtins(adapters, rules = {}) {
       // them from, read-only: each look measures again the same way.
       const iso = ms => (ms == null ? null : new Date(ms).toISOString());
       const lines = db.lines(ticket.id).map(l => ({ line: l.line, text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due) }));
+      // A line review (other work of the outcome is still open): `judge` names the finished lines, the only ones this run judges.
+      const judge = finishedLines(db, ticket);
       return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, blockers: t.blockers, ...reported(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
-        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines }] : [])];
+        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}) }] : [])];
     },
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
@@ -190,6 +193,12 @@ export function builtins(adapters, rules = {}) {
   return { code, waits };
 }
 
+// The lines a line review judges (the `judge` list of the children step's lines item), or null for a whole review.
+const lineReviewOf = outputs => {
+  const j = (Array.isArray(outputs.children) ? outputs.children : []).find(c => c?.kind === 'lines')?.judge;
+  return Array.isArray(j) && j.length ? new Set(j) : null;
+};
+
 // An error the review step is sent back for once: `reask` is the instruction its agent reads on the second try.
 const reask = (message, text) => Object.assign(new Error(message), { reask: text });
 // The fields a review's ticket may carry; the engine sets every other one (id, stage, parent) itself.
@@ -220,9 +229,20 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A line at wait is not missing work: met with a line at wait is a wait.
   let judged = [];
   const now = db.now(), policy = rules.policy ?? DEFAULT_POLICY;
+  // A line review judges only the lines its children step named: an answer for another line is left out, and a named line left
+  // unjudged goes back once (the line would stay finished and unjudged, and start the same review again).
+  const part = only ? null : lineReviewOf(outputs);
+  if (part) {
+    const missed = [...part].filter(n => !(r.lines ?? []).some(l => l?.line === n));
+    if (missed.length) throw reask(`the line review did not judge line${missed.length > 1 ? 's' : ''} ${missed.join(', ')}`, `This is a line review: judge only line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}, and give a result for each. Send the whole RESULT line again.`);
+    r = { ...r, lines: r.lines.filter(l => part.has(l.line)) };
+    const off = (r.tickets ?? []).filter(t => ![t.line].flat().some(n => part.has(n)));
+    if (off.length) throw reask('a ticket of the line review serves no judged line', `This is a line review: each ticket gives "line", one of ${[...part].join(', ')}. Send the whole RESULT line again.`);
+  }
   if (!only) {
     db.tx(() => {
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy)) : db.lines(ticket.id);
+      if (part) judged = judged.filter(l => part.has(l.line));
       const open = judged.filter(l => l.state !== 'met' && l.state !== 'wait').map(l => l.line);
       if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
     });
@@ -306,6 +326,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     }
     return { verdict: 'files', filed: filed.map(x => x.head), made: filed.flatMap(x => x.all), keepOpen: true, ...(refused.length ? { refused } : {}) };
   }
+  // A line review never closes the outcome: its met lines are ticked above, and the whole review closes it.
+  if (r.verdict === 'met' && part) return { verdict: 'lines', lines: [...part], keepOpen: true };
   if (r.verdict === 'met') {
     const { gates, released } = await closeOutcome(db, ticket, adapters.tracker?.name);
     return { verdict: 'met', closed: gates, released };
@@ -343,9 +365,13 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
   // The owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again.
   if (!made && capDecision(db, ticket.id) === 'Stop') return { verdict: 'stopped' };
-  if (!made && reviewRounds(db, ticket.id, run) >= rounds) {
+  // The round cap counts per line: the lines the new tickets serve (a ticket that serves no line counts every round of the outcome).
+  const served = r.tickets.every(t => [t.line].flat().some(Number.isInteger)) ? [...new Set(r.tickets.flatMap(t => [t.line].flat().filter(Number.isInteger)))] : [null];
+  const worn = served.filter(n => reviewRounds(db, ticket.id, run, n) >= rounds);
+  if (!made && worn.length) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
-    await raise(db, ticket.id, { text: `This outcome has had ${rounds} review rounds and is not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`,
+    const who = worn.includes(null) ? 'This outcome has' : `Done-when line${worn.length > 1 ? 's' : ''} ${worn.join(', ')} of this outcome ${worn.length > 1 ? 'have' : 'has'}`;
+    await raise(db, ticket.id, { text: `${who} had ${rounds} review rounds and ${worn.length > 1 ? 'are' : 'is'} not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`,
       choices: [{ label: 'Go on', description: 'The wanted work is filed and the review rounds count again from zero.' }, { label: 'Stop', description: 'No more tickets are filed. The review run ends.' }], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters, rules);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
@@ -386,6 +412,7 @@ async function watchLook(db, run, ticket, judged, now, adapters, rules) {
       suggestion: WATCH_MORE, evidence: late.map(l => `line ${l.line} "${l.text}": now ${l.value ?? 'no value'}, measured by ${l.method ?? 'no method'}`), watch: n, class: 'other' }, adapters, rules);
     return { verdict: 'ask', watch: n, keepOpen: true };
   }
+  if (!waiting.length) return { verdict: 'lines', keepOpen: true }; // a line review whose judged lines do not wait
   const next = Math.min(...waiting.map(l => l.next));
   db.addEntry({ ticket: ticket.id, kind: 'note', key: lookKey(ticket.id, run), body: { text: `Watching line${waiting.length > 1 ? 's' : ''} ${waiting.map(l => l.line).join(', ')}: next look at ${new Date(next).toISOString()}.` } });
   return { verdict: 'wait', next, keepOpen: true };

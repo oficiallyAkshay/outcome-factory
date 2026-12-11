@@ -73,12 +73,16 @@ An outcome is a head ticket that runs the `review` job. It is made the same way 
 
 Its children are `work` or `gate`. A gate is a closing ticket or a round review: it never runs and never holds the
 review. The review starts once every work child is done or stopped. A ticket that waits shows `waits for 2 open child
-tickets` (gates not counted); a gate shows `a gate: it closes with its outcome`.
+tickets` (gates not counted); a gate shows `a gate: it closes with its outcome`. A Done-when line whose own tickets
+(the work children that serve it) are all done or stopped, with no open question, is reviewed before that: a line
+review judges only those lines, ticks the met ones, files tickets tied to a line not met, and never closes the
+outcome. It runs once per finish; lines that finish together share one run.
 
 When the review says met, the outcome is done, its gates are done, and every block the outcome (or one of its gates)
 holds on a ticket outside it is released on the tracker. Each release is a `released` entry on the outcome.
 
-The review rounds that write work have a cap (3 by default; `with.rounds` on the `outcome.apply` step). At the cap
+The review rounds that write work have a cap (3 by default; `with.rounds` on the `outcome.apply` step), counted per
+Done-when line: only rounds that wrote work for that line (or for no line) count. At the cap
 the outcome asks its owner (a question with `cap: true`, choices `Go on` and `Stop`) instead of writing more. An
 answer starts the count again.
 

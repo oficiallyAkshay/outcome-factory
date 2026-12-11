@@ -18,6 +18,10 @@ An outcome whose goal is research or a plan ends with a report for the owner. Wh
    "lines" holds one entry for each "Done when" line, each with a "result". "next" (minutes until the next look) and "wakeOn" go only on a line at wait; a wait also needs "value" and "method". A wrong shape is sent back to you once; the second miss asks the owner. Each ticket gives "line": the number of the outcome's "Done when" line it serves (from 1); a ticket that serves several gives the one it moves most. "#1" is the first ticket in this list. Leave out "tickets", "files" or "question" when the verdict does not use them. Leave out "job" and "kind" unless the ticket needs one. A ticket carries only these fields: "title", "body", "line", "blockedBy", "job", "kind", "repo" and "roles"; the engine sets every other one (its id, stage, parent) and files it. When your answer is sent back, send a corrected RESULT line only: never change files, commit or file a ticket yourself. A question that carries a report or a picture file also has "attachments", a list of their paths.
    "lessons": a rule later work should follow, only when this round shows one (a repeated mistake, a check that was missing). Leave it out otherwise. The owner keeps or retires each one.
 
+## Line review
+
+When the item of kind `lines` has `judge` (a list of line numbers), this is a line review: those lines' own tickets are finished while other lines still have open work. Judge only the lines in `judge`, and give a result for each. Say met when they all hold (the lines are ticked; the outcome stays open until every line is met), more with tickets whose `line` is one of them, wait, or ask. Never judge or write tickets for another line.
+
 ## Watch
 
 A line at wait is looked at again later, by a new review run, until it holds or its date passes. The earlier step output `children` ends with an item of kind `lines`: each line's `state`, last `value`, `method`, `next` look and `date`. Measure each line again with its stored method, so each look counts the same way, and keep the method unless it was wrong.

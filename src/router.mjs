@@ -80,14 +80,29 @@ export function holdReason(db, t, ctx) {
   // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
   // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
   const asked = id => (ctx ? ctx.asked.has(id) : db.openQuestion(id) !== null);
-  const n = kids.filter(k => !isGate(k) && (!['done', 'stopped'].includes(k.stage) || (k.stage === 'done' && asked(k.id)))).length;
-  if (n && !staleLeft(db, t, kids)) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
+  const n = kids.filter(k => openKid(k, asked)).length;
+  if (n && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
   // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
   if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
   // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then.
   const watch = watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
   return watch && { code: 'watch', ...watch };
+}
+
+const openKid = (k, asked) => !isGate(k) && (!settled(k) || (k.stage === 'done' && asked(k.id)));
+
+// The Done-when lines a line review judges while other work of the outcome is still open: every work child that serves the line is
+// done or stopped with no open question, and the line was not judged since the last of them finished. Lines that finish together
+// share one run; with no child open, the whole review runs instead and this is empty.
+export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.openQuestion(id) !== null) {
+  const work = kids.filter(k => !isGate(k));
+  if (!work.some(k => openKid(k, asked))) return [];
+  const doneAt = k => db.entries(k.id, 'stage').filter(e => ['done', 'stopped'].includes(e.body.stage)).at(-1)?.at ?? 0;
+  return db.lines(t.id).filter(l => {
+    const mine = work.filter(k => [k.line].flat().includes(l.line));
+    return mine.length > 0 && !mine.some(k => openKid(k, asked)) && (l.at == null || l.at < Math.max(...mine.map(doneAt)));
+  }).map(l => l.line);
 }
 
 // A review that filed nothing because the tree changed while it ran (a `stale:<run>` note) does not wait for the open children
