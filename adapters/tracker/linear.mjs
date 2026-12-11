@@ -21,6 +21,8 @@ const DEFAULT_STATES = { in: { Triage: 'held', Backlog: 'held', Duplicate: 'stop
 // name holds a ticket (Triage, blocked, review, waiting, hold): a ticket filed there would sit for ever.
 const TYPE_OF = { todo: 'unstarted', inprogress: 'started', done: 'completed', canceled: 'canceled', cancelled: 'canceled', backlog: 'backlog' };
 const UNSAFE = /triage|block|review|wait|hold|pause/i;
+// A stop sign is the Backlog state (by type or name). Triage, whatever its type, and every unmapped state hold a ticket but are no sign.
+const isBacklog = s => !/triage/i.test(s?.name ?? '') && (s?.type === 'backlog' || /^backlog$/i.test(s?.name ?? ''));
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
@@ -97,6 +99,7 @@ export function linear({
       const repo = refused ? undefined : repoLabels[0] ?? (i.children?.nodes?.length || bareHead ? undefined : teamRepos[teamOfId(i.identifier)]);
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, labels: labelsOf(i), ...(i.attachments ? { roles: rolesOf(i.attachments.nodes) } : {}) /* a read with no links (a webhook) leaves the stored roles */, rank: -i.sortOrder, priority: i.priority ?? 0,
         outcome: outcomeFor(i), job: i.children?.nodes?.length || bareHead ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || rules.skipped(i.title) || (repos && repo && !repos.includes(repo)) ? null /* a missing repo is not an unknown one: src/unstick.mjs finds it or asks */ : rules.jobOf(labelsOf(i)),
+        signed: !gone && isBacklog(i.state) && !!(i.children?.nodes?.length || bareHead) /* a sign is on an outcome only; every read sets it, so a move out of Backlog lifts it */,
         ...(rules.gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: i.state?.type === 'canceled' ? 'cancelled' /* Canceled and Duplicate: closed for good, whatever the config maps them to */ : map.intentOf(stage), ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}), ...(!gone && map.unmapped(i.state) ? { unmapped: map.unmapped(i.state) } : {}) };
     },
     async pull(db) {

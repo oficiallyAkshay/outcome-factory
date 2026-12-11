@@ -158,19 +158,18 @@ test('an outcome blocked by its own work never holds that work', () => {
   assert.deepEqual(ids(plan(db, ALL(5))), ['ABC-2@all']);
 });
 
-test('a paused outcome holds every ticket under it, however deep, and start lets them go', () => {
+test('a signed outcome holds every ticket under it, however deep, and taking the sign off lets them go', () => {
   const db = fresh();
   goal(db, 'ABC-1'); kid(db, 'ABC-2', 'ABC-1');
   db.upsertTicket({ id: 'ABC-3', source: 'test', job: 'review', parent: 'ABC-1', outcome: 'ABC-1' }); kid(db, 'ABC-4', 'ABC-3', { outcome: 'ABC-1' });
   goal(db, 'XYZ-1'); kid(db, 'XYZ-2', 'XYZ-1');
-  db.setPaused('ABC-1', true);
+  goal(db, 'ABC-1', { intent: 'held', signed: true });
   assert.deepEqual(ids(plan(db, ALL(5))), ['XYZ-2@all']);
-  assert.equal(explain(db, 'ABC-4', ALL(5)), 'paused: its outcome ABC-1');
-  assert.equal(explain(db, 'ABC-1', ALL(5)), 'paused');
-  // A tracker pull of the same ticket keeps the pause: the field is the engine's.
-  goal(db, 'ABC-1', { title: 'renamed' });
-  assert.equal(db.ticket('ABC-1').paused, true);
-  db.setPaused('ABC-1', false);
+  assert.equal(explain(db, 'ABC-4', ALL(5)), 'held: the stop sign on ABC-1');
+  // A tracker read that does not name the mark keeps it; the tracker's next state sets it.
+  db.upsertTicket({ id: 'ABC-1', source: 'test', title: 'renamed' });
+  assert.equal(db.ticket('ABC-1').signed, true);
+  goal(db, 'ABC-1', { signed: false });
   assert.deepEqual(ids(plan(db, layoutOf([{ id: 'all', catchAll: true, slots: 5 }], 5, []))).sort(), ['ABC-2@all', 'ABC-4@all', 'XYZ-2@all']);
 });
 

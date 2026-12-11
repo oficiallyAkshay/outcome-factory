@@ -159,7 +159,8 @@
             "description": "The Done-when line (from 1) of its outcome (its parent head) that this ticket serves, or null (a list when it serves several lines). A line key in the ticket's title (`[linear-wins]`) decides it on every read; a title with no key keeps the stored line."
           },
           "tie": { "enum": ["none", "unknown", "several", null], "description": "Set when the title does not name exactly one line of its outcome: no key, a key no line has, or two keys. It never stops the ticket. Null when tied, and for a ticket whose outcome has no keys yet." },
-          "paused": { "type": "boolean", "description": "True when the ticket, or an outcome above it, is paused." },
+          "signed": { "type": "boolean", "description": "True when a stop sign is on this outcome: it is in its tracker's Backlog. It holds the outcome, every ticket under it and every card after it along the links (explain says `held: the stop sign on <id>`). Other held states (Triage, any unmapped state) are no sign." },
+          "holdsWork": { "type": "boolean", "description": "On an outcome head: true when it is signed and no card that links into it is open, so the sign is what work waits on now." },
           "filed": {
             "type": "array",
             "description": "The new outcomes this ticket's filings made, oldest first, with the time each was filed (ms). An outcome that was only extended is not listed.",
@@ -1435,9 +1436,9 @@
         }
       }
     },
-    "/api/tickets/{id}/pause": {
+    "/api/tickets/{id}/sign": {
       "put": {
-        "summary": "Pause or start a ticket or an outcome: a paused one holds everything under it. Runs already going finish.",
+        "summary": "Put a stop sign on an outcome or take it off. On moves the outcome to Backlog in its tracker; off moves it to In Progress when any ticket under it has a run or is Done, else to To Do. Nothing about the old state is stored. The outcome's open question closes and its waiting run is withdrawn, as a move to Backlog by hand does.",
         "parameters": [
           {
             "name": "id",
@@ -1461,10 +1462,10 @@
               "schema": {
                 "type": "object",
                 "required": [
-                  "paused"
+                  "signed"
                 ],
                 "properties": {
-                  "paused": {
+                  "signed": {
                     "type": "boolean"
                   }
                 }
@@ -1474,7 +1475,7 @@
         },
         "responses": {
           "200": {
-            "description": "The ticket, with paused.",
+            "description": "The outcome, with signed and holdsWork.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1484,7 +1485,7 @@
             }
           },
           "400": {
-            "description": "paused must be true or false.",
+            "description": "signed must be true or false, or the ticket is not an outcome.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1495,6 +1496,16 @@
           },
           "401": {
             "description": "Missing or wrong token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The tracker did not take the move.",
             "content": {
               "application/json": {
                 "schema": {

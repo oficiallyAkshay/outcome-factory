@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason } from './router.mjs';
+import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf } from './router.mjs';
 import { watchDue } from './watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -229,12 +229,16 @@ export function createController(db, cfg) {
     return free < minFreeGb * 2 ** 30 ? `low disk: ${(free / 2 ** 30).toFixed(1)} GB free` : null;
   }
 
-  // May this ticket's work move now (router.mayMove)? One question for the start of a run, the resume of a waiting run
-  // and the stop of a running one. A closed ticket still finishes a waiting run, and a running one that has a pull request.
+  // May this ticket's work move now (router.mayMove)? One question for the resume of a waiting run and the stop of a running one.
+  // A closed ticket still finishes a waiting run, and a running one that has a pull request. Behind a stop sign only a run whose
+  // pull request waits to merge (its merge was asked for) goes on; any other run stops and keeps its commits.
+  const merging = r => db.pr(r.id) !== null && db.runSteps(r.id).some(x => x.output === 'armed' || x.output === MERGE_LATER);
   const mover = () => {
     const L = layoutOf(lanes, slots, pools), B = board(db, L);
-    return r => { const t = db.ticket(r.ticket); return !!t && (mayMove(t, B, L) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null))); };
+    return r => { const t = db.ticket(r.ticket); return !!t && (mayMove(t, B, L, { merging: merging(r) }) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null))); };
   };
+  // Behind a stop sign nothing is read or asked: a note there stays unread until the sign is off.
+  const behindSign = id => { const t = id && db.ticket(id); return !!t && !!signOf(t, x => db.ticket(x), x => db.children(x)); };
 
   // Running work matches the owner's order at once: a build a fresh plan does not pick (its outcome must now wait on a
   // blocker, or work placed higher takes its slot) is withdrawn. Its worktree keeps its commits, its ticket is ready again,
@@ -344,7 +348,7 @@ export function createController(db, cfg) {
   const pausedReads = ev => ev.type === DATA || (COMMANDS.has(ev.type) && ev.source !== adapters.tracker?.name);
   function readEvents(only = null) {
     for (const ev of db.pendingEvents()) {
-      if (chores.has(ev.key) || (only && !only(ev))) continue;
+      if (chores.has(ev.key) || (only && !only(ev)) || (ev.type === 'note' && behindSign(ev.ticket))) continue;
       let reading;
       try { reading = handle(ev); } catch (e) { failed(ev, e); continue; }
       if (!reading) { db.markHandled(ev.key); continue; }
@@ -371,7 +375,7 @@ export function createController(db, cfg) {
     }
     endCancels();
     await disarmArmed(['cancelled'], 'cancelled');
-    await bound(repost(db, adapters, rules)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
+    await bound(repost(db, adapters, { ...rules, skip: behindSign })).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     try { keyLines(db, { parentJob: adapters.tracker?.parentJob }); await bound(sendKeys(db, adapters.tracker)); } catch (e) { log(`line keys not written: ${e.message ?? e}`); }
     if (stopping) return 0;
     if (db.now() < pausedUntil()) return 0;
@@ -496,7 +500,7 @@ export function createController(db, cfg) {
     for (const holder of pendingByHolder(db).keys()) {
       if (working >= MAX_FILING) break;
       const t = db.ticket(holder);
-      if (!t || busy.has(holder) || t.intent === 'cancelled') continue;
+      if (!t || busy.has(holder) || t.intent === 'cancelled' || behindSign(holder)) continue;
       const last = db.runsOf(holder).filter(r => r.job === FILING_JOB).at(-1);
       if (last?.state === 'failed' && db.now() - (last.ended ?? last.started) < recheck) continue;
       route ??= board(db, layoutOf(lanes, slots, pools)).route;
