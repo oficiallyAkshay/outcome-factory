@@ -170,7 +170,18 @@ export function restartKeys(before, after, levels = ['job', 'boot']) {
   // A loaded config renames limits to policy and holds the runbook and workflow folders as parsed objects, so compare the file text.
   const raw = c => { try { return JSON.parse(c.text); } catch { return c; } };
   before = raw(before); after = raw(after);
-  return Object.keys(props).filter(k => levels.includes(props[k]['x-reload']) && !same(before?.[k], after?.[k]));
+  return Object.keys(props).filter(k => levels.includes(props[k]['x-reload']) && !same(...[before?.[k], after?.[k]].map(v => restOf(props[k], v, before?.[k], after?.[k]))));
+}
+
+// A part the schema marks live inside a restart key (adapters.repos) is left out of the compare when both sides hold it: the
+// engine applies it at once (liveParts). Added or removed whole, it still needs a restart.
+const liveParts = schema => Object.keys(schema.properties ?? {}).filter(p => schema.properties[p]['x-reload'] === 'live');
+function restOf(schema, v, a, b) {
+  const parts = liveParts(schema).filter(p => a?.[p] !== undefined && b?.[p] !== undefined);
+  if (!parts.length || !v || typeof v !== 'object') return v;
+  const out = { ...v };
+  for (const p of parts) delete out[p];
+  return out;
 }
 
 // A reload keeps the fields of boot keys at the values the engine booted with, so the controller, the stray sweep

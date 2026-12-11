@@ -13,7 +13,7 @@ import { createApi } from '../src/api.mjs';
 import { schedule } from '../src/router.mjs';
 import { modeOf, layoutOf } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
-import { serial, periodic, pullAndTick, trackerHealth, fault, healed, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
+import { serial, periodic, pullAndTick, trackerHealth, fault, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps, laneOutcomes } from '../src/engine.mjs';
@@ -54,7 +54,7 @@ async function boot() {
 async function bootOne(cfg) {
   const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo });
   let b;
-  const { adapters, rules, code, waits } = await buildEngine(cfg, { db });
+  const { adapters, rules, code, waits, repos, setRepos } = await buildEngine(cfg, { db });
   const problems = checkConfig(cfg, { code, waits });
   if (problems.length) throw new Error(`runbooks refused:\n${problems.join('\n')}`);
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
@@ -63,7 +63,8 @@ async function bootOne(cfg) {
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
-  b = { cfg, pinned: cfg, code, waits, db, adapters, ctl, proc, hooks, hooked: !!hooks };
+  b = { cfg, pinned: cfg, booted: cfg, code, waits, db, adapters, ctl, proc, hooks, hooked: !!hooks, repos, setRepos };
+  restartNeeded(db, []); // a start applies every key
   return b;
 }
 
@@ -191,7 +192,7 @@ const commands = {
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
-    const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.cfg.adapters.repos, agent: b.adapters.agent, githubFor: b.adapters.githubFor, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, githubFor: b.adapters.githubFor, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, limits: b.cfg.apiLimits,
       updates: { status: () => updateStatus(), run: () => updateNow(), setAuto: on => (autoSwitch = on) } });
@@ -275,8 +276,12 @@ const commands = {
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     sched.interval(() => { try { b.db.snapshot(); healed(b.db, 'snapshot'); } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(b.db, 'snapshot', e); } }, 3_600_000).unref();
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
-    sched.own(watchConfig(o.config, cfg => { cfg = bootView(b.pinned, cfg); b.cfg = cfg; // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
-      if (!restartKeys(b.pinned, cfg, ['boot']).length) { b.proc.config = pinConfig(o.config, cfg.text).path; b.pinned = cfg; } prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); b.adapters.tracker?.include?.(laneOutcomes(cfg)); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }), settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
+    sched.own(watchConfig(o.config, next => { // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
+      const follow = !restartKeys(b.pinned, next, ['boot']).length;
+      if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; b.setRepos?.(next.adapters?.repos); } // the repository list is live: the controller takes it with the pin
+      const cfg = b.cfg = bootView(b.pinned, next);
+      restartNeeded(b.db, restartKeys(b.booted, next)); // the board shows each key that waits for a restart
+      prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); b.adapters.tracker?.include?.(laneOutcomes(cfg)); }, m => console.log(new Date().toISOString(), m), { validate: next => checkConfig(next, { code: b.code, waits: b.waits }), settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
   },
   async update() {
     const r = await update({ install: !o.check });
