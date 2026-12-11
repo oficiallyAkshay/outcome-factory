@@ -103,26 +103,60 @@ export function outcomeScope(outcomes, parentOf) {
   };
 }
 
-// Polling with a read position: only items changed at or after the stored position are asked for (the overlap is
-// harmless: event keys carry the change time). `page(since, after)` returns { items, next }; `visit(item, since)` returns
-// the item's events, or null to leave it out. The position lives in the work database (`<name>:since`), so a restored or
-// recreated database never trusts a file left beside it, and moves only on `events.commit()`, once the caller stored them.
-export async function pullChanged({ db, name, full = false, page, visit, changedAt = i => i.updatedAt, onCommit = () => {} }) {
+// Whole reads: the first pull of the process, then one every `everyMs`, so a change the tracker's change time misses (a
+// rename, a removed link) is taken within that time. `done()` is called once the read is stored; a failed read stays due.
+export function wholeEvery(everyMs, now = Date.now) {
+  let last = null;
+  return { due: () => last === null || now() - last >= everyMs, done: () => { last = now(); } };
+}
+
+// Polling with a read position: only items changed at or after the stored position are asked for. `page(since, after)`
+// returns { items, next }; `visit(item, since, mark)` returns the item's events, or null to leave it out (`since` is null on
+// a whole read; `mark` is the stored position either way). `linked(from)` returns { ids, newest }: more items to read
+// with `page(since, after, ids)`, ones changed in a way the position cannot see, found from their own position (`<name>:links-since`, the read position
+// until it has one, and again after each whole read, which covers them). A ticket's change is judged by its content, not its time: an upsert whose payload (less
+// `seen`) hashes the same as the last one stored writes nothing, and its event key is that hash. The position and the
+// hashes live in the work database (`<name>:since`, `<name>:hash:<ticket>`) and move only on `events.commit()`, once the
+// caller stored the events.
+export async function pullChanged({ db, name, full = false, page, visit, linked = null, changedAt = i => i.updatedAt, onCommit = () => {} }) {
   const key = `${name}:since`;
-  const since = full ? null : db?.kv(key) ?? null;
-  const events = [];
+  const mark = db?.kv(key) ?? null, since = full ? null : mark;
+  const events = [], hashes = new Map(), read = new Set();
   let after = null, newest = since;
+  const take = async i => {
+    read.add(i.id);
+    const got = await visit(i, since, mark);
+    if (!got) return false;
+    for (const ev of got) {
+      if (ev.type === 'ticket.upsert') {
+        const { seen, ...content } = ev.payload;
+        const h = createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 16);
+        if ((db?.kv(`${name}:hash:${ev.ticket}`) ?? null) === h || hashes.get(ev.ticket) === h) continue;
+        hashes.set(ev.ticket, h);
+        // Content that comes back to an earlier state (a link added, then removed) is a change again: its key gets the time.
+        ev.key = `${name}:${ev.ticket}:${h}`; if (db?.event?.(ev.key)) ev.key += `:${Date.now()}`;
+      }
+      events.push(ev);
+    }
+    return true;
+  };
   do {
     const { items, next } = await page(since, after);
-    for (const i of items) {
-      const got = await visit(i, since);
-      if (!got) continue;
-      events.push(...got);
-      if (!newest || changedAt(i) > newest) newest = changedAt(i);
-    }
+    for (const i of items) if (await take(i) && (!newest || changedAt(i) > newest)) newest = changedAt(i);
     after = next;
   } while (after);
-  events.commit = () => { if (db && newest && newest !== db.kv(key)) db.kv(key, newest); onCommit(); };
+  let links = null;
+  if (since && linked) { // read again by id, never moving the position: an item changed since the pages above is the next pull's
+    links = await linked(db?.kv(`${name}:links-since`) ?? since);
+    const ids = links.ids.filter(id => !read.has(id));
+    if (ids.length) { after = null; do { const { items, next } = await page(since, after, ids); for (const i of items) await take(i); after = next; } while (after); }
+  }
+  events.commit = () => {
+    if (db && newest && newest !== db.kv(key)) db.kv(key, newest);
+    if (db && !since) db.kvDelete(`${name}:links-since`); else if (db && links?.newest) db.kv(`${name}:links-since`, links.newest);
+    if (db) for (const [t, h] of hashes) db.kv(`${name}:hash:${t}`, h);
+    onCommit();
+  };
   return events;
 }
 

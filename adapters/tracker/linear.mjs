@@ -1,10 +1,9 @@
 // The Linear tracker adapter: Linear holds what a ticket is, the engine holds what it does. It writes back only
 // comments (each one marked, so a pull never reads them as notes) and, if configured, state moves.
-// The interface every tracker adapter follows is in README.md next to this file.
-// What every tracker does the same way (rate limits, read position, statuses, write-once, push) is in core.mjs.
+// The interface every tracker adapter follows is in README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, ROLE_HOST } from '../../src/roles.mjs';
-import { stableId as idOf, statusMap, ticketRules, limitedClient, writeOnce, outcomeScope, pullChanged, pushStages } from './core.mjs';
+import { stableId as idOf, statusMap, ticketRules, limitedClient, writeOnce, outcomeScope, pullChanged, wholeEvery, pushStages } from './core.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -39,20 +38,20 @@ export function linear({
     isLimited: (r, j) => r.status === 429 || !!j.errors?.some(e => e.extensions?.code === 'RATELIMITED'), errorsOf: j => j.errors?.map(e => e.message) ?? null });
   const gql = async (query, variables) => (await call({ query, variables })).data;
 
-  // A write with a stable id: when it fails because an earlier try already made it (its answer was lost), the
-  // lookup finds it and the write counts as done; any other failure stands.
+  // A write with a stable id: when it fails because an earlier try already made it (its answer was lost), the lookup finds it and the write counts as done; any other failure stands.
   const once = (mutation, variables, lookup, id) => writeOnce(() => gql(mutation, variables), async () => (await gql(`query($id:String!){${lookup}(id:$id){id}}`, { id }))?.[lookup]);
 
-  // With a cursor the pull asks only for issues updated at or after it (the overlap is harmless:
-  // event keys carry updatedAt, so a repeat is ignored). Canceled issues come too, to map their stage.
+  // With a cursor the pull asks only for issues updated at or after it. Canceled issues come too, to map their stage.
   const FIELDS = `id identifier title description sortOrder priority updatedAt archivedAt state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}}`;
   const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter,includeArchived:true){
     pageInfo{hasNextPage endCursor} nodes{${FIELDS} comments(last:20){nodes{id body createdAt user{id}}}
-    attachments(first:50){nodes{url createdAt}}}}}`; // the role-record links (src/roles.mjs) come with each issue the pull reads, and the pull reads only issues that changed
+    attachments(first:50){nodes{url createdAt}}}}}`; // the role-record links (src/roles.mjs) come with each issue the pull reads
+  // A link added or edited does not move its issue's updatedAt: the links changed since their own position name the issues to read again.
+  const LINKS = `query($filter:AttachmentFilter,$after:String){attachments(first:100,after:$after,filter:$filter){pageInfo{hasNextPage endCursor} nodes{updatedAt issue{id}}}}`;
+  const whole = wholeEvery(15 * 60_000, now); // a change that moves no updatedAt (a rename, drag order, a removed link) is read within 15 minutes and at start
 
-  // A ticket the engine already holds is in scope, and so is a ticket under one: an outcome the engine files (and its whole tree) is
-  // its own work, whether or not the config lists it in `outcomes`.
+  // A ticket the engine already holds is in scope, and so is a ticket under one: an outcome the engine files (and its whole tree) is its own work, whether or not the config lists it in `outcomes`.
   const scope = outcomeScope(outcomes, async id => (await gql(`query($id:String!){issue(id:$id){parent{identifier}}}`, { id })).issue?.parent?.identifier);
 
   let self; // the id of the account that owns the API key
@@ -76,7 +75,7 @@ export function linear({
 
   const api = {
     include: ids => scope.include(ids),
-    name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 30, parentJob, defaultJob,
+    name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
     toTicket(i) {
       const blockers = i.inverseRelations.nodes.filter(r => r.type === 'blocks').map(r => r.issue.identifier);
       const gone = !!(i.archivedAt || i.removed);
@@ -92,34 +91,32 @@ export function linear({
         outcome: outcomeFor(i), job: i.children?.nodes?.length || bareHead ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || rules.skipped(i.title) || (repos && repo && !repos.includes(repo)) ? null /* a missing repo is not an unknown one: src/unstick.mjs finds it or asks */ : rules.jobOf(labelsOf(i)),
         ...(rules.gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: i.state?.type === 'canceled' ? 'cancelled' /* Canceled and Duplicate: closed for good, whatever the config maps them to */ : map.intentOf(stage), ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
     },
-    // The read position lives in the work database, beside the push cursor, so a restored or recreated database
-    // never trusts a file left beside it. With no database (or no position yet) the pull is a full pull.
     async pull(db) {
-      // The tickets held before roles were stored have none: the first pull that reads the role links is a full pull (the event key names them, so a
-      // ticket that has not changed is not skipped as a repeat), and the flag below says it ran.
-      const rolesRead = !db || db.kv('linear:roles-read') !== null;
-      const missing = scope.missing(db), whole = scope.whole(missing);
-      return pullChanged({ db, name: 'linear', full: !rolesRead || whole,
-        async page(since, after) {
-          const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(since ? { updatedAt: { gte: since } } : {}) };
+      const missing = scope.missing(db), full = whole.due() || scope.whole(missing);
+      return pullChanged({ db, name: 'linear', full,
+        async page(since, after, ids) { // ids: the issues whose links changed
+          const filter = { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } }, ...(ids ? { id: { in: ids } } : since ? { updatedAt: { gte: since } } : {}) };
           const { issues } = await gql(ISSUES, { filter, after });
           return { items: issues.nodes, next: issues.pageInfo.hasNextPage ? issues.pageInfo.endCursor : null };
         },
-        async visit(i, since) {
+        async linked(from) {
+          const links = []; let after = null;
+          do { const a = (await gql(LINKS, { filter: { updatedAt: { gte: from } }, after }))?.attachments; links.push(...(a?.nodes ?? [])); after = a?.pageInfo?.hasNextPage ? a.pageInfo.endCursor : null; } while (after);
+          return { newest: links.map(l => l.updatedAt).sort().at(-1) ?? null, ids: [...new Set(links.map(l => l.issue?.id).filter(Boolean))] };
+        },
+        async visit(i, since, mark) {
           // A full read leaves out a cancelled or archived issue the engine never held; one it holds is read, so it closes here too.
           if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type)) && !scope.known(db, i.identifier)) return null;
-          // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work.
-          // An Urgent issue (priority 1) needs no outcome: it always comes in.
+          // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work. An Urgent issue (priority 1) needs no outcome: it always comes in.
           if (i.priority !== 1 && !(await scope.has(i.identifier, i.parent?.identifier, db))) return null;
-          return [{ key: `linear:${i.identifier}:${i.updatedAt}:roles`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) },
-            ...i.comments.nodes.filter(c => !c.body?.startsWith(MARKER) /* the engine's own comment, never a note */ && since && c.createdAt >= since)
+          return [{ source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) }, // the key is its content (core.mjs)
+            ...i.comments.nodes.filter(c => !c.body?.startsWith(MARKER) /* the engine's own comment, never a note */ && mark && c.createdAt >= mark)
               .map(c => ({ key: `linear:comment:${c.id}`, source: 'linear', type: 'note', ticket: i.identifier, payload: { text: c.body, author: c.user?.id ?? null } }))];
         },
-        onCommit() { if (db && !rolesRead) db.kv('linear:roles-read', 1); if (whole) scope.read(missing); },
+        onCommit() { if (full) { whole.done(); scope.read(missing); } },
       });
     },
-    // The accounts whose comments may answer a question or instruct a run: the one that owns the API key, and the
-    // configured commenters. Any other comment is kept as a note (src/intake.mjs). The key's account is read once.
+    // The accounts whose comments may answer a question or instruct a run: the one that owns the API key, and the configured commenters. Any other comment is kept as a note (src/intake.mjs). The key's account is read once.
     async owners() {
       self ??= (await gql('query{viewer{id}}').catch(() => null))?.viewer?.id;
       return new Set([self, ...commenters].filter(Boolean));
