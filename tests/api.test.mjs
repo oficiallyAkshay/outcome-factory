@@ -127,6 +127,17 @@ test('stats give stage counts, slots per lane, and claim-to-done times', async (
   srv.close();
 });
 
+test('stats carry the engine-wide alarms a person must act on, such as a lost Claude login', async () => {
+  const db = open(':memory:');
+  db.alarm({ key: 'engine:claude-login', text: 'Claude is not signed in.' });
+  db.alarm({ key: 'stuck:X', ticket: 'X', text: 'X is stuck' });
+  const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }] });
+  try {
+    const s = await (await fetch(`${base}/api/stats`)).json();
+    assert.deepEqual(s.alarms, [{ key: 'engine:claude-login', text: 'Claude is not signed in.' }]);
+  } finally { srv.close(); }
+});
+
 test('the stream sends ticket, run and step changes as server-sent events', async () => {
   let t = 1000;
   const db = open(':memory:', { now: () => t });

@@ -2,6 +2,7 @@
 // Another CLI: pick a preset (presets.mjs) or pass cmd, args and output. The prompt goes to the CLI on stdin, never on
 // the command line: a prompt of any size fits (a long one made the spawn fail with E2BIG).
 import { PRESETS } from './presets.mjs';
+import { findClaude, putOnPath } from './claude-env.mjs';
 import { parseStream, actWatcher } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
@@ -53,8 +54,16 @@ function fitBudget(parts, budget) {
   return { parts: out, cut };
 }
 
+// Finds `claude` again and puts its folder on this process's PATH (the agent child reads PATH from here). the `relocate` option of cliAgent replaces it in tests.
+async function relocateClaude() {
+  const found = await findClaude();
+  if (!found) return false;
+  putOnPath(process.env, found);
+  return true;
+}
+
 // scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
-export function cliAgent(cfg = {}, { scratch } = {}) {
+export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules } = cfg; // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const folderOf = runId => (!wt && scratch && runId ? join(scratch, String(runId).replace(/[^\w.-]+/g, '-')) : null);
@@ -84,8 +93,14 @@ export function cliAgent(cfg = {}, { scratch } = {}) {
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
     // An account may run the CLI through its own launcher (cswap run <n> --), which starts `claude` itself.
     const [cmd, ...head] = account?.wrap && spec.cmd === 'claude' ? account.wrap : [spec.cmd];
-    try { raw = await run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...Object.fromEntries([...BASICS, ...(spec.env ?? [])].flatMap(k => (process.env[k] === undefined ? [] : [[k, process.env[k]]]))), ...vars }, bare: true, input: prompt, signal, ...(onAct && spec.output === 'stream-json' && { onStdout: actWatcher(onAct) }) }); }
-    catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) raw = e.out; else throw e; }
+    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...Object.fromEntries([...BASICS, ...(spec.env ?? [])].flatMap(k => (process.env[k] === undefined ? [] : [[k, process.env[k]]]))), ...vars }, bare: true, input: prompt, signal, ...(onAct && spec.output === 'stream-json' && { onStdout: actWatcher(onAct) }) });
+    const once = async () => {
+      try { return await go(); }
+      catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) return e.out; throw e; }
+    };
+    // `claude` vanished from PATH (the Claude desktop app updated and removed the folder it ran from): look again, once.
+    try { raw = await once(); }
+    catch (e) { if (e?.code === 'ENOENT' && spec.cmd === 'claude' && await relocate()) raw = await once(); else throw e; }
     if (spec.output !== 'stream-json') return { text: String(raw), raw: String(raw) };
     const s = parseStream(raw);
     return { text: s.result, stream: s, raw };
