@@ -78,7 +78,7 @@ export function pairsIn(names = []) {
 export function pairFaults({ choices = [], multi = false } = {}, names = []) {
   const n = pairsIn(names);
   if (n < 2) return [];
-  const pictured = (choices ?? []).filter(c => c?.image).length;
+  const pictured = (choices ?? []).filter(c => c?.image || c?.images?.length).length;
   if (multi && pictured >= 2) return [];
   return [`you attached ${n} before and after pairs, and ${pictured < 2 ? 'the choices do not carry them' : 'the owner cannot tick several'}: give one choice for each pair, name that pair's picture file in its "image", and set "multi": true`];
 }

@@ -14,6 +14,13 @@ const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
 // neither (a typo) is held, never the most permissive intent: a held ticket is not built.
 export const intentOf = v => (INTENTS.includes(v) ? v : STAGES.includes(v) ? intentOfStage(v) : 'held');
 
+// Only a read of the tracker sets a tracker ticket's intent. An intent the engine wants for one (a gate its outcome closes, a
+// restart, a parked ticket the owner sends on) waits under this key as a status to write; the tracker's push writes it and reads
+// the ticket back (adapters/tracker/core.mjs). A local-board ticket ('local') is the database itself: its intent is set at once.
+export const OWED_INTENT = 'intent:owed:';
+export const tracked = (t, tracker) => !!tracker && tracker !== 'local' && t?.source === tracker;
+export const STAGE_OF_INTENT = { open: 'ready', closed: 'done', cancelled: 'stopped' };
+
 export function intentOfStage(stage) {
   if (stage === 'done') return 'closed';
   if (stage === 'stopped') return 'cancelled';

@@ -15,7 +15,7 @@ const open = t => !!t && !settled(t) && !['closed', 'cancelled'].includes(t.inte
 // Returns null when nothing has to be written or asked, so a quiet pass of the controller stays one synchronous step; else a promise.
 export function unstick(db, L, adapters = {}, rules = {}) {
   const todo = [];
-  const moving = applyAnswers(db, adapters, rules, todo);
+  const moving = applyAnswers(db, adapters, rules);
   const all = db.tickets();
   const byId = new Map(all.map(t => [t.id, t]));
   const kids = new Map();
@@ -122,16 +122,10 @@ async function put(db, ticket, what, set, q, adapters, rules) {
   db.addEntry({ ticket, kind: 'note', key: `unstick:${ticket}:${round}:${what}`, body: { text: set ? `Asked about parked tickets: ${set}` : 'Asked which repository' } });
 }
 
-async function move(db, adapters, id, state, intent) {
-  if (adapters.tracker?.moveTo && db.ticket(id).source !== 'local') {
-    if (!await adapters.tracker.moveTo(id, state)) throw new Error(`no state ${state} for ${id}`);
-  }
-  db.upsertTicket({ id, source: db.ticket(id).source, intent });
-}
-
-// An answered question of these rules takes effect once. A repository is set at once, so this same pass sees it; a move in the
-// tracker is owed work (todo), and its tickets are returned so the rules do not ask about them again meanwhile.
-function applyAnswers(db, adapters, rules, todo) {
+// An answered question of these rules takes effect once. A repository is set at once, so this same pass sees it; a tracker
+// ticket's new intent is a status the push writes and reads back (db.setIntent), and its tickets are returned so the rules do
+// not ask about them again meanwhile.
+function applyAnswers(db, adapters, rules) {
   const moving = new Set();
   for (const e of db.keyed('unstick:')) {
     const [round, what] = e.key.split(':').slice(-2);
@@ -141,9 +135,9 @@ function applyAnswers(db, adapters, rules, todo) {
     if (!a) continue;
     const said = `${a.body.choice ?? ''} ${a.body.text ?? ''}`.trim();
     const mark = () => db.addEntry({ ticket: e.ticket, kind: 'note', key: done, body: { text: `Answered: ${said}` } });
-    const [state, intent] = what === 'parked' && a.body.choice === NOW ? ['Todo', 'open']
-      : (what === 'parked' && a.body.choice === DROP_ALL) || a.body.choice === DROP ? ['Canceled', 'cancelled'] : [];
-    if (!state) {
+    const intent = what === 'parked' && a.body.choice === NOW ? 'open'
+      : (what === 'parked' && a.body.choice === DROP_ALL) || a.body.choice === DROP ? 'cancelled' : null;
+    if (!intent) {
       const repo = what === 'repo' && (rules.repos ?? []).find(r => said.split(/[\s,:]+/).includes(r));
       if (repo) {
         db.upsertTicket({ id: e.ticket, source: db.ticket(e.ticket).source, repo });
@@ -154,7 +148,8 @@ function applyAnswers(db, adapters, rules, todo) {
     }
     const ids = what === 'parked' ? setOf(e).split(',').filter(id => db.ticket(id)?.intent === 'held') : [e.ticket];
     for (const id of ids) moving.add(id);
-    todo.push(async () => { for (const id of ids) await move(db, adapters, id, state, intent); mark(); });
+    for (const id of ids) db.setIntent(id, intent, adapters.tracker?.name);
+    mark();
   }
   return moving;
 }
