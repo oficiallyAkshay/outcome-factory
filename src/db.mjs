@@ -6,7 +6,7 @@ import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSyn
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
-import { stageOf, stageFacts, openQuestionRows, doneWhenDetail, OPEN_RUN } from './stage.mjs';
+import { stageOf, stageFacts, openQuestionRows, doneWhenDetail, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
 
@@ -392,23 +392,31 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       for (const { id } of st('SELECT id FROM tickets').all()) { const before = api.ticket(id)?.stage; if (api.refreshStage(id, facts.get(id) ?? {}) !== before) moved++; }
       return moved;
     },
-    setIntent(id, intent) {
+    // `tracker`: the name of the tracker whose push writes statuses. Its tickets' intent is owed to it, never set here (OWED_INTENT).
+    setIntent(id, intent, tracker = null) {
       const t = api.ticket(id);
-      if (t) api.upsertTicket({ id, source: t.source, intent });
+      if (tracked(t, tracker)) { if (t.intent !== intent) api.kv(`${OWED_INTENT}${id}`, intent); }
+      else if (t) api.upsertTicket({ id, source: t.source, intent });
       return api.ticket(id)?.stage ?? null;
     },
-    reopen(id) {
+    reopen(id, tracker = null) {
       return api.tx(() => {
-        if (api.ticket(id)?.stage !== 'stopped') return null;
-        st(`UPDATE tickets SET intent=CASE intent WHEN 'cancelled' THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(now(), id);
+        const t = api.ticket(id);
+        if (t?.stage !== 'stopped') return null;
+        const owed = tracked(t, tracker);
+        if (owed && t.intent === 'cancelled') api.kv(`${OWED_INTENT}${id}`, 'open');
+        st(`UPDATE tickets SET intent=CASE WHEN intent='cancelled' AND ?=0 THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(owed ? 1 : 0, now(), id);
         return api.refreshStage(id);
       });
     },
     // A finished ticket the engine takes back (findings that still wait for the owner's picks): open again, now. False when it is not done.
-    reopenDone(id) {
+    reopenDone(id, tracker = null) {
       return api.tx(() => {
-        if (api.ticket(id)?.stage !== 'done') return false;
-        st(`UPDATE tickets SET intent='open', opened=? WHERE id=?`).run(now(), id);
+        const t = api.ticket(id);
+        if (t?.stage !== 'done') return false;
+        const owed = tracked(t, tracker);
+        if (owed && t.intent !== 'open') api.kv(`${OWED_INTENT}${id}`, 'open');
+        st(`UPDATE tickets SET intent=CASE WHEN ?=0 THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(owed ? 1 : 0, now(), id);
         api.refreshStage(id);
         return true;
       });

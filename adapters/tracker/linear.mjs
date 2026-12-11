@@ -227,9 +227,11 @@ export function linear({
       await gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}`, { i: issueId, s });
       return true;
     },
+    // One issue read now, as a pull reads it: a status write reads its ticket before and after (core.mjs). Null when there is none.
+    async read(id) { const i = (await gql(`query($id:String!){issue(id:$id){${FIELDS} attachments(first:50){nodes{url createdAt}}}}`, { id }))?.issue; return i ? api.toTicket(i) : null; },
     // The stop comment goes through `this`, so a wrapper on comment (the outbound screen) sees it.
     push(db) {
-      return pushStages({ db, name: 'linear', out: map.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, comment: (...a) => this.comment(...a),
+      return pushStages({ db, name: 'linear', out: map.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, read: api.read, comment: (...a) => this.comment(...a),
         statusOf: async id => (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name });
     },
   };

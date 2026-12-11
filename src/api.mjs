@@ -285,7 +285,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const b = await body(req);
       if (b.result !== undefined && typeof b.result !== 'string') throw httpError(400, 'result is the text of the findings');
       if (b.findings !== undefined && !(Array.isArray(b.findings) && b.findings.every(f => f && typeof f.key === 'string' && typeof f.problem === 'string'))) throw httpError(400, 'findings is a list of { key, title, problem, evidence }');
-      const r = reopenForPicks(db, params.id, { result: b.result ?? null, findings: b.findings ?? null });
+      const r = reopenForPicks(db, params.id, { result: b.result ?? null, findings: b.findings ?? null, tracker: tracker?.name });
       json(res, r.added ? 201 : 200, r);
     } },
     { method: 'POST', path: '/api/tickets/:id/restart', handler: ({ params, res }) => {

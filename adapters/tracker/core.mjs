@@ -2,7 +2,7 @@
 // what is its tracker's own (sign-in, status defaults, poll timings, API calls, toTicket) and calls these parts.
 // How to write an adapter: README.md next to this file. The contract every adapter passes: tests/tracker-contract.test.mjs.
 import { createHash } from 'node:crypto';
-import { intentOf as intentOfStage } from '../../src/stage.mjs';
+import { intentOf as intentOfStage, OWED_INTENT, STAGE_OF_INTENT } from '../../src/stage.mjs';
 import { PUSH_TRIES } from '../../src/policy.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
@@ -163,13 +163,32 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
 // Sends the engine's stage changes since the last push back to the tracker: a move to `out[stage]`, and for a stop
 // (which no status shows) a comment with its reason, one per ticket and stop kind. The push position is `<name>:pushed`.
 // `moveTo(id, status)` returns false when the tracker has no such status; `statusOf(id)` reads the status now.
-export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comment, statusOf, scopeOf = () => '' }) {
+// `read(id)` reads one ticket now, as a pull does (null when there is none). Each status write reads the ticket first and
+// again after; each read is stored as a ticket event, the only way a tracker ticket's intent changes. A first read whose
+// intent is not the one the engine holds is the owner's move since the last read: it wins, and the engine writes nothing over it.
+// Last, the intents the engine owes the tracker (OWED_INTENT, src/stage.mjs) are written the same way.
+export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comment, statusOf, read = null, scopeOf = () => '' }) {
   const stored = db.kv(`${name}:pushed`) ?? undefined;
   const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : db.entrySeq());
   const keep = n => db.kv(`${name}:pushed`, n);
   if (stored === undefined) keep(pushed);
+  const reads = new Map(); // the intent each ticket was last read with in this push: its event is applied at the next tick
+  let n = 0;
+  const apply = (id, t) => {
+    if (!t) return;
+    reads.set(id, t.intent);
+    db.addEvent({ key: `${name}:read:${id}:${Date.now()}:${++n}`, source: name, type: 'ticket.upsert', ticket: id, payload: t });
+  };
+  const held = id => reads.get(id) ?? db.ticket(id)?.intent;
   const move = async (id, status) => {
+    const now = read ? await read(id) : null;
+    if (now && held(id) && now.intent !== held(id)) {
+      apply(id, now);
+      db.addEntry({ ticket: id, kind: 'note', key: `kept:${id}:${status}:${Date.now()}:${n}`, body: { text: `The owner moved this ticket in the tracker since the last read. That status is kept: "${status}" is not written.` } });
+      return;
+    }
     if (!await moveTo(id, status)) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${scopeOf(id)}:${status}`, body: { error: `${name}: team ${scopeOf(id)} has no workflow state "${status}": map it in states.out` } });
+    else if (read) apply(id, await read(id));
   };
   const owed = `${name}:owed:`;
   const list = db.entriesAfter(pushed, { kind: 'stage', source: name });
@@ -198,6 +217,15 @@ export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comm
       if (want && await statusOf(id) !== want) await move(id, want);
       db.kvDelete(k);
     } catch { /* still owed: the next push checks again */ }
+  }
+  for (const k of db.kvKeys(OWED_INTENT)) {
+    const id = k.slice(OWED_INTENT.length), want = db.kv(k), t = db.ticket(id);
+    if (t && t.source !== name) continue;
+    try {
+      const status = out[STAGE_OF_INTENT[want]];
+      if (t && status && held(id) !== want) await move(id, status);
+      db.kvDelete(k); db.clearAlarm(`owed:${id}`);
+    } catch (err) { db.alarm({ key: `owed:${id}`, ticket: id, text: `${name}: could not write the ${want} status: ${err.message ?? err}` }); }
   }
   return list.length;
 }

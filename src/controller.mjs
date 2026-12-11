@@ -73,7 +73,7 @@ export function createController(db, cfg) {
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id, ev.source);
     }
     if (ev.type === 'cancel') { try { cancelRun(db, p.run); } catch (e) { if (!e.apiError) throw e; } }
-    if (ev.type === 'restart') db.reopen(ev.ticket);
+    if (ev.type === 'restart') db.reopen(ev.ticket, adapters.tracker?.name); // a tracker ticket's reopen is a status the push writes
     if (ev.type === 'answer' && !answer(db, ev.ticket, p)) db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });
     if (ev.type === 'goal') addGoal(db, p, { id: ev.ticket, job: adapters.tracker?.parentJob });
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own), and never when the
