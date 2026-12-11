@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.6",
+    "version": "0.9.7",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2311,6 +2311,10 @@
                       "additionalProperties": {
                         "type": "integer"
                       }
+                    },
+                    "totals": {
+                      "type": "object",
+                      "description": "Lifetime counts: tickets, outcomes, done_when_lines, graph (depth and blocker_chain), workstreams, questions, runs, errors by kind, alarms. Numbers only."
                     },
                     "stopped": {
                       "type": "array",
