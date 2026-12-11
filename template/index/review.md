@@ -22,6 +22,10 @@ An outcome whose goal is research or a plan ends with a report for the owner. Wh
 
 When the item of kind `lines` has `judge` (a list of line numbers), this is a line review: those lines' own tickets are finished while other lines still have open work. Judge only the lines in `judge`, and give a result for each. Say met when they all hold (the lines are ticked; the outcome stays open until every line is met), more with tickets whose `line` is one of them, wait, or ask. Never judge or write tickets for another line.
 
+## Whole review
+
+With no `judge` list, this is the whole review: no child ticket is open. It is the only review that closes the outcome. Judge every line again, also a line a line review ticked: check that the lines work together and that the goal is met, not only each line alone. Judge here the tickets tied to no line. Say met only when the goal is met as a whole; else reopen a line (its result is not met) or write tickets, with "line" when a ticket serves one line and without it when it serves the outcome as a whole.
+
 ## Watch
 
 A line at wait is looked at again later, by a new review run, until it holds or its date passes. The earlier step output `children` ends with an item of kind `lines`: each line's `state`, last `value`, `method`, `next` look and `date`. Measure each line again with its stored method, so each look counts the same way, and keep the method unless it was wrong.

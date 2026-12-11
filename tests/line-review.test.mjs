@@ -75,3 +75,61 @@ test('the review round cap counts per line', async () => {
   assert.equal(db.entries('G', 'question').length, 0, 'line 1 has had no round yet');
   assert.ok(db.children('G').some(k => k.title === 'Try 1' && k.line === 1));
 });
+
+// Only the whole review closes the outcome: it runs once no child ticket is open, judges every line again and the tickets tied to no
+// line, and has its own round cap. An outcome with one line gets that one review only.
+test('an outcome closes only after a review of it as a whole: all lines met by line reviews leave it open', async () => {
+  const { db, c, seen } = world(a => {
+    const judge = a.outputs.children?.find(k => k.kind === 'lines')?.judge;
+    const lines = (judge ?? [1, 2]).map(line => ({ line, result: 'met', value: 'yes', evidence: 'merged' }));
+    return { status: 'done', result: judge ? 'the line holds' : 'the goal is met', verdict: 'met', lines };
+  });
+  db.upsertTicket({ id: 'C', source: 's', parent: 'G', intent: 'open' }); // tied to no line
+  await c.tick(); await c.settle();
+  db.upsertTicket({ id: 'B', source: 's', intent: 'closed' });
+  await c.tick(); await c.settle();
+  assert.deepEqual(seen, [[1], [2]], 'two line reviews, one per line');
+  assert.deepEqual(db.lines('G').map(l => l.state), ['met', 'met']);
+  assert.notEqual(db.ticket('G').stage, 'done', 'every line met by line reviews: the outcome stays open');
+  assert.equal(holdReason(db, db.ticket('G'))?.code, 'kids', 'the ticket tied to no line holds the whole review');
+  db.upsertTicket({ id: 'C', source: 's', intent: 'closed' });
+  await c.tick(); await c.settle();
+  assert.deepEqual(seen, [[1], [2], undefined], 'the third run is the whole review');
+  assert.equal(db.ticket('G').stage, 'done', 'the whole review closes it');
+});
+
+test('the whole review may reopen a line a line review ticked', async () => {
+  const { db, c, seen } = world(a => (a.outputs.children?.find(k => k.kind === 'lines')?.judge
+    ? { status: 'done', result: 'holds', verdict: 'met', lines: [{ line: 1, result: 'met', value: 'yes', evidence: 'merged' }] }
+    : { status: 'done', result: 'line 1 breaks line 2', verdict: 'more', lines: [{ line: 1, result: 'not met', value: 'no', evidence: 'clash' }, { line: 2, result: 'met', value: 'yes', evidence: 'merged' }], tickets: [{ title: 'Fix the clash', line: 1 }] }));
+  await c.tick(); await c.settle();
+  assert.equal(db.lines('G')[0].state, 'met');
+  db.upsertTicket({ id: 'B', source: 's', intent: 'closed' });
+  await c.tick(); await c.settle();
+  assert.deepEqual(seen, [[1], undefined]);
+  assert.deepEqual(db.lines('G').map(l => l.state), ['not met', 'met']);
+  assert.ok(db.children('G').some(k => k.title === 'Fix the clash' && k.line === 1));
+  assert.notEqual(db.ticket('G').stage, 'done');
+});
+
+test('the whole review has its own round cap, apart from the line reviews', async () => {
+  const { db, c } = world(() => ({ status: 'done', result: 'not yet', verdict: 'more', lines: [{ line: 1, result: 'not met', value: 'no', evidence: 'none' }, { line: 2, result: 'met', value: 'yes', evidence: 'ok' }], tickets: [{ title: 'Whole fix', line: 1 }] }));
+  db.upsertTicket({ id: 'B', source: 's', intent: 'closed' });
+  // Three line reviews wrote work for line 1: they do not count toward the whole review.
+  for (const r of ['r1', 'r2', 'r3']) {
+    db.upsertTicket({ id: `W-${r}`, source: 's', parent: 'G', intent: 'closed', line: 1 });
+    db.addEntry({ ticket: 'G', kind: 'made', key: `made:${r}:0`, body: { id: `W-${r}` } });
+    db.addEntry({ ticket: 'G', kind: 'note', key: `linereview:${r}`, body: { text: 'Line review of line 1.' } });
+  }
+  await c.tick(); await c.settle();
+  assert.equal(db.entries('G', 'question').length, 0, 'the whole review has had no round yet');
+  assert.ok(db.children('G').some(k => k.title === 'Whole fix'));
+});
+
+test('an outcome with one line gets one review, not a line review and then the same one again', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- only' });
+  db.upsertTicket({ id: 'A', source: 's', parent: 'G', job: 'review', intent: 'closed', line: 1 });
+  db.upsertTicket({ id: 'C', source: 's', parent: 'G', intent: 'open' }); // tied to no line
+  assert.equal(holdReason(db, db.ticket('G'))?.code, 'kids', 'the open ticket holds the one review');
+});
