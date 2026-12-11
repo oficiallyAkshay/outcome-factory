@@ -1,0 +1,191 @@
+// The tracker contract: every tracker adapter runs these same cases. Exact fields, a size limit, and one set of
+// behaviour tests, each outside adapter against a fake of its API. The local board skips the cases only a tracker has
+// (a pull, a read position, rate limits, a push of statuses). A new adapter adds one entry to ADAPTERS.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { open } from '../src/db.mjs';
+import { linear } from '../adapters/tracker/linear.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { ADAPTER_STAGES, MAX_ADAPTER_LINES } from '../adapters/tracker/core.mjs';
+
+const REQUIRED = { name: 'string', stage: 'string', maintainer: 'string', parentJob: 'string', defaultJob: 'string', pull: 'function', comment: 'function', create: 'function' };
+const OPTIONAL = { pollSeconds: 'number', push: 'function', webhook: 'function', hook: 'object', owners: 'function', toTicket: 'function', roles: 'function',
+  block: 'function', unblock: 'function', updateBody: 'function', tick: 'function', moveTo: 'function', include: 'function', forDb: 'function' };
+
+// A fake Linear: one in-memory team answering the GraphQL calls the adapter makes, with real-shaped rate-limit headers.
+function fakeLinear() {
+  const STATES = [['Backlog', 'backlog'], ['Todo', 'unstarted'], ['In Progress', 'started'], ['Done', 'completed'], ['Canceled', 'canceled']].map(([name, type]) => ({ id: `s-${type}`, name, type }));
+  const issues = [], comments = [], relations = [], labels = [], calls = [];
+  let clock = 0, n = 0, limitNext = null;
+  const at = () => new Date(Date.UTC(2026, 11, 1) + ++clock * 1000).toISOString();
+  const find = id => issues.find(i => i.id === id || i.identifier === id) ?? null;
+  const node = i => i && ({ ...i, labels: { nodes: i.labelIds.map(id => labels.find(l => l.id === id)) }, parent: i.parentId ? { identifier: find(i.parentId).identifier } : null,
+    children: { nodes: issues.filter(c => c.parentId === i.id).map(c => ({ id: c.id })) }, attachments: { nodes: [] },
+    inverseRelations: { nodes: relations.filter(r => r.b === i.id).map(r => ({ type: 'blocks', issue: { identifier: find(r.a).identifier } })) },
+    relations: { nodes: relations.filter(r => r.a === i.id).map(r => ({ id: r.id, type: 'blocks', relatedIssue: { identifier: find(r.b).identifier } })) },
+    comments: { nodes: comments.filter(c => c.issueId === i.id) } });
+  const touch = i => { i.updatedAt = at(); };
+  function answer(q, v) {
+    if (/issueCreate/.test(q)) {
+      const { id, title, description = null, parentId = null, stateId = 's-unstarted', labelIds = [] } = v.input;
+      const i = { id, identifier: `T-${++n}`, title, description, parentId: parentId && find(parentId).id, state: STATES.find(s => s.id === stateId), labelIds, sortOrder: -n, priority: 0, project: null };
+      touch(i); issues.push(i);
+      return { issueCreate: { issue: { id, identifier: i.identifier } } };
+    }
+    if (/commentCreate/.test(q)) {
+      if (comments.some(c => c.id === v.id)) throw new Error('duplicate id');
+      comments.push({ id: v.id, issueId: find(v.i).id, body: v.b, createdAt: at() }); return { commentCreate: { success: true } };
+    }
+    if (/commentUpdate/.test(q)) { comments.find(c => c.id === v.id).body = v.b; return { commentUpdate: { success: true } }; }
+    if (/issueUpdate/.test(q)) {
+      const i = find(v.i);
+      if (v.d !== undefined) i.description = v.d;
+      if (v.s !== undefined) i.state = STATES.find(s => s.id === v.s);
+      touch(i); return { issueUpdate: { success: true } };
+    }
+    if (/issueRelationCreate/.test(q)) { relations.push({ id: v.id ?? `r-${relations.length}`, a: find(v.a).id, b: find(v.b).id }); touch(find(v.b)); return { issueRelationCreate: { success: true } }; }
+    if (/issueRelationDelete/.test(q)) { const r = relations.findIndex(x => x.id === v.id); touch(issues.find(i => i.id === relations[r].b)); relations.splice(r, 1); return { issueRelationDelete: { success: true } }; }
+    if (/issueLabelCreate/.test(q)) { const l = { id: `l-${labels.length}`, name: v.input.name }; labels.push(l); return { issueLabelCreate: { issueLabel: { id: l.id } } }; }
+    if (/attachmentCreate/.test(q)) return { attachmentCreate: { success: true } };
+    if (/issueLabels/.test(q)) return { issueLabels: { nodes: labels.filter(l => l.name.toLowerCase() === v.n.toLowerCase()) } };
+    if (/teams\(/.test(q)) return { teams: { nodes: [{ id: 'team-T' }] } };
+    if (/workflowStates/.test(q)) return { workflowStates: { nodes: STATES } };
+    if (/viewer/.test(q)) return { viewer: { id: 'me' } };
+    if (/issues\(/.test(q)) {
+      const since = v.filter.updatedAt?.gte;
+      return { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: issues.filter(i => !since || i.updatedAt >= since).map(node) } };
+    }
+    if (/comment\(id/.test(q)) return { comment: comments.find(c => c.id === v.id) ?? null };
+    if (/issue\(id/.test(q)) return { issue: node(find(v.id)) };
+    throw new Error(`the fake has no answer for ${q.slice(0, 60)}`);
+  }
+  const fetchImpl = async (_url, init) => {
+    const { query, variables = {} } = JSON.parse(init.body);
+    calls.push(query);
+    const lim = limitNext; limitNext = null;
+    const headers = new Headers({ 'x-ratelimit-requests-remaining': lim ? '0' : '1000', 'x-ratelimit-requests-reset': String(lim?.reset ?? 0) });
+    if (lim) return new Response(JSON.stringify({ errors: [{ message: 'Rate limit exceeded', extensions: { code: 'RATELIMITED' } }] }), { status: 429, headers });
+    try { return new Response(JSON.stringify({ data: answer(query, variables) }), { status: 200, headers }); }
+    catch (e) { return new Response(JSON.stringify({ errors: [{ message: e.message }] }), { status: 200, headers }); }
+  };
+  return { fetchImpl, calls, find, comments, limit: reset => { limitNext = { reset }; },
+    setStatus: (id, name) => { const i = find(id); i.state = STATES.find(s => s.name === name); touch(i); } };
+}
+
+// Each harness gives the same views of its tracker: the ticket's text, its blockers and its comments.
+const ADAPTERS = [
+  {
+    name: 'linear', file: 'adapters/tracker/linear.mjs', tracker: true,
+    make({ now } = {}) {
+      const api = fakeLinear(), db = open(), clock = { t: 1_000 };
+      const adapter = linear({ apiKey: 'test-key', team: 'T', fetchImpl: api.fetchImpl, now: now ?? (() => clock.t), pushFrom: 'start' });
+      const issue = id => api.find(id);
+      return { adapter, db, api, clock,
+        parent: async () => (await adapter.create({ title: 'Parent: a goal', teamFrom: 'T', key: 'seed:parent' })).id,
+        bodyOf: id => issue(id).description, commentsOf: id => api.comments.filter(c => c.issueId === issue(id).id).map(c => c.body),
+        blockersOf: async id => (await adapter.pull()).find(e => e.ticket === id).payload.blockers };
+    },
+  },
+  {
+    name: 'local', file: 'adapters/tracker/local.mjs', tracker: false,
+    make() {
+      const db = open(), adapter = local({ db });
+      return { adapter, db,
+        parent: async () => { db.upsertTicket({ id: 'G-1', source: 'local', job: 'review', intent: 'open' }); return 'G-1'; },
+        bodyOf: id => db.ticket(id).body, commentsOf: id => db.entries(id, 'finding').map(e => e.body.text),
+        blockersOf: async id => db.ticket(id).blockers };
+    },
+  },
+];
+
+for (const A of ADAPTERS) {
+  const it = (title, fn, { trackerOnly = false } = {}) => test(`${A.name}: ${title}`, { skip: trackerOnly && !A.tracker && 'a tracker-only case' }, fn);
+
+  it('has exactly the contract fields, each of its type', () => {
+    const { adapter } = A.make();
+    for (const [k, type] of Object.entries(REQUIRED)) assert.equal(typeof adapter[k], type, `${k} is required`);
+    for (const k of Object.keys(adapter)) assert.ok(REQUIRED[k] || OPTIONAL[k], `${k} is not a contract field`);
+    for (const [k, type] of Object.entries(OPTIONAL)) if (k in adapter) assert.equal(typeof adapter[k], type, k);
+    assert.ok(ADAPTER_STAGES.includes(adapter.stage), `stage is one of ${ADAPTER_STAGES}`);
+    if (adapter.stage === 'stable') assert.ok(adapter.maintainer.trim(), 'a stable adapter names its maintainer');
+  });
+
+  it(`is at most ${MAX_ADAPTER_LINES} lines`, () => {
+    const lines = readFileSync(new URL(`../${A.file}`, import.meta.url), 'utf8').trimEnd().split('\n').length;
+    assert.ok(lines <= MAX_ADAPTER_LINES, `${A.file} has ${lines} lines; move what is not its tracker's own into core.mjs`);
+  });
+
+  it('files tickets under a parent, each with its own id', async () => {
+    const h = A.make(), parent = await h.parent();
+    const a = await h.adapter.create({ title: 'A', body: 'do a', parent, key: 'k:a' });
+    const b = await h.adapter.create({ title: 'B', parent, key: 'k:b', repo: 'app' });
+    assert.notEqual(a.id, b.id);
+    assert.deepEqual([a.title, a.parent, a.job, b.parent, b.repo], ['A', parent, h.adapter.defaultJob, parent, 'app']);
+    assert.equal(h.bodyOf(a.id), 'do a');
+  });
+
+  it('blocks and unblocks, and a repeat block changes nothing', async () => {
+    const h = A.make(), parent = await h.parent();
+    const a = await h.adapter.create({ title: 'A', parent, key: 'k:a' }), b = await h.adapter.create({ title: 'B', parent, key: 'k:b' });
+    await h.adapter.block(a.id, b.id); await h.adapter.block(a.id, b.id);
+    assert.deepEqual(await h.blockersOf(b.id), [a.id]);
+    await h.adapter.unblock(a.id, b.id);
+    assert.deepEqual(await h.blockersOf(b.id), []);
+  });
+
+  it('replaces the text, and ticks a Done-when line only while it reads the same', async () => {
+    const h = A.make(), parent = await h.parent();
+    const a = await h.adapter.create({ title: 'A', parent, key: 'k:a', body: 'old' });
+    await h.adapter.updateBody(a.id, '## Done when\n\n- [ ] it loads\n- [ ] it saves');
+    await h.adapter.tick(a.id, 2, 'it saves'); await h.adapter.tick(a.id, 1, 'something else');
+    assert.equal(h.bodyOf(a.id), '## Done when\n\n- [ ] it loads\n- [x] it saves');
+  });
+
+  it('a comment repeated with the same key is posted once, and roles read as a list', async () => {
+    const h = A.make(), parent = await h.parent();
+    await h.adapter.comment(parent, 'Done: built it', 'k:done'); await h.adapter.comment(parent, 'Done: built it', 'k:done');
+    assert.equal(h.commentsOf(parent).filter(c => c.endsWith('Done: built it')).length, 1);
+    assert.ok(Array.isArray(await h.adapter.roles(parent)));
+  });
+
+  it('a pull translates tracker statuses to open, held, closed and cancelled, and a stored read position sends no repeat', async () => {
+    const h = A.make(), parent = await h.parent();
+    const ids = [];
+    for (const k of ['a', 'b', 'c', 'd']) ids.push((await h.adapter.create({ title: k, parent, key: `k:${k}`, start: true })).id);
+    (await h.adapter.pull(h.db)).commit();
+    h.api.setStatus(ids[1], 'Backlog'); h.api.setStatus(ids[2], 'Done'); h.api.setStatus(ids[3], 'Canceled');
+    const evs = await h.adapter.pull(h.db);
+    evs.commit();
+    const seen = new Set(evs.map(e => e.key));
+    const intents = Object.fromEntries(evs.filter(e => e.type === 'ticket.upsert').map(e => [e.ticket, e.payload.intent]));
+    assert.deepEqual(ids.slice(1).map(id => intents[id]), ['held', 'closed', 'cancelled']);
+    assert.equal((await A.make().adapter.pull()).length, 0, 'a new install with no tickets reads nothing');
+    h.api.setStatus(ids[0], 'In Progress');
+    // the pull asks from the stored position on; an event at the position itself comes again with the same key, so it is no repeat
+    assert.deepEqual((await h.adapter.pull(h.db)).filter(e => !seen.has(e.key)).map(e => [e.ticket, e.payload.intent]), [[ids[0], 'open']]);
+  }, { trackerOnly: true });
+
+  it('a rate limit fails at once with its retry time, and no call goes out before it', async () => {
+    const h = A.make();
+    h.api.limit(6_000);
+    const e = await h.adapter.pull().catch(x => x);
+    assert.equal(e.retryAt, 6_000);
+    const sent = h.api.calls.length;
+    await assert.rejects(h.adapter.comment('T-1', 'hi', 'k:hi'), /rate limit/);
+    assert.equal(h.api.calls.length, sent);
+    h.clock.t = 6_001;
+    assert.equal((await h.adapter.pull()).length, 0);
+  }, { trackerOnly: true });
+
+  it('a push moves the ticket to the status its stage maps to, once', async () => {
+    const h = A.make(), parent = await h.parent();
+    const a = await h.adapter.create({ title: 'A', parent, key: 'k:a', start: true });
+    h.db.upsertTicket({ id: a.id, source: A.name, job: 'build' });
+    h.db.addEntry({ ticket: a.id, kind: 'stage', body: { stage: 'done' } });
+    assert.equal(await h.adapter.push(h.db), 1);
+    assert.equal(await h.adapter.push(h.db), 0);
+    const evs = await h.adapter.pull();
+    assert.equal(evs.find(e => e.ticket === a.id).payload.intent, 'closed');
+  }, { trackerOnly: true });
+}

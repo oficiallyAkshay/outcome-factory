@@ -1,0 +1,169 @@
+// The shared tracker core: what every outside tracker adapter does the same way, written once. An adapter keeps only
+// what is its tracker's own (sign-in, status defaults, poll timings, API calls, toTicket) and calls these parts.
+// How to write an adapter: README.md next to this file. The contract every adapter passes: tests/tracker-contract.test.mjs.
+import { createHash } from 'node:crypto';
+import { intentOf as intentOfStage } from '../../src/stage.mjs';
+import { PUSH_TRIES } from '../../src/policy.mjs';
+
+export const ADAPTER_STAGES = ['alpha', 'stable'];
+export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here
+
+// A stable id (UUID v4 shape) from a write's key, so a retried write is the same comment, issue or link.
+export const stableId = key => { const h = createHash('sha256').update(key).digest('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${'89ab'[parseInt(h[16], 16) & 3]}${h.slice(17, 20)}-${h.slice(20, 32)}`; };
+
+// Statuses: the adapter's defaults with the config's overrides layered over them. `in` maps a tracker status (by name,
+// then by type) to an intent (open, held, closed, cancelled) or a stage that stands for one; a status not listed is held.
+// `out` maps an engine stage to a tracker status name; null writes nothing.
+export function statusMap(defaults, overrides = {}) {
+  const map = { in: { ...defaults.in, ...overrides.in }, out: { ...defaults.out, ...overrides.out } };
+  // Backlog is parked, not stopped: nobody started the ticket, so no config may map it to a stop (a stopped ticket reads as
+  // failed or cancelled and can be refiled). A mapping to an open or ready intent stays; a stop or cancel becomes held.
+  for (const k of Object.keys(map.in)) if (/^backlog$/i.test(k) && ['stopped', 'cancelled'].includes(map.in[k])) map.in[k] = 'held';
+  const stageOf = s => map.in[s?.name] ?? map.in[s?.type];
+  const intentOf = stage => (!stage || stage === 'new' ? 'held' : intentOfStage(stage));
+  return { ...map, stageOf, intentOf };
+}
+
+// Job, gate and skip rules from labels and titles, the same for every tracker.
+export function ticketRules({ jobLabels = {}, defaultJob = 'build', skipTitles = [], gateTitles = [], gateLabels = [] } = {}) {
+  const skips = skipTitles.map(x => new RegExp(x)), gates = gateTitles.map(x => new RegExp(x));
+  return {
+    gated: gates.length > 0 || gateLabels.length > 0,
+    isGate: (title, labels) => gates.some(r => r.test(title ?? '')) || labels.some(l => gateLabels.includes(l)),
+    skipped: title => skips.some(r => r.test(title ?? '')),
+    // A label picks the job: one named in jobLabels, then a `job:` label, then the default.
+    jobOf(labels) {
+      for (const n of labels) if (Object.hasOwn(jobLabels, n)) return jobLabels[n];
+      const tagged = labels.find(n => n.startsWith('job:'));
+      return tagged ? tagged.slice(4) : defaultJob;
+    },
+  };
+}
+
+// One HTTP door to the tracker with its rate limit. A rate limit never sleeps the caller (the loop or a job): the call
+// fails at once with the retry time, kept here, and every call before that time fails the same way without going out.
+// When the budget is nearly gone the retry time is the reset; on a rate-limit answer it is the reset, else `waitMs`.
+export function limitedClient({ name, url, headers = {}, fetchImpl = fetch, now = Date.now, minRemaining = 5, waitMs = 60_000, timeoutMs = 30_000,
+  remainingHeader, resetHeader, isLimited = r => r.status === 429, errorsOf = () => null }) {
+  const limit = { remaining: null, reset: null, retryAt: null };
+  const limited = () => Object.assign(new Error(`${name}: rate limit, retry at ${new Date(limit.retryAt).toISOString()}`), { retryAt: limit.retryAt });
+  return async function request(body) {
+    if (limit.retryAt > now()) throw limited();
+    if (limit.remaining !== null && limit.remaining < minRemaining && limit.reset > now()) { limit.retryAt = limit.reset; throw limited(); }
+    // the timeout: a half-open connection must not stall the loop
+    const r = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+    if (r.headers?.get) {
+      const rem = r.headers.get(remainingHeader), reset = r.headers.get(resetHeader);
+      if (rem !== null) limit.remaining = Number(rem);
+      if (reset !== null) limit.reset = Number(reset);
+    }
+    const j = await r.json().catch(() => ({}));
+    if (isLimited(r, j)) { limit.remaining = 0; limit.retryAt = limit.reset > now() ? limit.reset : now() + waitMs; throw limited(); }
+    const errors = errorsOf(j);
+    if (errors) throw new Error(`${name}: ${errors.join('; ')}`);
+    if (r.ok === false) throw new Error(`${name}: HTTP ${r.status}`);
+    return j;
+  };
+}
+
+// Write, then read back: a write with a stable id that fails because an earlier try already made it (its answer was
+// lost) counts as done when `exists` finds it (and returns null); any other failure stands.
+export async function writeOnce(write, exists) {
+  try { return await write(); }
+  catch (e) { if (await exists().catch(() => false)) return null; throw e; }
+}
+
+// The outcomes an install works. Unset: every ticket is in scope. Set: a listed outcome, a ticket the engine already
+// holds, and any ticket under one of them (`parentOf` asks the tracker for a parent id, each answer kept).
+export function outcomeScope(outcomes, parentOf) {
+  const cache = new Map(), sought = new Set();
+  let reread = false; // a newly listed outcome: the next pull reads the whole board, for its tickets did not change
+  const known = (db, id) => !!(id && db?.ticket?.(id));
+  async function ancestorIn(id, db) {
+    if (known(db, id)) return true; // never cached: a ticket the engine holds now may not be held later
+    if (!cache.has(id)) {
+      if (outcomes.includes(id)) cache.set(id, true);
+      else { const up = await parentOf(id); cache.set(id, up ? await ancestorIn(up, db) : false); }
+    }
+    return cache.get(id);
+  }
+  return {
+    known, get on() { return !!outcomes; },
+    // The outcomes the workstreams list (the config reloads live): they are in scope at once, with no restart.
+    include(ids) {
+      if (!outcomes) return;
+      const add = ids.filter(id => !outcomes.includes(id));
+      if (add.length) { outcomes = [...outcomes, ...add]; cache.clear(); reread = true; }
+    },
+    async has(id, parentId, db) { return !outcomes || outcomes.includes(id) || known(db, id) || (parentId ? ancestorIn(parentId, db) : false); },
+    // listed outcomes the engine does not hold yet, each asked for with one whole read; `whole` says this pull reads all
+    missing: db => (db && outcomes ? outcomes : []).filter(id => !sought.has(id) && !known(db, id)),
+    whole: missing => reread || missing.length > 0,
+    read(missing) { reread = false; for (const id of missing) sought.add(id); },
+  };
+}
+
+// Polling with a read position: only items changed at or after the stored position are asked for (the overlap is
+// harmless: event keys carry the change time). `page(since, after)` returns { items, next }; `visit(item, since)` returns
+// the item's events, or null to leave it out. The position lives in the work database (`<name>:since`), so a restored or
+// recreated database never trusts a file left beside it, and moves only on `events.commit()`, once the caller stored them.
+export async function pullChanged({ db, name, full = false, page, visit, changedAt = i => i.updatedAt, onCommit = () => {} }) {
+  const key = `${name}:since`;
+  const since = full ? null : db?.kv(key) ?? null;
+  const events = [];
+  let after = null, newest = since;
+  do {
+    const { items, next } = await page(since, after);
+    for (const i of items) {
+      const got = await visit(i, since);
+      if (!got) continue;
+      events.push(...got);
+      if (!newest || changedAt(i) > newest) newest = changedAt(i);
+    }
+    after = next;
+  } while (after);
+  events.commit = () => { if (db && newest && newest !== db.kv(key)) db.kv(key, newest); onCommit(); };
+  return events;
+}
+
+// Sends the engine's stage changes since the last push back to the tracker: a move to `out[stage]`, and for a stop
+// (which no status shows) a comment with its reason, one per ticket and stop kind. The push position is `<name>:pushed`.
+// `moveTo(id, status)` returns false when the tracker has no such status; `statusOf(id)` reads the status now.
+export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comment, statusOf, scopeOf = () => '' }) {
+  const stored = db.kv(`${name}:pushed`) ?? undefined;
+  const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : db.entrySeq());
+  const keep = n => db.kv(`${name}:pushed`, n);
+  if (stored === undefined) keep(pushed);
+  const move = async (id, status) => {
+    if (!await moveTo(id, status)) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${scopeOf(id)}:${status}`, body: { error: `${name}: team ${scopeOf(id)} has no workflow state "${status}": map it in states.out` } });
+  };
+  const owed = `${name}:owed:`;
+  const list = db.entriesAfter(pushed, { kind: 'stage', source: name });
+  for (const e of list) {
+    try {
+      if (e.body.stage === 'stopped') {
+        const { error: why, kind = 'fatal', class: cls } = db.entries(e.ticket, 'finding').at(-1)?.body ?? {};
+        await comment(e.ticket, `The engine stopped work on this ticket (${kind}${cls ? `, ${cls}` : ''})${why ? `: ${String(why).slice(0, 500)}` : '.'}`, `stop:${e.ticket}:${kind}`);
+      }
+      if (out[e.body.stage]) await move(e.ticket, out[e.body.stage]);
+    } catch (err) {
+      // An entry that keeps failing (a status the team lacks, a deleted item) must not block every later one: each try
+      // is counted on an alarm row, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
+      if (db.alarm({ key: `pf:${e.seq}` }) < PUSH_TRIES) throw err;
+      db.addEntry({ ticket: e.ticket, kind: 'finding', key: `push:${e.seq}`, body: { error: `${name}: could not write ${e.kind} back: ${err.message ?? err}` } });
+      if (db.kv(`${owed}${e.ticket}`) === null) db.kv(`${owed}${e.ticket}`, 1); // owed a level check against its derived stage
+    }
+    keep(e.seq); // saved per entry, so a failure part way resends nothing already sent
+  }
+  // Level check: a ticket whose entry was given up is compared with the tracker as it is now. The desired status is the
+  // derived stage (its latest stage entry) mapped through `out`; the ticket moves only when the two differ.
+  for (const k of db.kvKeys(owed)) {
+    const id = k.slice(owed.length);
+    try {
+      const want = out[db.entries(id, 'stage').at(-1)?.body?.stage];
+      if (want && await statusOf(id) !== want) await move(id, want);
+      db.kvDelete(k);
+    } catch { /* still owed: the next push checks again */ }
+  }
+  return list.length;
+}

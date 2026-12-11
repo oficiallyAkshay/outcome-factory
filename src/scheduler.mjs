@@ -17,9 +17,10 @@ export function scheduler() {
   };
 }
 
-// A flag that is not a positive number is an error, never a 1 ms timer.
-export function pullSeconds(flag, cfg) {
-  if (flag == null) return cfg?.pullEverySeconds ?? 30;
+// A flag that is not a positive number is an error, never a 1 ms timer. With neither a flag nor a config value, the
+// tracker's own poll timing (its `pollSeconds`), else 30.
+export function pullSeconds(flag, cfg, tracker) {
+  if (flag == null) return cfg?.pullEverySeconds ?? tracker?.pollSeconds ?? 30;
   const n = Number(flag);
   if (!(String(flag).trim() !== '' && Number.isFinite(n) && n > 0 && n <= 2_000_000)) throw new Error(`--every must be a positive number of seconds, at most 2000000, not "${flag}"`);
   return n;
