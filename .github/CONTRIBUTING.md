@@ -61,6 +61,8 @@ Each one has a guide under [docs/guides](../docs/guides/).
 
 A capture of the real app runs against a made-up board, never a real one. `node scripts/demo.mjs [folder] [--port n] [--web <app folder>]` makes the folder (a new temporary one when none is named), seeds it with invented outcomes, tickets, runs and two open questions, and serves the engine on port 7499 with the API token `demo`. The engine starts no work there, and its agent is a command that does nothing, so the board stays the same and costs nothing. It keeps its own engine home in the folder, so it runs beside a real engine.
 
+`node scripts/motion.mjs --ticket <id> --url <page> [--do <script>]... [--seconds n] [--db <engine db>]` records the real app doing a feature on that board: a silent MP4 loop of up to 6 seconds. A developer feature passes `--command "<cmd>"` in place of `--url`, and its command and output are recorded. A capture longer than 6 seconds or with an audio track is refused. When the capture fails, a still ships; when the still fails too, the feature ships type only. Each fallback raises an alarm on the ticket in the engine database named by `--db`. Files go in `.motion/`, which git ignores; they ship with the release. It needs Chrome (or `CHROME=<path>`) and ffmpeg.
+
 ## Badge recipes
 
 | Badge | Address |
