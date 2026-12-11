@@ -213,7 +213,7 @@ test('outcomeFrom parent makes the conductor the outcome, so a lane can take one
   assert.equal(t.toTicket({ ...base, identifier: 'T-1', parent: null }).outcome, 'T-1');
 });
 
-test('the first pull takes no old comments as notes; a later pull takes only new ones', async () => {
+test('neither the first pull nor a later one takes tracker comments as notes', async () => {
   let comments = [{ id: 'c1', body: 'old', createdAt: '2026-01-01T00:00:00.000Z' }];
   let updatedAt = '2026-01-02T00:00:00.000Z';
   const fetchImpl = async () => ({ ok: true, headers: new Map(), json: async () => ({ data: { issues: { pageInfo: { hasNextPage: false },
@@ -227,7 +227,7 @@ test('the first pull takes no old comments as notes; a later pull takes only new
   comments = [...comments, { id: 'c2', body: 'new', createdAt: '2026-01-03T00:00:00.000Z' }];
   updatedAt = '2026-01-03T00:00:00.000Z';
   const notes = (await t.pull(db)).filter(e => e.type === 'note');
-  assert.deepEqual(notes.map(n => n.payload.text), ['new']);
+  assert.deepEqual(notes, []);
 });
 
 test('a note on a ticket the engine does not work is kept, and no agent reads it', async () => {
