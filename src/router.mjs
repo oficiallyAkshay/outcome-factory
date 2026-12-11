@@ -78,13 +78,22 @@ export function holdReason(db, t, ctx) {
   // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
   const asked = id => (ctx ? ctx.asked.has(id) : db.openQuestion(id) !== null);
   const n = kids.filter(k => !isGate(k) && (!['done', 'stopped'].includes(k.stage) || (k.stage === 'done' && asked(k.id)))).length;
-  if (n) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
+  if (n && !staleLeft(db, t, kids)) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
   // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
   if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
   // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then.
   const watch = watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
   return watch && { code: 'watch', ...watch };
+}
+
+// A review that filed nothing because the tree changed while it ran (a `stale:<run>` note) does not wait for the open children
+// when a Done-when line it left unmet has no ticket: it runs again on the next tick and files that line's work.
+function staleLeft(db, t, kids) {
+  const last = db.runsOf(t.id).findLast(r => r.state === 'done');
+  if (!last || !db.entries(t.id, 'note').some(e => e.key === `stale:${last.id}`)) return false;
+  const served = new Set(kids.filter(k => !isGate(k) && k.stage !== 'stopped').map(k => k.line));
+  return db.lines(t.id).some(l => l.state === 'not met' && !served.has(l.line));
 }
 
 // GitHub refused a repository's checks for the account's billing and the owner has not answered the question yet: no
