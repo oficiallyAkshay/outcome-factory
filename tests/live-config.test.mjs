@@ -27,6 +27,7 @@ function install() {
   cfg.code = 'steps.mjs';
   cfg.update = { auto: false };
   cfg.strays = { everyHours: 500 };
+  cfg.guard = { maxLoad: 1000 }; // a busy CI runner must not hold the probe ticket for load
   cfg.adapters.tracker.parentJob = 'probe';
   cfg.adapters.repos = { alpha: { path: 'clones/alpha', github: 'o/alpha' } };
   writeFileSync(file, JSON.stringify(cfg, null, 2));
@@ -114,7 +115,7 @@ function edits(work) {
     webhooks: () => ({ fallbackMinutes: 20 }),
     limits: () => ({ resumes: 4 }),
     api: () => ({ busy: 7 }),
-    guard: () => ({ maxLoad: 1000 }),
+    guard: () => ({ maxLoad: 2000 }),
     meters: () => ({ thermal: { file: 'thermal.json' } }),
     adapters: c => ({ ...c.adapters, agent: { ...c.adapters.agent, branchPrefix: 'live/' } }),
   };
