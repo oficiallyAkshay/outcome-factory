@@ -20,6 +20,7 @@ One page per command of the `outcome-factory` CLI.
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
 | [learn](learn.md) | Runs one learning pass now: reads the runs finished since the last pass and proposes lessons. |
 | [screen](screen.md) | Names each commit of a repository that holds a private word, before the repository goes public. |
+| [claude](claude.md) | Finds Claude Code and checks that it is signed in, on any setup; `claude login` signs in, `--check` proves it with one real call. |
 | [webhooks](webhooks.md) | Registers the Linear and GitHub webhooks that make the tracker pull a slow fallback. |
 | [update](update.md) | Checks for a newer release and installs it; `version` prints the installed one. |
 
