@@ -67,3 +67,39 @@ test('a worktree the agent moved to another branch is not settled or pushed', as
   assert.equal(git(work, 'rev-parse', 'HEAD'), head);
   assert.throws(() => git(work, 'rev-parse', '--verify', 'origin/production'));
 });
+
+const ident = () => { for (const [k, v] of Object.entries({ GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' })) process.env[k] ??= v; };
+async function conflictRun(work, adapters, rules) {
+  const { open } = await import('../src/db.mjs');
+  const { runJob } = await import('../src/runner.mjs');
+  ident();
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'tracker', job: 'build', intent: 'open' });
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
+  const runbook = { id: 'build', steps: [{ id: 'agent', kind: 'code', run: 'noop' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'agent' }] };
+  const waits = { merged: async () => { throw Object.assign(new Error('merge conflict'), { conflict: true, kind: 'conflict' }); } };
+  const r = await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), code: { noop: () => 1 }, waits, adapters, rules });
+  return { db, r };
+}
+
+// The agent base is configured as the worktree names it (`origin/main`): the screened push must read it as main.
+test('a settled changelog conflict is pushed through the real screened push when the agent base is written origin/main', async () => {
+  const { github } = await import('../adapters/github.mjs');
+  const { screened } = await import('../src/engine.mjs');
+  const { work, git } = conflicted(['CHANGELOG.md']);
+  const hub = github({ cwd: work, base: 'origin/main' });
+  hub.visibility = async () => 'private';
+  const { db, r } = await conflictRun(work, screened({ agent: { dir: async () => work }, github: hub }, { screen: {} }), { agentBase: 'origin/main' });
+  assert.equal(db.entries('T-1', 'finding').filter(x => x.key.startsWith('settle-failed:')).length, 0);
+  assert.equal(r.state, 'waiting');
+  assert.equal(db.entries('T-1', 'instruction').length, 0);
+  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1'));
+});
+
+test('a settle whose push fails is recorded as a finding with the reason, not swallowed', async () => {
+  const { work } = conflicted(['CHANGELOG.md']);
+  const { db } = await conflictRun(work, { agent: { dir: async () => work }, github: { push: async () => { throw new Error('the diff cannot be read: boom'); } } });
+  const found = db.entries('T-1', 'finding').filter(x => x.key.startsWith('settle-failed:'));
+  assert.equal(found.length, 1);
+  assert.match(found[0].body.error, /boom/);
+});

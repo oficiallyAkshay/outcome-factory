@@ -70,6 +70,8 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   const baseName = cfgBase ? String(cfgBase).replace(/^refs\/heads\//, '').replace(new RegExp(`^${cfgRemote}/`), '') : undefined;
   // No call waits the exec default of 30 minutes (reads 2, a push 5); a timeout is a short fault, so the step waits and tries again.
   const run = (cmd, args, opts) => runWith(cmd, args, { timeout: cmd === 'git' && args[0] === 'push' ? pushMs : callMs, ...(grace != null && { grace }), ...opts });
+  // A base may come written as the worktree names it (`origin/main`, `refs/heads/main`); the remote knows the bare branch name.
+  const bare = (base, remote) => (base === 'HEAD' ? base : String(base).replace(/^refs\/heads\//, '').replace(new RegExp(`^${remote}/`), ''));
   const fetchBase = (base, dir, remote) => run('git', ['fetch', '--quiet', remote, `+${base === 'HEAD' ? 'HEAD' : `refs/heads/${base}`}:refs/remotes/${remote}/${base}`], dir ? { cwd: dir } : undefined);
   const gh = async (...a) => {
     await guard.before(run);
@@ -123,18 +125,21 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // only their net change. The base is fetched first, never trusted from a local ref the agent could move; a fetch
     // that fails, or a diff too long to read whole, throws.
     async diff({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
+      base = bare(base, remote);
       await fetchBase(base, dir, remote);
       return String(await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), whole: true }));
     },
     // Whether merging the branch would change the base: false when its tree adds nothing past the merge base (what the
     // pull request's file list shows) or already equals the base's tip (main already holds the work).
     async changed({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
+      base = bare(base, remote);
       await fetchBase(base, dir, remote);
       const files = range => run('git', ['diff', '--name-only', range], dir ? { cwd: dir } : undefined).then(o => String(o).trim() !== '');
       const head = commit ?? `refs/heads/${branch}`, tip = `refs/remotes/${remote}/${base}`;
       return (await files(`${tip}...${head}`)) && (await files(`${tip}..${head}`));
     },
     async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
+      base = bare(base, remote);
       await fetchBase(base, dir, remote);
       return run('git', ['grep', '-q', '-F', '-e', text, `refs/remotes/${remote}/${base}`], dir ? { cwd: dir } : undefined).then(() => true, () => false);
     },
