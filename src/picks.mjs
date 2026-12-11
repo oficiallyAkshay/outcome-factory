@@ -258,7 +258,7 @@ export async function filePicks(db, adapters, rules, ticket, round, question, a,
 // again, a new waiting run holds the pick question, and the steps the old run finished stay finished: the answer files the
 // picks and the run ends. The findings are the make step's result of the ticket's last run, or `result` (a comment's text)
 // when the caller gives it. A ticket already taken back, or with an open question, is left alone: a repeat changes nothing.
-export function reopenForPicks(db, id, { result = null, findings = null } = {}) {
+export function reopenForPicks(db, id, { result = null, findings = null, tracker = null } = {}) {
   const t = db.ticket(id);
   if (!t) return { added: false, reason: 'no ticket' };
   if (db.keyed(`picks-reopen:${id}`).length) return { added: false, reason: 'already taken back' };
@@ -281,7 +281,7 @@ export function reopenForPicks(db, id, { result = null, findings = null } = {}) 
   const run = live ? live.id : `${id}#picks-${db.now()}`;
   const round = db.tx(() => {
     if (!live) {
-      if (t.stage === 'done' && !db.reopenDone(id)) return null;
+      if (t.stage === 'done' && !db.reopenDone(id, tracker)) return null;
       if (!db.startRun({ id: run, ticket: id, job: last.job, lane: last.lane })) return null;
       for (const s of steps) if (s !== make && s.state === 'done') db.setStep(run, s.id, 'done', s.output);
     }
