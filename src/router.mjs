@@ -55,9 +55,12 @@ export function holdReason(db, t, ctx) {
   // The ticket and the outcomes above it: work behind a finished blocker never holds on these.
   const own = new Set();
   for (let a = t, hops = 0; a && !own.has(a.id) && hops < 50; a = a.parent ? get(a.parent) : null, hops++) own.add(a.id);
-  const waits = bs => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : [b])))];
+  // A blocker the tracker cancelled holds nothing (owner, 2026-12-10): its work will never be done, so waiting on it waits forever.
+  const waits = bs => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : cancelled(get(b)) ? [] : [b])))];
+  // A blocker stopped for any other reason (failed, gave up) still holds; its name says so, and src/unstick.mjs asks the owner once.
+  const named = ids => ids.map(b => (get(b)?.stage === 'stopped' ? `${b} (stopped)` : b)).join(', ');
   const open = waits(t.blockers ?? []);
-  if (open.length) return { code: 'blocked', text: `Blocked by ${open.join(', ')}`, open };
+  if (open.length) return { code: 'blocked', text: `Blocked by ${named(open)}`, open };
   // A blocked outcome holds everything under it, however deep: an outcome's blockers mean its work waits, not only its
   // review. A blocker that is this ticket, a ticket between it and that outcome, or a child of that outcome is its own work, never a hold.
   const path = new Set([t.id]);
@@ -69,7 +72,7 @@ export function holdReason(db, t, ctx) {
     const inside = id => { for (let x = get(id), n = 0; x && n < 50; x = x.parent ? get(x.parent) : null, n++) if (x.parent === a.id) return true; return false; };
     const direct = (a.blockers ?? []).filter(b => !path.has(b) && get(b)?.parent !== a.id);
     const up = waits(direct).filter(b => !path.has(b) && (direct.includes(b) || !inside(b)));
-    if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${up.join(', ')}`, open: up };
+    if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${named(up)}`, open: up };
     p = a.parent;
   }
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
@@ -111,7 +114,7 @@ function cycleOf(byId, id) {
     const v = q.shift();
     for (const b of byId.get(v)?.blockers ?? []) {
       if (b === id) { const path = [id]; for (let x = v; x !== id; x = prev[x]) path.splice(1, 0, x); return [...path, id]; }
-      if (!(b in prev) && byId.get(b) && byId.get(b).stage !== 'done') { prev[b] = v; q.push(b); }
+      if (!(b in prev) && byId.get(b) && byId.get(b).stage !== 'done' && !cancelled(byId.get(b))) { prev[b] = v; q.push(b); }
     }
   }
   return null;
@@ -121,6 +124,10 @@ export const UNPLACED_TITLE = /^\s*(parent:\s*)?unplaced work\b/i;
 export const UNPLACED_WHY = 'Unplaced: place it under an outcome to run';
 export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
 export const settled = t => ['done', 'stopped'].includes(t.stage);
+// A stopped ticket the tracker cancelled, not one that failed or gave up.
+export const cancelled = t => !!t && t.stage === 'stopped' && t.intent === 'cancelled';
+// The blockers of a ticket the tracker cancelled: they no longer hold it, and its why says so.
+const droppedBlockers = (db, t) => (t.blockers ?? []).filter(b => cancelled(db.ticket(b)));
 export const isGate = t => t?.kind === 'gate';
 // Urgent: the tracker's priority 1. It goes before every other ready ticket, whatever its lane, outcome or rank.
 const isUrgent = t => t.priority === 1;
@@ -297,9 +304,11 @@ export function explainer(db, L, { paused = false } = {}) {
     const mode = modeOf([...L.lanes, ...L.pools].find(x => x.id === at) ?? {});
     if (mode !== 'live') return `${at} is ${mode}: it starts nothing`;
     if (paused) return typeof paused === 'string' ? paused : 'starts are paused';
-    if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}`;
+    const gone = droppedBlockers(db, t);
+    const note = gone.length ? `; it no longer waits on ${gone.join(', ')}: cancelled` : '';
+    if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
     const line = st.ready.filter(x => st.B.route(x) === at);
     const n = line.findIndex(x => x.id === t.id) + 1;
-    return `${nth(n || line.length + 1)} in ${at}, ${plural(st.cap[at], 'slot')}`;
+    return `${nth(n || line.length + 1)} in ${at}, ${plural(st.cap[at], 'slot')}${note}`;
   };
 }

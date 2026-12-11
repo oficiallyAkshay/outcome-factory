@@ -5,7 +5,7 @@ import { open } from '../src/db.mjs';
 import { unstick } from '../src/unstick.mjs';
 import { answer } from '../src/questions.mjs';
 import { layoutOf } from '../src/lanes.mjs';
-import { schedule } from '../src/router.mjs';
+import { schedule, explainer } from '../src/router.mjs';
 import { OWED_INTENT } from '../src/stage.mjs';
 
 const L = layoutOf([{ id: 'oss', slots: 3, mode: 'live', outcomes: ['O', 'P'] }], 3, []);
@@ -147,4 +147,59 @@ test('the owner\'s answer to "which repository" is written as the label too', as
   await unstick(db, L, { tracker }, rules);
   await unstick(db, L, { tracker }, rules);
   assert.deepEqual(set, [['O-1', 'api']]);
+});
+
+// A cancelled blocker never holds work in silence (owner, 2026-12-10): two chains of outcomes sat behind blockers cancelled in the tracker.
+const chain = () => board(['O', null, { job: 'review', repo: 'web' }], ['O-1', 'O', { repo: 'web' }], ['O-2', 'O', { repo: 'web', blockers: ['O-1'] }]);
+const fail = (db, id) => {
+  db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'oss', ttl: 60_000, owner: 't' });
+  db.moveRun(`${id}#1`, ['running'], 'failed'); db.refreshStage(id);
+};
+
+test('a ticket whose only blocker was cancelled starts on the next tick, and its why names the cancelled blocker', async () => {
+  const db = chain();
+  db.upsertTicket({ id: 'O-1', source: 'local', intent: 'cancelled' });
+  assert.equal(db.ticket('O-1').stage, 'stopped');
+  await unstick(db, L, {}, rules);
+  assert.equal(db.openQuestionIds().length, 0, 'a cancel asks nothing');
+  assert.ok(schedule(db, L).some(p => p.ticket.id === 'O-2'));
+  assert.match(explainer(db, L)(db.ticket('O-2')), /no longer waits on O-1: cancelled/);
+});
+
+test('a ticket behind a failed blocker raises one question; Drop the blocker lets it start', async () => {
+  const db = chain();
+  fail(db, 'O-1');
+  assert.equal(db.ticket('O-1').stage, 'stopped');
+  assert.match(explainer(db, L)(db.ticket('O-2')), /Blocked by O-1 \(stopped\)/);
+  await unstick(db, L, {}, rules);
+  await unstick(db, L, {}, rules);
+  assert.equal(db.entries('O-2', 'question').length, 1);
+  assert.deepEqual(db.openQuestion('O-2').body.choices.map(c => c.label), ['Drop the blocker', 'Keep waiting']);
+  assert.ok(!schedule(db, L).some(p => p.ticket.id === 'O-2'));
+  const calls = [];
+  db.raw.prepare("UPDATE tickets SET source='linear' WHERE id='O-2'").run();
+  answer(db, 'O-2', { round: 1, choice: 'Drop the blocker' });
+  await unstick(db, L, { tracker: { unblock: async (...a) => calls.push(a) } }, rules);
+  assert.deepEqual(calls, [['O-1', 'O-2']]);
+  assert.deepEqual(db.ticket('O-2').blockers, []);
+  assert.ok(schedule(db, L).some(p => p.ticket.id === 'O-2'));
+});
+
+test('Keep waiting holds the ticket and is not asked again; a blocker cancelled before the answer closes the question', async () => {
+  const db = chain();
+  fail(db, 'O-1');
+  await unstick(db, L, {}, rules);
+  answer(db, 'O-2', { round: 1, choice: 'Keep waiting' });
+  await unstick(db, L, {}, rules);
+  await unstick(db, L, {}, rules);
+  assert.equal(db.entries('O-2', 'question').length, 1);
+  assert.ok(!schedule(db, L).some(p => p.ticket.id === 'O-2'));
+
+  const db2 = chain();
+  fail(db2, 'O-1');
+  await unstick(db2, L, {}, rules);
+  db2.upsertTicket({ id: 'O-1', source: 'local', intent: 'cancelled' });
+  await unstick(db2, L, {}, rules);
+  assert.equal(db2.openQuestion('O-2'), null);
+  assert.ok(schedule(db2, L).some(p => p.ticket.id === 'O-2'));
 });

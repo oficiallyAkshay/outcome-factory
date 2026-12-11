@@ -4,18 +4,20 @@
 //    would start otherwise, the owner is asked which one; his answer is written as the label too.
 // 2. An outcome with only parked tickets left in it can never finish: the owner is asked, once for that set, whether or not
 //    other work waits on it.
-import { board, holdReason, mayMove, isGate, settled } from './router.mjs';
+// 3. A blocker that stopped for a reason other than a cancel (failed, gave up) asks once, on each ticket that waits on it: drop the
+//    blocker, or keep waiting. A cancelled blocker never asks: it holds nothing (src/router.mjs holdReason).
+import { board, holdReason, mayMove, isGate, settled, cancelled } from './router.mjs';
 import { modeOf } from './lanes.mjs';
 import { raise } from './questions.mjs';
 import { repoFrom } from './child.mjs';
 
-const DROP = 'Drop it', NOW = 'Do them now', DROP_ALL = 'Drop them', KEEP = 'Leave them parked';
+const DROP = 'Drop it', NOW = 'Do them now', DROP_ALL = 'Drop them', KEEP = 'Leave them parked', UNBLOCK = 'Drop the blocker', WAIT = 'Keep waiting';
 const open = t => !!t && !settled(t) && !['closed', 'cancelled'].includes(t.intent);
 
 // Returns null when nothing has to be written or asked, so a quiet pass of the controller stays one synchronous step; else a promise.
 export function unstick(db, L, adapters = {}, rules = {}) {
   const todo = [];
-  const moving = applyAnswers(db, adapters, rules);
+  const moving = applyAnswers(db, adapters, rules, todo);
   const all = db.tickets();
   const byId = new Map(all.map(t => [t.id, t]));
   const kids = new Map();
@@ -23,6 +25,7 @@ export function unstick(db, L, adapters = {}, rules = {}) {
   const B = board(db, L, all);
   if (rules.repos?.length) repoRule(db, L, B, { byId, kids, all, moving }, adapters, rules, todo);
   parkedRule(db, L, B, { byId, kids, all }, adapters, rules, todo);
+  blockerRule(db, { byId, all }, adapters, rules, todo);
   labels(db, adapters, todo);
   return todo.length ? (async () => { for (const job of todo) await job(); })() : null;
 }
@@ -114,19 +117,45 @@ function parkedRule(db, L, B, idx, adapters, rules, todo) {
   }
 }
 
-// The mark of a question these rules asked: key unstick:<ticket>:<round>:<repo|parked>, and for parked the tickets in its words.
+// A blocker that stopped and was not cancelled holds its waiter until the owner says: one question for each pair, never again for it.
+// A question whose blocker moved on before he answered (cancelled, reopened, done) needs no answer and is closed.
+const stuckOn = x => !!x && x.stage === 'stopped' && !cancelled(x);
+function blockerRule(db, idx, adapters, rules, todo) {
+  for (const e of db.keyed('unstick:')) {
+    if (!e.key.endsWith(':blocker')) continue;
+    const round = Number(e.key.split(':').at(-2)), q = db.openQuestion(e.ticket);
+    if (q?.round !== round || stuckOn(idx.byId.get(setOf(e))) && (idx.byId.get(e.ticket)?.blockers ?? []).includes(setOf(e))) continue;
+    db.addEntry({ ticket: e.ticket, kind: 'note', round, key: `settled:${e.ticket}:${round}`, body: { text: `Question ${round} is closed with no answer needed: ${setOf(e)} no longer holds it.` } });
+    db.refreshStage(e.ticket);
+  }
+  for (const t of idx.all) {
+    if (!['new', 'ready'].includes(t.stage) || !open(t) || t.intent === 'held' || db.openQuestion(t.id)) continue;
+    const b = (t.blockers ?? []).find(id => stuckOn(idx.byId.get(id)) && !db.keyed(`unstick:${t.id}:`).some(e => e.key.endsWith(':blocker') && setOf(e) === id));
+    if (!b) continue;
+    const x = idx.byId.get(b);
+    const run = db.runsOf(b).findLast(r => ['failed', 'cancelled'].includes(r.state));
+    const why = run?.state === 'failed' ? 'its last run failed' : 'its run was stopped';
+    todo.push(() => put(db, t.id, 'blocker', b, {
+      text: `"${t.title}" waits on ${b} "${x.title}", which stopped: ${why}. Drop the blocker, or keep waiting?`,
+      choices: [{ label: UNBLOCK, description: `It no longer waits on ${b} and can start on the next tick.` }, { label: WAIT, description: `Nothing changes: it starts only when ${b} is done. Not asked again for ${b}.` }],
+      suggestion: WAIT, evidence: `${b} is stopped: ${why}. ${t.id} has it as a blocker.`,
+    }, adapters, rules));
+  }
+}
+
+// The mark of a question these rules asked: key unstick:<ticket>:<round>:<repo|parked|blocker>, and for parked the tickets (for blocker the blocker) in its words.
 const setOf = e => e.body.text.split(': ')[1] ?? '';
 
 async function put(db, ticket, what, set, q, adapters, rules) {
   if (db.openQuestion(ticket)) return;
   const round = await raise(db, ticket, { quoted: true, class: 'other', ...q }, adapters, rules);
-  db.addEntry({ ticket, kind: 'note', key: `unstick:${ticket}:${round}:${what}`, body: { text: set ? `Asked about parked tickets: ${set}` : 'Asked which repository' } });
+  db.addEntry({ ticket, kind: 'note', key: `unstick:${ticket}:${round}:${what}`, body: { text: what === 'blocker' ? `Asked about a stopped blocker: ${set}` : set ? `Asked about parked tickets: ${set}` : 'Asked which repository' } });
 }
 
 // An answered question of these rules takes effect once. A repository is set at once, so this same pass sees it; a tracker
 // ticket's new intent is a status the push writes and reads back (db.setIntent), and its tickets are returned so the rules do
 // not ask about them again meanwhile.
-function applyAnswers(db, adapters, rules) {
+function applyAnswers(db, adapters, rules, todo) {
   const moving = new Set();
   for (const e of db.keyed('unstick:')) {
     const [round, what] = e.key.split(':').slice(-2);
@@ -136,6 +165,19 @@ function applyAnswers(db, adapters, rules) {
     if (!a) continue;
     const said = `${a.body.choice ?? ''} ${a.body.text ?? ''}`.trim();
     const mark = () => db.addEntry({ ticket: e.ticket, kind: 'note', key: done, body: { text: `Answered: ${said}` } });
+    // Drop the blocker: the tracker that owns the ticket takes the relation off first (as the graph does), then the local copy. A
+    // failed write is tried again on the next pass. Any other answer keeps it waiting.
+    if (what === 'blocker') {
+      const b = setOf(e), t = db.ticket(e.ticket);
+      if (a.body.choice !== UNBLOCK || !t) { mark(); continue; }
+      todo.push(async () => {
+        try { if (t.source !== 'local') await adapters.tracker?.unblock?.(b, t.id); } catch { return; }
+        const cur = db.ticket(t.id);
+        db.upsertTicket({ id: cur.id, source: cur.source, blockers: (cur.blockers ?? []).filter(x => x !== b) });
+        mark();
+      });
+      continue;
+    }
     const intent = what === 'parked' && a.body.choice === NOW ? 'open'
       : (what === 'parked' && a.body.choice === DROP_ALL) || a.body.choice === DROP ? 'cancelled' : null;
     if (!intent) {
