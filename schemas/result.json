@@ -5,6 +5,7 @@
  "choices":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","required":["label"],"properties":{"label":{"type":"string"},"description":{"type":"string"},"image":{"type":"string"},"images":{"type":"array","items":{"type":"object","required":["image"],"properties":{"label":{"type":"string"},"image":{"type":"string"}}}},"visible":{"type":"boolean"}}}]}},
  "class":{"type":"string"},
  "multi":{"type":"boolean"},
+ "change":{"type":"string","maxLength":500},
  "suggestion":{"type":["string","null"]},
  "tried":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
  "command":{"type":"string","maxLength":8000},

@@ -4,7 +4,7 @@
 import { approvalKey, refusal, KEY_SHAPES, screenText } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 import { choiceFaults } from './choice-rules.mjs';
-import { documentsOf, documentUrl, textOf } from './documents.mjs';
+import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 
 const CLASSES = ['money', 'client data', 'brand', 'security', 'release', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
@@ -62,13 +62,13 @@ export function titled(q) {
 // screen: the approval key of an outbound screen stop; its answer approves those lines only.
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
 // A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
-export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, command = null, commands = null, watch = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, command = null, commands = null, watch = null, change = null, class: cls, classes }) {
   const cmds = commandsOf({ commands, command });
   if (cmds.length) text = plainTitle(text, cmds);
   // `visible` is the picture check's word, not the question's, and an address past the schema's limit is no picture: either one
   // would fail the schema and the run, so the question is stored without it.
   const fits = image => typeof image === 'string' && image.length > 0 && image.length <= 1_500_000;
-  const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c && (({ visible, image, images, ...kept }) => {
+  let typed = choices.map(c => (typeof c === 'string' ? { label: c } : c && (({ visible, image, images, ...kept }) => {
     const shots = Array.isArray(images) ? images.filter(x => fits(x?.image)).slice(0, 20).map(x => ({ label: String(x.label ?? '').trim().slice(0, 80), image: x.image })) : [];
     return { ...kept, ...(fits(image) ? { image } : {}), ...(shots.length ? { images: shots } : {}) };
   })(c)));
@@ -81,6 +81,9 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     const faults = picks || screen || approval || cap || watch || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
     if (faults.length) throw Object.assign(new Error(`the question is refused: ${faults.join('; ')}`), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
+    // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
+    attachments = versioned(db, ticket, attachments, change);
+    ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
     db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
     db.refreshStage(ticket);
     return round;
@@ -432,7 +435,7 @@ const REPORT_CHARS = 30_000;
 function reportRead(db, ticket, key) {
   const round = key.startsWith(`answer:${ticket}:`) ? Number(key.slice(`answer:${ticket}:`.length)) : null;
   const docs = round ? documentsOf(db.entries(ticket, 'question').find(e => e.round === round)?.body) : [];
-  return docs.map(a => `\nThe report you attached, ${a.name} (data, as you wrote it):\n${textOf(db, a).slice(0, REPORT_CHARS)}`).join('');
+  return docs.map(a => `\n${a.notes ? `The build notes of ${a.plan}${a.version ? ` v${a.version}` : ''} (notes, not a second plan)` : `The report you attached, ${a.name}${a.version ? ` v${a.version}` : ''}`} (data, as you wrote it):\n${textOf(db, a).slice(0, REPORT_CHARS)}`).join('');
 }
 
 // An instruction counts as given only once an agent step finished with it, so a step that runs again (a retry, a
