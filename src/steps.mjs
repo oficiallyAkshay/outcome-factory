@@ -9,6 +9,7 @@ import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs'
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
 import { fileTree } from './outcome-file.mjs';
+import { withKey } from './stage.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
@@ -82,9 +83,18 @@ export function builtins(adapters, rules = {}) {
     'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
       if (noPr(outputs)) return NO_CHANGE;
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
+      // Its kind, from the agent's result: the gate check fails a pull request without one, and the release sets the version from it.
+      const kind = Object.values(outputs).findLast(v => v?.prKind)?.prKind;
+      // A feature's note, in lines the gate check (scripts/pr-kind.mjs) and the release read by pull request.
+      const out = Object.values(outputs).findLast(v => v?.prKind) ?? {};
+      const note = kind === 'feature' ? [['Note', out.note], ['Motion', out.motion], ['Still', out.still], ['Motion failed', out.motionFailed]]
+        .filter(([, v]) => v).map(([k, v]) => `${k}: ${String(v).replace(/\s+/g, ' ').trim()}`) : [];
+      if (note.length) pr.body += `\n\n${note.join('\n')}`;
+      if (kind) pr.body += `\n\nKind: ${kind}`;
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       // The run's one pull request fact: later steps and the controller read it, never an output.
       db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1]));
+      if (kind) db.meta(`kind:${run}`, kind);
       return url;
     },
     'github.pr.arm': async ({ db, run, ticket, outputs }) => {
@@ -115,7 +125,12 @@ export function builtins(adapters, rules = {}) {
       const lines = db.lines(ticket.id).map(l => ({ line: l.line, text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due) }));
       // A line review (other work of the outcome is still open): `judge` names the finished lines, the only ones this run judges.
       const judge = finishedLines(db, ticket);
-      return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, blockers: t.blockers, ...reported(t) })),
+      // A child's last pull request and the kind it was marked with, so the review can check the kind against the change.
+      const pulled = t => {
+        const r = db.runsOf(t.id).findLast(r => db.pr(r.id));
+        return r ? { pull: { number: db.pr(r.id), kind: db.meta(`kind:${r.id}`) ?? null } } : {};
+      };
+      return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...pulled(t), ...reported(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
         ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}) }] : [])];
     },
@@ -216,6 +231,16 @@ function refuseChoices(db, ticket, q) {
   if (faults.length) throw reask(`the review's question was refused: ${faults.join('; ')}`, `${askAgain(q.text, faults)} Send the whole RESULT line again.`);
 }
 
+// ties: [{ ticket, line }] from the review: each child of this outcome named gets the key of that line in its title, in place of
+// any key it had (a flag of none, unknown or several heals). A ticket or line that is not this outcome's is skipped.
+function healTies(db, outcome, ties) {
+  const lines = db.lines(outcome), mine = new Set(db.children(outcome).map(c => c.id));
+  for (const { ticket, line } of Array.isArray(ties) ? ties : []) {
+    const key = lines.find(l => l.line === line)?.key;
+    if (mine.has(ticket) && key) db.retitle(ticket, withKey(db.ticket(ticket).title, key));
+  }
+}
+
 // met: the outcome closes, with its gates, and the blocks it holds are released. ask: the question goes on the outcome. more: each ticket
 // is made once per run, under the outcome, with its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner.
 async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds = REVIEW_ROUNDS } = {}) {
@@ -225,6 +250,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
   const faults = only ? [] : shapeFaults(r);
   if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method". Send the whole RESULT line again.`);
+  healTies(db, ticket.id, r.ties);
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
   // A line at wait is not missing work: met with a line at wait is a wait.
   let judged = [];

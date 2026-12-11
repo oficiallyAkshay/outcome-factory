@@ -27,7 +27,7 @@ test('a leaf of a filed plan with no repo takes the repo of the head it sits und
   const { db, seen, code } = world();
   const plan = { title: 'Fix the thing', goal: 'It works', lines: ['It works'], repo: 'unpoll', children: [{ title: 'Fix it', body: 'Do it', done: ['It works'] }] };
   await code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'files', files: [plan] } } });
-  const leaf = seen.find(t => t.title === 'Fix it');
+  const leaf = seen.find(t => t.title.replace(/ \[[^\]]+\]$/, '') === 'Fix it'); // a ticket on a line carries its key
   assert.equal(leaf.repo, 'unpoll');
 });
 

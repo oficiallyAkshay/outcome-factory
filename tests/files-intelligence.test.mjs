@@ -17,7 +17,8 @@ import { local } from '../adapters/tracker/local.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { fileTree } from '../src/outcome-file.mjs';
 import { candidatesFor, planErrors, readable, preferencesFor, AUDIT_PREFERENCE, pendingPicks } from '../src/filing.mjs';
-import { doneWhenDetail } from '../src/stage.mjs';
+import { doneWhenDetail, withKey } from '../src/stage.mjs';
+const bare = t => withKey(t); // a filed title carries its line's key; these asserts read the words
 
 const REVIEW = JSON.parse(readFileSync(new URL('../template/runbooks/review.json', import.meta.url), 'utf8'));
 const AUDIT = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
@@ -56,7 +57,7 @@ function review(w, plans, { run = 'C-1#1' } = {}) {
   return { seen, go: () => runJob(db, { run, runbook: REVIEW, ticket: db.ticket('C-1'), adapters, code, rules }) };
 }
 // The conductor's children, then the fixing outcome the owner's picks make BESIDE it ("Fix the findings of ...").
-const tree = (db, id, depth = 0) => [...db.children(id), ...(depth === 0 ? db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')) : [])].flatMap(t => [{ depth, id: t.id, title: t.title, state: t.intent, repo: t.repo, line: t.line, job: t.job }, ...tree(db, t.id, depth + 1)]);
+const tree = (db, id, depth = 0) => [...db.children(id), ...(depth === 0 ? db.tickets().filter(t => /^Fix the findings of /.test(bare(t.title) ?? '')) : [])].flatMap(t => [{ depth, id: t.id, title: bare(t.title), state: t.intent, repo: t.repo, line: t.line, job: t.job }, ...tree(db, t.id, depth + 1)]);
 const perRepo = {
   status: 'done', result: 'files', verdict: 'files', files: [{
     title: 'Fix what the audit found: Full audit', goal: 'Every picked finding of the audit is fixed.', answer: 'all three', line: 1,
@@ -105,7 +106,7 @@ test('a compound per-repository audit tree: the review agent\'s plan is filed as
   const r = review(w, perRepo);
   assert.equal((await r.go()).state, 'done');
   const t = tree(w.db, 'C-1').filter(x => x.id !== 'C-2');
-  assert.deepEqual(t.map(x => [x.depth, x.title, x.state, x.repo, x.line, x.job]), [
+  assert.deepEqual(t.map(x => [x.depth, bare(x.title), x.state, x.repo, x.line, x.job]), [
     [0, 'Fix what the audit found: Full audit', 'open', null, 1, 'review'],
     [1, 'Fix what the audit found in ensemble', 'open', 'ensemble', 1, 'review'],
     [2, 'A key leaked into the history', 'open', 'ensemble', 1, 'build'],
@@ -129,12 +130,12 @@ test('a review with no plan for waiting picks files them by the deterministic fa
   const r = review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'Something else', line: 1 }] });
   assert.equal((await r.go()).state, 'done');
   const t = tree(w.db, 'C-1').filter(x => x.id !== 'C-2');
-  assert.deepEqual(t.map(x => [x.depth, x.title, x.repo]), [
+  assert.deepEqual(t.map(x => [x.depth, bare(x.title), x.repo]), [
     [0, 'Fix the findings of Keep the products safe', null],
     [1, 'Fix Ensemble findings', 'ensemble'], [2, 'A key leaked into the history', 'ensemble'],
     [1, 'Fix Astra findings', 'astra'], [2, 'CI runs no leak scan', 'astra'], [2, 'The repository has no SECURITY.md', 'astra']]);
   assert.equal(pendingPicks(w.db, 'C-1').length, 0);
-  assert.equal(w.db.children('C-1').filter(x => x.title === 'Something else').length, 0, 'the picks come first; the verdict more waits for the next review');
+  assert.equal(w.db.children('C-1').filter(x => bare(x.title) === 'Something else').length, 0, 'the picks come first; the verdict more waits for the next review');
 });
 
 test('the fallback follows a config preference with shape single: one outcome holds every pick', async () => {
@@ -155,10 +156,10 @@ test('a nested compound outcome files heads inside heads, each leaf serving a li
   const r = review(w, { status: 'done', result: 'x', verdict: 'files', files: [plan] });
   assert.equal((await r.go()).state, 'done');
   const t = tree(w.db, 'C-1').filter(x => x.id !== 'C-2');
-  assert.deepEqual(t.map(x => [x.depth, x.title, x.line, x.job]), [
+  assert.deepEqual(t.map(x => [x.depth, bare(x.title), x.line, x.job]), [
     [0, 'Make the release safe', 2, 'review'], [1, 'Reproducible build', 1, 'review'], [2, 'Pin the toolchain', 1, 'review'], [3, 'Add a toolchain file', 1, 'build'],
     [2, 'Enforce the lockfile', 2, 'build'], [1, 'Check the signing', 2, 'build']]);
-  const lock = w.db.tickets().find(x => x.title === 'Enforce the lockfile'), inner = w.db.tickets().find(x => x.title === 'Pin the toolchain');
+  const lock = w.db.tickets().find(x => bare(x.title) === 'Enforce the lockfile'), inner = w.db.tickets().find(x => bare(x.title) === 'Pin the toolchain');
   assert.deepEqual(lock.blockers, [inner.id], 'needs names an earlier sibling, a nested head included');
 });
 
@@ -172,8 +173,8 @@ test('reuse is judgement: an open outcome with a different title is extended, it
     { title: 'Rotate the leaked deploy key', body: 'It leaked.', line: 2, repo: 'ensemble' }, { title: 'Purge the key from history', body: 'Rewrite.', line: 1 }] };
   const r = review({ ...w, tracker }, (n, a) => { assert.deepEqual(a.outputs.filing.candidates.map(c => c.id)[0], 'C-3', 'the semantically close outcome ranks first'); return { status: 'done', result: 'x', verdict: 'files', files: [plan] }; });
   assert.equal((await r.go()).state, 'done');
-  assert.equal(w.db.children('C-1').filter(x => x.title === 'Rotate leaked keys').length, 0, 'no new head');
-  assert.deepEqual(w.db.children('C-3').map(x => [x.title, x.line]), [['Rotate the leaked deploy key', 2], ['Purge the key from history', 1]]);
+  assert.equal(w.db.children('C-1').filter(x => bare(x.title) === 'Rotate leaked keys').length, 0, 'no new head');
+  assert.deepEqual(w.db.children('C-3').map(x => [bare(x.title), x.line]), [['Rotate the leaked deploy key', 2], ['Purge the key from history', 1]]);
   assert.deepEqual(doneWhenDetail(w.db.ticket('C-3').body).map(l => l.text), ['No key sits in the git history', 'Every leaked key is rotated'], 'only the new line is appended');
   assert.equal(bodies.length, 1);
   assert.equal(bodies[0][0], 'C-3');
@@ -189,7 +190,7 @@ test('a reuse the engine refuses (closed, not a candidate, an ancestor, unknown)
     const r = await fileTree(w.db, { tracker: w.tracker }, {}, { key: `k-${id}`, parent: 'C-1', source: 'C-1', plan: { title: `New outcome for ${id}`, reuse: id, children: kid } });
     assert.equal(r.reused, false);
     assert.match(r.refused[0].why, why);
-    assert.equal(w.db.ticket(r.head).title, `New outcome for ${id}`);
+    assert.equal(bare(w.db.ticket(r.head).title), `New outcome for ${id}`);
     assert.equal(w.db.tickets().length, before + 2, 'a new head and its ticket');
   }
 });
@@ -207,7 +208,7 @@ test('an invalid plan goes back to the review step once with the reason, then th
   assert.match(r.seen[1].instructions.join('\n'), /refused your filing plan.*used twice|refused your filing plan.*needs zzz/s);
   assert.equal(again.state, 'done');
   const t = tree(w.db, 'C-1').filter(x => x.id !== 'C-2');
-  assert.deepEqual(t.map(x => [x.depth, x.title]), [[0, 'Broken'], [1, 'One'], [1, 'Two']], 'the fallback kept the plan\'s leaves under one outcome');
+  assert.deepEqual(t.map(x => [x.depth, bare(x.title)]), [[0, 'Broken'], [1, 'One'], [1, 'Two']], 'the fallback kept the plan\'s leaves under one outcome');
 });
 
 test('an invalid plan that is repaired on the re-ask is filed as the agent sent it', async () => {
@@ -215,7 +216,7 @@ test('an invalid plan that is repaired on the re-ask is filed as the agent sent 
   const r = review(w, n => ({ status: 'done', result: 'x', verdict: 'files', files: [n === 1 ? { title: 'Broken', children: [{ title: '' }] } : { title: 'Fixed plan', goal: 'g', children: [{ title: 'Only ticket', body: 'b' }] }] }));
   await r.go();
   assert.equal((await r.go()).state, 'done');
-  assert.deepEqual(tree(w.db, 'C-1').filter(x => x.id !== 'C-2').map(x => x.title), ['Fixed plan', 'Only ticket']);
+  assert.deepEqual(tree(w.db, 'C-1').filter(x => x.id !== 'C-2').map(x => bare(x.title)), ['Fixed plan', 'Only ticket']);
 });
 
 test('a request with no plan (the agent named a gap, not a shape) is filed as one outcome by the fallback', async () => {
@@ -223,7 +224,7 @@ test('a request with no plan (the agent named a gap, not a shape) is filed as on
   const r = review(w, { status: 'done', result: 'x', verdict: 'files', files: [{ title: 'Add a leak scan to CI', request: 'No scan runs in CI. Add one that fails the build.', answer: 'yes please' }] });
   assert.equal((await r.go()).state, 'done');
   const t = tree(w.db, 'C-1').filter(x => x.id !== 'C-2');
-  assert.deepEqual(t.map(x => [x.depth, x.title]), [[0, 'Add a leak scan to CI'], [1, 'Add a leak scan to CI']]);
+  assert.deepEqual(t.map(x => [x.depth, bare(x.title)]), [[0, 'Add a leak scan to CI'], [1, 'Add a leak scan to CI']]);
   assert.equal(w.db.entries('C-1', 'need')[0].body.answer, 'yes please');
 });
 
@@ -231,10 +232,11 @@ test('every filed title, head and leaf, is a readable sentence-case title, never
   const w = world();
   const plan = { title: 'make-the-version-check-strict', goal: 'g', children: [{ key: 'x', title: 'make-the-version-check-require-a-newer-version', body: 'b' }, { title: 'lowercase sentence stays', body: 'b' }] };
   const r = await fileTree(w.db, { tracker: w.tracker }, {}, { key: 'k', parent: 'C-1', source: 'C-1', plan });
-  assert.deepEqual([r.head, ...r.children].map(id => w.db.ticket(id).title), ['Make the version check strict', 'Make the version check require a newer version', 'Lowercase sentence stays']);
+  assert.deepEqual([r.head, ...r.children].map(id => bare(w.db.ticket(id).title)), ['Make the version check strict', 'Make the version check require a newer version', 'Lowercase sentence stays']);
   assert.equal(readable('no-security-policy'), 'No security policy');
   assert.equal(readable('Already a Sentence.'), 'Already a Sentence.');
-  assert.deepEqual(w.db.ticket(r.head).body.match(/Fixed: .*/g), ['Fixed: Make the version check require a newer version', 'Fixed: Lowercase sentence stays']);
+  assert.deepEqual(doneWhenDetail(w.db.ticket(r.head).body).map(l => bare(l.text)), ['Make the version check strict'], 'one line for the head, both tickets serve it');
+  assert.deepEqual(r.children.map(id => w.db.ticket(id).line), [1, 1]);
 });
 
 test('candidates: open heads of the workstream, the parent subtree first, ranked by word overlap and repo, capped at ten, never the parent or its ancestors', () => {
@@ -295,9 +297,9 @@ test('the fallback merges two picked findings of one repository that name the sa
     { key: 'c-other', title: 'The docs are stale', problem: 'Old text.', evidence: 'docs/api.md', repo: 'ensemble' },
     { key: 'd-same-file-other-repo', title: 'Another runner problem', problem: 'x', evidence: 'src/runner.mjs', repo: 'astra' }]);
   await review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'x' }] }).go();
-  const leaves = tree(w.db, 'C-1').filter(x => x.depth === 2 || (x.depth === 1 && x.job === 'build')).map(x => x.title);
+  const leaves = tree(w.db, 'C-1').filter(x => x.depth === 2 || (x.depth === 1 && x.job === 'build')).map(x => bare(x.title));
   assert.deepEqual(leaves.sort(), ['Another runner problem', 'The docs are stale', 'The retry limit is wrong']);
-  const one = w.db.tickets().find(t => t.title === 'The retry limit is wrong');
+  const one = w.db.tickets().find(t => bare(t.title) === 'The retry limit is wrong');
   assert.deepEqual(merged(w.db, one.id), ['a-wrong-limit', 'b-no-test'], 'the ticket records the picked keys it covers');
   assert.match(one.body, /2 picked findings share a file/);
   assert.deepEqual(doneWhenDetail(one.body).map(l => l.text), ['A test fails without the limit']);
@@ -314,7 +316,7 @@ test('a finding an open ticket already names is not filed: the plan skips it and
   assert.match(r.seen[0].outputs.filing.open.map(t => t.id).join(), /C-9/, 'the agent was shown the open tickets of the tree');
   assert.equal((await r.go()).state, 'done');
   assert.match(r.seen[1].instructions.join(' '), /leak-in-history/);
-  const titles = w.db.tickets().map(t => t.title);
+  const titles = w.db.tickets().map(t => bare(t.title));
   assert.ok(!titles.includes('A key leaked into the history'), 'no ticket for the finding the open ticket covers');
   assert.ok(titles.includes('CI runs no leak scan'));
   assert.equal(pendingPicks(w.db, 'C-1').length, 0);
@@ -328,7 +330,7 @@ test('the same sent-back plan after the re-ask files what it names, and the fall
   const plan = { title: 'Fix the scan', goal: 'g', covers: ['no-scan'], children: [{ title: 'CI runs no leak scan', body: 'b', repo: 'astra', covers: ['no-scan'] }] };
   const r = review(w, { status: 'done', result: 'x', verdict: 'files', files: [plan] });
   await r.go(); assert.equal((await r.go()).state, 'done');
-  const titles = w.db.tickets().map(t => t.title);
+  const titles = w.db.tickets().map(t => bare(t.title));
   assert.ok(titles.includes('A key leaked into the history'), 'never dropped');
   assert.equal(pendingPicks(w.db, 'C-1').length, 0);
 });
@@ -343,7 +345,7 @@ test('an owner choice inside a finding becomes a question on the outcome, not a 
   const q = w.db.openQuestion('C-1');
   assert.equal(q.body.text, 'Which scanner should CI run?');
   assert.deepEqual(q.body.choices.map(c => c.label ?? c), ['Gitleaks', 'Trufflehog']);
-  assert.ok(!w.db.tickets().some(t => /scanner/i.test(t.title ?? '') && t.parent && t.id !== 'C-2' && t.job === 'build'), 'no ticket for the choice');
+  assert.ok(!w.db.tickets().some(t => /scanner/i.test(bare(t.title) ?? '') && t.parent && t.id !== 'C-2' && t.job === 'build'), 'no ticket for the choice');
 });
 
 test('the default filing preferences carry the consolidation rules, and the context hands them to the review agent', async () => {
@@ -365,15 +367,18 @@ test('the owner\'s picks are filed into the one compound fix outcome the config 
   w.db.upsertTicket({ id: 'X-2', source: 'test', title: 'Fix Ensemble findings', parent: 'X-1', job: 'review', intent: 'open', repo: 'ensemble', body: 'Goal.\n\n## Done when\n- Fixed: An older fix' });
   await audited(w);
   await review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'x' }] }).go();
-  const tops = w.db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? ''));
+  const tops = w.db.tickets().filter(t => /^Fix the findings of /.test(bare(t.title) ?? ''));
   assert.equal(tops.length, 0, 'no new top outcome');
   assert.equal(w.db.children('C-1').filter(t => t.id !== 'C-2').length, 0, 'nothing under the source');
   const kids = w.db.children('X-1');
-  assert.deepEqual(kids.map(k => [k.title, k.repo, k.intent]).sort(), [['Fix Astra findings', 'astra', 'open'], ['Fix Ensemble findings', 'ensemble', 'open']]);
-  assert.deepEqual(w.db.children('X-2').map(t => [t.title, t.intent]), [['A key leaked into the history', 'open']], 'the existing repository outcome got the ticket');
-  assert.ok(doneWhenDetail(w.db.ticket('X-2').body).map(l => l.text).includes('Fixed: A key leaked into the history'), 'and a Done-when line');
-  const astra = kids.find(k => k.id !== 'X-2');
-  assert.deepEqual(w.db.children(astra.id).map(t => t.title).sort(), ['CI runs no leak scan', 'The repository has no SECURITY.md']);
+  const second = FINDINGS[1].repo;
+  const fixTitle = r => `Fix ${r[0].toUpperCase()}${r.slice(1)} findings`;
+  assert.deepEqual(kids.map(k => [bare(k.title), k.repo, k.intent]).sort(), [[fixTitle(second), second, 'open'], ['Fix Ensemble findings', 'ensemble', 'open']]);
+  assert.deepEqual(w.db.children('X-2').map(t => [bare(t.title), t.intent]), [['A key leaked into the history', 'open']], 'the existing repository outcome got the ticket');
+  assert.ok(doneWhenDetail(w.db.ticket('X-2').body).map(l => bare(l.text)).includes('Every picked finding in Ensemble is fixed'), 'and a Done-when line');
+  assert.deepEqual(w.db.children('X-2').map(t => t.line), [2], 'the ticket serves that new line');
+  const other = kids.find(k => k.id !== 'X-2');
+  assert.deepEqual(w.db.children(other.id).map(t => bare(t.title)).sort(), ['CI runs no leak scan', 'The repository has no SECURITY.md']);
 });
 
 test('a source named in filing.apart keeps a fix outcome of its own, never the compound, and later picks extend it', async () => {
@@ -382,7 +387,7 @@ test('a source named in filing.apart keeps a fix outcome of its own, never the c
   await audited(w);
   await review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'x' }] }).go();
   assert.deepEqual(w.db.children('X-1'), []);
-  const own = w.db.tickets().filter(t => t.title === 'CI audit findings are fixed');
+  const own = w.db.tickets().filter(t => bare(t.title) === 'CI audit findings are fixed');
   assert.equal(own.length, 1);
   assert.ok(w.db.children(own[0].id).length);
 });

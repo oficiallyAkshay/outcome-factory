@@ -11,6 +11,8 @@ import { answer } from '../src/questions.mjs';
 import { reopenForPicks, findingsOf, pickQuestion } from '../src/picks.mjs';
 import { runJob } from '../src/runner.mjs';
 import { settle } from './fixtures/conductor-review.mjs';
+import { withKey } from '../src/stage.mjs';
+const bare = t => withKey(t); // a filed title carries its line's key; these asserts read the words
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -169,7 +171,7 @@ test('an audit that stopped at the outbound screen after its findings is taken b
   assert.equal(res.state, 'done', res.error);
   assert.equal(db.step('A#1', 'build/pr').output, 'no-change');
   await settle(db, adapters, {}, 'G');
-  assert.deepEqual(db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')).flatMap(function leaves(h) { return db.children(h.id).flatMap(c => db.children(c.id).length ? leaves(c) : [c]); }).map(t => t.title), ['A first']);
+  assert.deepEqual(db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')).flatMap(function leaves(h) { return db.children(h.id).flatMap(c => db.children(c.id).length ? leaves(c) : [c]); }).map(t => bare(t.title)), ['A first']);
 });
 
 // ---- Picks carry the line their audit serves ------------------------------------------------------------------------------
@@ -186,5 +188,5 @@ test('the outcome filed for a pick serves the Done-when line its audit serves, a
   assert.equal(more.length, 0, 'one fixing outcome holds the picks');
   assert.equal(top.parent ?? null, null, 'beside the conductor, not under it');
   assert.equal(db.children('G').filter(t => t.id !== 'A').length, 0, 'nothing under the conductor');
-  assert.deepEqual(db.children(top.id).map(p => p.line), [1, 2], 'each pick serves a line of the fixing outcome (no repository: no repository outcome)');
+  assert.deepEqual(db.children(top.id).map(p => p.line), [1, 1], 'each pick serves the one line of the fixing outcome (no repository: no repository outcome)');
 });

@@ -35,7 +35,7 @@ The HTTP API is in [docs/api.md](../docs/api.md), with the full contract in [doc
 
 1. Branch from main.
 2. `npm test` must pass, and `node scripts/leak-scan.mjs` must print a clean scan.
-3. Open a pull request. The `gate` check must be green before it merges.
+3. Open a pull request with one line `Kind: feature` (it gives an app user or a developer using the public API more power) or `Kind: fix` (fixes and internal work). The `gate` check must be green before it merges; it fails a pull request with no kind. A feature also needs its note: `Note: <one line>` and `Motion: <a .gif, .mp4, .webm or .mov of it working>`, or `Still: <a picture>` and `Motion failed: <the reason>` (see [the release guide](../docs/guides/release.md)).
 
 ## Repository workflows
 
@@ -43,8 +43,8 @@ Each one has a guide under [docs/guides](../docs/guides/).
 
 | Workflow | What it does |
 | --- | --- |
-| gate | Tests on Linux and macOS, Node 22 and 24, the leak scan and a pack dry run. One check name for branch rules: the `gate` job needs every other job, always reports, and only the GitHub Actions app can satisfy it. A run on main is never cancelled. `tests/ci-gate.test.mjs` locks these rules. |
-| release | On every merge to main that changes the engine, tags the next patch version (or a higher one raised by hand in package.json) and makes a GitHub release that installed engines pick up. Publishing to npm is a hand step. |
+| gate | Tests on Linux and macOS, Node 22 and 24, the leak scan, a pack dry run and, on a pull request, its kind and a feature's note (`scripts/pr-kind.mjs`, the note against [docs/plain-writing.md](../docs/plain-writing.md)). One check name for branch rules: the `gate` job needs every other job, always reports, and only the GitHub Actions app can satisfy it. A run on main is never cancelled. `tests/ci-gate.test.mjs` locks these rules. |
+| release | On every merge to main that changes the engine, tags the next version and makes a GitHub release that installed engines pick up. Any feature merged since the newest tag raises the minor, else the patch (`scripts/next-version.mjs`). Publishing to npm is a hand step. |
 | pages | Deploys the website in `site/` to GitHub Pages, with the repository numbers beside the page. |
 | clonometer | Counts clones every hour into the `badges` branch. Needs the `TRAFFIC_TOKEN` secret. |
 | footfall | Turns the clone ledger into the numbers file on the `footfall` branch, once a day. |
@@ -56,6 +56,12 @@ Each one has a guide under [docs/guides](../docs/guides/).
 ## The README picture
 
 `assets/readme/hero.png` is the website's finished run, captured by `node scripts/readme-shot.mjs <out.png> 3000 end` while the site is served on port 4321.
+
+## The demo workspace
+
+A capture of the real app runs against a made-up board, never a real one. `node scripts/demo.mjs [folder] [--port n] [--web <app folder>]` makes the folder (a new temporary one when none is named), seeds it with invented outcomes, tickets, runs and two open questions, and serves the engine on port 7499 with the API token `demo`. The engine starts no work there, and its agent is a command that does nothing, so the board stays the same and costs nothing. It keeps its own engine home in the folder, so it runs beside a real engine.
+
+`node scripts/motion.mjs --ticket <id> --url <page> [--do <script>]... [--seconds n] [--db <engine db>]` records the real app doing a feature on that board: a silent MP4 loop of up to 6 seconds. A developer feature passes `--command "<cmd>"` in place of `--url`, and its command and output are recorded. A capture longer than 6 seconds or with an audio track is refused. When the capture fails, a still ships; when the still fails too, the feature ships type only. Each fallback raises an alarm on the ticket in the engine database named by `--db`. Files go in `.motion/`, which git ignores; they ship with the release. It needs Chrome (or `CHROME=<path>`) and ffmpeg.
 
 ## Badge recipes
 

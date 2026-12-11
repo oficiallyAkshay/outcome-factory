@@ -2,6 +2,7 @@ name: gate
 on:
   push: { branches: [main] }
   pull_request:
+    types: [opened, synchronize, reopened, edited] # edited: a description that gains its kind is checked again
 permissions: { contents: read }
 # A newer push cancels an older pull request run; a run on main always finishes.
 concurrency:
@@ -30,12 +31,25 @@ jobs:
         with: { node-version: 22 }
       - run: node scripts/leak-scan.mjs
       - run: npm pack --dry-run
+  # Each pull request says its kind, "Kind: feature" or "Kind: fix" (scripts/pr-kind.mjs); the release sets the version from it.
+  # The check is the base's: a pull request cannot weaken the rule it is judged by (and the one that adds it is not judged).
+  kind:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ github.event.pull_request.base.sha }}' }
+      - run: if [ -f scripts/pr-kind.mjs ]; then node scripts/pr-kind.mjs; else echo "the base has no kind check yet"; fi
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
   # One stable check name for branch rules and auto-merge, whatever the matrix holds.
   gate:
     if: always()
-    needs: [test, pack]
+    needs: [test, pack, kind]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - run: |
-          [ "${{ needs.test.result }}" = success ] && [ "${{ needs.pack.result }}" = success ] || { echo "gate failed: test=${{ needs.test.result }} pack=${{ needs.pack.result }}"; exit 1; }
+          if [ "${{ needs.test.result }}" = success ] && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || [ "${{ needs.kind.result }}" = success ]; }; then exit 0; fi
+          echo "gate failed: test=${{ needs.test.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }}"; exit 1

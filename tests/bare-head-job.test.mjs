@@ -10,6 +10,8 @@ import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { explain } from './fixtures/router-view.mjs';
 import { layoutOf } from '../src/lanes.mjs';
+import { withKey } from '../src/stage.mjs';
+const bare = t => withKey(t); // a filed title carries its line's key; these asserts read the words
 
 const issue = (id, title, description, over = {}) => ({ id: `u-${id}`, identifier: id, title, description, sortOrder: -1, updatedAt: '2026-12-09T00:00:00.000Z',
   state: { name: 'To Do', type: 'unstarted' }, parent: null, project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] }, comments: { nodes: [] }, children: { nodes: [] }, ...over });
@@ -38,7 +40,7 @@ test('a head with Done-when lines and no child runs the review at once and files
   db.upsertTicket({ id: 'H-1', source: 'test', title: 'Parent: audit the CI', job: 'review', intent: 'open', body: 'Goal.\n\n## Done when\n- every repository is audited' });
   await c.tick(); await c.settle();
   assert.ok(db.runsOf('H-1').length >= 1, 'a run started');
-  assert.deepEqual(db.children('H-1').map(t => t.title), ['Audit the slowest CI step of Ensemble']);
+  assert.deepEqual(db.children('H-1').map(t => bare(t.title)), ['Audit the slowest CI step of Ensemble']);
 });
 
 test('a gate ticket reads as a gate, not as "no job is set"', () => {

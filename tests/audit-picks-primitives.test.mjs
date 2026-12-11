@@ -10,6 +10,7 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { answer, takeInstructions } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { withKey, titleKeys } from '../src/stage.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { rolesOf, isPickGated } from '../src/roles.mjs';
 import { settle } from './fixtures/conductor-review.mjs';
@@ -109,7 +110,9 @@ test('an answer that names no finding asks again and files nothing', async () =>
   assert.match(again.body.text, /did not match/);
   answer(db, 'OSS-2', { round: again.round, text: 'stale-pull-request' });
   assert.equal((await go()).state, 'done');
-  assert.deepEqual((await filed()).map(k => k.title), ['A stale pull request'], 'the title is the finding sentence, not its key');
+  const titles = (await filed()).map(k => k.title);
+  assert.deepEqual(titles.map(t => withKey(t, null)), ['A stale pull request'], 'the title is the finding sentence, not its key');
+  assert.ok(titles.every(t => titleKeys(t).length === 1), 'engine filing puts its one line key in the title');
 });
 
 test('"Something else" with no words asks again', async () => {

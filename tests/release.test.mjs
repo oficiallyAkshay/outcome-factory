@@ -43,18 +43,29 @@ test('the npm package ships the engine and leaves out tests and repo scripts', (
   assert.ok(pkg.engines.node && pkg.publishConfig?.access, 'engines and publishConfig are set');
 });
 
-test('each release takes the next patch after the newest tag, unless package.json was raised higher', async () => {
+test('each release takes the next patch after the newest tag when every merged pull request is a fix', async () => {
   const { nextVersion } = await import('../scripts/next-version.mjs');
-  assert.equal(nextVersion('0.3.0', ['v0.2.0', 'v0.3.0', 'page-20261209030721']), '0.3.1');
-  assert.equal(nextVersion('0.3.0', ['v0.3.9', 'v0.3.10', 'v0.3.2']), '0.3.11');
-  assert.equal(nextVersion('0.4.0', ['v0.3.7']), '0.4.0');
-  assert.equal(nextVersion('0.3.0', []), '0.3.0');
-  assert.equal(nextVersion('0.3.0', ['app', 'page-1']), '0.3.0');
+  assert.equal(nextVersion(['v0.2.0', 'v0.3.0', 'page-20261209030721'], ['fix']), '0.3.1');
+  assert.equal(nextVersion(['v0.3.9', 'v0.3.10', 'v0.3.2'], []), '0.3.11');
+  assert.equal(nextVersion(['v0.3.7'], ['feature']), '0.4.0');
+  assert.equal(nextVersion([], [], '0.3.0'), '0.3.0');
+  assert.equal(nextVersion(['app', 'page-1'], ['fix'], '0.3.0'), '0.3.0');
+});
+
+test('an app pull request marked feature, merged after the newest engine tag, raises the next minor', async () => {
+  const { nextVersion, appKinds, compactTime } = await import('../scripts/next-version.mjs');
+  const since = '2026-12-11T03:12:54Z'; // the commit time of the newest engine tag, v0.4.0
+  assert.equal(compactTime(since), '20261211T031254Z');
+  const refs = ['refs/app-kinds/20261211T031000Z-40-feature', 'refs/app-kinds/20261211T031255Z-41-feature', 'refs/app-kinds/20261211T031300Z-42-fix', 'refs/app-kinds/junk', ''];
+  assert.deepEqual(appKinds(refs, since), ['feature', 'fix']); // the feature merged before the tag is already in v0.4.0
+  assert.equal(nextVersion(['v0.4.0'], ['fix', ...appKinds(refs, since)]), '0.5.0');
+  assert.equal(nextVersion(['v0.4.0'], ['fix', ...appKinds(refs.slice(2), since)]), '0.4.1');
 });
 
 test('the release workflow cuts a release on every engine merge and carries the Mac app from its own release', () => {
   const wf = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
   for (const p of ['src/**', 'bin/**', 'adapters/**', 'template/**', 'schemas/**', 'package.json']) assert.ok(wf.includes(`'${p}'`), `release.yml does not watch ${p}`);
   assert.match(wf, /scripts\/next-version\.mjs/);
+  assert.doesNotMatch(wf, /ALSO_TOKEN|APP_READ_TOKEN|--also/, 'the release reads the app kinds from refs here, with no app token');
   assert.match(wf, /gh release download app /);
 });

@@ -12,7 +12,7 @@
 // A repeat of the same key files nothing more: the head is recorded as made on the parent, each child on the head.
 import { fileChild, screenChildren } from './child.mjs';
 import { isGate } from './router.mjs';
-import { doneWhenDetail } from './stage.mjs';
+import { doneWhenDetail, stampKeys } from './stage.mjs';
 import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable } from './filing.mjs';
 
 export const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
@@ -20,7 +20,7 @@ const text = x => String(x ?? '').trim();
 export const doneSection = lines => `## Done when\n${(lines?.length ? lines : [FALLBACK_DONE]).map(d => `- ${d}`).join('\n')}\n`;
 
 // A head's text: the goal in words, then its Done-when lines. The work is in the children.
-export const headBody = (why, lines) => `${text(why)}\n\n${doneSection(lines)}`;
+export const headBody = (why, lines) => stampKeys(`${text(why)}\n\n${doneSection(lines)}`); // each line with its key
 
 // The text with `lines` added to its Done-when section (one `- line` each); a body with no section gets one.
 export function appendLines(body, lines) {
@@ -65,7 +65,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
 
   async function fileHead(n, parentId, serve, top, parentReused = false) {
     const kids = n.children;
-    const lines = n.lines?.length ? n.lines.map(text).filter(Boolean) : kids.map(c => `Fixed: ${text(c.title)}`);
+    const lines = n.lines?.length ? n.lines.map(text).filter(Boolean) : [text(n.title)].filter(Boolean); // no lines named: one line for the head, every ticket serves it (a line holds many tickets)
     const headKey = `${n.K}:outcome`;
     const made = db.entries(parentId, 'made').find(e => e.key === headKey);
     let head = made?.body.id ?? null;
@@ -82,9 +82,9 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
         reusedHeads.add(head);
         const t = db.ticket(head);
         const have = new Set(doneWhenDetail(t.body).map(l => norm(l.text)));
-        const add = lines.filter(l => !have.has(norm(l)));
+        const add = n.lines?.length ? lines.filter(l => !have.has(norm(l))) : []; // a reuse with no lines named adds none: its tickets tie to a line it has
         if (add.length) {
-          const next = appendLines(t.body, add);
+          const next = stampKeys(appendLines(t.body, add));
           if (adapters.tracker?.updateBody) await adapters.tracker.updateBody(head, next);
           db.upsertTicket({ id: head, source: t.source, body: next });
         }
@@ -100,7 +100,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     // The head's own Done-when lines are the ones a child can serve; a reused head may hold the same line at another number.
     const mine = db.lines(head).map(l => norm(l.text)), count = mine.length || doneWhenDetail(db.ticket(head)?.body).length;
     const lineOf = (c, i) => {
-      const want = Number.isInteger(c.line) && c.line >= 1 ? c.line : n.lines?.length ? null : i + 1;
+      const want = Number.isInteger(c.line) && c.line >= 1 ? c.line : n.lines?.length ? (count === 1 ? 1 : null) : 1;
       if (want === null) return null;
       const at = mine.indexOf(norm(lines[want - 1]));
       return at >= 0 ? at + 1 : want <= count ? want : null;
@@ -135,6 +135,6 @@ export async function fileOutcome(db, adapters, rules, spec) {
   if (!children.length) throw new Error('an outcome needs at least one child ticket');
   const lines = spec.lines?.length ? spec.lines.map(text).filter(Boolean) : null;
   const plan = { title: text(title), goal: text(why), ...(lines ? { lines } : {}), ...(spec.reuse ? { reuse: spec.reuse } : {}), ...(spec.repo ? { repo: spec.repo } : {}),
-    children: children.map((c, i) => ({ ...c, key: c.key ?? `c${i}`, line: c.line ?? (lines ? undefined : i + 1) })) };
+    children: children.map((c, i) => ({ ...c, key: c.key ?? `c${i}`, line: c.line ?? (lines ? undefined : 1) })) };
   return fileTree(db, adapters, rules, { key, parent, plan, source, answer, line: spec.line, candidates: spec.candidates });
 }
