@@ -11,7 +11,7 @@ import { planGoal, REVIEW_JOB } from './outcomes.mjs';
 import { totals } from './totals.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
-import { VERSION } from './update.mjs';
+import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, setLaneMode } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
@@ -31,7 +31,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.7';
+const API_VERSION = '0.9.8';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -213,6 +213,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // Updates, for the app: is a newer engine out, install it now (even when auto is off), and the auto switch.
     { method: 'GET', path: '/api/update', handler: async ({ res }) => json(res, 200, await updater().status()) },
     { method: 'POST', path: '/api/update', handler: async ({ res }) => json(res, 200, await updater().run()) },
+    // What is new: the notes feed of the newest release (app and engine notes), only the entries newer than ?since=<version>, newest first.
+    { method: 'GET', path: '/api/notes', handler: async ({ url, res }) => {
+      const since = url.searchParams.get('since');
+      if (since !== null && !/^v?\d+\.\d+\.\d+$/.test(since)) throw httpError(400, 'since must be a version such as 1.4.0');
+      let feed;
+      try { feed = await updater().notes(); } catch (e) { if (e.apiError) throw e; throw httpError(502, `the notes feed could not be read: ${e.message ?? e}`); }
+      json(res, 200, { entries: notesSince(feed, since) });
+    } },
     { method: 'PUT', path: '/api/update/auto', handler: async ({ req, res }) => {
       const { auto } = await body(req);
       if (typeof auto !== 'boolean') throw httpError(400, 'auto must be true or false');
