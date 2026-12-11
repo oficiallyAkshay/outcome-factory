@@ -1,0 +1,56 @@
+// Checks filed outcomes against docs/filing.md, as the running engine reads them: node scripts/check-filing.mjs <id>...
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { doneWhenDetail } from '../src/stage.mjs';
+
+const OPEN = ['open', 'held'];
+const labelsOf = t => (t.labels ?? []).filter(l => l.startsWith('repo:'));
+
+export function problems(head, children) {
+  const out = [];
+  const say = (id, what) => out.push(`${id}: ${what}`);
+  const lines = doneWhenDetail(head.body);
+  if (!/^\s*parent:/i.test(head.title)) say(head.id, 'title does not start with "Parent:"');
+  if (!lines.length) say(head.id, 'no "Done when" list');
+  if (!head.lane) say(head.id, 'in no work stream');
+  // An outcome with no ticket yet is complete: the engine writes its tickets.
+  const live = children.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate');
+  const served = c => [c.line].flat().filter(Boolean);
+  lines.forEach((l, i) => {
+    if (l.text.split(/\s+/).length > 5) say(head.id, `line ${i + 1} title is over 5 words`);
+    if (!l.detail) say(head.id, `line ${i + 1} has no description under it`);
+    if (live.length && !live.some(c => served(c).includes(i + 1))) say(head.id, `line ${i + 1} has no ticket`);
+  });
+  for (const c of live.filter(c => OPEN.includes(c.intent) && !/^\s*parent:/i.test(c.title))) {
+    if (labelsOf(c).length !== 1) say(c.id, `needs one repo: label, has ${labelsOf(c).length}`);
+    else if (!c.job) say(c.id, 'the engine will not run it: is the repository in the config?');
+    if (served(c).length !== 1) say(c.id, `must serve one line, serves ${served(c).length}`);
+    if (!doneWhenDetail(c.body).length) say(c.id, 'no "Done when" list');
+  }
+  return out;
+}
+
+async function main(ids) {
+  if (!ids.length) throw new Error('give at least one outcome id');
+  const { url, token } = JSON.parse(readFileSync(join(homedir(), '.outcome-factory/engine.json'), 'utf8'));
+  const get = async path => {
+    const r = await fetch(new URL(path, url), { headers: { authorization: `Bearer ${token}` } });
+    if (!r.ok) throw new Error(`${path}: ${r.status} (a new ticket can take a few seconds to be read)`);
+    return r.json();
+  };
+  const all = [];
+  for (let page; page?.length !== 0; all.push(...page)) page = await get(`/api/tickets?limit=100&offset=${all.length}`);
+  let bad = 0;
+  for (const id of ids) {
+    const head = await get(`/api/tickets/${id}`);
+    const children = await Promise.all(all.filter(t => t.parent === id).map(t => get(`/api/tickets/${t.id}`)));
+    const found = problems(head, children);
+    bad += found.length;
+    console.log(found.length ? found.join('\n') : `${id}: ok`);
+  }
+  if (bad) process.exitCode = 1;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main(process.argv.slice(2));
