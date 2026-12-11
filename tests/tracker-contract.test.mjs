@@ -11,7 +11,7 @@ import { ADAPTER_STAGES, MAX_ADAPTER_LINES } from '../adapters/tracker/core.mjs'
 
 const REQUIRED = { name: 'string', stage: 'string', maintainer: 'string', parentJob: 'string', defaultJob: 'string', pull: 'function', comment: 'function', create: 'function' };
 const OPTIONAL = { pollSeconds: 'number', push: 'function', webhook: 'function', hook: 'object', owners: 'function', toTicket: 'function', roles: 'function',
-  block: 'function', unblock: 'function', updateBody: 'function', tick: 'function', moveTo: 'function', include: 'function', forDb: 'function' };
+  block: 'function', unblock: 'function', setRepo: 'function', updateBody: 'function', tick: 'function', moveTo: 'function', include: 'function', forDb: 'function' };
 
 // A fake Linear: one in-memory team answering the GraphQL calls the adapter makes, with real-shaped rate-limit headers.
 function fakeLinear() {
@@ -56,6 +56,7 @@ function fakeLinear() {
       const since = v.filter.updatedAt?.gte;
       return { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: issues.filter(i => !since || i.updatedAt >= since).map(node) } };
     }
+    if (/AttachmentFilter/.test(q)) return { attachments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } }; // links changed since: none here
     if (/comment\(id/.test(q)) return { comment: comments.find(c => c.id === v.id) ?? null };
     if (/issue\(id/.test(q)) return { issue: node(find(v.id)) };
     throw new Error(`the fake has no answer for ${q.slice(0, 60)}`);
@@ -161,9 +162,9 @@ for (const A of ADAPTERS) {
     const intents = Object.fromEntries(evs.filter(e => e.type === 'ticket.upsert').map(e => [e.ticket, e.payload.intent]));
     assert.deepEqual(ids.slice(1).map(id => intents[id]), ['held', 'closed', 'cancelled']);
     assert.equal((await A.make().adapter.pull()).length, 0, 'a new install with no tickets reads nothing');
-    h.api.setStatus(ids[0], 'In Progress');
+    h.api.setStatus(ids[0], 'Done'); // a change of content: a move that keeps the intent (Todo to In Progress) changes nothing the engine reads, so it writes nothing
     // the pull asks from the stored position on; an event at the position itself comes again with the same key, so it is no repeat
-    assert.deepEqual((await h.adapter.pull(h.db)).filter(e => !seen.has(e.key)).map(e => [e.ticket, e.payload.intent]), [[ids[0], 'open']]);
+    assert.deepEqual((await h.adapter.pull(h.db)).filter(e => !seen.has(e.key)).map(e => [e.ticket, e.payload.intent]), [[ids[0], 'closed']]);
   }, { trackerOnly: true });
 
   it('a rate limit fails at once with its retry time, and no call goes out before it', async () => {

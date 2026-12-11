@@ -44,10 +44,10 @@ test('the Linear pull is incremental: it asks only for issues updated since the 
   assert.equal(f.calls[0].variables.filter.updatedAt, undefined);
   first.commit(); // the caller stored the events
   assert.equal(db.kv('linear:since'), '2026-12-03T00:00:00.000Z');
-  // A new adapter reads the position from the database and passes it on.
-  const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl }).pull(db);
-  assert.equal(f.calls.at(-1).variables.filter.updatedAt.gte, '2026-12-03T00:00:00.000Z');
-  assert.deepEqual(evs.map(e => e.ticket), ['T-2']);
+  // The next pull reads the position from the database and passes it on; T-2, at the position, is read again but has not changed.
+  const evs = await t.pull(db);
+  assert.equal(f.calls.find(c => /issues\(/.test(c.query) && c.variables.filter.updatedAt)?.variables.filter.updatedAt.gte, '2026-12-03T00:00:00.000Z');
+  assert.deepEqual(evs.map(e => e.ticket), []);
 });
 
 test('a Linear rate limit never sleeps the loop: it records a retry time and returns', async () => {
@@ -426,6 +426,7 @@ test('an archived Linear issue is pulled and becomes a cancelled ticket', async 
   const f = fakeLinear({ issues: [issue('T-1'), issue('T-2', { archivedAt: '2026-12-02T00:00:00.000Z' })] });
   const db = open();
   db.kv('linear:since', '2026-11-01T00:00:00.000Z'); db.kv('linear:roles-read', 1); // a database that has already had its one full pull for roles
+  db.upsertTicket({ id: 'T-2', source: 'linear', job: 'build' }); // every pull now starts with a whole read, which reads an archived issue the engine holds
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
   const by = Object.fromEntries((await t.pull(db)).map(e => [e.ticket, e.payload.intent]));
   assert.deepEqual(by, { 'T-1': 'open', 'T-2': 'cancelled' });
