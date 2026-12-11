@@ -1,10 +1,12 @@
 // docs/filing.md stays current: its examples are read by the engine's own parser.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { doneWhenDetail } from '../src/stage.mjs';
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { doneWhenDetail } from '../src/stage.mjs';
 import { problems, draftProblems } from '../scripts/check-filing.mjs';
 
 const script = fileURLToPath(new URL('../scripts/check-filing.mjs', import.meta.url));
@@ -30,9 +32,37 @@ test('an outcome filed with no ticket passes', () => {
   assert.deepEqual(problems(head, []), []);
 });
 
-test('the skill points to the guide and the checker', () => {
+test('the skill points to the guide and the checker, and checks the draft before filing', () => {
   const skill = read('.claude/skills/outcome/SKILL.md');
   assert.ok(skill.includes('docs/filing.md') && skill.includes('scripts/check-filing.mjs'));
+  const step = skill.slice(skill.indexOf('## 4. Approve and file'));
+  assert.ok(step.indexOf('--draft') >= 0 && step.indexOf('--draft') < step.indexOf('<outcome id>'));
+});
+
+// A draft run with HOME holding no engine config and fetch made to throw: a run that read the
+// engine config or called the engine or tracker would fail instead of printing its result.
+const draftRun = body => {
+  const home = mkdtempSync(join(tmpdir(), 'of-draft-'));
+  const file = join(home, 'draft.md');
+  writeFileSync(file, body);
+  const noFetch = 'data:text/javascript,globalThis.fetch=()=>{throw new Error("network call")}';
+  return spawnSync(process.execPath, ['--import', noFetch, script, '--draft', file], {
+    encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
+};
+
+test('a clean draft prints ok with no engine or tracker call', () => {
+  const r = draftRun(example('outcome'));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'draft: ok');
+});
+
+test('a draft with a 6-word line title exits non-zero and names the line, with no engine or tracker call', () => {
+  const body = example('outcome').replace(/^(\s*[-*]\s*)(.+)$/m, '$1One two three four five six');
+  const r = draftRun(body);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stdout, /line 1 title is over 5 words: "One two three four five six"/);
+  assert.doesNotMatch(r.stderr, /network call|engine\.json/);
 });
 
 const draft7 = `Every filed ticket is found again.

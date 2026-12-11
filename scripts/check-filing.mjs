@@ -13,7 +13,7 @@ const labelsOf = t => (t.labels ?? []).filter(l => l.startsWith('repo:'));
 function lineProblems(lines, say) {
   lines.forEach((l, i) => {
     const words = l.text.split(/\s+/).length;
-    if (words > 5) say(`line ${i + 1} title is over 5 words`);
+    if (words > 5) say(`line ${i + 1} title is over 5 words: "${l.text}"`);
     if (words < 2) say(`line ${i + 1} title is under 2 words`);
     if (!l.detail) say(`line ${i + 1} has no description under it`);
   });
