@@ -7,6 +7,9 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { holdReason } from '../src/router.mjs';
+import { withKey } from '../src/stage.mjs';
+
+const bare = t => withKey(t); // a filed title carries its line's key
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -73,7 +76,7 @@ test('the review round cap counts per line', async () => {
   }
   await c.tick(); await c.settle();
   assert.equal(db.entries('G', 'question').length, 0, 'line 1 has had no round yet');
-  assert.ok(db.children('G').some(k => k.title === 'Try 1' && k.line === 1));
+  assert.ok(db.children('G').some(k => bare(k.title) === 'Try 1' && k.line === 1));
 });
 
 // Only the whole review closes the outcome: it runs once no child ticket is open, judges every line again and the tickets tied to no
@@ -108,7 +111,7 @@ test('the whole review may reopen a line a line review ticked', async () => {
   await c.tick(); await c.settle();
   assert.deepEqual(seen, [[1], undefined]);
   assert.deepEqual(db.lines('G').map(l => l.state), ['not met', 'met']);
-  assert.ok(db.children('G').some(k => k.title === 'Fix the clash' && k.line === 1));
+  assert.ok(db.children('G').some(k => bare(k.title) === 'Fix the clash' && k.line === 1));
   assert.notEqual(db.ticket('G').stage, 'done');
 });
 
@@ -123,7 +126,7 @@ test('the whole review has its own round cap, apart from the line reviews', asyn
   }
   await c.tick(); await c.settle();
   assert.equal(db.entries('G', 'question').length, 0, 'the whole review has had no round yet');
-  assert.ok(db.children('G').some(k => k.title === 'Whole fix'));
+  assert.ok(db.children('G').some(k => bare(k.title) === 'Whole fix'));
 });
 
 test('an outcome with one line gets one review, not a line review and then the same one again', () => {
