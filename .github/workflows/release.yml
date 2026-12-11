@@ -1,8 +1,8 @@
 name: release
 # Every merge to main that changes the engine is released: tag v<version> and a GitHub release that installed engines
 # pick up on their own. The version is set here, from the kind of each pull request merged since the newest release tag
-# (scripts/next-version.mjs): any feature, in this repository or the app's (vars.APP_REPO, read with secrets.APP_READ_TOKEN),
-# raises the minor; otherwise the patch goes up. Publishing to npm stays a hand step.
+# (scripts/next-version.mjs): any feature, in this repository or the app's (the app's workflow records each merged pull
+# request's kind here as a ref under refs/app-kinds/), raises the minor; otherwise the patch goes up. Publishing to npm stays a hand step.
 on:
   push:
     branches: [main]
@@ -23,15 +23,12 @@ jobs:
       - name: Tag and release the next version
         env:
           GH_TOKEN: ${{ github.token }}
-          ALSO_TOKEN: ${{ secrets.APP_READ_TOKEN }}
-          APP_REPO: ${{ vars.APP_REPO }}
         run: |
           refs="$(git ls-remote --tags --refs origin 'refs/tags/v*')"
           if printf '%s\n' "$refs" | grep -q "^$GITHUB_SHA"; then echo "this commit is already released"; exit 0; fi # a re-run
           tags="$(printf '%s\n' "$refs" | sed 's#.*refs/tags/##')"
-          args=(--repo "$GITHUB_REPOSITORY"); if [ -n "$APP_REPO" ]; then args+=(--also "$APP_REPO"); fi
           mapfile -t tagv <<< "$tags"
-          ver="$(node scripts/next-version.mjs "${args[@]}" "${tagv[@]}")"
+          ver="$(node scripts/next-version.mjs --repo "$GITHUB_REPOSITORY" "${tagv[@]}")"
           v="v$ver"
           if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null; then echo "$v already tagged; nothing to release"; exit 0; fi
           npm version "$ver" --no-git-tag-version --allow-same-version >/dev/null # the package carries its release version
