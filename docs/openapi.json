@@ -2326,6 +2326,11 @@
                       "type": "object",
                       "description": "Lifetime counts: tickets, outcomes, done_when_lines, graph (depth and blocker_chain), workstreams, questions, runs, errors by kind, alarms. Numbers only."
                     },
+                    "alarms": {
+                      "type": "array",
+                      "description": "Engine-wide alarms that need a person, newest first: key (engine:claude-login, engine:outage ...) and text in plain words.",
+                      "items": { "type": "object", "properties": { "key": { "type": "string" }, "text": { "type": "string" } } }
+                    },
                     "stopped": {
                       "type": "array",
                       "description": "Each stopped ticket, newest first, with its stop: the error kind, the owner's class and the error of its last finding.",

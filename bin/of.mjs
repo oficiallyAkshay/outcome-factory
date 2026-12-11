@@ -19,7 +19,7 @@ import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps, laneOutcomes } from '../src/engine.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format, bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
-import { update, VERSION } from '../src/update.mjs';
+import { update, updateHours, VERSION } from '../src/update.mjs';
 import { running, lock, claim, release, newToken, isStopping, markStopping } from '../src/claim.mjs';
 import { learn } from '../src/lessons.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
@@ -28,12 +28,13 @@ import { settleStrays } from '../src/strays.mjs';
 import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
+import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -78,7 +79,7 @@ async function toEngine(path, body) {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | learn | webhooks register | screen history <repo> | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -139,8 +140,28 @@ const commands = {
     const made = await register(cfg, { tracker: adapters.tracker });
     console.log(`webhooks made for ${made.join(', ') || 'nothing (no Linear tracker, no GitHub repository)'}; restart the engine to use them`);
   },
+  // The Claude Code connection: where the CLI is and whether it is signed in, on any setup. --json is what the Mac app reads.
+  async claude([sub = 'status']) {
+    if (sub === 'login') {
+      const found = await findClaude();
+      if (!found) { console.log('Install Claude Code: curl -fsSL https://claude.ai/install.sh | bash'); process.exitCode = 1; return; }
+      const code = await new Promise(done => spawn(found.path, ['auth', 'login', ...(o.console ? ['--console'] : [])], { stdio: 'inherit' }).on('error', () => done(1)).on('close', c => done(c ?? 1)));
+      process.exitCode = code;
+      return;
+    }
+    if (sub !== 'status') return commands.help();
+    const s = await claudeStatus({ check: o.check });
+    if (o.json) console.log(JSON.stringify(s));
+    else {
+      console.log(s.found ? `claude: ${s.path}${s.version ? ` (${s.version})` : ''}` : 'claude: not found');
+      if (s.auth) console.log(s.loggedIn ? `login: signed in with ${s.how}` : 'login: not signed in');
+      if (s.works !== null) console.log(s.works ? 'check: Claude answered' : `check: failed: ${s.error}`);
+      if (s.fix) console.log(s.fix);
+    }
+    process.exitCode = (o.check ? s.works === true : s.loggedIn) ? 0 : 1;
+  },
   async doctor() {
-    const d = await doctor(o.config);
+    const d = await doctor(o.config, { live: o.live });
     for (const l of d.lines) console.log(format(l));
     process.exitCode = d.ok ? 0 : 1;
   },
@@ -244,7 +265,7 @@ const commands = {
     // with "github": { "strays": "adopt" }; once an hour ("strays": { "everyHours": n } changes it), never inside the tick.
     const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix, limit: b.cfg.policy.startFails }));
     const due = periodic({
-      update: { hours: () => b.cfg.update.everyHours ?? 6, first: 60_000, run: work.track('update', check) },
+      update: { hours: () => updateHours(b.cfg.update), first: 60_000, run: work.track('update', check) },
       learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: work.track('learn', learnOne) },
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
     }, { paused: () => b.cfg.paused });
@@ -353,4 +374,11 @@ const commands = {
 };
 
 if (['serve', 'doctor', 'tick', 'learn', 'webhooks'].includes(cmd)) await platform.envSecret('LINEAR_API_KEY'); // the Keychain's key when env has none (the Mac app stores it there)
+// Claude Code gets its PATH and login from the user's shell and the usual places, once, before any command uses it.
+// A config that cannot be read counts as Claude Code, the default agent, so doctor can still say what is wrong.
+const claudeAgent = () => { try { const a = loadConfig(o.config).adapters.agent ?? {}; return (a.preset ?? 'claude-code') === 'claude-code' && !a.cmd; } catch { return true; } };
+if (cmd === 'claude' || (['serve', 'doctor', 'tick'].includes(cmd) && claudeAgent())) {
+  const r = await prepareClaudeEnv({ platform });
+  if (cmd === 'serve') console.log(`claude: ${r.path ? `found (${r.source})` : 'not found'}; shell ${r.shellRead ? 'read' : 'not read'}; imported ${r.imported.join(', ') || 'nothing'}`);
+}
 await (commands[cmd] ?? commands.help)(rest);

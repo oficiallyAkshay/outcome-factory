@@ -53,7 +53,7 @@ outcome-factory serve
 outcome-factory goal "Add a dark mode. Done when: every page reads well in dark mode."
 ```
 
-`of` is a short name for `outcome-factory`. The goal becomes ticket `G-1`, and its review writes the build tickets `G-1-1`, `G-1-2` and so on. `outcome-factory status` shows the board. A front end lists it with `GET /api/tickets` and types a goal with `POST /api/goals`. To use Linear as the board, set `LINEAR_API_KEY` and run `init` with `--team <team key>`.
+`of` is a short name for `outcome-factory`. The goal becomes ticket `G-1`, and its review writes the build tickets `G-1-1`, `G-1-2` and so on. `outcome-factory status` shows the board. A front end lists it with `GET /api/tickets` and types a goal with `POST /api/goals`. `outcome-factory claude` checks that Claude Code is found and signed in, whatever way you installed it. To use Linear as the board, set `LINEAR_API_KEY` and run `init` with `--team <team key>`.
 
 </details>
 
@@ -104,7 +104,7 @@ On a Mac, the app is all you need. From a terminal, it needs Node 22.13 or newer
 It uses the logins you already have: your coding agent's own login, the GitHub CLI's login, a Linear API key and a chat webhook, each read from your config at run time.
 
 - ❌ sends your files anywhere. Your code goes only to the coding agent you chose
-- ✅ updates itself by default: a minute after start and then every 6 hours, `serve` checks the latest GitHub release, installs a newer one and restarts on it. Turn it off with `"update": { "auto": false }` in the config
+- ✅ updates itself by default: a minute after start and then every 5 minutes, `serve` checks the latest GitHub release, installs a newer one and restarts on it. Turn it off with `"update": { "auto": false }` in the config
 - ✅ sends usage data only if you turn it on: anonymized counts and timings, never your words, code or names. The Mac app asks once during setup, shares every 6 hours, and stays off until you confirm. Otherwise it talks only to your tracker, GitHub, your chat and your coding agent
 - ❌ runs in a cloud. Its memory is one local file on your machine
 

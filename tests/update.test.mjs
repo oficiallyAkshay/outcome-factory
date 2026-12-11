@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compare, update, latest } from '../src/update.mjs';
+import { compare, update, latest, updateHours } from '../src/update.mjs';
+import { periodic } from '../src/intake.mjs';
 import { serviceFile } from '../adapters/platform/index.mjs';
 
 const release = (tag, assets = [`outcome-factory-${tag.slice(1)}.tgz`]) => async () => ({ ok: true, json: async () => ({ tag_name: tag, assets: assets.map(name => ({ name, browser_download_url: `https://x/${name}` })) }) });
@@ -38,6 +39,31 @@ test('a newer release installs from its tarball; a current one or a git copy doe
   assert.equal(calls[1], 'npm install --global --no-fund --no-audit https://x/outcome-factory-0.2.0.tgz');
   const bad = await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release('v0.2.0'), exec: () => ({ status: 1, stderr: 'EACCES' }), isGlobal: () => true });
   assert.equal(bad.state, 'failed');
+});
+
+test('a running engine with default settings installs a release published 5 minutes earlier; an everyHours config keeps its interval', async () => {
+  const M = 60_000;
+  const engine = (cfg, tag) => {
+    let t = 0;
+    const got = [];
+    // The same task serve wires: its interval from the config, its first check a minute after start.
+    const due = periodic({ update: { hours: () => updateHours(cfg), first: M, run: async () => got.push(await update({ current: '0.1.0', repo: 'o/r', fetchImpl: release(tag()), exec: () => ({ status: 0 }), isGlobal: () => true, check: async () => null })) } }, { now: () => t });
+    return async at => { t = at; await due(); await new Promise(ok => setImmediate(ok)); return got.map(r => r.state); };
+  };
+  let tag = 'v0.1.0';
+  const fresh = engine({}, () => tag);
+  assert.deepEqual(await fresh(M), ['current']);
+  tag = 'v0.2.0'; // published just after the first check
+  assert.deepEqual(await fresh(5 * M), ['current']); // not yet due
+  assert.deepEqual(await fresh(M + 5 * M), ['current', 'installed']); // 5 minutes later it is in
+  tag = 'v0.1.0';
+  const old = engine({ everyHours: 6 }, () => tag);
+  await old(M);
+  tag = 'v0.2.0';
+  assert.deepEqual(await old(5 * 60 * M), ['current']); // as before: the next check is 6 hours after the last
+  assert.deepEqual(await old(6 * 60 * M + M), ['current', 'installed']);
+  assert.equal(updateHours({ everyMinutes: 30 }), 0.5);
+  assert.equal(updateHours({ everyHours: 12, everyMinutes: 30 }), 12);
 });
 
 test('the services leave handed-over jobs running and tell the engine it is supervised', () => {

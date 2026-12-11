@@ -7,7 +7,8 @@
 // retryAt, which the runner waits out. The engine hands the pool its database handle.
 
 const KINDS = ['subscription', 'api-key'];
-const LIMIT = /rate.?limit|usage limit|limit reached|quota|too many requests|\b429\b|credit balance|overloaded_error/i;
+// Claude's own words for a spent plan: "You've hit your weekly limit", "5-hour limit reached", "session limit".
+const LIMIT = /rate.?limit|usage limit|limit reached|hit your (\w+[ -])*limit|(weekly|session|5-hour|daily) limit|quota|too many requests|\b429\b|credit balance|overloaded_error/i;
 
 // A status the error carries decides first (429 is a limit, any other status is not); an error tagged fatal carries the agent's own
 // words, never read; only an error with neither is read by its text.

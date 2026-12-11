@@ -580,6 +580,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       slots: { used: running.length, total: L.total },
       capacity_until: capacityUntil(),
       guard: db.guardReason(),
+      // What the engine says needs a person (a lost Claude login, an outage): the Mac app shows these with their fix.
+      alarms: db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text })),
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       totals: totals(db, L.lanes.filter(l => !l.catchAll).length),
       stopped: db.stoppedIds().map(id => {

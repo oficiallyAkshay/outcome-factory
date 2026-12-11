@@ -7,6 +7,7 @@ import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { exec } from '../adapters/exec.mjs';
 import { PRESETS } from '../adapters/agent/cli.mjs';
+import { claudeStatus } from '../adapters/agent/claude-env.mjs';
 import * as platform from '../adapters/platform/index.mjs';
 import { loadConfig, DEFAULTS } from './config.mjs';
 import { checkConfig } from './workflows.mjs';
@@ -80,7 +81,7 @@ function missingIndexFiles(cfg) {
     .map(s => (isAbsolute(s.index) ? s.index : join(cfg.base, s.index))).filter(p => !existsSync(p)));
 }
 
-export async function doctor(configPath, { run = exec, env = process.env, node = process.versions.node } = {}) {
+export async function doctor(configPath, { run = exec, env = process.env, node = process.versions.node, home = homedir(), exists = existsSync, live = false } = {}) {
   const lines = [];
   const line = (name, ok, detail, fix) => lines.push({ name, ok, detail, ...(ok ? {} : { fix }) });
   const [maj, min] = node.split('.').map(Number);
@@ -94,8 +95,15 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   try { cfg = loadConfig(configPath); } catch (e) { cfgError = e.message; }
   const agent = cfg?.adapters.agent ?? {};
   const agentCmd = agent.cmd ?? PRESETS[agent.preset ?? 'claude-code']?.cmd ?? 'claude';
-  try { await run(agentCmd, ['--version']); line('agent cli', true, agentCmd); }
-  catch { line('agent cli', false, `${agentCmd} not found`, `install ${agentCmd}, or set adapters.agent.cmd to your agent CLI`); }
+  if (!agent.cmd && (agent.preset ?? 'claude-code') === 'claude-code') {
+    // Claude Code: the same answer as `outcome-factory claude`, so the CLI and the login each get a line and a fix.
+    const c = await claudeStatus({ env, run, home, exists, check: live });
+    line('agent cli', c.found && c.auth, c.found ? `claude ${c.version ?? ''} at ${c.path}`.replace('  ', ' ') : 'claude not found', c.fix);
+    if (c.found && c.auth) line('agent login', c.loggedIn && c.works !== false, c.works === false ? `signed in, but a real call failed: ${c.error}` : `signed in with ${c.how}${c.works ? ' (a real call worked)' : ''}`, c.fix);
+  } else {
+    try { await run(agentCmd, ['--version']); line('agent cli', true, agentCmd); }
+    catch { line('agent cli', false, `${agentCmd} not found`, `install ${agentCmd}, or set adapters.agent.cmd to your agent CLI`); }
+  }
 
   const tracker = cfg?.adapters.tracker;
   if (!tracker || tracker.kind === 'local') line('tracker key', true, 'local board: tickets live in the work database');

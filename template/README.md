@@ -43,7 +43,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `slots` | `2` | The total of jobs that run at the same time, when no lane or pool sets its own. |
 | `code` | none | The folder of code steps that workflows can run, relative to this folder. |
 | `companions` | none | The helper program chosen for each role: `agent`, `logins`, `cleanup`, `resources`. The web page writes it. |
-| `update` | `{}` | `auto` (default true) installs a newer release; `everyHours` (default 6) is the check interval. |
+| `update` | `{}` | `auto` (default true) installs a newer release; `everyMinutes` (default 5, at least 5) is the check interval; `everyHours` still works and wins when set. |
 | `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
 | `strays` | `{}` | `everyHours` (default 1): the interval of the stray pull request sweep. |
 | `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
