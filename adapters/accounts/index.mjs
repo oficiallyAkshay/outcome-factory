@@ -6,9 +6,11 @@
 // When every account is exhausted the pool writes the pause (db.setCapacityUntil) and throws an error that carries
 // retryAt, which the runner waits out. The engine hands the pool its database handle.
 
+import { LIMIT_TEXT } from '../../src/error-kind.mjs';
+
 const KINDS = ['subscription', 'api-key'];
 // Claude's own words for a spent plan: "You've hit your weekly limit", "5-hour limit reached", "session limit".
-const LIMIT = /rate.?limit|usage limit|limit reached|hit your (\w+[ -])*limit|(weekly|session|5-hour|daily) limit|quota|too many requests|\b429\b|credit balance|overloaded_error/i;
+const LIMIT = new RegExp(`${LIMIT_TEXT.source}|\\b429\\b|credit balance`, 'i');
 
 // A status the error carries decides first (429 is a limit, any other status is not); an error tagged fatal carries the agent's own
 // words, never read; only an error with neither is read by its text.

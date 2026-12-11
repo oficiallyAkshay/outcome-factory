@@ -97,9 +97,11 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   const agentCmd = agent.cmd ?? PRESETS[agent.preset ?? 'claude-code']?.cmd ?? 'claude';
   if (!agent.cmd && (agent.preset ?? 'claude-code') === 'claude-code') {
     // Claude Code: the same answer as `outcome-factory claude`, so the CLI and the login each get a line and a fix.
-    const c = await claudeStatus({ env, run, home, exists, check: live });
-    line('agent cli', c.found && c.auth, c.found ? `claude ${c.version ?? ''} at ${c.path}`.replace('  ', ' ') : 'claude not found', c.fix);
-    if (c.found && c.auth) line('agent login', c.loggedIn && c.works !== false, c.works === false ? `signed in, but a real call failed: ${c.error}` : `signed in with ${c.how}${c.works ? ' (a real call worked)' : ''}`, c.fix);
+    const c = await claudeStatus({ env, run, home, exists, check: live, model: agent.models?.plan ?? agent.model ?? null });
+    // An old CLI with no `auth` is still a claude: its login is unknown, not out, and runs work meanwhile if it is signed in.
+    line('agent cli', c.found, c.found ? `claude ${c.version ?? ''} at ${c.path}`.replace('  ', ' ') : 'claude not found', c.fix);
+    if (c.found && !c.auth) line('agent login', true, `cannot tell: this Claude Code has no \`auth\` command. ${c.fix}`);
+    else if (c.found) line('agent login', c.loggedIn && c.works !== false, !c.loggedIn ? 'not signed in' : c.works === false ? `signed in, but a real call failed: ${c.error}` : `signed in with ${c.how}${c.works ? ' (a real call worked)' : ''}`, c.fix);
   } else {
     try { await run(agentCmd, ['--version']); line('agent cli', true, agentCmd); }
     catch { line('agent cli', false, `${agentCmd} not found`, `install ${agentCmd}, or set adapters.agent.cmd to your agent CLI`); }

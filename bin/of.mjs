@@ -150,7 +150,10 @@ const commands = {
       return;
     }
     if (sub !== 'status') return commands.help();
-    const s = await claudeStatus({ check: o.check });
+    // The model of the agent's config, when there is one: the check asks with it, as the engine's runs do.
+    let model = null;
+    try { const a = loadConfig(o.config).adapters.agent ?? {}; model = a.models?.plan ?? a.model ?? null; } catch {}
+    const s = await claudeStatus({ check: o.check, model });
     if (o.json) console.log(JSON.stringify(s));
     else {
       console.log(s.found ? `claude: ${s.path}${s.version ? ` (${s.version})` : ''}` : 'claude: not found');
@@ -377,8 +380,8 @@ if (['serve', 'doctor', 'tick', 'learn', 'webhooks'].includes(cmd)) await platfo
 // Claude Code gets its PATH and login from the user's shell and the usual places, once, before any command uses it.
 // A config that cannot be read counts as Claude Code, the default agent, so doctor can still say what is wrong.
 const claudeAgent = () => { try { const a = loadConfig(o.config).adapters.agent ?? {}; return (a.preset ?? 'claude-code') === 'claude-code' && !a.cmd; } catch { return true; } };
-if (cmd === 'claude' || (['serve', 'doctor', 'tick'].includes(cmd) && claudeAgent())) {
+if (cmd === 'claude' || (['serve', 'doctor', 'tick', 'learn', 'install'].includes(cmd) && claudeAgent())) {
   const r = await prepareClaudeEnv({ platform });
-  if (cmd === 'serve') console.log(`claude: ${r.path ? `found (${r.source})` : 'not found'}; shell ${r.shellRead ? 'read' : 'not read'}; imported ${r.imported.join(', ') || 'nothing'}`);
+  if (cmd === 'serve') console.log(`claude: ${r.path ? `found (${r.source})` : 'not found'}; shell ${r.shellRead ? 'read' : 'not read'}; imported ${r.imported.join(', ') || 'nothing'}${r.held.length ? `; held for a signed-out Claude: ${r.held.join(', ')}` : ''}`);
 }
 await (commands[cmd] ?? commands.help)(rest);

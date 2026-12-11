@@ -20,8 +20,9 @@ import { createOutcome, isOutcomeHead, addGoal } from './outcomes.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
-import { CLAUDE_AUTH_TEXT } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT } from './error-kind.mjs';
 
+const CLAUDE_CREDIT_ALARM = 'Your Anthropic credit balance is empty. Add credit, or sign in with your Claude plan.';
 const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and press Sign in to Claude, or run: outcome-factory claude login';
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
@@ -410,12 +411,16 @@ export function createController(db, cfg) {
     let wanted; // the tickets a fresh plan picks, read once and only when a run with no wait left needs it
     const moves = mover();
     const waits = db.runsIn('waiting').map(r => db.waitingStep(r.id)?.output);
-    // A lost Claude login is no outage that clears itself: it is said at once, in words a person can act on.
-    const signedOut = waits.some(o => CLAUDE_AUTH_TEXT.test(String(o?.error ?? '')));
-    const noLogin = db.alarms().find(a => a.key === 'engine:claude-login');
-    if (signedOut && !noLogin) db.alarm({ key: 'engine:claude-login', text: CLAUDE_LOGIN_ALARM });
-    else if (!signedOut && noLogin) db.clearAlarm('engine:claude-login');
-    const stuck = waits.filter(o => o?.faults >= OUTAGE_HOLDS && !CLAUDE_AUTH_TEXT.test(String(o?.error ?? '')));
+    // A lost Claude login is no outage that clears itself: it is said at once, in words a person can act on. The agent's typed
+    // report (output.auth, from its api_error or a 401) counts as much as its words. An empty credit balance is the same kind.
+    const lost = o => !!o?.auth || CLAUDE_AUTH_TEXT.test(String(o?.error ?? ''));
+    const broke = o => !!o?.credit || CLAUDE_CREDIT_TEXT.test(String(o?.error ?? ''));
+    for (const [key, text, on] of [['engine:claude-login', CLAUDE_LOGIN_ALARM, waits.some(lost)], ['engine:claude-credit', CLAUDE_CREDIT_ALARM, waits.some(broke)]]) {
+      const said = db.alarms().find(a => a.key === key);
+      if (on && !said) db.alarm({ key, text });
+      else if (!on && said) db.clearAlarm(key);
+    }
+    const stuck = waits.filter(o => o?.faults >= OUTAGE_HOLDS && !lost(o) && !broke(o));
     const said = db.alarms().find(a => a.key === 'engine:outage');
     if (stuck.length) {
       const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;

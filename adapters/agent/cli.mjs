@@ -1,8 +1,9 @@
 // The coding-agent adapter for any CLI. Claude Code is the default: `claude -p --output-format stream-json`.
 // Another CLI: pick a preset (presets.mjs) or pass cmd, args and output. The prompt goes to the CLI on stdin, never on
 // the command line: a prompt of any size fits (a long one made the spawn fail with E2BIG).
-import { PRESETS } from './presets.mjs';
-import { findClaude, putOnPath } from './claude-env.mjs';
+import { PRESETS, childEnv } from './presets.mjs';
+import { findClaude, putOnPath, sideKeys, authLost } from './claude-env.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT } from '../../src/error-kind.mjs';
 import { parseStream, actWatcher } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
@@ -15,9 +16,8 @@ import { isDocument } from '../../src/documents.mjs';
 
 export { PRESETS };
 
-// What the agent child sees of the engine's environment: the basics and the preset's own keys. The engine's tokens
-// (tracker key, API token, webhook secrets) never reach it; the account's variables come on top.
-const BASICS = ['PATH', 'HOME', 'USER', 'LANG', 'TMPDIR', 'TERM'];
+// What the agent child sees of the engine's environment (childEnv in presets.mjs): the basics and the preset's own variables. The
+// engine's tokens (tracker key, API token, webhook secrets) never reach it; the account's variables come on top.
 
 // The locked installs of the worktree: the text of its lock files, so two runs that resolved different packages differ in the record.
 const LOCKS = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'Cargo.lock', 'poetry.lock', 'uv.lock', 'go.sum', 'Gemfile.lock'];
@@ -62,6 +62,9 @@ async function relocateClaude() {
   return true;
 }
 
+// The typed api_error names of a lost login: "no_credential", "token_revoked", "authentication_error". Not "max_tokens".
+const LOST_API_ERROR = /credential|auth|login|(^|_)token(_|$)/i;
+
 // scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules } = cfg; // pushRules: set by the engine, no config key
@@ -93,7 +96,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude } = {}) 
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
     // An account may run the CLI through its own launcher (cswap run <n> --), which starts `claude` itself.
     const [cmd, ...head] = account?.wrap && spec.cmd === 'claude' ? account.wrap : [spec.cmd];
-    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...Object.fromEntries([...BASICS, ...(spec.env ?? [])].flatMap(k => (process.env[k] === undefined ? [] : [[k, process.env[k]]]))), ...vars }, bare: true, input: prompt, signal, ...(onAct && spec.output === 'stream-json' && { onStdout: actWatcher(onAct) }) });
+    // A key the engine read from the user's shell joins only when Claude is signed out (sideKeys); an account's own login never takes it.
+    const inherited = childEnv(spec, process.env);
+    const keys = spec.cmd === 'claude' && !account ? await sideKeys({ env: inherited, run }) : {};
+    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...vars }, bare: true, input: prompt, signal, ...(onAct && spec.output === 'stream-json' && { onStdout: actWatcher(onAct) }) });
     const once = async () => {
       try { return await go(); }
       catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) return e.out; throw e; }
@@ -134,13 +140,21 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude } = {}) 
         if (db && runId) db.recordInputs(runId, step.id ?? '', { transcript: String(raw).slice(-256 * 1024) }); // the end holds the result; the proof entry holds cost and usage
         let proof;
         if (stream) {
-          const { result, isError, apiStatus, ...rest } = stream;
+          const { result, isError, apiStatus, apiError, ...rest } = stream;
           proof = { run: runId ?? null, step: step.id ?? null, agent: preset, isError, ...rest };
           if (db && runId) db.noteRun(runId, { model: stream.model, account: account?.name, cost: stream.costUsd, tokens: stream.usage.tokens, commit });
           // The kind comes from what the CLI reports, not from words: the status of a failed model call (429, 5xx), or a stop
           // of the session itself (max turns, an error while it ran), which is fatal whatever the agent's last words say.
-          // Only a bare error with neither is read by its text, as the CLI wrote it.
-          if (isError) throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(apiStatus ? { status: apiStatus } : /^error_/.test(stream.subtype ?? '') ? { kind: 'fatal' } : {}) });
+          // Only a bare error with neither is read by its text, as the CLI wrote it. A lost login is read from the typed fields
+          // first (a 401, or an api_error naming a credential or token), then from the CLI's words; the run is held, never failed.
+          if (isError) {
+            const typed = apiStatus === 401 || LOST_API_ERROR.test(apiError ?? '');
+            const stopped = /^error_/.test(stream.subtype ?? '');
+            const lost = typed || (!stopped && CLAUDE_AUTH_TEXT.test(String(result)));
+            const broke = !lost && !stopped && CLAUDE_CREDIT_TEXT.test(String(result));
+            if (lost) authLost(); // the next call asks Claude again whether it is signed in
+            throw Object.assign(new Error(`agent stopped: ${stream.subtype ?? 'error'}: ${String(result).slice(0, 300)}`), { proof, ...(lost ? { claudeAuth: true, kind: 'transient' } : broke ? { claudeCredit: true, kind: 'transient' } : apiStatus ? { status: apiStatus } : stopped ? { kind: 'fatal' } : {}) });
+          }
         }
         const r = parseResult(text);
         if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.multi ? { multi: true } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(typeof r.command === 'string' && r.command.trim() ? { command: r.command } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });

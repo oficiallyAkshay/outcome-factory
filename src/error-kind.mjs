@@ -13,7 +13,11 @@ const NETWORK_TEXT = /error connecting to|could not resolve host|dial tcp|connec
 // A credential the machine lost (an expired login: a 401 or these words): no ticket caused it and none can cure it, so
 // it is held like an outage. A 403 is a refusal for one repository or ticket.
 // Claude Code's own words for a login that is gone; the engine's alarm and `outcome-factory claude --check` read them too.
-export const CLAUDE_AUTH_TEXT = /not logged in|please run \/login|invalid api key|oauth token (has )?expired|invalid bearer token/i;
+export const CLAUDE_AUTH_TEXT = /run \/login|sign in again|log in again|authentication required|failed to authenticate|invalid (api key|auth token|bearer token)|oauth (access |refresh )?token (is invalid|is no longer valid|(has )?expired|revoked)|login expired|reached its time limit|not logged in/i;
+// Claude's own words for an empty credit balance: only a person can fix it (add credit, or sign in with a plan), so it is held with its own alarm.
+export const CLAUDE_CREDIT_TEXT = /credit balance/i;
+// Claude's words for a spent plan ("You've hit your weekly limit", "5-hour limit reached") and the pool's other limit words. A limit resets.
+export const LIMIT_TEXT = /rate.?limit|usage limit|limit reached|hit your (\w+[ -])*limit|(weekly|session|5-hour|daily) limit|quota|too many requests|overloaded/i; // no bare 429 here: a number in a ticket or PR id must not read as a limit (HTTP 429 and a 429 status do, below)
 const AUTH_TEXT = new RegExp(`authentication failed|could not read (username|password)|gh auth login|permission denied \\(publickey|bad credentials|${CLAUDE_AUTH_TEXT.source}`, 'i');
 // Git's words for a lock another git process holds: runs of one repo contend for ref and config locks, and a retry clears it.
 export const GIT_LOCK_TEXT = /cannot lock ref|could not lock config file|Unable to create '[^']*\.lock': File exists|Another git process seems to be running/i;
@@ -26,6 +30,7 @@ const chain = e => { const out = []; for (let x = e, i = 0; x && typeof x === 'o
 // its text is not read for local faults.
 export const isLocalFault = e => chain(e).some(x => LOCAL_CODES.test(String(x.code ?? '')) || LOCAL_CODES.test(String(x.errstr ?? '')) || (x.kind !== 'fatal' && LOCAL_TEXT.test(msg(x))));
 function isNetworkFault(e) {
+  if (e?.claudeAuth || e?.claudeCredit) return true; // the agent's own typed report of a lost login or an empty balance (adapters/agent/cli.mjs)
   for (const x of chain(e)) {
     if (NET_CODES.test(String(x.code ?? ''))) return true;
     // A tool (gh, git, the agent) missing from PATH is a fault of the machine; sh is the shell step's own spawn, so its ENOENT is a missing folder.
@@ -41,7 +46,7 @@ const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !/could not resolve to|no
 
 export const isShortFault = e => !!e && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
 
-export const isRateFault = e => RATE_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
+export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
 
 // The one list of error kinds, and the one ladder that sorts an error into them. A kind set on the error wins; the
