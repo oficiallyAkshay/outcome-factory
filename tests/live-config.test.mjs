@@ -1,0 +1,148 @@
+// The config on a running engine: a repository added to adapters.repos takes work with no restart, and every other
+// top-level section is either applied live or shown on the board as "restart needed: <key>". The schema's x-reload
+// mark is the one list of which key needs a restart. Real `serve` processes, a code step in place of an agent.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, cpSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { SCHEMAS } from '../src/schema.mjs';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const bin = join(root, 'bin/of.mjs');
+const TOKEN = 'live-config-test-token';
+const until = async (f, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await f(); if (v) return v; await new Promise(r => setTimeout(r, 50)); } throw new Error('timed out'); };
+
+// An install whose outcome job is one code step that writes a file named for the ticket's repository: a started run leaves it.
+function install() {
+  const home = mkdtempSync(join(tmpdir(), 'of-live-home-')), work = mkdtempSync(join(tmpdir(), 'of-live-'));
+  assert.equal(spawnSync(process.execPath, ['--no-warnings', bin, 'init', '.'], { cwd: work, env: { ...process.env, OF_HOME: home } }).status, 0);
+  for (const r of ['alpha', 'beta']) mkdirSync(join(work, 'clones', r), { recursive: true });
+  writeFileSync(join(work, 'steps.mjs'), `import { writeFileSync } from 'node:fs';\nexport const code = { probe: ({ ticket }) => { writeFileSync(${JSON.stringify(work)} + '/started-' + ticket.repo, ticket.id); return 'ok'; } };\n`);
+  writeFileSync(join(work, 'runbooks', 'probe.json'), JSON.stringify({ id: 'probe', steps: [{ id: 'probe', kind: 'code', run: 'probe' }] }));
+  const file = join(work, 'outcome-factory.json');
+  const cfg = JSON.parse(readFileSync(file, 'utf8'));
+  cfg.code = 'steps.mjs';
+  cfg.update = { auto: false };
+  cfg.strays = { everyHours: 500 };
+  cfg.guard = { maxLoad: 1000 }; // a busy CI runner must not hold the probe ticket for load
+  cfg.adapters.tracker.parentJob = 'probe';
+  cfg.adapters.repos = { alpha: { path: 'clones/alpha', github: 'o/alpha' } };
+  writeFileSync(file, JSON.stringify(cfg, null, 2));
+  return { home, work, file, cfg };
+}
+
+function serve({ home, work }) {
+  const p = spawn(process.execPath, ['--no-warnings', bin, 'serve'], { cwd: work, env: { ...process.env, OF_HOME: home, OF_PORT: '0', OF_TOKEN: TOKEN, OF_UPDATE_AUTO: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  p.out = '';
+  p.stdout.on('data', d => { p.out += d; });
+  p.stderr.on('data', d => { p.out += d; });
+  p.exited = new Promise(ok => p.on('exit', ok));
+  return p;
+}
+
+async function started(home, p) {
+  const claim = await until(() => { try { return JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8')); } catch { return null; } }).catch(() => { throw new Error(`no claim; engine said:\n${p.out}`); });
+  const call = async (method, path, body) => {
+    const r = await fetch(`${claim.url}${path}`, { method, headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, ...(body && { body: JSON.stringify(body) }) });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  return call;
+}
+
+// Write the config whole and wait for the engine to read it: a refused reload fails the test with its reason.
+async function edit(p, file, cfg) {
+  const before = p.out.split('config reloaded').length;
+  writeFileSync(file, JSON.stringify(cfg, null, 2));
+  await until(() => p.out.split('config reloaded').length > before || /config not reloaded/.test(p.out)).catch(() => { throw new Error(`no reload; engine said:\n${p.out}`); });
+  assert.doesNotMatch(p.out, /config not reloaded/);
+}
+
+const stop = async (p, ...dirs) => { p.kill('SIGTERM'); await Promise.race([p.exited, new Promise(r => setTimeout(r, 5000))]); p.kill('SIGKILL'); for (const d of dirs) rmSync(d, { recursive: true, force: true }); };
+const restartAlarms = async call => (await call('GET', '/api/stats')).body.alarms.filter(a => a.key.startsWith('engine:restart:')).map(a => a.text).sort();
+
+test('a repository added to adapters.repos on a running engine takes its first ticket with no restart', async () => {
+  const x = install();
+  const p = serve(x);
+  try {
+    const call = await started(x.home, p);
+    const refused = await call('POST', '/api/goals', { text: 'Ship the beta page', repo: 'beta' });
+    assert.equal(refused.status, 400, 'beta is not a known repository yet');
+    assert.match(refused.body.error ?? JSON.stringify(refused.body), /no repo beta/);
+    await edit(p, x.file, { ...x.cfg, adapters: { ...x.cfg.adapters, repos: { ...x.cfg.adapters.repos, beta: { path: 'clones/beta', github: 'o/beta' } } } });
+    const made = await call('POST', '/api/goals', { text: 'Ship the beta page', repo: 'beta' });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    await until(() => existsSync(join(x.work, 'started-beta'))).catch(() => { throw new Error(`the beta ticket never started; engine said:\n${p.out}`); });
+    assert.equal(readFileSync(join(x.work, 'started-beta'), 'utf8'), made.body.id);
+    assert.deepEqual(await restartAlarms(call), [], 'a repository added live needs no restart');
+    assert.doesNotMatch(p.out, /restart needed/);
+  } finally { await stop(p, x.home, x.work); }
+});
+
+// One edit for every top-level section of the config schema. A section added to the schema with no edit here fails the test.
+function edits(work) {
+  cpSync(join(work, 'runbooks'), join(work, 'runbooks2'), { recursive: true });
+  cpSync(join(work, 'workflows'), join(work, 'workflows2'), { recursive: true });
+  cpSync(join(work, 'steps.mjs'), join(work, 'steps2.mjs'));
+  cpSync(join(work, 'tools.json'), join(work, 'tools2.json'));
+  return {
+    paused: () => true,
+    minFreeGb: () => 1,
+    slots: () => 5,
+    port: () => 7421,
+    db: () => 'state/other.db',
+    snapshots: () => ({ copyTo: 'snaps' }),
+    web: () => 'site',
+    runbooks: () => 'runbooks2',
+    workflows: () => 'workflows2',
+    code: () => 'steps2.mjs',
+    lanes: c => c.lanes.map(l => ({ ...l, slots: l.slots + 1 })),
+    pools: c => c.pools.map(l => ({ ...l, slots: l.slots + 1 })),
+    tools: () => 'tools2.json',
+    companions: () => ({ cleanup: 'none' }),
+    update: () => ({ auto: false, everyHours: 400 }),
+    strays: () => ({ everyHours: 400 }),
+    pullEverySeconds: () => 120,
+    pullBackoffSeconds: () => 60,
+    pullBackoffMaxMinutes: () => 20,
+    learn: () => ({ everyHours: 400 }),
+    screen: () => ({ maxDeletions: 500 }),
+    classes: () => ['security'],
+    cors: () => ['http://localhost:3000'],
+    filing: c => ({ ...c.filing, compound: 'Fix it all' }),
+    webhooks: () => ({ fallbackMinutes: 20 }),
+    limits: () => ({ resumes: 4 }),
+    api: () => ({ busy: 7 }),
+    guard: () => ({ maxLoad: 2000 }),
+    meters: () => ({ thermal: { file: 'thermal.json' } }),
+    adapters: c => ({ ...c.adapters, agent: { ...c.adapters.agent, branchPrefix: 'live/' } }),
+  };
+}
+
+test('every top-level config section edited on a running engine is applied live or shown on the board as restart needed', async () => {
+  const x = install();
+  const p = serve(x);
+  try {
+    const call = await started(x.home, p);
+    const props = SCHEMAS.config.properties;
+    const keys = Object.keys(props).filter(k => !['$schema', 'version'].includes(k));
+    const change = edits(x.work);
+    assert.deepEqual(keys.filter(k => !change[k]), [], 'each config section has an edit in this test');
+    assert.deepEqual(keys.filter(k => !['live', 'job', 'boot'].includes(props[k]['x-reload'])), [], 'each config section says in the schema when it applies');
+    const next = structuredClone(x.cfg);
+    for (const k of keys) next[k] = change[k](next);
+    assert.notDeepEqual(next.lanes, x.cfg.lanes);
+    await edit(p, x.file, next);
+    const needs = keys.filter(k => props[k]['x-reload'] !== 'live');
+    assert.deepEqual(await restartAlarms(call), needs.map(k => `restart needed: ${k}`).sort(), 'the board names exactly the sections that wait for a restart');
+    // A live section reached the engine: the lane and pool slots, read back through the API.
+    const lanes = (await call('GET', '/api/lanes')).body;
+    assert.deepEqual(lanes.lanes.map(l => l.slots), next.lanes.map(l => l.slots));
+    assert.deepEqual(lanes.pools.map(l => l.slots), next.pools.map(l => l.slots));
+    // Putting the file back clears every restart alarm: nothing differs from what the engine booted with.
+    await edit(p, x.file, x.cfg);
+    assert.deepEqual(await restartAlarms(call), []);
+  } finally { await stop(p, x.home, x.work); }
+});

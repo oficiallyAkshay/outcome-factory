@@ -51,17 +51,19 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const lim = { callMs: pol.callTimeout, pushMs: pol.pushTimeout, grace: pol.killGrace };
   // The planner's model call ends 20 s before the API route's deadline (api.modelSeconds), so a longer deadline reaches the call too.
   // What an agent run's own push is screened with (adapters/agent/push-guard.mjs).
+  // adapters.repos is live (setRepos below): every reader holds these same objects, which a reload changes in place.
+  const repoMap = a.repos ? { ...a.repos } : null, names = Object.keys(repoMap ?? {});
   const guard = { screen: cfg.screen ?? {}, repo: a.github?.repo, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
   const agentCfg = { guard, policy: pol, completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }) };
   const adapters = {
-    tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: Object.keys(a.repos) }), ...a.tracker })
+    tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names }), ...a.tracker })
       : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null,
     github: github({ ...where, ...(a.github ?? {}), limits: lim }),
-    agent: a.repos ? routedAgent(a.repos, agentCfg) : cliAgent(agentCfg),
+    agent: a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy })) : null,
-    githubFor: a.repos ? (t => { const r = repoOf(a.repos, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy }); }) : null,
+    githubFor: a.repos ? (t => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy }); }) : null,
     chat: chat({ policy: pol, ...(a.chat ?? {}) }),
   };
   adapters.tracker?.include?.(laneOutcomes(cfg));
@@ -71,12 +73,26 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     base: cfg.webhooks?.publicUrl?.replace(/\/+$/, '') || `http://127.0.0.1:${cfg.port}`,
     ...(cfg.classes && { classes: cfg.classes }),
     generated: a.github?.generated,
-    ...(a.repos && { repos: Object.keys(a.repos) }),
+    ...(a.repos && { repos: names }),
     agentBase: a.agent?.base, agentRemote: a.agent?.remote,
   };
   const out = screened(adapters, { screen: rules.screen, db });
   const { code, waits } = await allSteps(cfg, out, { ...rules, policy: pol });
-  return { runbooks: cfg.runbooks, adapters: out, rules, code, waits, policy: pol };
+  // A reload that changes only adapters.repos: a ticket for a new repository starts with no restart. The tracker reads its tickets again
+  // (one held with no job while its repository was unknown gets its job), and an agent made for a changed repository is made anew.
+  const setRepos = next => {
+    if (!repoMap || !next || JSON.stringify(next) === JSON.stringify(repoMap)) return false;
+    const changed = Object.keys({ ...repoMap, ...next }).filter(k => JSON.stringify(repoMap[k]) !== JSON.stringify(next[k]));
+    for (const k of Object.keys(repoMap)) delete repoMap[k];
+    Object.assign(repoMap, next);
+    names.splice(0, Infinity, ...Object.keys(next));
+    guard.repos.splice(0, Infinity, ...Object.values(next).map(r => r.github).filter(Boolean));
+    adapters.githubs.splice(0, Infinity, ...Object.values(next).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy })));
+    adapters.agent.forget?.(changed);
+    if (adapters.tracker?.name === 'linear') db?.kvDelete?.('linear:since');
+    return true;
+  };
+  return { runbooks: cfg.runbooks, adapters: out, rules, code, waits, policy: pol, repos: repoMap, setRepos };
 }
 
 // The outbound screen (src/screen.mjs), applied once, here: every adapter method that sends text or code out of the engine runs it
@@ -166,6 +182,7 @@ export function routedAgent(repos, cfg) {
   return {
     name: cfg.preset ?? 'claude-code',
     branchPrefix: cfg.branchPrefix,
+    forget: names => { for (const n of names) delete made[n]; }, // a repository whose entry changed gets a new agent at its next run
     run: async ctx => forRepo(ctx.ticket?.repo).run(ctx),
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
