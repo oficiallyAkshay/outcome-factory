@@ -12,7 +12,7 @@ import { fileTree } from './outcome-file.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
-import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
+import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { shapeFaults, judgedRows, applyWatchAnswer, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -238,6 +238,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     r = { ...r, lines: r.lines.filter(l => part.has(l.line)) };
     const off = (r.tickets ?? []).filter(t => ![t.line].flat().some(n => part.has(n)));
     if (off.length) throw reask('a ticket of the line review serves no judged line', `This is a line review: each ticket gives "line", one of ${[...part].join(', ')}. Send the whole RESULT line again.`);
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: `Line review of line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}.` } });
   }
   if (!only) {
     db.tx(() => {
@@ -365,8 +366,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
   // The owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again.
   if (!made && capDecision(db, ticket.id) === 'Stop') return { verdict: 'stopped' };
-  // The round cap counts per line: the lines the new tickets serve (a ticket that serves no line counts every round of the outcome).
-  const served = r.tickets.every(t => [t.line].flat().some(Number.isInteger)) ? [...new Set(r.tickets.flatMap(t => [t.line].flat().filter(Number.isInteger)))] : [null];
+  // The round cap: a line review counts per line, for the lines its new tickets serve; the whole review has its own count.
+  const served = part ? [...new Set(r.tickets.flatMap(t => [t.line].flat().filter(n => part.has(n))))] : [null];
   const worn = served.filter(n => reviewRounds(db, ticket.id, run, n) >= rounds);
   if (!made && worn.length) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');

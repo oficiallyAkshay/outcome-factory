@@ -94,12 +94,15 @@ const openKid = (k, asked) => !isGate(k) && (!settled(k) || (k.stage === 'done' 
 
 // The Done-when lines a line review judges while other work of the outcome is still open: every work child that serves the line is
 // done or stopped with no open question, and the line was not judged since the last of them finished. Lines that finish together
-// share one run; with no child open, the whole review runs instead and this is empty.
+// share one run; with no child open, the whole review runs instead and this is empty. An outcome with one line has no line
+// review: its one review is the whole review.
 export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.openQuestion(id) !== null) {
   const work = kids.filter(k => !isGate(k));
   if (!work.some(k => openKid(k, asked))) return [];
+  const all = db.lines(t.id);
+  if (all.length < 2) return [];
   const doneAt = k => db.entries(k.id, 'stage').filter(e => ['done', 'stopped'].includes(e.body.stage)).at(-1)?.at ?? 0;
-  return db.lines(t.id).filter(l => {
+  return all.filter(l => {
     const mine = work.filter(k => [k.line].flat().includes(l.line));
     return mine.length > 0 && !mine.some(k => openKid(k, asked)) && (l.at == null || l.at < Math.max(...mine.map(doneAt)));
   }).map(l => l.line);

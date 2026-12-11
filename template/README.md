@@ -96,9 +96,11 @@ An outcome is a parent ticket. On the local board (`"tracker": { "kind": "local"
 (`outcome-factory goal "..."`) is one, and so is a head made in the app. With Linear, a parent gets the review job too
 (`parentJob`, `"review"` by default). A parent runs the `review` runbook: its open work children hold it, and once
 they all settle the review checks its "Done when" lines. A line whose own tickets all settle first is reviewed on
-its own (a line review): it is ticked when met or gets new tickets, and the outcome stays open. It then closes the outcome, writes the next tickets under it
+its own (a line review): it is ticked when met or gets new tickets, and the outcome stays open. An outcome with one line
+has no line review. Once no work child is open, the whole review judges every line again, the tickets tied to no line,
+and whether the lines together meet the goal. Only it closes the outcome, writes the next tickets under it
 (with their blockers), or asks one question on it. Each review is one run, so an outcome measured by a number keeps
-writing rounds until the number is reached, up to the round cap (3 by default, counted per line; set `"with": { "rounds": n }` on the
+writing rounds until the number is reached, up to the round cap (3 by default, counted per line for line reviews and apart for the whole review; set `"with": { "rounds": n }` on the
 `outcome.apply` step). At the cap the outcome asks its owner whether to go on.
 
 A child is work or a gate. A gate (a closing ticket, a round review) never runs and never holds the review; it is
