@@ -3,7 +3,7 @@
 // The interface every tracker adapter follows is in README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, ROLE_HOST } from '../../src/roles.mjs';
-import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, writeOnce, outcomeScope, pullChanged, wholeEvery, pushStages } from './core.mjs';
+import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, writeOnce, outcomeScope, pullChanged, wholeEvery, pushStages, isBacklog } from './core.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -62,7 +62,7 @@ export function linear({
   const made = new Map();
   const scope = outcomeScope(outcomes, async id => { const i = (await gql(`query($id:String!){issue(id:$id){parent{identifier} createdAt}}`, { id })).issue; if (i?.createdAt) made.set(id, i.createdAt); return i?.parent?.identifier; }, id => made.get(id));
 
-  const teamStates = {}, teamIds = {};
+  const teamStates = {}, teamIds = {}, lastState = new Map(); // lastState: each issue's state at its newest read, for the push's stop sign
   // A label's id by name, created in the team when it is missing. Linear keeps one label of a name, whatever its case, across the
   // team and the whole workspace: a workspace label is used, because creating a team one beside it is refused as a duplicate.
   async function labelId(teamId, name) {
@@ -97,6 +97,7 @@ export function linear({
       const repo = refused ? undefined : repoLabels[0] ?? (i.children?.nodes?.length || bareHead ? undefined : teamRepos[teamOfId(i.identifier)]);
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, closedBlockers, labels: labelsOf(i), ...(i.attachments ? { roles: rolesOf(i.attachments.nodes) } : {}) /* a read with no links (a webhook) leaves the stored roles */, rank: -i.sortOrder, priority: i.priority ?? 0,
         outcome: outcomeFor(i), job: i.children?.nodes?.length || bareHead ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || rules.skipped(i.title) || (repos && repo && !repos.includes(repo)) ? null /* a missing repo is not an unknown one: src/unstick.mjs finds it or asks */ : rules.jobOf(labelsOf(i)),
+        signed: !gone && isBacklog(i.state) && !!(i.children?.nodes?.length || bareHead) /* a sign is on an outcome only; every read sets it, so a move out of Backlog lifts it */,
         ...(rules.gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: i.state?.type === 'canceled' ? 'cancelled' /* Canceled and Duplicate: closed for good, whatever the config maps them to */ : map.intentOf(stage), ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}), ...(!gone && map.unmapped(i.state) ? { unmapped: map.unmapped(i.state) } : {}) };
     },
     async pull(db) {
@@ -238,11 +239,11 @@ export function linear({
       return true;
     },
     // One issue read now, as a pull reads it: a status write reads its ticket before and after (core.mjs). Null when there is none.
-    async read(id) { const i = (await gql(`query($id:String!){issue(id:$id){${FIELDS} attachments(first:50){nodes{url createdAt}}}}`, { id }))?.issue; return i ? api.toTicket(i) : null; },
+    async read(id) { const i = (await gql(`query($id:String!){issue(id:$id){${FIELDS} attachments(first:50){nodes{url createdAt}}}}`, { id }))?.issue; lastState.set(id, i?.state ?? null); return i ? api.toTicket(i) : null; },
     // The stop comment goes through `this`, so a wrapper on comment (the outbound screen) sees it.
     push(db) {
       return pushStages({ db, name: 'linear', out: map.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, read: api.read, comment: (...a) => this.comment(...a),
-        statusOf: async id => (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name });
+        statusOf: async id => (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name, inBacklog: async id => { if (!lastState.has(id)) await api.read(id); return isBacklog(lastState.get(id)); } });
     },
   };
   return api;

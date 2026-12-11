@@ -122,9 +122,11 @@ async function toTracker(db, ticket, round, { tracker, base = '' }) {
   }
 }
 
-export async function repost(db, adapters, { base = '' } = {}) {
+// skip: a ticket whose question is not posted now (one behind a stop sign); it is posted once the sign is off.
+export async function repost(db, adapters, { base = '', skip = () => false } = {}) {
   if (!adapters?.tracker?.comment) return;
   for (const ticket of db.openQuestionIds()) {
+    if (skip(ticket)) continue;
     const round = db.openQuestion(ticket)?.round;
     if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, { tracker: adapters.tracker, base });
   }

@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { intentOf as intentOfStage, OWED_INTENT, STAGE_OF_INTENT } from '../../src/stage.mjs';
 import { PUSH_TRIES } from '../../src/policy.mjs';
+import { signOf } from '../../src/sign.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
 export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here
@@ -172,6 +173,9 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
   return events;
 }
 
+// A stop sign is the Backlog state (by type or name). Triage, whatever its type, and every unmapped state hold a ticket but are no sign.
+export const isBacklog = s => !/triage/i.test(s?.name ?? '') && (s?.type === 'backlog' || /^backlog$/i.test(s?.name ?? ''));
+
 // Sends the engine's stage changes since the last push back to the tracker: a move to `out[stage]`, and for a stop
 // (which no status shows) a comment with its reason, one per ticket and stop kind. The push position is `<name>:pushed`.
 // `moveTo(id, status)` returns false when the tracker has no such status; `statusOf(id)` reads the status now.
@@ -179,11 +183,14 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
 // again after; each read is stored as a ticket event, the only way a tracker ticket's intent changes. A first read whose
 // intent is not the one the engine holds is the owner's move since the last read: it wins, and the engine writes nothing over it.
 // Last, the intents the engine owes the tracker (OWED_INTENT, src/stage.mjs) are written the same way.
-export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comment, statusOf, read = null, scopeOf = () => '' }) {
+// Behind a stop sign no status changes: after that first read, a ticket in Backlog (`inBacklog(id)`) or held by a sign (src/sign.mjs)
+// gets nothing written, except Done after a merge; the write stays owed and is checked again on each push.
+export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comment, statusOf, read = null, inBacklog = null, scopeOf = () => '' }) {
   const stored = db.kv(`${name}:pushed`) ?? undefined;
   const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : db.entrySeq());
   const keep = n => db.kv(`${name}:pushed`, n);
   if (stored === undefined) keep(pushed);
+  const owed = `${name}:owed:`;
   const reads = new Map(); // the intent each ticket was last read with in this push: its event is applied at the next tick
   let n = 0;
   const apply = (id, t) => {
@@ -192,17 +199,20 @@ export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comm
     db.addEvent({ key: `${name}:read:${id}:${Date.now()}:${++n}`, source: name, type: 'ticket.upsert', ticket: id, payload: t });
   };
   const held = id => reads.get(id) ?? db.ticket(id)?.intent;
+  const owe = id => { if (db.kv(`${owed}${id}`) === null) db.kv(`${owed}${id}`, 1); };
+  // Returns false when the write waits behind a stop sign (it stays owed).
   const move = async (id, status) => {
     const now = read ? await read(id) : null;
     if (now && held(id) && now.intent !== held(id)) {
       apply(id, now);
       db.addEntry({ ticket: id, kind: 'note', key: `kept:${id}:${status}:${Date.now()}:${n}`, body: { text: `The owner moved this ticket in the tracker since the last read. That status is kept: "${status}" is not written.` } });
-      return;
+      return true;
     }
+    if (statusKey(status) !== statusKey(out.done) && ((db.ticket(id) && signOf(db.ticket(id), x => db.ticket(x), x => db.children(x))) || await inBacklog?.(id))) { owe(id); return false; }
     if (!await moveTo(id, status)) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${scopeOf(id)}:${status}`, body: { error: `${name}: team ${scopeOf(id)} has no workflow state "${status}": map it in states.out` } });
     else if (read) apply(id, await read(id));
+    return true;
   };
-  const owed = `${name}:owed:`;
   const list = db.entriesAfter(pushed, { kind: 'stage', source: name });
   for (const e of list) {
     try {
@@ -216,7 +226,7 @@ export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comm
       // is counted on an alarm row, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
       if (db.alarm({ key: `pf:${e.seq}` }) < PUSH_TRIES) throw err;
       db.addEntry({ ticket: e.ticket, kind: 'finding', key: `push:${e.seq}`, body: { error: `${name}: could not write ${e.kind} back: ${err.message ?? err}` } });
-      if (db.kv(`${owed}${e.ticket}`) === null) db.kv(`${owed}${e.ticket}`, 1); // owed a level check against its derived stage
+      owe(e.ticket); // owed a level check against its derived stage
     }
     keep(e.seq); // saved per entry, so a failure part way resends nothing already sent
   }
@@ -226,7 +236,7 @@ export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comm
     const id = k.slice(owed.length);
     try {
       const want = out[db.entries(id, 'stage').at(-1)?.body?.stage];
-      if (want && statusKey(await statusOf(id)) !== statusKey(want)) await move(id, want);
+      if (want && statusKey(await statusOf(id)) !== statusKey(want) && !await move(id, want)) continue; // still behind a sign
       db.kvDelete(k);
     } catch { /* still owed: the next push checks again */ }
   }
@@ -235,7 +245,7 @@ export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comm
     if (t && t.source !== name) continue;
     try {
       const status = out[STAGE_OF_INTENT[want]];
-      if (t && status && held(id) !== want) await move(id, status);
+      if (t && status && held(id) !== want && !await move(id, status)) continue; // owed until the sign is off
       db.kvDelete(k); db.clearAlarm(`owed:${id}`);
     } catch (err) { db.alarm({ key: `owed:${id}`, ticket: id, text: `${name}: could not write the ${want} status: ${err.message ?? err}` }); }
   }

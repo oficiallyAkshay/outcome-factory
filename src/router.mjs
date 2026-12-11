@@ -4,17 +4,22 @@
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
 import { modeOf } from './lanes.mjs';
 import { watchHold } from './watch.mjs';
+import { signOf } from './sign.mjs';
+
+export { signOf };
 
 // ctx (optional, from plan): byId, every ticket by id; asked, the ids with an open question; billed, the repositories with
 // an open billing alarm; watched, the lines of each outcome with a line at wait. Saves a query per ticket.
 const heldBy = t => ((t.intent ?? 'open') !== 'open' ? `held: its intent is ${t.intent}` : null);
 
 // The start path asks only the intent half (holdReason); a waiting run asks both before it resumes, and so does the stop of a run.
-export function mayMove(t, B, L) {
+// A stop sign holds it too, except a run whose pull request waits to merge (merging): that one goes on and lands.
+export function mayMove(t, B, L, { merging = false } = {}) {
   const at = B.route(t);
   const lane = at && [...L.lanes, ...L.pools].find(x => x.id === at);
-  return !heldBy(t) && !!lane && modeOf(lane) === 'live';
+  return !heldBy(t) && !!lane && modeOf(lane) === 'live' && (merging || !B.signed(t));
 }
+
 
 // The open work behind a finished blocker, however far back: what it waited on, and what its outcomes waited on. A blocker
 // that is done says nothing about its own blockers: a link added to finished work still holds everything after it.
@@ -39,15 +44,9 @@ export function behind(get, id, memo = new Map()) {
 // function, so the rules and their reasons cannot drift.
 export function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
+  const sign = signOf(t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)), id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id)), ctx?.signs);
+  if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}` };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
-  // A paused ticket, or one under a paused outcome at any depth, waits until the owner starts it again.
-  if (t.paused) return { code: 'paused', text: 'paused' };
-  for (let p = t.parent, hops = 0; p && hops < 50; hops++) {
-    const a = ctx ? ctx.byId.get(p) : db.ticket(p);
-    if (!a) break;
-    if (a.paused) return { code: 'paused', text: `paused: its outcome ${a.id}` };
-    p = a.parent;
-  }
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
   if (!t.job) return { code: 'nojob', text: 'no job is set' };
   const get = id => (ctx ? ctx.byId.get(id) : db.ticket(id));
@@ -210,7 +209,10 @@ export function board(db, L, all = db.tickets()) {
     const jobs = laneById.get(lane)?.jobs;
     return lane && (!jobs?.length || jobs.includes(t.job)) ? lane : null;
   };
-  return { place, route, unplaced };
+  const signs = new Map(), kids = new Map();
+  for (const t of all) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
+  const signed = t => !!signOf(t, id => byId.get(id), id => kids.get(id) ?? [], signs);
+  return { place, route, unplaced, signed };
 }
 
 const byTurn = (B, keep = new Set()) => (a, b) => {
@@ -262,7 +264,7 @@ function planState(db, L, { fresh = false } = {}) {
   const inc = new Set(fresh ? [...working, ...db.runsIn('interrupted', 'waiting').filter(r => r.state === 'interrupted' || !db.waitingStep(r.id))].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
-  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.openQuestionIds()), watched: db.watched() };
+  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.openQuestionIds()), watched: db.watched(), signs: new Map() };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.kids = new Map();

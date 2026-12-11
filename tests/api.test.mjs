@@ -1150,22 +1150,6 @@ test('GET /api/notes serves the feed entries newer than since, newest first, and
   bare.srv.close();
 });
 
-test('PUT /api/tickets/:id/pause pauses and starts a tracker ticket, and refuses a bad body or an unknown ticket', async () => {
-  const db = open();
-  db.upsertTicket({ id: 'P-1', source: 'linear', job: 'review' });
-  const { srv, base } = await serve(db);
-  try {
-    const put = (id, b) => fetch(`${base}/api/tickets/${id}/pause`, { method: 'PUT', body: JSON.stringify(b) });
-    const r = await put('P-1', { paused: true });
-    assert.equal(r.status, 200);
-    assert.equal((await r.json()).paused, true);
-    assert.equal((await (await fetch(`${base}/api/tickets/P-1`)).json()).paused, true);
-    assert.equal((await (await put('P-1', { paused: false })).json()).paused, undefined);
-    assert.equal((await put('P-1', { paused: 'yes' })).status, 400);
-    assert.equal((await put('NOPE-1', { paused: true })).status, 404);
-  } finally { srv.close(); }
-});
-
 test('GET /api/tickets/:id/ci reads the pull request a ticket made and its checks; no pull request answers null; no GitHub is 501', async () => {
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 't', rank: 1, repo: 'r' });
