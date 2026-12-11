@@ -51,5 +51,5 @@ test('an answered question is not posted again', async () => {
   answer(db, 'P-3', { round: 1, choice: 'Blue' });
   const posts = [];
   await repost(db, { tracker: { comment: async (t, x, key) => { posts.push(key); } } });
-  assert.deepEqual(posts, []);
+  assert.deepEqual(posts.filter(k => k.startsWith('q:')), [], 'the question is not posted again (its answer is)');
 });

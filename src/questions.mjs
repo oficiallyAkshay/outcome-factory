@@ -121,6 +121,28 @@ export async function repost(db, adapters, { base = '' } = {}) {
     const round = db.openQuestion(ticket)?.round;
     if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, { tracker: adapters.tracker, base });
   }
+  for (const owed of db.kvKeys(ANSWER_OWED)) await answerToTracker(db, owed, adapters.tracker);
+}
+
+// Every answer (the app, chat, the API) goes to the tracker ticket as a comment under its question, as a record (owner, 2026-12-10:
+// answers live in the engine; the tracker is never read for one). answer() marks it owed in its own transaction; repost sends it at the
+// next tick and drops the mark when it lands, so a failed post or a restart sends it again and the stable key posts it once. The answer
+// takes effect when it is stored: the post never holds it. After PUSH_TRIES failures, or at once for a stop of the outbound screen, one alarm.
+const ANSWER_OWED = 'answer-post:';
+async function answerToTracker(db, owed, tracker) {
+  const [ticket, round] = [owed.slice(ANSWER_OWED.length, owed.lastIndexOf(':')), Number(owed.slice(owed.lastIndexOf(':') + 1))];
+  const a = db.keyed(`a:${ticket}:${round}`).find(e => e.key === `a:${ticket}:${round}`);
+  if (!a) { db.kvDelete(owed); return; }
+  const said = (b => [b.choice, b.text].filter(Boolean).join(': '))(a.body ?? {});
+  try {
+    await tracker.comment(ticket, `Answer to question ${round} on ${ticket}: ${said || '(no words)'}`, `a:${ticket}:${round}`);
+    db.kvDelete(owed);
+    db.clearAlarm(`answer:${ticket}:${round}`); db.clearAlarm(`af:${ticket}:${round}`);
+  } catch (e) {
+    const tries = db.alarm({ key: `af:${ticket}:${round}` });
+    if (tries >= PUSH_TRIES || e?.blocked || e?.kind === 'refused')
+      db.alarm({ key: `answer:${ticket}:${round}`, ticket, text: `the answer to question ${round} is not posted to the tracker${e?.blocked || e?.kind === 'refused' ? '' : ` after ${tries} tries`}: ${String(e?.message ?? e).slice(0, 300)}` });
+  }
 }
 
 function questionText(ticket, round, { text, choices = [], suggestion = null, evidence = null, attachments = [], command = null, commands = null, class: cls }, base = '') {
@@ -131,7 +153,7 @@ function questionText(ticket, round, { text, choices = [], suggestion = null, ev
     suggestion ? `Suggested: ${suggestion}` : '',
     ...[evidence ?? []].flat().map(e => `Evidence: ${e}`),
     ...attachments.map(a => `${a.name ?? 'Attachment'}: ${documentUrl(a, base)}`),
-    'Reply in your own words.'].filter(Boolean).join('\n');
+    'Answer in the app.'].filter(Boolean).join('\n');
 }
 
 // Words that merely contain a choice name none: the answer's `choice` or its whole text must be the label. The one place this is read.
@@ -351,6 +373,7 @@ export function answer(db, ticket, { round, choice = null, text = '', note }) {
     if (q?.round !== round) return false;
     const named = choiceOf(q.body, { choice, text });
     db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice: named ?? choice, text } : { choice: named ?? choice, text, note }, key: `a:${ticket}:${round}` });
+    db.kv(`${ANSWER_OWED}${ticket}:${round}`, '1'); // the tracker copy is owed (repost)
     // The runner writes the same key for a step that waited on this round, so the two never both deliver.
     db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? q.body.text, named ?? choice, text) } });
     db.refreshStage(ticket);

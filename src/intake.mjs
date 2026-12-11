@@ -17,14 +17,6 @@ export function verify(secret, raw, signature) {
   return timingSafeEqual(want, Buffer.from(got, 'hex'));
 }
 
-// The one point where a tracker's events become engine events, for a webhook and for a pull. A comment drives a run (answers
-// a question, instructs the agent) only when its author is one the tracker names as an owner; any other comment is kept as a note.
-// A tracker with no owners (the local board) is trusted.
-export async function admit(tracker, events) {
-  const owners = events.some(e => e.type === 'note') ? await tracker?.owners?.() : null;
-  return events.map(ev => (owners && ev.type === 'note' && ev.source === tracker.name && !owners.has(ev.payload?.author) ? { ...ev, payload: { ...ev.payload, untrusted: true } } : ev));
-}
-
 export const readRaw = req => new Promise((ok, no) => {
   const parts = []; let n = 0;
   // Over the limit: keep the socket and drain the rest unstored, so the 413 reaches the client. The reply does not close the connection:
@@ -50,7 +42,6 @@ export function createHooks(db, { tracker, prefix, now = () => Date.now(), ...se
     try { ev = s.event(body, { db, headers: req.headers, now }); } catch { return reply(res, 400, { error: 'bad hook body', code: 'bad_request' }); }
     if (ev?.refuse) return reply(res, 401, { error: ev.refuse, code: 'unauthorized' });
     if (!ev) return reply(res, 202, { ignored: true });
-    [ev] = await admit(tracker, [ev]);
     return reply(res, 200, { added: db.addEvent(ev), key: ev.key });
   }, { names: Object.keys(sources) });
 }
@@ -101,7 +92,7 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { 
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
   if (pulls && adapters.tracker && due && !backedOff) {
     // The read position moves in the transaction that stores the events, so a crash between the two replays or loses none.
-    try { const pulled = await adapters.tracker.pull(db), evs = await admit(adapters.tracker, pulled); db.tx(() => { for (const ev of evs) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
+    try { const pulled = await adapters.tracker.pull(db); db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
   }
   const started = await ctl.tick();
   // Paused, the engine reads the tracker and stores what it says, but sends nothing back: a push moves tickets in the tracker.
