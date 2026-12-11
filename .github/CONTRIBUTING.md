@@ -35,7 +35,7 @@ The HTTP API is in [docs/api.md](../docs/api.md), with the full contract in [doc
 
 1. Branch from main.
 2. `npm test` must pass, and `node scripts/leak-scan.mjs` must print a clean scan.
-3. Open a pull request. The `gate` check must be green before it merges.
+3. Open a pull request with one line `Kind: feature` (it gives an app user or a developer using the public API more power) or `Kind: fix` (fixes and internal work). The `gate` check must be green before it merges; it fails a pull request with no kind.
 
 ## Repository workflows
 
@@ -43,8 +43,8 @@ Each one has a guide under [docs/guides](../docs/guides/).
 
 | Workflow | What it does |
 | --- | --- |
-| gate | Tests on Linux and macOS, Node 22 and 24, the leak scan and a pack dry run. One check name for branch rules: the `gate` job needs every other job, always reports, and only the GitHub Actions app can satisfy it. A run on main is never cancelled. `tests/ci-gate.test.mjs` locks these rules. |
-| release | On every merge to main that changes the engine, tags the next patch version (or a higher one raised by hand in package.json) and makes a GitHub release that installed engines pick up. Publishing to npm is a hand step. |
+| gate | Tests on Linux and macOS, Node 22 and 24, the leak scan, a pack dry run and, on a pull request, its kind (`scripts/pr-kind.mjs`). One check name for branch rules: the `gate` job needs every other job, always reports, and only the GitHub Actions app can satisfy it. A run on main is never cancelled. `tests/ci-gate.test.mjs` locks these rules. |
+| release | On every merge to main that changes the engine, tags the next version and makes a GitHub release that installed engines pick up. Any feature merged since the newest tag raises the minor, else the patch (`scripts/next-version.mjs`). Publishing to npm is a hand step. |
 | pages | Deploys the website in `site/` to GitHub Pages, with the repository numbers beside the page. |
 | clonometer | Counts clones every hour into the `badges` branch. Needs the `TRAFFIC_TOKEN` secret. |
 | footfall | Turns the clone ledger into the numbers file on the `footfall` branch, once a day. |

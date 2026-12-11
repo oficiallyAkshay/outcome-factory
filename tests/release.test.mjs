@@ -43,13 +43,13 @@ test('the npm package ships the engine and leaves out tests and repo scripts', (
   assert.ok(pkg.engines.node && pkg.publishConfig?.access, 'engines and publishConfig are set');
 });
 
-test('each release takes the next patch after the newest tag, unless package.json was raised higher', async () => {
+test('each release takes the next patch after the newest tag when every merged pull request is a fix', async () => {
   const { nextVersion } = await import('../scripts/next-version.mjs');
-  assert.equal(nextVersion('0.3.0', ['v0.2.0', 'v0.3.0', 'page-20261209030721']), '0.3.1');
-  assert.equal(nextVersion('0.3.0', ['v0.3.9', 'v0.3.10', 'v0.3.2']), '0.3.11');
-  assert.equal(nextVersion('0.4.0', ['v0.3.7']), '0.4.0');
-  assert.equal(nextVersion('0.3.0', []), '0.3.0');
-  assert.equal(nextVersion('0.3.0', ['app', 'page-1']), '0.3.0');
+  assert.equal(nextVersion(['v0.2.0', 'v0.3.0', 'page-20261209030721'], ['fix']), '0.3.1');
+  assert.equal(nextVersion(['v0.3.9', 'v0.3.10', 'v0.3.2'], []), '0.3.11');
+  assert.equal(nextVersion(['v0.3.7'], ['feature']), '0.4.0');
+  assert.equal(nextVersion([], [], '0.3.0'), '0.3.0');
+  assert.equal(nextVersion(['app', 'page-1'], ['fix'], '0.3.0'), '0.3.0');
 });
 
 test('the release workflow cuts a release on every engine merge and carries the Mac app from its own release', () => {
