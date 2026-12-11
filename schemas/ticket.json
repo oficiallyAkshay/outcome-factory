@@ -21,5 +21,6 @@
  "intent":{"type":"string","enum":["open","held","closed","cancelled"]},
  "opened":{"type":["integer","null"],"minimum":0},
  "line":{"type":["integer","null"],"minimum":1,"maximum":1000},
+ "tie":{"enum":["none","unknown","several",null]},
  "roles":{"type":"array","items":{"type":"string","maxLength":100}},
  "seen":{"type":["string","null"],"maxLength":40}}}

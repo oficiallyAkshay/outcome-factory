@@ -177,8 +177,8 @@ test('an indented row under an item is its description, and never an item', asyn
   const { doneWhenDetail, tickLine } = await import('../src/stage.mjs');
   assert.deepEqual(doneWhenDetail(DESCRIBED).map(l => l.text), ['Plan folders are on main.', 'Next title']);
   assert.deepEqual(doneWhenDetail(DESCRIBED), [
-    { text: 'Plan folders are on main.', detail: 'The plan folders are on the default branch under `docs/`.' },
-    { text: 'Next title', detail: null }]);
+    { text: 'Plan folders are on main.', detail: 'The plan folders are on the default branch under `docs/`.', key: null },
+    { text: 'Next title', detail: null, key: null }]);
   assert.deepEqual(doneWhenDetail(BODY).map(l => l.detail), [null, null, null]);
   const ticked = tickLine(DESCRIBED, 2, 'Next title');
   assert.match(ticked, /\* \[x\] Next title/);
