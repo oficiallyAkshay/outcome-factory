@@ -101,3 +101,42 @@ test('an outcome with work that waits on something other than a parked ticket as
   await unstick(db, L, {}, rules);
   assert.equal(db.openQuestionIds().length, 0);
 });
+
+// A guessed repository is written to the tracker ticket as its repo: label (owner, 2026-12-10), and every way to find one is tried.
+const linearBoard = (...rows) => { const db = board(...rows); db.raw.prepare("UPDATE tickets SET source='linear'").run(); return db; };
+const labeller = (fail = 0) => { const set = []; return { set, tracker: { setRepo: async (id, repo) => { if (fail-- > 0) throw new Error('down'); set.push([id, repo]); } } }; };
+
+test('a guessed repository is written to the ticket as a repo: label, once, and again after a failed write', async () => {
+  const db = linearBoard(['O', null, { job: 'review', repo: 'web' }], ['O-1', 'O']);
+  const { set, tracker } = labeller(1);
+  await assert.rejects(unstick(db, L, { tracker }, rules));
+  assert.equal(db.ticket('O-1').repo, 'web');
+  await unstick(db, L, { tracker }, rules);
+  await unstick(db, L, { tracker }, rules);
+  assert.deepEqual(set, [['O-1', 'web']]);
+});
+
+test('a "Repository:" line in the ticket text comes before its parent', async () => {
+  const db = linearBoard(['O', null, { job: 'review', repo: 'web' }], ['O-1', 'O', { body: 'Fix it.\n\nRepository: api\n' }]);
+  const { set, tracker } = labeller();
+  await unstick(db, L, { tracker }, rules);
+  assert.deepEqual(set, [['O-1', 'api']]);
+});
+
+test('with no parent repository, the tickets that serve the same Done-when line decide before the others beside it', async () => {
+  const db = linearBoard(['O', null, { job: 'review' }], ['O-1', 'O', { repo: 'web', line: 1 }], ['O-2', 'O', { repo: 'api', line: 2 }], ['O-3', 'O', { line: 2 }]);
+  const { set, tracker } = labeller();
+  await unstick(db, L, { tracker }, rules);
+  assert.deepEqual(set, [['O-3', 'api']]);
+  assert.equal(db.openQuestionIds().length, 0);
+});
+
+test('the owner\'s answer to "which repository" is written as the label too', async () => {
+  const db = linearBoard(['O', null, { job: 'review' }], ['O-1', 'O']);
+  const { set, tracker } = labeller();
+  await unstick(db, L, { tracker }, rules);
+  answer(db, 'O-1', { round: 1, text: 'api' });
+  await unstick(db, L, { tracker }, rules);
+  await unstick(db, L, { tracker }, rules);
+  assert.deepEqual(set, [['O-1', 'api']]);
+});
