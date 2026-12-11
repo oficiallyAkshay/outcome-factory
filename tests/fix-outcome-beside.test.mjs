@@ -9,6 +9,8 @@ import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { answer } from '../src/questions.mjs';
 import { FILING_RUNBOOK, picksPlan, shortOf, namePicksPlan } from '../src/filing.mjs';
+import { withKey } from '../src/stage.mjs';
+const bare = t => withKey(t); // a filed title carries its line's key; these asserts read the words
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' }, { id: 'filing', kind: 'code', run: 'outcome.filing' },
@@ -40,7 +42,7 @@ async function pick(db, c, id, text) {
   assert.ok(await until(() => db.entries(id, 'need').length === 1), `${id} is filed`);
   await c.settle();
 }
-const fixTop = db => db.tickets().find(t => /^Fix the findings of /.test(t.title ?? ''));
+const fixTop = db => db.tickets().find(t => /^Fix the findings of /.test(bare(t.title) ?? ''));
 
 test('filed picks sit beside the source outcome, never under it, and the source is not blocked by them', async () => {
   const { db, c } = world();
@@ -67,12 +69,12 @@ test('later picks of the same source extend the same top outcome, and a reposito
   await pick(db, c, 'A1', 'a-leak');
   await pick(db, c, 'A3', 'c-dead');
   await pick(db, c, 'A2', 'b-port');
-  const tops = db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? ''));
+  const tops = db.tickets().filter(t => /^Fix the findings of /.test(bare(t.title) ?? ''));
   assert.equal(tops.length, 1, 'one top outcome');
   const kids = db.children(tops[0].id);
-  assert.deepEqual(kids.map(t => t.title).sort(), ['Fix Clonometer findings', 'Fix Ensemble findings']);
-  const ens = kids.find(t => t.title === 'Fix Ensemble findings');
-  assert.deepEqual(db.children(ens.id).map(t => t.title).sort(), ['Finding a-leak', 'Finding b-port'], 'the second Ensemble pick is a new ticket under the same repository outcome');
+  assert.deepEqual(kids.map(t => bare(t.title)).sort(), ['Fix Clonometer findings', 'Fix Ensemble findings']);
+  const ens = kids.find(t => bare(t.title) === 'Fix Ensemble findings');
+  assert.deepEqual(db.children(ens.id).map(t => bare(t.title)).sort(), ['Finding a-leak', 'Finding b-port'], 'the second Ensemble pick is a new ticket under the same repository outcome');
 });
 
 test('titles: the top outcome names the source in short, a repository outcome is exactly "Fix <Repo> findings", also for a plan the agent made', () => {

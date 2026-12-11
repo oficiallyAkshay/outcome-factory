@@ -3,7 +3,8 @@
 A tracker holds what a ticket **is**: its title, text, parent, blockers and order. The engine holds
 what a ticket **does**: its stage, lane, runs, questions and answers. A tracker adapter carries
 the first into the engine as events, and carries the engine's stage changes, questions and answers back out
-as comments. It never reads a comment: a question is answered in the app or in chat, never on the tracker. It never rewrites a ticket's title or text, except to tick a met Done-when line's checkbox.
+as comments. It never reads a comment: a question is answered in the app or in chat, never on the tracker. It never rewrites a ticket's title or text, except to tick a met Done-when line's checkbox and to write
+line keys: a key at the end of each Done-when line of an outcome, and the key of the line a child serves in its title.
 
 `local.mjs` is the default: with no tracker set (or `"kind": "local"`), tickets live in the engine's own
 database, `create` files `<parent>-<n>` under the parent, and `comment` keeps the text as a finding entry.
@@ -72,6 +73,7 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `setRepo(ticketId, repo)` | no | Records the repository the engine took for a ticket (Linear: the `repo:<name>` label, any other `repo:` label removed). |
 | `block(blocker, blocked)` | no | Makes `blocker` block `blocked`; a repeat changes nothing. |
 | `unblock(blocker, blocked)` | no | Removes the block of `blocker` on `blocked`. A closed outcome calls it for each ticket it held. |
+| `setTitle(ticketId, title)` | no | Replaces the title. The engine calls it to put a Done-when line's key in a child's title. Without it, the key stays in the engine only. |
 | `tick(ticketId, line, text)` | no | Ticks the checkbox of Done-when line `line` (from 1) when it still reads `text`. Nothing else in the text changes. The review calls it once for each met line. |
 | `updateBody(ticketId, body)` | no | Replaces the ticket's text (a reused outcome gains new Done-when lines). |
 | `moveTo(ticketId, status)` | no | Moves the ticket to a tracker status; `false` when the tracker has none of that name. |

@@ -11,6 +11,8 @@ import { answer } from '../src/questions.mjs';
 import { reopenForPicks, findingsOf, pickQuestion } from '../src/picks.mjs';
 import { runJob } from '../src/runner.mjs';
 import { settle } from './fixtures/conductor-review.mjs';
+import { withKey } from '../src/stage.mjs';
+const bare = t => withKey(t); // a filed title carries its line's key; these asserts read the words
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -169,7 +171,7 @@ test('an audit that stopped at the outbound screen after its findings is taken b
   assert.equal(res.state, 'done', res.error);
   assert.equal(db.step('A#1', 'build/pr').output, 'no-change');
   await settle(db, adapters, {}, 'G');
-  assert.deepEqual(db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')).flatMap(function leaves(h) { return db.children(h.id).flatMap(c => db.children(c.id).length ? leaves(c) : [c]); }).map(t => t.title), ['A first']);
+  assert.deepEqual(db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')).flatMap(function leaves(h) { return db.children(h.id).flatMap(c => db.children(c.id).length ? leaves(c) : [c]); }).map(t => bare(t.title)), ['A first']);
 });
 
 // ---- Picks carry the line their audit serves ------------------------------------------------------------------------------

@@ -6,7 +6,7 @@ import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSyn
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
-import { stageOf, stageFacts, openQuestionRows, doneWhenDetail, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
+import { stageOf, stageFacts, openQuestionRows, doneWhenDetail, tieOf, withKey, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
 import { dueOf } from './due.mjs';
@@ -127,6 +127,13 @@ function watchLines(db) {
   const set = db.prepare('UPDATE lines SET due=? WHERE outcome=? AND line=?');
   for (const l of db.prepare('SELECT outcome, line, text FROM lines').all()) set.run(dueOf(l.text, Date.now(), DEFAULT_POLICY.watchDays), l.outcome, l.line);
 }
+// A Done-when line's key, and a child's tie flag: none, unknown or several when its title names no line of its outcome.
+// After watchLines, which rebuilds the lines table with the columns it knows.
+function lineKeys(db) {
+  const has = (t, c) => db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c);
+  if (!has('lines', 'key')) db.exec('ALTER TABLE lines ADD COLUMN key TEXT');
+  if (!has('tickets', 'tie')) db.exec('ALTER TABLE tickets ADD COLUMN tie TEXT');
+}
 const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
     parent TEXT, blockers TEXT NOT NULL DEFAULT '[]', rank REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT 'new',
@@ -156,8 +163,9 @@ const MIGRATIONS = [
   },
   addExtras,
   watchLines,
+  lineKeys,
 ];
-const LINE_COLS = 'line, text, detail, state, value, evidence, run, at, method, next, wake, due';
+const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due';
 const PENDING_LINE_MS = 7 * 24 * 3600 * 1000;
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -221,6 +229,7 @@ function fromReleased(db) {
     CREATE INDEX IF NOT EXISTS events_ticket_at ON events(ticket, at, type);
     ${TRIGGERS}`);
   watchLines(db);
+  lineKeys(db);
 }
 
 function migrate(db, path) {
@@ -361,11 +370,15 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       let line = (t.line === undefined ? pend?.line ?? cur.line : t.line) ?? null;
       const o = m.outcome ?? m.parent, have = o ? api.lines(o) : [];
       if (line !== null && have.length) { const keep = lineList(line).filter(n => have.some(l => l.line === n)); if (keep.length !== lineList(line).length) log(`dropped line ${lineList(line).filter(n => !keep.includes(n)).join(',')} for ${t.id}: its outcome has no such Done-when line`); line = keep.length ? keep : null; }
+      // A key in the title decides the line on every read; a title that names none keeps the stored line and is flagged.
+      const tie = o && m.kind !== 'gate' ? tieOf(m.title, have) : { line: null, flag: null };
+      if (tie.line) line = tie.line;
       st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,line,updated,labels,roles)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels, roles=excluded.roles`)
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels), JSON.stringify(withAsked(m.roles ?? [], m)) /* a ticket whose text asks the owner is his to review, however it was filed */);
+      if ((cur.tie ?? null) !== tie.flag) st('UPDATE tickets SET tie=? WHERE id=?').run(tie.flag, m.id);
       if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body));
       api.refreshStage(t.id);
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
@@ -472,6 +485,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       }
       changed('line');
     },
+    // A new title written by the engine (a line's key put in it): stored now, so the tie holds at once, and sent to the tracker
+    // by the next tick (src/outcomes.mjs sendKeys). The same for a text whose Done-when lines gained keys.
+    retitle(id, title) { const t = api.ticket(id); if (!t || t.title === title) return; api.upsertTicket({ id, source: t.source, title }); api.kv(`send:title:${id}`, '1'); },
+    rebody(id, body) { const t = api.ticket(id); if (!t || t.body === body) return; api.upsertTicket({ id, source: t.source, body }); api.kv(`send:body:${id}`, '1'); },
     // Pause or start a ticket (an outcome pauses everything under it). True when the ticket exists.
     setPaused(id, paused) {
       if (!api.ticket(id)) return false;
@@ -490,6 +507,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         if (line !== null && !o) throw httpError(400, `${id} has no outcome to serve`, { code: 'no_outcome' });
         for (const n of line === null ? [] : list) if (!api.lines(o).some(l => l.line === n)) throw httpError(400, `${o} has no Done-when line ${n}`, { code: 'no_line' });
         st('UPDATE tickets SET line=?, updated=? WHERE id=?').run(lineStore(line), now(), id);
+        // The tie lives in the title: one line puts its key there, none takes the keys off; several are kept here and flagged.
+        const key = list.length === 1 ? api.lines(o).find(l => l.line === list[0])?.key : null;
+        if (line === null || key) api.retitle(id, withKey(t.title, key));
         changed('ticket');
         return api.ticket(id);
       });
@@ -516,10 +536,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       api.tx(() => {
         const old = api.lines(outcome), used = new Set(), moved = new Map();
         const next = lines.map((l, i) => {
-          const { text, detail = null } = typeof l === 'string' ? { text: l } : l;
-          const was = old.find(o => o.text === text && !used.has(o.line));
+          const { text, detail = null, key = null } = typeof l === 'string' ? { text: l } : l;
+          // A line keeps its key when reworded or moved: the key matches first, then the text. A reworded line is open again.
+          const was = (key && old.find(o => o.key === key && !used.has(o.line))) || old.find(o => o.text === text && !used.has(o.line));
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
-          return { ...(was ?? { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays) }), line: i + 1, text, detail };
+          const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays) };
+          return { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail };
         });
         const COLS = LINE_COLS.split(', ');
         for (const n of next) {
@@ -536,6 +558,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           const all = lineList(typeof t.line === 'string' ? t.line.split(',').map(Number) : t.line);
           const kept = lineList(all.map(to).filter(Boolean));
           if (lineStore(kept) !== lineStore(all)) st('UPDATE tickets SET line=? WHERE id=?').run(lineStore(kept), t.id);
+        }
+        // Then each child ties again by the key in its title (a child read before its outcome is tied here).
+        const now_ = api.lines(outcome);
+        for (const c of st(`SELECT id, title, line, tie FROM tickets WHERE coalesce(outcome,parent)=? AND id<>? AND kind<>'gate'`).all(outcome, outcome)) {
+          const tie = tieOf(c.title, now_);
+          if (tie.line && String(tie.line) !== String(c.line)) st('UPDATE tickets SET line=? WHERE id=?').run(tie.line, c.id);
+          if ((c.tie ?? null) !== tie.flag) st('UPDATE tickets SET tie=? WHERE id=?').run(tie.flag, c.id);
         }
         changed('line');
       });

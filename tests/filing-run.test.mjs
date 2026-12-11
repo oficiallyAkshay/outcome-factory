@@ -13,6 +13,8 @@ import { loadConfig } from '../src/config.mjs';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { withKey } from '../src/stage.mjs';
+const bare = t => withKey(t); // a filed title carries its line's key; these asserts read the words
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' }, { id: 'filing', kind: 'code', run: 'outcome.filing' },
@@ -54,7 +56,7 @@ test('an outcome with one answered audit and one audit still waiting files the a
   assert.ok(head, 'filed as the fixing outcome');
   assert.equal(head.parent ?? null, null, 'beside the holding outcome, never under it');
   assert.ok(!db.children('TOP').some(t => t.id === head.id));
-  assert.deepEqual(db.children(head.id).map(t => t.title), ['Close the key leak and the open port']);
+  assert.deepEqual(db.children(head.id).map(t => bare(t.title)), ['Close the key leak and the open port']);
   assert.deepEqual(db.entries(db.children(head.id)[0].id, 'covers')[0].body.keys, ['a-leak', 'b-port'], 'the ticket records the picks it covers');
   assert.equal(db.entries('A1', 'need').length, 1, 'the pick is marked filed');
   assert.notEqual(db.ticket('TOP').stage, 'done', 'the outcome is not closed');
