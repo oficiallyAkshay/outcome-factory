@@ -200,7 +200,7 @@ const commands = {
     const wake = one(async () => { try { await pullAndTick(b, { pull: false }); tickFinished(b.db); } finally { arm(); } });
     sched.listen(b.db, 'event', wake);
     loop();
-    const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg) * 1000);
+    const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg, b.adapters?.tracker) * 1000);
     beat();
     let restarting = false; // a stop sets it too: an update that ends while the engine stops never starts a new engine
     const stop = () => (restarting = true, markStopping(), stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: () => work.drain(), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) }));

@@ -60,3 +60,35 @@ test('Linear create writes the role record link for a ticket filed with roles', 
   assert.match(a.url, /^https:\/\/nirman-role\.invalid\/1\/.*\?roles=owner-review&at=\d+$/);
   assert.equal(a.title, 'Role: owner-review');
 });
+
+// No filed ticket lacks a repository (owner, 2026-12-10): under an outcome with no label of its own, a ticket takes its "Repository:"
+// line, else the one the tickets serving its Done-when line share, else the one the tickets beside it share.
+test('a ticket filed under an outcome with no repo takes its Repository line, its Done-when line\'s tickets, else the tickets beside it', async () => {
+  const { db, tracker, seen } = world(null);
+  await fileChild(db, { tracker }, 'G', { key: 'a', title: 'First', body: 'Do it.\nRepository: web', line: 1 });
+  await fileChild(db, { tracker }, 'G', { key: 'b', title: 'Second', body: 'x', repo: 'api', line: 2 });
+  await fileChild(db, { tracker }, 'G', { key: 'c', title: 'Make this true: two', body: 'x', line: 2 });
+  await fileChild(db, { tracker }, 'G', { key: 'd', title: 'Make this true: three', body: 'x', line: 3 });
+  assert.deepEqual(seen.map(t => t.repo ?? null), ['web', 'api', 'api', null], 'web and api beside it: no one repository, so none');
+  const { db: db2, tracker: t2, seen: s2 } = world(null);
+  await fileChild(db2, { tracker: t2 }, 'G', { key: 'a', title: 'One', body: 'x', repo: 'web', line: 1 });
+  await fileChild(db2, { tracker: t2 }, 'G', { key: 'b', title: 'Make this true: two', body: 'x', line: 2 });
+  assert.equal(s2[1].repo, 'web');
+});
+
+test('Linear setRepo makes a missing repo: label and puts it in place of another repo: label', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body); calls.push(body);
+    const q = body.query;
+    let data;
+    if (/labels\{nodes\{id name\}\}/.test(q)) data = { issue: { id: 'uuid-5', team: { id: 'team-1' }, labels: { nodes: [{ id: 'l-bug', name: 'bug' }, { id: 'l-old', name: 'repo:api' }] } } };
+    else if (/issueLabels\(/.test(q)) data = { issueLabels: { nodes: [] } };
+    else if (/issueLabelCreate/.test(q)) data = { issueLabelCreate: { issueLabel: { id: 'l-web' } } };
+    else data = { issueUpdate: { success: true } };
+    return new Response(JSON.stringify({ data }), { status: 200, headers: new Headers({ 'x-ratelimit-requests-remaining': '1000', 'x-ratelimit-requests-reset': '0' }) });
+  };
+  await linear({ apiKey: 'k', team: 'OSS', fetchImpl }).setRepo('OSS-5', 'web');
+  assert.deepEqual(calls.find(c => /issueLabelCreate/.test(c.query)).variables.input, { teamId: 'team-1', name: 'repo:web' });
+  assert.deepEqual(calls.find(c => /issueUpdate/.test(c.query)).variables, { i: 'uuid-5', l: ['l-bug', 'l-web'] });
+});

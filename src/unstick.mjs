@@ -1,11 +1,13 @@
 // Bad ticket data never waits in silence (owner, 2026-12-10). Two rules, plain code:
-// 1. A ticket with no repository takes its parent's, else the one its sibling tickets share. With neither, and only when it would
-//    start otherwise, the owner is asked which one.
+// 1. A ticket with no repository takes one as src/child.mjs repoFrom says (its "Repository:" line, its parent, the tickets that serve
+//    its Done-when line, the tickets beside it), and the tracker ticket gets it as a repo:<name> label. With none, and only when it
+//    would start otherwise, the owner is asked which one; his answer is written as the label too.
 // 2. An outcome with only parked tickets left in it can never finish: the owner is asked, once for that set, whether or not
 //    other work waits on it.
 import { board, holdReason, mayMove, isGate, settled } from './router.mjs';
 import { modeOf } from './lanes.mjs';
 import { raise } from './questions.mjs';
+import { repoFrom } from './child.mjs';
 
 const DROP = 'Drop it', NOW = 'Do them now', DROP_ALL = 'Drop them', KEEP = 'Leave them parked';
 const open = t => !!t && !settled(t) && !['closed', 'cancelled'].includes(t.intent);
@@ -13,7 +15,7 @@ const open = t => !!t && !settled(t) && !['closed', 'cancelled'].includes(t.inte
 // Returns null when nothing has to be written or asked, so a quiet pass of the controller stays one synchronous step; else a promise.
 export function unstick(db, L, adapters = {}, rules = {}) {
   const todo = [];
-  const moving = applyAnswers(db, adapters, rules, todo);
+  const moving = applyAnswers(db, adapters, rules);
   const all = db.tickets();
   const byId = new Map(all.map(t => [t.id, t]));
   const kids = new Map();
@@ -21,15 +23,24 @@ export function unstick(db, L, adapters = {}, rules = {}) {
   const B = board(db, L, all);
   if (rules.repos?.length) repoRule(db, L, B, { byId, kids, all, moving }, adapters, rules, todo);
   parkedRule(db, L, B, { byId, kids, all }, adapters, rules, todo);
+  labels(db, adapters, todo);
   return todo.length ? (async () => { for (const job of todo) await job(); })() : null;
 }
 
-export function guessRepo(t, { byId, kids }, repos) {
-  const known = r => (repos.includes(r) ? r : null);
-  const parent = byId.get(t.parent);
-  if (parent?.repo) return known(parent.repo);
-  const near = new Set((kids.get(t.parent) ?? []).filter(k => k.id !== t.id && k.repo).map(k => k.repo));
-  return near.size === 1 ? known([...near][0]) : null;
+export const guessRepo = (t, { byId, kids }, repos) => repoFrom(t, byId.get(t.parent), (kids.get(t.parent) ?? []).filter(k => k.id !== t.id), repos);
+
+// A repository the engine set (a guess or his answer, a repo-guess note) goes to the tracker ticket as its repo:<name> label, once:
+// the repo-label note marks it written, and a write that failed is tried again on the next pass. The local board is the database itself.
+function labels(db, adapters, todo) {
+  if (!adapters.tracker?.setRepo) return;
+  for (const e of db.keyed('repo-guess:')) {
+    const t = db.ticket(e.ticket);
+    if (!t?.repo || t.source === 'local' || db.keyed(`repo-label:${t.id}:${t.repo}`).some(x => x.key === `repo-label:${t.id}:${t.repo}`)) continue;
+    todo.push(async () => {
+      await adapters.tracker.setRepo(t.id, t.repo);
+      db.addEntry({ ticket: t.id, kind: 'note', key: `repo-label:${t.id}:${t.repo}`, body: { text: `The ticket now has the repo:${t.repo} label.` } });
+    });
+  }
 }
 
 function repoRule(db, L, B, idx, adapters, rules, todo) {
@@ -38,7 +49,7 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
     const found = guessRepo(t, idx, rules.repos);
     if (found) {
       db.upsertTicket({ id: t.id, source: t.source, repo: found });
-      db.addEntry({ ticket: t.id, kind: 'note', key: `repo-guess:${t.id}`, body: { text: `No repo label: taken as ${found}, from the tickets beside it.` } });
+      db.addEntry({ ticket: t.id, kind: 'note', key: `repo-guess:${t.id}`, body: { text: `No repo label: taken as ${found}, from its text, its parent or the tickets beside it.` } });
       continue;
     }
     if (holdReason(db, t) !== null || !mayMove(t, B, L)) continue;
@@ -111,16 +122,10 @@ async function put(db, ticket, what, set, q, adapters, rules) {
   db.addEntry({ ticket, kind: 'note', key: `unstick:${ticket}:${round}:${what}`, body: { text: set ? `Asked about parked tickets: ${set}` : 'Asked which repository' } });
 }
 
-async function move(db, adapters, id, state, intent) {
-  if (adapters.tracker?.moveTo && db.ticket(id).source !== 'local') {
-    if (!await adapters.tracker.moveTo(id, state)) throw new Error(`no state ${state} for ${id}`);
-  }
-  db.upsertTicket({ id, source: db.ticket(id).source, intent });
-}
-
-// An answered question of these rules takes effect once. A repository is set at once, so this same pass sees it; a move in the
-// tracker is owed work (todo), and its tickets are returned so the rules do not ask about them again meanwhile.
-function applyAnswers(db, adapters, rules, todo) {
+// An answered question of these rules takes effect once. A repository is set at once, so this same pass sees it; a tracker
+// ticket's new intent is a status the push writes and reads back (db.setIntent), and its tickets are returned so the rules do
+// not ask about them again meanwhile.
+function applyAnswers(db, adapters, rules) {
   const moving = new Set();
   for (const e of db.keyed('unstick:')) {
     const [round, what] = e.key.split(':').slice(-2);
@@ -130,17 +135,21 @@ function applyAnswers(db, adapters, rules, todo) {
     if (!a) continue;
     const said = `${a.body.choice ?? ''} ${a.body.text ?? ''}`.trim();
     const mark = () => db.addEntry({ ticket: e.ticket, kind: 'note', key: done, body: { text: `Answered: ${said}` } });
-    const [state, intent] = what === 'parked' && a.body.choice === NOW ? ['Todo', 'open']
-      : (what === 'parked' && a.body.choice === DROP_ALL) || a.body.choice === DROP ? ['Canceled', 'cancelled'] : [];
-    if (!state) {
+    const intent = what === 'parked' && a.body.choice === NOW ? 'open'
+      : (what === 'parked' && a.body.choice === DROP_ALL) || a.body.choice === DROP ? 'cancelled' : null;
+    if (!intent) {
       const repo = what === 'repo' && (rules.repos ?? []).find(r => said.split(/[\s,:]+/).includes(r));
-      if (repo) db.upsertTicket({ id: e.ticket, source: db.ticket(e.ticket).source, repo });
+      if (repo) {
+        db.upsertTicket({ id: e.ticket, source: db.ticket(e.ticket).source, repo });
+        db.addEntry({ ticket: e.ticket, kind: 'note', key: `repo-guess:${e.ticket}`, body: { text: `No repo label: set to ${repo} by the owner's answer.` } });
+      }
       mark();
       continue;
     }
     const ids = what === 'parked' ? setOf(e).split(',').filter(id => db.ticket(id)?.intent === 'held') : [e.ticket];
     for (const id of ids) moving.add(id);
-    todo.push(async () => { for (const id of ids) await move(db, adapters, id, state, intent); mark(); });
+    for (const id of ids) db.setIntent(id, intent, adapters.tracker?.name);
+    mark();
   }
   return moving;
 }

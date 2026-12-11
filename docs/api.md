@@ -149,8 +149,8 @@ POST /api/tickets/T-1/notes
 ```
 
 Answers `201 { key, added: true }`. Send the same `key` again and nothing more is added (`200`, `added: false`).
-Without a key the server makes one. The next tick reads the note as it reads a tracker comment:
-an answer to an open question, a new question, or an instruction.
+Without a key the server makes one. The next tick reads the note as an answer to an open question, a new question, or an
+instruction. A comment on the tracker is never read.
 
 ## Graph writes
 
@@ -198,7 +198,8 @@ its first heading. Read or save it from `GET /api/blobs/:hash?name=<name>`, whic
 agent, and one with fewer than 2 described choices is sent back once. The agent that reads the answer gets the document's text
 with it. An agent whose ticket says no repository change ends its RESULT with `"noChange": true`: no push and no pull
 request follow, and a branch that holds commits is never pushed.
-A question is posted to the tracker each tick while it is open and no `{ "posted": "tracker" }` note (key `qt:<ticket>:<round>`, added when the comment lands) exists, so it lands once. A post that keeps failing, or that the outbound screen refuses, leaves one alarm on its ticket.
+A question is posted to the tracker each tick while it is open and no `{ "posted": "tracker" }` note (key `qt:<ticket>:<round>`, added when the comment lands) exists, so it lands once. A post that keeps failing, or that the outbound screen refuses, leaves one alarm on its ticket. The question asks to be answered in the app.
+Every answer (from the app, the API or chat) is posted under its question on the tracker ticket as `Answer to question <round> on <ticket>: <choice>: <text>`, keyed `a:<ticket>:<round>`, so it lands once. The answer takes effect when it is stored; the post follows at the next tick and is tried again on each tick until it lands, also after a restart. A post that keeps failing leaves one alarm on its ticket.
 
 Answer with a choice, free text, or both:
 
@@ -340,17 +341,16 @@ environment (`OF_LINEAR_WEBHOOK_SECRET`, `OF_GITHUB_WEBHOOK_SECRET`) is used whe
 With webhooks registered, the tracker pull is a slow fallback: once per `webhooks.fallbackMinutes` (default 10),
 reading only what changed since the last pull. A pull request or check on a branch named `<branchPrefix><ticket>`
 is matched to that ticket.
-A failed tracker pull backs off: the next pull waits `pullBackoffSeconds` (default 30) times 2 per failure in a row, at most `pullBackoffMaxMinutes` (default 15); a good pull resets it. The pull cadence is `pullEverySeconds` (default 30, minimum 1).
+A failed tracker pull backs off: the next pull waits `pullBackoffSeconds` (default 30) times 2 per failure in a row, at most `pullBackoffMaxMinutes` (default 15); a good pull resets it. The pull cadence is `pullEverySeconds` (default: the tracker adapter's `pollSeconds`, else 30; minimum 1).
 A hook with no secret set answers `503`; a bad signature, or a Linear `webhookTimestamp` more than 60 seconds off, answers `401`.
 
 | From | Becomes | Key |
 | --- | --- | --- |
 | Linear issue created or updated | `ticket.upsert` | `linear:<identifier>:<updatedAt>` |
-| Linear comment created | `note` | `linear:comment:<id>` |
 | GitHub pull request merged | `pr.merged` | `github:<repo>#<number>:merged` |
 | GitHub check run completed | `check.finished` | `github:<repo>:check:<id>:<conclusion>` |
 
 Anything else answers `202 { ignored: true }`. A taken event answers `200 { added, key }`; the same change sent twice adds it once.
-The keys match the Linear pull, which reads only what changed since its cursor, so a missed webhook is caught on the next pull. A comment the engine wrote itself is never a note. A comment drives a run only when its author owns the tracker key or is in `tracker.commenters`; any other comment is kept as a note.
+The keys match the Linear pull, which reads only what changed since its cursor, so a missed webhook is caught on the next pull. A Linear comment is never read: the webhook asks Linear for issue changes only, and a comment delivery answers `202`. A note the tracker sent before this rule is kept on its ticket and drives nothing.
 A new event wakes the controller at once instead of at the next interval.
 The server listens on 127.0.0.1, so a webhook reaches it through a tunnel or a reverse proxy.
