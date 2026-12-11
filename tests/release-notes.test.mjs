@@ -1,0 +1,72 @@
+// At release, the note of each feature merged since the newest tag (here and in the app) is stamped with the new version,
+// put at the top of the release text, and added on top of the one notes feed. A patch release adds nothing.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { buildRelease, appNotes } from '../scripts/release-notes.mjs';
+import { validate, SCHEMAS } from '../src/schema.mjs';
+
+const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+const pulls = [
+  { number: 190, merged_at: '2026-12-11T05:00:00Z', body: 'Adds export.\n\nKind: feature\nNote: Export a board as CSV\nMotion: .github/notes/export.gif\nAudience: app' },
+  { number: 191, merged_at: '2026-12-11T06:00:00Z', body: 'Kind: fix' },
+  { number: 192, merged_at: '2026-12-11T07:00:00Z', body: 'Kind: feature\nNote: A route that lists runs\nStill: https://example.com/runs.png\nMotion failed: no display' },
+  { number: 193, merged_at: '2026-12-11T04:00:00Z', body: 'Kind: feature' }, // merged before the notes rule: no note, no entry
+];
+const appPulls = [{ number: 40, merged_at: '2026-12-11T06:30:00Z', body: 'Kind: feature\nNote: Pick a theme\nMotion: https://example.com/theme.mp4' }];
+const old = { entries: [{ version: '0.4.0', date: '2026-12-09', line: 'Older power', audience: 'app', media: { kind: 'none' } }] };
+
+test('the release text puts the notes first under their version, and the feed gains them on top, newest first', () => {
+  const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls, appPulls, feed: old });
+  assert.equal(r.text, [
+    "## What's new in v0.5.0", '',
+    '- **Developer:** A route that lists runs [Picture](https://example.com/runs.png)',
+    '- **App:** Pick a theme [Motion](https://example.com/theme.mp4)',
+    '- **App:** Export a board as CSV [Motion](https://github.com/o/r/releases/download/v0.5.0/note-190-export.gif)', ''].join('\n'));
+  assert.deepEqual(r.feed.entries.map(e => [e.version, e.line, e.audience, e.media.kind]), [
+    ['0.5.0', 'A route that lists runs', 'developer', 'still'],
+    ['0.5.0', 'Pick a theme', 'app', 'motion'],
+    ['0.5.0', 'Export a board as CSV', 'app', 'motion'],
+    ['0.4.0', 'Older power', 'app', 'none']]);
+  assert.ok(r.feed.entries.slice(0, 3).every(e => e.date === '2026-12-11'));
+  assert.deepEqual(r.assets, [{ path: '.github/notes/export.gif', name: 'note-190-export.gif' }], 'the committed motion becomes a release asset');
+  assert.deepEqual(validate('notes', r.feed), []);
+});
+
+test('a committed motion missing from the checkout leaves the entry with no media, never a dead link', () => {
+  const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1), exists: () => false });
+  assert.deepEqual(r.feed.entries[0].media, { kind: 'none' });
+  assert.deepEqual(r.assets, []);
+  assert.equal(r.text, "## What's new in v0.5.0\n\n- **App:** Export a board as CSV\n");
+});
+
+test('a patch release adds nothing to the feed and no notes to the release text', () => {
+  const r = buildRelease({ repo: 'o/r', version: '0.4.1', date: '2026-12-11', pulls, appPulls, feed: old });
+  assert.deepEqual(r, { text: '', feed: old, assets: [] });
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.4.1', date: '2026-12-11' }).feed, { entries: [] });
+});
+
+test('the feed shape is schemas/notes.json and the schema refuses a bad entry', () => {
+  assert.equal(SCHEMAS.notes.$id, 'notes');
+  const e = old.entries[0];
+  for (const bad of [{ ...e, version: '0.4.1' }, { ...e, audience: 'admin' }, { ...e, date: '9 Dec' }, { ...e, media: { kind: 'motion' } },
+    { ...e, media: { kind: 'none', url: 'https://x' } }, { ...e, media: { kind: 'motion', url: '.github/notes/a.gif' } }, { ...e, extra: 1 }])
+    assert.ok(validate('notes', { entries: [bad] }).length > 0, JSON.stringify(bad));
+  assert.deepEqual(validate('notes', { entries: [{ ...e, media: { kind: 'motion', url: 'https://example.com/a.gif' } }] }), []);
+});
+
+test('app notes are read from the annotated tags under refs/app-notes/ merged after the newest tag', () => {
+  const refs = [{ ref: 'refs/app-notes/20261211T031000Z-40', sha: 'a' }, { ref: 'refs/app-notes/20261211T031255Z-41', sha: 'b' }, { ref: 'refs/app-notes/junk', sha: 'c' }];
+  const msg = { a: 'Note: Old', b: 'Note: Pick a theme\nMotion: https://example.com/theme.mp4' };
+  const got = appNotes(refs, '2026-12-11T03:12:54Z', sha => msg[sha]);
+  assert.deepEqual(got.map(p => [p.number, p.merged_at]), [[41, '2026-12-11T03:12:55Z']]);
+  const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', appPulls: got });
+  assert.deepEqual(r.feed.entries, [{ version: '0.5.0', date: '2026-12-11', line: 'Pick a theme', audience: 'app', media: { kind: 'motion', url: 'https://example.com/theme.mp4' } }]);
+});
+
+test('the release workflow writes the notes and feed and puts them in the release, the notes above the generated list', () => {
+  const wf = read('.github/workflows/release.yml');
+  assert.match(wf, /node scripts\/release-notes\.mjs --repo "\$GITHUB_REPOSITORY" --version "\$ver" "\$\{tagv\[@\]\}"/);
+  assert.match(wf, /gh release create "\$v" [^\n]*notes\.json notes-assets\/\*[^\n]*--notes-file release-notes\.md --generate-notes/);
+  assert.match(wf, /'scripts\/release-notes\.mjs'/);
+});

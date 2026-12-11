@@ -12,8 +12,9 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/license-MIT-2f6f4e?logo=opensourceinitiative&logoColor=white"></a>
-  <a href="https://www.npmjs.com/package/outcome-factory"><img alt="npm version" src="https://img.shields.io/npm/v/outcome-factory?logo=npm&logoColor=white"></a>
-  <a href="https://www.npmjs.com/package/outcome-factory"><img alt="npm downloads per week" src="https://img.shields.io/npm/dw/outcome-factory?logo=npm&logoColor=white"></a>
+  <a href="../../releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/oficiallyAkshay/outcome-factory?logo=github&logoColor=white"></a>
+  <a href="https://github.com/oficiallyAkshay/clonometer"><img alt="clones of this repository, last seven days and all time" src="https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/oficiallyAkshay/outcome-factory/badges/clones.json&query=$.badge&label=clones&logo=github&logoColor=white"></a>
+  <a href="https://github.com/oficiallyAkshay/clonometer"><img alt="views of this repository, last seven days and all time" src="https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/oficiallyAkshay/outcome-factory/badges/views.json&query=$.badge&label=views&logo=github&logoColor=white"></a>
 </p>
 
 <p align="center">Works with<br>
@@ -41,7 +42,8 @@ Outcome Factory splits the goal into pieces, builds each one, and merges it into
 Needs Node 22.13 or newer, Claude Code signed in, and the GitHub CLI signed in (`gh auth login`).
 
 ```bash
-npm install -g outcome-factory
+gh release download --repo oficiallyAkshay/outcome-factory --pattern '*.tgz'
+npm install -g ./outcome-factory-*.tgz
 outcome-factory init my-factory --repo ~/code/my-app
 cd my-factory
 outcome-factory serve
@@ -61,16 +63,28 @@ outcome-factory goal "Add a dark mode. Done when: every page reads well in dark 
 
 Outcome Factory takes the goals you rank and works each one to done, on your own machine.
 
-- 🧭 **Your order holds.** Each goal runs in the lane of its repository or team, in the order you set. A lane has a fixed number of slots, so you can see what runs and why.
-- 🔁 **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts.
-- 🙋 **It asks, you decide.** A question comes with options and a recommendation. Only the branch that needs your answer waits.
+- ✅ **Done when, line by line.** Each goal lists what done means. A line holds the tickets that serve it and is checked as soon as they finish. The goal closes only after one last review of the whole.
+- 🗺️ **One graph of all your work.** Every goal sits on one map, in the work stream of its repository, with what waits on what. Work starts only when everything upstream of it is done.
+- 🙋 **Questions with pictures.** A question gives one choice for each thing, says what each choice changes, and can show labelled pictures. A no with a note sends the work back. You never get the same pick twice.
+- 📝 **Plans with versions.** A plan reaches you only after three clean reviews. Each version (v1, v2) is named in its approval question and carried to the tickets built from it.
+- 🔄 **Live Linear sync.** Link changes arrive within 10 seconds and everything else within 15 minutes. Linear's default statuses work with no settings, and each status the engine writes is read back so the tracker wins.
+- 🔁 **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts. A failed run asks you "Try again" or "Drop it".
 - 🧰 **Bring your own tools.** Your tracker, your code host, your coding agents, your chat, on your machine.
-- 📖 **Small enough to read.** About 6,800 lines in 49 files, no dependencies.
+- 📖 **Small enough to read.** About 8,300 lines in 47 files, no dependencies.
 
-## Lanes
+<p align="center"><img alt="The graph: demo goals in three work streams (games, apps, everything else), each card with its Done when lines and a badge for each open question" src="assets/readme/graph.png" width="900"></p>
 
-A lane is a row: a filter (repositories or tracker teams) and a fixed number of slots. One catch-all lane takes the rest.
-Pools run triage and review for every lane. Inside a lane, goals go in your order; one goal waits on another only through a blocker.
+<table>
+  <tr>
+    <td width="50%"><img alt="One demo goal card: an endless runner for the offline page, with four Done when lines, two met at review and two with no ticket yet" src="assets/readme/outcome-card.png"></td>
+    <td width="50%"><img alt="A demo question: which home-screen widget design ships, with a suggested choice, its pros and cons, and two labelled pictures for each choice" src="assets/readme/question.png"></td>
+  </tr>
+</table>
+
+## Work streams
+
+A work stream (a lane in the config) is a row: a filter (repositories or tracker teams) and a fixed number of slots. One catch-all work stream takes the rest.
+Pools run triage and review for every work stream. Inside a work stream, goals go in your order; one goal waits on another only through a blocker.
 The fields are in the [config README](template/README.md#a-lane).
 
 ## Fit
@@ -86,7 +100,7 @@ Look elsewhere when:
 - You want to drive several coding agents by hand from one terminal: [smtg-ai/claude-squad](https://github.com/smtg-ai/claude-squad) does that.
 - You want a board to plan and review each agent's diff yourself: [BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban) does that.
 
-On a Mac, the app is all you need. From a terminal, it needs Node 22.13 or newer on a Mac or a Linux machine: install it from npm as the outcome-factory package, then follow [CONTRIBUTING](.github/CONTRIBUTING.md) to write your first config.
+On a Mac, the app is all you need. From a terminal, it needs Node 22.13 or newer on a Mac or a Linux machine: install the package from the latest GitHub release, then follow [CONTRIBUTING](.github/CONTRIBUTING.md) to write your first config.
 
 ## How it compares
 
@@ -97,7 +111,7 @@ On a Mac, the app is all you need. From a terminal, it needs Node 22.13 or newer
 | Resume after a crash | ✅ | ❌ | ❌ |
 | Questions to you | Chat | ❌ | ❌ |
 | Coding agents | Any CLI | Any CLI | Ten presets |
-| Installation | npm | Homebrew | npm |
+| Installation | Mac app or release package | Homebrew | npm |
 
 ## Security and limits
 

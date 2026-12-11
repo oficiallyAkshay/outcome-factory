@@ -161,6 +161,15 @@ Answers `201 { key, added: true }`. Send the same `key` again and nothing more i
 Without a key the server makes one. The next tick reads the note as an answer to an open question, a new question, or an
 instruction. A comment on the tracker is never read.
 
+## What's new
+
+`GET /api/notes?since=1.4.0` answers `{ entries }`: the notes feed of the newest release (shape: `schemas/notes.json`), app and engine
+notes, newest first, with only the entries of versions newer than `since`. Without `since`, every entry. Each entry holds `version`,
+`date`, `line` (the note), `audience` (`app` or `developer`) and `media` (`{ kind: "motion" | "still", url }` or `{ kind: "none" }`).
+The app keeps the version it last showed and sends it as `since`, so it shows what is new since it was last opened. The engine reads
+the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
+or no feed answers an empty list; a `since` that is not a version is `400`, a failed read `502`, an engine with no updater `409`.
+
 ## Graph writes
 
 - `PUT /api/tickets/:id/pause` with `{ "paused": true }` or `{ "paused": false }` pauses or starts a ticket or an outcome. A paused outcome holds every ticket under it, at any depth (`explain` says `paused: its outcome <id>`); runs already going finish. The field is the engine's: any source's ticket accepts it, and a tracker pull never clears it. A paused ticket carries `paused: true`; the field is absent otherwise. 400 when `paused` is not true or false; 404 when the ticket is unknown.
