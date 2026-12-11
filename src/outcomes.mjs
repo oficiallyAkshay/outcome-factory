@@ -52,7 +52,7 @@ export function keyLines(db, { parentJob = REVIEW_JOB } = {}) {
   for (const t of all) {
     if (settled(t) || isGate(t) || !(parents.has(t.id) || t.job === parentJob)) continue;
     const lines = db.lines(t.id);
-    if (lines.length && lines.some(l => !l.key)) db.rebody(t.id, stampKeys(t.body));
+    if (lines.length) db.rebody(t.id, stampKeys(t.body)); // a line with no key gets one; a line with its key twice gets one (rebody skips an unchanged text)
   }
   for (const { id } of all) {
     const t = db.ticket(id);

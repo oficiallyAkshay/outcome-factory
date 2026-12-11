@@ -84,7 +84,10 @@ export function stageFacts(raw, ids = null) {
 // without one). A child ticket ties to the line by that key in its title (tieOf).
 export const doneWhenDetail = body => items(String(body ?? '').split('\n')).map(x => ({ text: x.text, detail: x.detail, key: x.key }));
 const KEY = '[a-z0-9][a-z0-9-]*[a-z0-9]';
-const LINE_KEY = new RegExp(`^(.*?)\\s*\\[(${KEY})\\]$`), TITLE_KEYS = new RegExp(`\\[(${KEY})\\]`, 'g');
+// A tracker may store the brackets escaped (Linear writes `\[key\]`): an escaped key is the same key. Several keys at the end of
+// a line (a stamp that did not see an escaped key, live 2026-12-11) read as the first one; stampKeys writes that line back with one.
+const LINE_KEY = new RegExp(`^(.*?)((?:\\s*\\\\?\\[${KEY}\\\\?\\])+)$`), ONE_KEY = new RegExp(`\\\\?\\[(${KEY})\\\\?\\]`, 'g');
+const TITLE_KEYS = new RegExp(`\\[(${KEY})\\]`, 'g');
 // The line keys a title names, each once.
 export const titleKeys = title => [...new Set([...String(title ?? '').matchAll(TITLE_KEYS)].map(m => m[1]))];
 // The title with its keys taken off and `key` put at the end (no key: only taken off).
@@ -105,6 +108,8 @@ export function stampKeys(body) {
   const taken = new Set(its.map(x => x.key).filter(Boolean));
   let changed = false;
   for (const it of its.filter(x => !x.key)) { const k = deriveKey(it.text, taken); taken.add(k); rows[it.i] = `${rows[it.i].trimEnd()} [${k}]`; changed = true; }
+  // A line that ends with its key more than once is written back with one; one key, escaped or not, is left as it is.
+  for (const it of its.filter(x => x.keys > 1)) { rows[it.i] = rows[it.i].replace(LINE_KEY, (_, before) => `${before} [${it.key}]`); changed = true; }
   return changed ? rows.join('\n') : String(body ?? '');
 }
 // How a child ties to its outcome's lines: one known key in its title gives { line }; a title with no key, an unknown key or
@@ -132,7 +137,7 @@ function items(rows) {
   for (let i = at + 1; i < rows.length; i++) {
     if (/^\s*#/.test(rows[i]) || (out.length && !rows[i].trim())) break;
     const m = rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?(.+?)\s*$/);
-    if (m) { const k = m[2].match(LINE_KEY); out.push({ i, text: k ? k[1] : m[2], key: k ? k[2] : null, detail: null }); }
+    if (m) { const k = m[2].match(LINE_KEY), keys = k ? [...k[2].matchAll(ONE_KEY)].map(x => x[1]) : []; out.push({ i, text: k ? k[1] : m[2], key: keys[0] ?? null, keys: keys.length, detail: null }); }
     else if (out.length && /^\s+\S/.test(rows[i]) && !/^\s*\d+[.)]\s/.test(rows[i])) {
       const last = out[out.length - 1];
       last.detail = last.detail ? `${last.detail} ${rows[i].trim()}` : rows[i].trim();

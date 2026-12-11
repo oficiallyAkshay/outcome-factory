@@ -146,3 +146,28 @@ test('keys are made from the first words, unique in the text, and a title key is
   assert.deepEqual(tieOf('Fix [x] thing', [{ line: 1, key: 'fix' }]), { line: null, flag: 'none' }, 'a one-letter bracket is no key');
   assert.deepEqual(tieOf('Anything', [{ line: 1, key: null }]), { line: null, flag: null }, 'an outcome with no keys yet flags nothing');
 });
+
+test('a key the tracker stored escaped is the same key, so no second key is stamped (live 2026-12-11: Linear wrote \\[key\\] and each tick added one)', () => {
+  const body = 'Goal.\n\n## Done when\n- [ ] Linear wins \\[linear-wins\\]\n      Your change in Linear is kept.\n- [ ] Plain [plain-key]\n';
+  assert.deepEqual(doneWhenDetail(body).map(l => [l.text, l.key]), [['Linear wins', 'linear-wins'], ['Plain', 'plain-key']]);
+  assert.equal(stampKeys(body), body, 'nothing to write');
+});
+
+test('a line that carries its key several times is written back with one, and the result is stable when the tracker escapes it again', () => {
+  const body = 'Goal.\n\n## Done when\n- [ ] Versions pick themselves \\[versions-pick\\] \\[versions-pick\\] \\[versions-pick\\]\n      Detail.\n- [ ] No key yet\n';
+  assert.deepEqual(doneWhenDetail(body).map(l => [l.text, l.key]), [['Versions pick themselves', 'versions-pick'], ['No key yet', null]]);
+  const once = stampKeys(body);
+  assert.equal(once, 'Goal.\n\n## Done when\n- [ ] Versions pick themselves [versions-pick]\n      Detail.\n- [ ] No key yet [no-key-yet]\n');
+  const escaped = once.replace(/\[([a-z0-9-]+)\]/g, '\\[$1\\]');
+  assert.equal(stampKeys(escaped), escaped, 'the escaped text the tracker sends back needs no write');
+});
+
+test('keyLines heals an outcome whose lines all have keys but one carries it twice', () => {
+  const db = open(':memory:');
+  outcome(db, 'Goal.\n\n## Done when\n- Linear wins \\[linear-wins\\] \\[linear-wins\\]\n- Rebuilt database recovers ties \\[rebuilt-ties\\]\n');
+  db.upsertTicket({ id: 'C-1', source: 'linear', parent: 'G', title: 'Read titles on pull [rebuilt-ties]', job: 'build', intent: 'open' });
+  keyLines(db);
+  assert.equal(db.ticket('G').body, 'Goal.\n\n## Done when\n- Linear wins [linear-wins]\n- Rebuilt database recovers ties \\[rebuilt-ties\\]\n');
+  keyLines(db);
+  assert.equal(db.ticket('G').body, 'Goal.\n\n## Done when\n- Linear wins [linear-wins]\n- Rebuilt database recovers ties \\[rebuilt-ties\\]\n', 'a second pass writes nothing');
+});
