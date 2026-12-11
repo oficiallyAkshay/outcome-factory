@@ -255,16 +255,34 @@ test('GET /api/lanes gives the key, each lane and pool, its slots and how many r
   } finally { srv.close(); }
 });
 
-test('PUT /api/lanes refuses a file with a lane by outcomes', async () => {
+test('PUT /api/lanes saves repositories on a file whose lanes list outcomes, and keeps the outcomes, modes, slots and the catch-all', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-lanes-'));
   const file = join(dir, 'outcome-factory.json');
-  writeFileSync(file, JSON.stringify({ lanes: [{ id: 'ops', outcomes: ['G-1'], slots: 1 }, { id: 'rest', catchAll: true, slots: 1 }] }));
+  writeFileSync(file, JSON.stringify({ slots: 4, lanes: [
+    { id: 'ops', slots: 6, mode: 'off', outcomes: ['G-1', 'G-2'], rank: 2 },
+    { id: 'web', slots: 3, mode: 'live', outcomes: ['G-3'] },
+    { id: 'rest', catchAll: true, slots: 6, mode: 'off' },
+  ] }));
   const { srv, base } = await serve(open(), { ...LANES, configFile: file });
   try {
-    const lost = await put(base, '/api/lanes', { key: 'repo', lanes: [{ id: 'ops', values: [], slots: 1 }, { id: 'rest', values: [], slots: 1, catchAll: true }] });
+    const r = await put(base, '/api/lanes', { key: 'repo', lanes: [
+      { id: 'ops', values: ['ops-tools'], slots: 6 }, { id: 'web', values: [], slots: 3 }, { id: 'rest', values: [], slots: 6, catchAll: true }] });
+    assert.equal(r.status, 200, await r.clone().text());
+    assert.deepEqual((await r.json()).lanes.map(l => [l.id, l.values, l.mode]), [['ops', ['ops-tools'], 'off'], ['web', [], 'live'], ['rest', [], 'off']]);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes, [
+      { id: 'ops', key: 'repo', values: ['ops-tools'], slots: 6, outcomes: ['G-1', 'G-2'], rank: 2, mode: 'off' },
+      { id: 'web', slots: 3, outcomes: ['G-3'], mode: 'live' },
+      { id: 'rest', catchAll: true, slots: 6, mode: 'off' },
+    ]);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).slots, 4, 'lanes by outcomes share the machine total, so it stays');
+    const clash = await put(base, '/api/lanes', { key: 'repo', lanes: [
+      { id: 'ops', values: ['x'], slots: 6 }, { id: 'web', values: ['x'], slots: 3 }, { id: 'rest', values: [], slots: 6, catchAll: true }] });
+    assert.equal(clash.status, 400);
+    assert.match((await clash.json()).error, /value x is in lanes ops and web/);
+    const lost = await put(base, '/api/lanes', { key: 'repo', lanes: [{ id: 'ops', values: [], slots: 6 }, { id: 'rest', values: [], slots: 6, catchAll: true }] });
     assert.equal(lost.status, 400);
-    assert.match((await lost.json()).error, /lane ops is a lane by outcomes/);
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes[0].outcomes, ['G-1']);
+    assert.match((await lost.json()).error, /lane web lists outcomes \(G-3\)/);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes[1].outcomes, ['G-3']); // a refused body writes nothing
   } finally { srv.close(); }
 });
 

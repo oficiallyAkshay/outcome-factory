@@ -2108,7 +2108,7 @@
         }
       },
       "put": {
-        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. A file with a lane by outcomes answers 400.",
+        "summary": "Save the lanes and pools to the config file. The body is GET /api/lanes without used. Each lane keeps its listed outcomes, rank, min, jobs, description, abilities and mode from the file. Dropping a lane that lists outcomes answers 400.",
         "security": [
           {
             "bearer": []

@@ -149,14 +149,20 @@ export function saveLanes(file, body) {
   if (!Array.isArray(body.lanes)) throw httpError(400, 'lanes must be a list');
   const raw = JSON.parse(readFileSync(path, 'utf8'));
   const old = Object.fromEntries([...(raw.lanes ?? []), ...(raw.pools ?? [])].map(x => [x.id, x]));
-  // A lane by outcomes cannot be written as a row without losing its outcomes, rank, min and jobs, and its outcomes would have no lane.
-  for (const l of raw.lanes ?? []) if (l.outcomes?.length) throw httpError(400, `lane ${l.id} is a lane by outcomes: edit the config file, this editor would drop its outcomes`);
-  const keep = id => Object.fromEntries(['description', 'abilities', 'mode'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
+  // The editor sends repositories (or teams) and slots. What it does not show is kept from the file: a lane's listed
+  // outcomes, rank, min, jobs, description, abilities and mode. A lane that lists outcomes cannot be dropped: they would lose their lane.
+  const keep = id => Object.fromEntries(['outcomes', 'rank', 'min', 'jobs', 'description', 'abilities', 'mode'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
+  const sent = new Set(body.lanes.map(l => l?.id));
+  const gone = (raw.lanes ?? []).find(l => l.outcomes?.length && !sent.has(l.id));
+  if (gone) throw httpError(400, `lane ${gone.id} lists outcomes (${gone.outcomes.join(', ')}): move them to another lane in the config file before removing it`);
   const other = body.lanes.find(l => l?.key !== undefined && l.key !== body.key);
   if (other) throw httpError(400, `lanes mix key kinds: ${body.key} and ${other.key}; use one kind per install`);
-  raw.lanes = body.lanes.map(l => ({ id: l?.id, ...(l?.catchAll ? { catchAll: true } : { key: body.key, values: l?.values }), slots: l?.slots, ...keep(l?.id) }));
+  // A lane by outcomes with no values stays one: no key and no empty list is written into it.
+  const filter = l => (l?.values?.length || !old[l?.id]?.outcomes?.length ? { key: body.key, values: l?.values } : {});
+  raw.lanes = body.lanes.map(l => ({ id: l?.id, ...(l?.catchAll ? { catchAll: true } : filter(l)), slots: l?.slots, ...keep(l?.id) }));
   raw.pools = (body.pools ?? []).map(p => ({ id: p?.id, jobs: p?.jobs, slots: p?.slots, ...keep(p?.id) }));
-  delete raw.slots; // the machine total is the sum of the slots
+  // The machine total is the sum of the slots, except that lanes by outcomes share the total the file sets: it stays.
+  if (!raw.lanes.some(l => !l.catchAll && l.outcomes?.length)) delete raw.slots;
   try { assertValid('config', raw); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
   const problems = checkLanes(raw.lanes, raw.pools);
   if (problems.length) throw httpError(400, problems.join('; '), { details: problems });
