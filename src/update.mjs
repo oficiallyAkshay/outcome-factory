@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validate } from './schema.mjs';
 
 const NPM_TIMEOUT = 5 * 60_000; // the one runner below is async: the API and the tick keep running while npm, tar or init works
 const run = (c, a, o) => new Promise(ok => execFile(c, a, o, (error, stdout, stderr) => ok({ status: error ? (error.code ?? 1) : 0, error, stdout, stderr })));
@@ -41,6 +42,23 @@ export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
   const asset = (rel.assets ?? []).find(a => /^outcome-factory-.*\.tgz$/.test(a.name));
   return asset ? { version: String(rel.tag_name).replace(/^v/, ''), tarball: asset.browser_download_url, ...(/^sha256:[0-9a-f]{64}$/.test(asset.digest) && { digest: asset.digest.slice(7) }) } : null;
 }
+
+// The notes feed (schemas/notes.json) of the newest release: app and engine notes, newest first, which the release
+// workflow carries from release to release (scripts/release-notes.mjs). Null when there is no repository, release or feed.
+export async function notesFeed({ repo = REPO, fetchImpl = fetch } = {}) {
+  if (!repo) return null;
+  const res = await fetchImpl(`https://github.com/${repo}/releases/latest/download/notes.json`, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`the notes feed answer was ${res.status}`);
+  const feed = await res.json();
+  const errors = validate('notes', feed);
+  if (errors.length) throw new Error(`the notes feed does not fit its schema: ${errors[0].path} ${errors[0].message}`);
+  return feed;
+}
+
+// The entries of a feed newer than a version (all when since is null), newest first.
+export const notesSince = (feed, since = null) =>
+  (feed?.entries ?? []).filter(e => since === null || compare(e.version, since) > 0).sort((a, b) => compare(b.version, a.version));
 
 async function globalInstall({ root = ROOT, exec = run } = {}) {
   const r = await exec('npm', ['root', '-g'], { encoding: 'utf8', timeout: NPM_TIMEOUT });
