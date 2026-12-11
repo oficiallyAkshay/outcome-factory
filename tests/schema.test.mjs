@@ -187,6 +187,8 @@ test('schema: exclusiveMinimum and anyOf are enforced (zero minutes, non-string 
   assert.ok(has(errs('config', { limits: { recheckMinutes: 0 } }), '$.limits.recheckMinutes', 'not above'));
   assert.ok(has(errs('config', { limits: { stepTimeoutMinutes: 0 } }), '$.limits.stepTimeoutMinutes', 'not above'));
   assert.ok(has(errs('config', { update: { everyHours: 0 } }), '$.update.everyHours', 'not above'));
+  assert.ok(has(errs('config', { update: { everyMinutes: 1 } }), '$.update.everyMinutes', 'below 5'), 'a check more often than every 5 minutes is refused');
+  assert.deepEqual(errs('config', { update: { everyMinutes: 15 } }), []);
   assert.ok(has(errs('config', { adapters: { agent: { timeout: 0 } } }), '$.adapters.agent.timeout', 'not above'));
   assert.deepEqual(errs('config', { limits: { recheckMinutes: 0.5 } }), []);
   assert.ok(errs('config', { adapters: { tracker: { kind: 'linear', team: [1, 2] } } }).length > 0);

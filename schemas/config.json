@@ -15,7 +15,7 @@
  "pools":{"x-reload":"live","type":"array","items":{"$ref":"pool"}},
  "tools":{"x-reload":"job","type":"string","minLength":1,"maxLength":1000},
  "companions":{"x-reload":"job","type":"object","additionalProperties":false,"properties":{"agent":{"type":["string","null"],"minLength":1,"maxLength":100},"logins":{"type":["string","null"],"minLength":1,"maxLength":100},"cleanup":{"type":["string","null"],"minLength":1,"maxLength":100},"resources":{"type":["string","null"],"minLength":1,"maxLength":100}}},
- "update":{"x-reload":"live","type":"object","additionalProperties":false,"properties":{"auto":{"type":"boolean"},"everyHours":{"type":"number","exclusiveMinimum":0,"maximum":500}}},
+ "update":{"x-reload":"live","type":"object","additionalProperties":false,"properties":{"auto":{"type":"boolean"},"everyHours":{"type":"number","exclusiveMinimum":0,"maximum":500},"everyMinutes":{"type":"number","minimum":5,"maximum":30000}}},
  "strays":{"x-reload":"live","type":"object","additionalProperties":false,"properties":{"everyHours":{"type":"number","exclusiveMinimum":0,"maximum":500}}},
  "pullEverySeconds":{"x-reload":"live","type":"number","minimum":1,"maximum":2000000},
  "pullBackoffSeconds":{"x-reload":"live","type":"number","minimum":0,"maximum":2000000,"default":30},
