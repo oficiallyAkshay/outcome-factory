@@ -13,7 +13,7 @@ import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason } fro
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, settleClosedAsk } from './questions.mjs';
-import { waitsOnJoin } from './failure.mjs';
+import { waitsOnJoin, askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal } from './outcomes.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
@@ -155,14 +155,32 @@ export function createController(db, cfg) {
       else n = db.alarm({ key: `start:${runId}` });
       if (n >= pol('startFails')) {
         const error = `job ${runId} died ${n} times ${wrote ? 'on a local fault' : 'before any step wrote'} (${signal ?? code})`;
-        if (db.moveRun(runId, ['running'], 'failed')) db.addEntry({ ticket: run.ticket, kind: 'finding', body: { state: 'failed', error } });
         log(error);
+        askStartFail(run, error);
       } else {
         const wait = backoff(n, pol('stepBackoff'), pol('stepBackoffMax'));
         db.moveRun(runId, ['running'], 'running', { claimUntil: n ? db.now() + wait : 0 });
         log(`${runId} job ended (${signal ?? code}); resumes ${n ? `in ${Math.round(wait / 1000)} s` : 'next tick'}`);
       }
     }
+  }
+
+  // A job that keeps dying at start asks the owner like a failed step (src/failure.mjs): the run waits on "Try again" or "Drop it",
+  // and only "Drop it" ends it as failed. The step is held first, so a question that cannot be stored still waits, with an alarm.
+  function askStartFail(run, error) {
+    let rb; try { rb = db.runbookOf(run.id) ?? runbooks[run.job]; } catch {} // a runbook that cannot load names no step
+    const sid = db.runSteps(run.id).filter(s => ['failed', 'running', 'waiting'].includes(s.state)).at(-1)?.id ?? (rb?.steps?.[0] ? `${rb.id}/${rb.steps[0].id}` : `${run.job}/runbook`);
+    const at = { ticket: run.ticket, run: run.id, sid, error };
+    const word = heldFailure(db, at);
+    db.clearAlarm(`start:${run.id}`); // a "Try again" counts its starts again
+    if (word === 'drop') { db.moveRun(run.id, ['running'], 'failed'); return; }
+    if (word === 'ask') db.setStep(run.id, sid, 'waiting', { failure: { error, kind: null, class: null } });
+    db.moveRun(run.id, ['running'], 'waiting');
+    if (word !== 'ask') return;
+    const key = `start-ask:${run.id}`;
+    chores.set(key, askFailure(db, at, adapters, rules)
+      .catch(e => { log(`${run.id} failure not asked: ${e.message ?? e}`); try { holdFailure(db, at, e); } catch {} })
+      .finally(() => { chores.delete(key); try { db.wake(); } catch {} }));
   }
 
   function signal(child, sig, group) {

@@ -8,6 +8,7 @@ import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
 import { stageOf, stageFacts, openQuestionRows, doneWhenDetail, OPEN_RUN } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
+import { withAsked } from './roles.mjs';
 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
@@ -340,7 +341,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels, roles=excluded.roles`)
-        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels), JSON.stringify(m.roles ?? []));
+        .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels), JSON.stringify(withAsked(m.roles ?? [], m)) /* a ticket whose text asks the owner is his to review, however it was filed */);
       if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body));
       api.refreshStage(t.id);
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
@@ -458,21 +459,33 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     dropPendingLine: id => api.kvDelete(`pendingLine:${id}`),
     prunePendingLines() { for (const k of api.kvKeys('pendingLine:')) api.pendingLine(k.slice('pendingLine:'.length)); },
+    // An outcome's Done-when lines, read again from its text. A line is matched to a stored one by its text (two that read alike
+    // pair in order), so a line that moved keeps its state, evidence and the tickets that serve it; a reworded line is a new open
+    // line, and a removed one drops the ticket references to it.
     readLines(outcome, lines) {
       api.tx(() => {
-        lines.forEach((l, i) => {
+        const old = api.lines(outcome), used = new Set(), moved = new Map();
+        const next = lines.map((l, i) => {
           const { text, detail = null } = typeof l === 'string' ? { text: l } : l;
-          st(`INSERT INTO lines (outcome,line,text,detail) VALUES (?,?,?,?) ON CONFLICT(outcome,line) DO UPDATE
-            SET text=excluded.text, detail=excluded.detail, state=CASE WHEN text IS excluded.text THEN state ELSE 'open' END,
-            value=CASE WHEN text IS excluded.text THEN value END, evidence=CASE WHEN text IS excluded.text THEN evidence END,
-            run=CASE WHEN text IS excluded.text THEN run END, at=CASE WHEN text IS excluded.text THEN at END
-            WHERE text IS NOT excluded.text OR detail IS NOT excluded.detail`).run(outcome, i + 1, text, detail);
+          const was = old.find(o => o.text === text && !used.has(o.line));
+          if (was) { used.add(was.line); moved.set(was.line, i + 1); }
+          return { ...(was ?? { state: 'open', value: null, evidence: null, run: null, at: null }), line: i + 1, text, detail };
         });
+        const COLS = ['line', 'text', 'detail', 'state', 'value', 'evidence', 'run', 'at'];
+        for (const n of next) {
+          const cur = old.find(o => o.line === n.line);
+          if (cur && COLS.every(c => cur[c] === n[c])) continue;
+          st(`INSERT INTO lines (outcome,${COLS}) VALUES (?,${COLS.map(() => '?')}) ON CONFLICT(outcome,line) DO UPDATE
+            SET ${COLS.slice(1).map(c => `${c}=excluded.${c}`)}`).run(outcome, ...COLS.map(c => n[c]));
+        }
         st('DELETE FROM lines WHERE outcome=? AND line>?').run(outcome, lines.length);
-        // A ticket's line that falls past the end goes (a list keeps the lines that remain).
+        // Each ticket's line follows its line to where it moved; a line that is gone drops out (a list keeps the lines that remain).
+        // A line set before the outcome had any stored lines has nothing to follow: it stays while the outcome has that many lines.
+        const to = n => (old.some(o => o.line === n) ? moved.get(n) : n <= lines.length ? n : undefined);
         for (const t of st('SELECT id, line FROM tickets WHERE coalesce(outcome,parent)=? AND line IS NOT NULL').all(outcome)) {
-          const all = lineList(typeof t.line === 'string' ? t.line.split(',').map(Number) : t.line), keep = all.filter(n => n <= lines.length);
-          if (keep.length !== all.length) st('UPDATE tickets SET line=? WHERE id=?').run(lineStore(keep), t.id);
+          const all = lineList(typeof t.line === 'string' ? t.line.split(',').map(Number) : t.line);
+          const kept = lineList(all.map(to).filter(Boolean));
+          if (lineStore(kept) !== lineStore(all)) st('UPDATE tickets SET line=? WHERE id=?').run(lineStore(kept), t.id);
         }
         changed('line');
       });

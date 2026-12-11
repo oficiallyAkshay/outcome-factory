@@ -1,6 +1,7 @@
 // One way to file a child ticket, for a review that wants more work and for a workflow that files tickets.
 import { privateWords, screenText } from './screen.mjs';
 import { cleared } from './questions.mjs';
+import { asksOwner } from './roles.mjs';
 
 // A stop raises its question on the parent.
 // A child ticket goes to the tracker, which is private: with screen.tracker false (the owner's tracker) its words are not screened.
@@ -19,9 +20,9 @@ export async function fileChild(db, adapters, parent, spec) {
   if (had) return had.body.id;
   // A ticket filed under an outcome carries its repository: its own, else its parent's (a filed ticket with no repo label gets no job and never runs;
   // OSS-1987, 1995, 1996, 1997). A gate, and a head over several repositories (noRepo), have none. A ticket meant for the owner's look
-  // ("Owner review: yes" in its text, or a parent for his look) carries the owner-review role.
+  // (its text asks him, src/roles.mjs asksOwner, or a parent for his look) carries the owner-review role.
   const repo = t.kind === 'gate' || t.noRepo ? null : t.repo ?? db.ticket(place)?.repo ?? db.ticket(parent)?.repo ?? null;
-  const reviewed = /^\s*Owner review:\s*yes\b/im.test(t.body ?? '') || db.ticket(parent)?.roles?.includes('owner-review');
+  const reviewed = asksOwner(t) || db.ticket(parent)?.roles?.includes('owner-review');
   const roles = t.roles?.length ? t.roles : reviewed && t.kind !== 'gate' ? ['owner-review'] : [];
   const made = await adapters.tracker.create({ ...t, ...(repo ? { repo } : {}), ...(roles.length ? { roles } : {}), parent: place, ...(under === undefined ? {} : { teamFrom: parent }), key });
   // line: the parent's Done-when line the child serves. The tracker does not keep it, so it is stored here, also on a

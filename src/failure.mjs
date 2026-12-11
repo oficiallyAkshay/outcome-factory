@@ -59,6 +59,7 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
     db.setStep(run, sid, 'waiting', { failure, asked: round });
     return { round, fresh: !before };
   });
+  try { db.clearAlarm(`engine:ask:${run}`); } catch {} // the question is stored: an alarm that it could not be goes
   if (made.joins) {
     db.addEntry({ ticket, kind: 'note', key: `joins:${run}:${sid}:${made.joins.ticket}:${made.joins.round}`, body: { text: `The same fault stopped ${made.joins.ticket}. This ticket waits on question ${made.joins.round} there and takes its answer.` } });
     return { state: 'waiting', step: sid, joins: made.joins };
@@ -81,4 +82,27 @@ export function failureAnswer(db, ticket, out) {
   const body = q?.body ?? {};
   const choice = choiceOf(body, a.body) ?? (() => { const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' ')); return found.length === 1 ? found[0] : null; })();
   return { [choice === DROP ? 'drop' : 'again']: true, words: wordsOf(body, a.body), choice, where };
+}
+
+// A failure whose question could not be stored never ends the run as failed (only "Drop it" cancels, owner, 2026-12-10): the step
+// waits with its failure and no question, the next pass asks again, and one engine alarm names the fault.
+export function holdFailure(db, { ticket, run, sid, error, kind, class: cls, failed }, why, alarms = db) {
+  try { alarms.alarm({ key: `engine:ask:${run}`, ticket, text: `the failure of ${ticket} could not be asked, the run waits and asks again: ${String(why?.message ?? why).slice(0, 300)}` }); } catch {}
+  const held = db.step(run, sid)?.output;
+  if (!(held?.failure && (held.asked != null || held.joins))) db.setStep(run, sid, 'waiting', { failure: { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : {}) } });
+  return { state: 'waiting', step: sid };
+}
+
+// A failure found outside a step's own work (a job that keeps dying at start, a run with no runbook) asks like a failed step.
+// The owner's word on the step it holds: 'drop' ("Drop it": the step is failed and dropped, the caller ends the run), 'wait'
+// (his question is still open) or 'ask' (no question yet, or "Try again" and it broke again).
+export function heldFailure(db, { ticket, run, sid }) {
+  const out = db.step(run, sid)?.output;
+  if (!out?.failure || (out.asked == null && !out.joins)) return 'ask';
+  const said = failureAnswer(db, ticket, out);
+  if (!said) return 'wait';
+  if (!said.drop) return 'ask';
+  db.setStep(run, sid, 'failed', { ...out.failure, dropped: true });
+  db.addEntry({ ticket, kind: 'finding', body: { kind: 'fatal', class: 'other', state: 'failed', step: sid, error: out.failure.error, dropped: true } });
+  return 'drop';
 }

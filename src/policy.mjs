@@ -14,7 +14,7 @@ export const DEFAULT_LIMITS = {
   stepBackoffSeconds: 15,  // the wait after a step's first short fault; it doubles with each fault in a row
   stepBackoffMaxMinutes: 15, // the longest such wait
   sweepLookbackHours: 24,  // the first sweep of an engine that never swept looks back this far for runs that ended outside their job
-  startFails: 5,           // a job that dies this many times before any step wrote fails its run
+  startFails: 5,           // a job that dies this many times before any step wrote asks the owner: Try again or Drop it
   cancelKillSeconds: 15,   // a job that has not stopped this long after a cancel is killed
   jobKillSeconds: 5,       // a job that sees a cancel by itself kills its group after this long
   callSeconds: 120,        // a tick's adapter call, a gh or git read, a worktree's fetch of the remote, and an agent interpret call end after this long

@@ -13,7 +13,7 @@ import { isDocument, keepDocument, documentsOf, lostDocument } from './documents
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
-import { askFailure, failureAnswer } from './failure.mjs';
+import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
@@ -94,6 +94,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (shouldStop()) return { state: 'interrupted', step: sid };
     // A failed step waits on the owner (src/failure.mjs): "Drop it" ends the run, any other answer runs the step again with his words.
     if (prior?.state === 'waiting' && prior.output?.failure) {
+      // A failure whose question could not be stored (executeRun) is asked now.
+      if (prior.output.asked == null && !prior.output.joins) return askFailure(db, { ticket: ticket.id, run, sid, ...prior.output.failure }, adapters, rules);
       const said = failureAnswer(db, ticket.id, prior.output);
       if (!said) return { state: 'waiting', step: sid, ...(prior.output.joins ? { joins: prior.output.joins } : { asked: prior.output.asked }) };
       const { failure } = prior.output;
@@ -490,8 +492,18 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   if (!run || !ticket) return { state: 'failed', error: `no run ${runId}` };
   const runbook = db.runbookOf(runId) ?? engine.runbooks?.[run.job]; // the run's own copy first
   if (!runbook) {
-    finishRun(db, runId, 'failed'); log(`no runbook ${run.job}`);
-    return { state: 'failed', error: `no runbook ${run.job}` };
+    // No runbook asks the owner like a failed step (src/failure.mjs): only his "Drop it" ends the run as failed.
+    const error = `no runbook ${run.job}`, at = { ticket: ticket.id, run: runId, sid: `${run.job}/runbook`, error };
+    log(error);
+    const word = heldFailure(db, at);
+    if (word === 'drop') { finishRun(db, runId, 'failed'); return { state: 'failed', step: at.sid, error, dropped: true }; }
+    let res = { state: 'waiting', step: at.sid };
+    if (word === 'ask') {
+      try { res = await askFailure(db, at, engine.adapters, engine.rules); }
+      catch (e) { if (isLocalFault(e)) throw e; log(`${runId} failure not asked: ${e.message ?? e}`); res = holdFailure(db, at, e); }
+    }
+    finishRun(db, runId, 'waiting');
+    return res;
   }
   let cancelled = false, lost = false;
   const epoch = run.epoch ?? 0;
@@ -518,16 +530,22 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     res = { state: 'failed', error: String(e.message ?? e) };
   }
   // A failure the owner has not dropped asks him (src/failure.mjs): the run waits, and the ticket is not cancelled. A question that
-  // cannot be asked (the run was taken over, the database refused it) leaves the failure as it was.
+  // cannot be stored never ends the run as failed (only "Drop it" cancels, owner, 2026-12-10): the step waits with its failure
+  // and no question, the next pass asks again (runJob), and one engine alarm names the fault. A run taken over is left to its new job.
+  let sid;
   try {
     if (res.state === 'failed' && !res.dropped && !cancelled && !lost) {
-      const sid = res.step ?? db.runSteps(runId).filter(s => ['failed', 'running'].includes(s.state)).at(-1)?.id ?? `${runbook.id}/${runbook.steps[0]?.id}`;
+      sid = res.step ?? db.runSteps(runId).filter(s => ['failed', 'running'].includes(s.state)).at(-1)?.id ?? `${runbook.id}/${runbook.steps[0]?.id}`;
       const adapters = engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters;
       res = await askFailure(db, { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed }, adapters, engine.rules);
     }
   } catch (e) {
     if (isLocalFault(e)) { try { raw.interruptSteps(runId); } catch {} throw e; }
     log(`${runId} failure not asked: ${e.message ?? e}`);
+    if (!e?.lost) {
+      try { res = holdFailure(db, { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed }, e, raw); }
+      catch { res = { state: 'interrupted', step: sid }; } // the step could not be held: the run resumes on the next pass
+    }
   } finally {
     clearInterval(timer);
   }
@@ -546,7 +564,8 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   else if (res.state === 'waiting') finishRun(db, runId, 'waiting');
   else if (res.state === 'interrupted') {
     db.moveRun(runId, ['running'], 'interrupted');
-  } else { db.addEntry({ ticket: ticket.id, kind: 'finding', body: { kind: 'fatal', class: 'other', ...res } }); finishRun(db, runId, 'failed'); }
+  } else if (res.dropped) { db.addEntry({ ticket: ticket.id, kind: 'finding', body: { kind: 'fatal', class: 'other', ...res } }); finishRun(db, runId, 'failed'); }
+  else { db.moveRun(runId, ['running'], 'interrupted'); res = { ...res, state: 'interrupted' }; } // a failure not dropped never ends the run: it resumes and asks
   // A run that ended (done, failed or cancelled) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
   if (['done', 'failed', 'cancelled'].includes(res.state)) {

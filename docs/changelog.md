@@ -2,6 +2,7 @@
 
 ## Next
 
+- An outcome's Done-when lines are matched by their text, not their place. A line you move or put a new line above keeps its result, its evidence and the tickets that serve it. A reworded line is a new open line, and a removed line drops the tickets' links to it. A database already in use keeps its line results; they follow their text on the next read.
 - A ticket you move to Done, Canceled or Backlog in the tracker no longer keeps an open question: the question closes with a note, and a parked ticket's waiting run stops so it reads new; it asks again only if it fails or asks later. Questions already left open on such tickets close once at the next start. The engine's own Done or Canceled never closes a question. The start check now reads the stored stage instead of asking for open questions again.
 - A failed run no longer cancels its ticket by itself (owner, 2026-12-10). When the agent could not finish, or the run kept breaking after its retries, you get a question with the reason: "Try again" runs it again with any note you add, and "Drop it" stops it and marks the ticket Canceled. Outages and rate limits still wait and ask nothing. The same fault on several tickets asks once, and your answer applies to all of them. A RESULT of `failed` now carries `tried` and `suggestion`; one without them is asked for once.
 - Agents are told that a plan is strategy and architecture only, with no build steps, and reaches you only after three review rounds in a row find nothing major (owner, 2026-12-10).
