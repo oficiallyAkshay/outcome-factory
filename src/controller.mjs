@@ -256,7 +256,8 @@ export function createController(db, cfg) {
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn' })) continue;
-      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : 'the order changed: it waits for its turn'}`);
+      const sign = !byTracker && holdReason(db, { ...t, stage: 'ready' })?.code === 'signed';
+      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : sign ? 'a stop sign holds it; its commits are kept' : 'the order changed: it waits for its turn'}`);
     }
   }
 
