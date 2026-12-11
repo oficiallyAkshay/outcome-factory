@@ -231,8 +231,11 @@ export function linear({
       await gql(`mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}`, { i: issueId, s });
       return true;
     },
-    push: db => pushStages({ db, name: 'linear', out: map.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, comment: api.comment,
-      statusOf: async id => (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name }),
+    // The stop comment goes through `this`, so a wrapper on comment (the outbound screen) sees it.
+    push(db) {
+      return pushStages({ db, name: 'linear', out: map.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, comment: (...a) => this.comment(...a),
+        statusOf: async id => (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name });
+    },
   };
   return api;
 }
