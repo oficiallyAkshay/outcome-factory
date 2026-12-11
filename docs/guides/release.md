@@ -6,4 +6,6 @@ The version is set here, at release, never in a pull request, so two open pull r
 
 Each pull request names its kind with one line in its description, `Kind: feature` or `Kind: fix` (the pull request template holds both; keep one). A feature gives an app user or a developer using the public API more power; a fix is a fix or internal work. The `gate` check fails a pull request with no kind, or with both.
 
+A feature also carries its note, in lines of the same description so the release finds it by pull request: `Note: <the new power, in one line>` and `Motion: <a .gif, .mp4, .webm or .mov of it working>`, a path committed under `.github/notes/` or a link. When the motion cannot be made, `Still: <a .png, .jpg or .webp>` and `Motion failed: <the reason>` take its place. The `gate` check fails a feature without them; a fix needs nothing. A build agent gives them in its result (`note`, `motion`, or `still` and `motionFailed`) and the engine writes the lines.
+
 Back to the [README](../../README.md) · [all workflows](./)
