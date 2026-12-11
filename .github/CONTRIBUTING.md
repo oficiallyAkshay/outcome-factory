@@ -57,6 +57,10 @@ Each one has a guide under [docs/guides](../docs/guides/).
 
 `assets/readme/hero.png` is the website's finished run, captured by `node scripts/readme-shot.mjs <out.png> 3000 end` while the site is served on port 4321.
 
+## The demo workspace
+
+A capture of the real app runs against a made-up board, never a real one. `node scripts/demo.mjs [folder] [--port n] [--web <app folder>]` makes the folder (a new temporary one when none is named), seeds it with invented outcomes, tickets, runs and two open questions, and serves the engine on port 7499 with the API token `demo`. The engine starts no work there, and its agent is a command that does nothing, so the board stays the same and costs nothing. It keeps its own engine home in the folder, so it runs beside a real engine.
+
 ## Badge recipes
 
 | Badge | Address |
