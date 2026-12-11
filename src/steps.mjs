@@ -84,6 +84,11 @@ export function builtins(adapters, rules = {}) {
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
       // Its kind, from the agent's result: the gate check fails a pull request without one, and the release sets the version from it.
       const kind = Object.values(outputs).findLast(v => v?.prKind)?.prKind;
+      // A feature's note, in lines the gate check (scripts/pr-kind.mjs) and the release read by pull request.
+      const out = Object.values(outputs).findLast(v => v?.prKind) ?? {};
+      const note = kind === 'feature' ? [['Note', out.note], ['Motion', out.motion], ['Still', out.still], ['Motion failed', out.motionFailed]]
+        .filter(([, v]) => v).map(([k, v]) => `${k}: ${String(v).replace(/\s+/g, ' ').trim()}`) : [];
+      if (note.length) pr.body += `\n\n${note.join('\n')}`;
       if (kind) pr.body += `\n\nKind: ${kind}`;
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       // The run's one pull request fact: later steps and the controller read it, never an output.
