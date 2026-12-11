@@ -46,7 +46,7 @@ test('a database from before the roles column gets the column, and the first pul
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl, states: { in: { 'To Do': 'ready' } } });
   const first = await t.pull(db); first.commit();
   assert.equal(queries[0].updatedAt, undefined); // a full pull
-  assert.match(first[0].key, /:roles$/);
+  assert.match(first[0].key, /^linear:T-1:[0-9a-f]{16}$/); // its key is its content, so it is no repeat of the stored one
   const second = await t.pull(db);
   assert.ok(queries[1].updatedAt); // after it, only what changed
 });

@@ -22,8 +22,10 @@ only what is its tracker's own.
 2. Take the rest from `core.mjs`:
    - `limitedClient`: one HTTP door with the rate limit (see Rate limits below). Give it your tracker's header names
      and how its answers say "rate limited" and "error".
-   - `pullChanged`: polling from a read position. Give it `page(since, after)` (one page of items changed at or after
-     `since`) and `visit(item, since)` (the item's events, or `null` to leave it out).
+   - `pullChanged`: polling from a read position. Give it `page(since, after, ids)` (one page of items changed at or after
+     `since`, or of the items `ids` names) and `visit(item, since, mark)` (the item's events, or `null` to leave it out).
+     Optional `linked(from)` returns `{ ids, newest }`: items changed in a way the read position cannot see (Linear: an
+     issue whose link changed). `wholeEvery(ms)` says when a pull reads everything: at start, then every `ms`.
    - `statusMap(defaults, config.states)`: your status defaults with the config's overrides layered over them.
      `stageOf(status)` and `intentOf(stage)` translate a tracker status to the engine's words: open, held, closed, cancelled.
    - `ticketRules`: the job, gate and skip rules from labels and titles.
@@ -63,6 +65,7 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `toTicket(item)` | no | Maps one tracker item to an engine ticket. Exported so tests and tools can use it. |
 | `create({ title, body, parent, blockers, job, kind, key, backlog, repo })` | yes | Files a ticket under an outcome. `kind: 'gate'` files a gate. `backlog: true` files it in the Backlog state (a tracker with none refuses: the ticket would start). `repo` names its repository (Linear: the `repo:<name>` label). |
 | `roles(ticketId)` | no | The roles of a ticket, as a list of names. A ticket with `audit-pick` or `owner-review` sends its findings to the owner as a pick before they are filed. Linear reads them from the role-record link attachments; the local board reads `role:` labels. A read that fails throws. |
+| `setRepo(ticketId, repo)` | no | Records the repository the engine took for a ticket (Linear: the `repo:<name>` label, any other `repo:` label removed). |
 | `block(blocker, blocked)` | no | Makes `blocker` block `blocked`; a repeat changes nothing. |
 | `unblock(blocker, blocked)` | no | Removes the block of `blocker` on `blocked`. A closed outcome calls it for each ticket it held. |
 | `tick(ticketId, line, text)` | no | Ticks the checkbox of Done-when line `line` (from 1) when it still reads `text`. Nothing else in the text changes. The review calls it once for each met line. |
@@ -99,7 +102,9 @@ outcome's review, and closes with its outcome. A parent ticket gets the review j
 
 `pullChanged` in `core.mjs` does this. Keep a cursor (the newest change time seen) and ask the tracker only for items changed at or after
 it. `pull(db)` receives the work database: store the cursor there with `db.kv`, so a restored or
-recreated database never trusts a file beside it (with no database every pull is a full pull). Overlap is harmless because event keys are stable.
+recreated database never trusts a file beside it (with no database every pull is a full pull). A ticket's change is judged by
+its content, not its time: an upsert whose content (all but `seen`) hashes the same as the last one stored writes nothing,
+and its event key is that hash, so the overlap at the cursor and a whole read of an unchanged tracker write nothing.
 
 ### Rate limits
 
