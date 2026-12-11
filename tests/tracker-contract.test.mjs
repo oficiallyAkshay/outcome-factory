@@ -10,7 +10,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { ADAPTER_STAGES, MAX_ADAPTER_LINES } from '../adapters/tracker/core.mjs';
 
 const REQUIRED = { name: 'string', stage: 'string', maintainer: 'string', parentJob: 'string', defaultJob: 'string', pull: 'function', comment: 'function', create: 'function' };
-const OPTIONAL = { pollSeconds: 'number', push: 'function', webhook: 'function', hook: 'object', owners: 'function', toTicket: 'function', roles: 'function',
+const OPTIONAL = { pollSeconds: 'number', push: 'function', webhook: 'function', hook: 'object', toTicket: 'function', roles: 'function',
   block: 'function', unblock: 'function', setRepo: 'function', updateBody: 'function', tick: 'function', moveTo: 'function', include: 'function', forDb: 'function' };
 
 // A fake Linear: one in-memory team answering the GraphQL calls the adapter makes, with real-shaped rate-limit headers.

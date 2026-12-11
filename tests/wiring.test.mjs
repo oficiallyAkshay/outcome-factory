@@ -15,18 +15,18 @@ import { serviceFile } from '../adapters/platform/index.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
-test('the Linear adapter turns issues and comments into events', async () => {
+test('the Linear adapter turns issues into events and never reads their comments', async () => {
   const issue = { identifier: 'T-1', title: 'Do it', sortOrder: -5, updatedAt: 'u1', state: { type: 'unstarted' }, parent: { identifier: 'T-0' }, project: null,
     inverseRelations: { nodes: [{ type: 'blocks', issue: { identifier: 'T-2' } }] }, comments: { nodes: [{ id: 'c1', body: 'go', createdAt: 'u2' }] } };
   const fetchImpl = async () => ({ json: async () => ({ data: { issues: { pageInfo: { hasNextPage: false }, nodes: [issue] } } }) });
-  // A cursor from an earlier pull ('u0'): the comment after it becomes a note.
+  // A cursor from an earlier pull ('u0'): a comment after it is still never a note.
   const db = open();
   db.kv('linear:since', 'u0'); db.kv('linear:roles-read', 1); // the one full pull for roles is done
   const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl }).pull(db);
-  assert.equal(evs.length, 2);
+  assert.equal(evs.length, 1);
   assert.deepEqual(evs[0].payload.blockers, ['T-2']);
   assert.equal(evs[0].payload.rank, 5);
-  assert.equal(evs[1].type, 'note');
+  assert.equal(evs.filter(e => e.type === 'note').length, 0);
 });
 
 test('the agent adapter starts from the index file and reads the result line', async () => {

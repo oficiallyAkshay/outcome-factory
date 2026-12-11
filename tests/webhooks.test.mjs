@@ -27,7 +27,7 @@ test('webhooks register creates the Linear and GitHub webhooks with a secret and
   assert.match(s.github, /^[0-9a-f]{64}$/);
   assert.equal(statSync(join(cfg.db, '..', 'webhooks.json')).mode & 0o777, 0o600);
   const input = gql.find(b => /webhookCreate/.test(b.query)).variables.input;
-  assert.deepEqual(input, { url: 'https://engine.example.test/hooks/linear', secret: s.linear, teamId: 'team-1', resourceTypes: ['Issue', 'Comment'] });
+  assert.deepEqual(input, { url: 'https://engine.example.test/hooks/linear', secret: s.linear, teamId: 'team-1', resourceTypes: ['Issue'] });
   assert.deepEqual(calls, [['gh', 'api', 'repos/acme/app/hooks', '--method', 'POST', '--input', '-']]);
   assert.deepEqual(sent, [{ name: 'web', config: { url: 'https://engine.example.test/hooks/github', content_type: 'json', secret: s.github }, events: ['pull_request', 'check_run'] }]);
 });

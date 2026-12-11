@@ -1,5 +1,5 @@
 // The Linear tracker adapter: Linear holds what a ticket is, the engine holds what it does. It writes back only
-// comments (each one marked, so a pull never reads them as notes) and, if configured, state moves.
+// comments (each one marked) and, if configured, state moves. It never reads a comment (owner, 2026-12-10): answers live in the engine.
 // The interface every tracker adapter follows is in README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, ROLE_HOST } from '../../src/roles.mjs';
@@ -23,7 +23,7 @@ export function linear({
   teamRepos = {}, // by team key: the repository a ticket with no repo: label lands in
   skipTitles = [], // title patterns never built
   gateTitles = [], gateLabels = [],
-  commenters = [], // account ids besides the API key's own whose comments may answer a question or instruct a run
+  // commenters: an older config's list of accounts whose comments answered; comments are never read now, so it is accepted and ignored.
   outcomes = null, // outcomes: the outcome ids this install works; set, only those and their child tickets are read
   minRemaining = 5, now = () => Date.now(),
 } = {}) {
@@ -45,7 +45,7 @@ export function linear({
   const FIELDS = `id identifier title description sortOrder priority updatedAt archivedAt state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}}`;
   const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter,includeArchived:true){
-    pageInfo{hasNextPage endCursor} nodes{${FIELDS} comments(last:20){nodes{id body createdAt user{id}}}
+    pageInfo{hasNextPage endCursor} nodes{${FIELDS}
     attachments(first:50){nodes{url createdAt}}}}}`; // the role-record links (src/roles.mjs) come with each issue the pull reads
   // A link added or edited does not move its issue's updatedAt: the links changed since their own position name the issues to read again.
   const LINKS = `query($filter:AttachmentFilter,$after:String){attachments(first:100,after:$after,filter:$filter){pageInfo{hasNextPage endCursor} nodes{updatedAt issue{id}}}}`;
@@ -54,7 +54,6 @@ export function linear({
   // A ticket the engine already holds is in scope, and so is a ticket under one: an outcome the engine files (and its whole tree) is its own work, whether or not the config lists it in `outcomes`.
   const scope = outcomeScope(outcomes, async id => (await gql(`query($id:String!){issue(id:$id){parent{identifier}}}`, { id })).issue?.parent?.identifier);
 
-  let self; // the id of the account that owns the API key
   const teamStates = {}, teamIds = {};
   const TYPE_OF = { Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Canceled: 'canceled' };
   // A label's id by name, created in the team when it is missing. Linear keeps one label of a name, whatever its case, across the
@@ -104,22 +103,15 @@ export function linear({
           do { const a = (await gql(LINKS, { filter: { updatedAt: { gte: from } }, after }))?.attachments; links.push(...(a?.nodes ?? [])); after = a?.pageInfo?.hasNextPage ? a.pageInfo.endCursor : null; } while (after);
           return { newest: links.map(l => l.updatedAt).sort().at(-1) ?? null, ids: [...new Set(links.map(l => l.issue?.id).filter(Boolean))] };
         },
-        async visit(i, since, mark) {
+        async visit(i, since) {
           // A full read leaves out a cancelled or archived issue the engine never held; one it holds is read, so it closes here too.
           if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type)) && !scope.known(db, i.identifier)) return null;
           // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work. An Urgent issue (priority 1) needs no outcome: it always comes in.
           if (i.priority !== 1 && !(await scope.has(i.identifier, i.parent?.identifier, db))) return null;
-          return [{ source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) }, // the key is its content (core.mjs)
-            ...i.comments.nodes.filter(c => !c.body?.startsWith(MARKER) /* the engine's own comment, never a note */ && mark && c.createdAt >= mark)
-              .map(c => ({ key: `linear:comment:${c.id}`, source: 'linear', type: 'note', ticket: i.identifier, payload: { text: c.body, author: c.user?.id ?? null } }))];
+          return [{ source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) }]; // the key is its content (core.mjs)
         },
         onCommit() { if (full) { whole.done(); scope.read(missing); } },
       });
-    },
-    // The accounts whose comments may answer a question or instruct a run: the one that owns the API key, and the configured commenters. Any other comment is kept as a note (src/intake.mjs). The key's account is read once.
-    async owners() {
-      self ??= (await gql('query{viewer{id}}').catch(() => null))?.viewer?.id;
-      return new Set([self, ...commenters].filter(Boolean));
     },
     // The webhook door at /hooks/linear: Linear signs the body in this header, and a timestamp in the body (an old one
     // is a replay). The issue goes through toTicket (job labels, state map), so a webhook and a pull make the same
@@ -142,18 +134,13 @@ export function linear({
           // A removal keeps its own key: the last update of the same issue shares its updatedAt.
           return { key: `linear:${d.identifier}:${d.updatedAt}${removed ? ':removed' : ''}`, source: 'linear', type: 'ticket.upsert', ticket: d.identifier, payload: { ...t, ...(parent ? { parent } : {}) } };
         }
-        if (body.type === 'Comment' && body.action === 'create') {
-          if (d.body?.startsWith(MARKER)) return null; // the engine's own comment, never a note
-          const ticket = d.issue?.identifier ?? (d.issueId ? db.kv(`linear-id:${d.issueId}`) : null);
-          return { key: `linear:comment:${d.id}`, source: 'linear', type: 'note', ticket, payload: { text: d.body, author: d.userId ?? d.user?.id ?? null } };
-        }
-        return null;
+        return null; // a comment, or anything else: never read
       },
     },
     async webhook(url, secret) {
       for (const key of teams) {
         const teamId = await teamIdOf(key);
-        await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue', 'Comment'] } });
+        await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue'] } });
       }
     },
     async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, backlog = false, start = false, repo = null, roles = [] }) {

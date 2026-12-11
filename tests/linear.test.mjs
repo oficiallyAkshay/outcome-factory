@@ -99,17 +99,14 @@ test('a label picks the job: a mapped label, then a job: label, then the default
   assert.deepEqual(by, { 'T-1': 'audit', 'T-2': 'ship', 'T-3': 'build' });
 });
 
-test('the engine never reads its own comments back as notes', async () => {
+test('the pull reads no comment, and the engine marks its own', async () => {
   const f = fakeLinear({ issues: [issue('T-1', { comments: { nodes: [
     { id: 'c1', body: 'please also fix the docs', createdAt: '2026-12-01T00:00:00.000Z', user: { id: 'u7' } },
-    { id: 'c2', body: `${MARKER} Stage: running`, createdAt: '2026-12-01T00:00:00.000Z' },
   ] } })] });
-  // A cursor from an earlier pull: comments written after it are notes (a first pull takes no old comments).
   const db = open();
-  db.kv('linear:since', '2026-11-30T00:00:00.000Z'); db.kv('linear:roles-read', 1); // a database that has already had its one full pull for roles
+  db.kv('linear:since', '2026-11-30T00:00:00.000Z');
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
-  const notes = (await t.pull(db)).filter(e => e.type === 'note');
-  assert.deepEqual(notes.map(n => n.payload), [{ text: 'please also fix the docs', author: 'u7' }]);
+  assert.deepEqual((await t.pull(db)).filter(e => e.type === 'note'), []);
   await t.comment('T-1', 'hello', 'k:hello');
   assert.ok(f.calls.at(-1).variables.b.startsWith(MARKER));
 });

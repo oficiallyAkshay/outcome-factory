@@ -76,10 +76,10 @@ export function createController(db, cfg) {
     if (ev.type === 'restart') db.reopen(ev.ticket);
     if (ev.type === 'answer' && !answer(db, ev.ticket, p)) db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });
     if (ev.type === 'goal') addGoal(db, p, { id: ev.ticket, job: adapters.tracker?.parentJob });
-    // A note is read by the agent only on a ticket the engine works (an open question or a run of its own), and not when the
-    // intake marked it untrusted (its author may not drive a run): every other note is kept as it is. A read costs an agent call.
+    // A note is read by the agent only on a ticket the engine works (an open question or a run of its own), and never when the
+    // tracker sent it: a tracker comment answers and instructs nothing (owner, 2026-12-10), so one stored before is kept as it is. A read costs an agent call.
     const worked = t => db.openQuestion(t) || db.runsOf(t).length > 0;
-    if (ev.type === 'note' && ev.ticket && ev.source !== 'chat' && (p.untrusted || !worked(ev.ticket))) {
+    if (ev.type === 'note' && ev.ticket && ev.source !== 'chat' && (ev.source === adapters.tracker?.name || !worked(ev.ticket))) {
       db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: p.text, read: null }, key: `n:${ev.ticket}:${ev.key}` });
       return null;
     }
