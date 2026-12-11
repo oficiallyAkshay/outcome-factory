@@ -238,16 +238,25 @@ export function settleRepicks(db) {
 }
 
 // The owner closed, cancelled or parked a ticket in the tracker: its open question closes with a note (no answer is written in his
-// name) and the stage is read again. A parked ticket's waiting run is withdrawn and the park lifts its earlier end, so it reads new;
-// a later failure or ask raises a new question. The tracker showing back a Done or Canceled that the engine pushed itself (the last
-// pushed stage before the question was asked) is no change of his. True when a question closed.
-const PUSHED = ['ready', 'running', 'done', 'stopped'];
+// name) and the stage is read again, whatever the order of the ask and his move. A parked ticket's waiting run is withdrawn and the
+// park lifts its earlier end, so it reads new; a later failure or ask raises a new question. The tracker showing back a Done or
+// Canceled that the engine pushed itself is no change of his (see ownEnd). True when a question closed.
 const SHOWN = { closed: 'done', cancelled: 'stopped' };
+// The engine pushed this Done or Canceled itself: the stage the ticket showed when the question was asked (its last stage entry at or
+// before the ask, a wait aside: the ask writes one) is that status, and a run's end wrote it (the first stage entry after a run ended
+// done, or failed or stopped). A Canceled his own read wrote (no run ended just before it) is his move, even when the ask came after it.
+function ownEnd(db, ticket, intent, q) {
+  const stages = db.entries(ticket, 'stage');
+  const i = stages.findLastIndex(e => e.at <= q.at && e.body?.stage !== 'waiting');
+  if (stages[i]?.body.stage !== SHOWN[intent]) return false;
+  const ends = intent === 'closed' ? ['done'] : ['failed', 'cancelled'];
+  return db.runsOf(ticket).some(r => ends.includes(r.state) && r.ended != null && r.ended <= stages[i].at && !stages.slice(0, i).some(e => e.at >= r.ended));
+}
 const MOVED = { closed: 'closed', cancelled: 'cancelled', held: 'parked' };
 export function settleClosedAsk(db, ticket) {
   const t = db.ticket(ticket), q = t && MOVED[t.intent] ? db.openQuestion(ticket) : null;
   if (!q) return false;
-  if (SHOWN[t.intent] && db.entries(ticket, 'stage').findLast(e => e.at <= q.at && PUSHED.includes(e.body?.stage))?.body.stage === SHOWN[t.intent]) return false;
+  if (SHOWN[t.intent] && ownEnd(db, ticket, t.intent, q)) return false;
   db.tx(() => {
     db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the ticket was ${MOVED[t.intent]} in the tracker.` } });
     if (t.intent === 'held') {
@@ -258,7 +267,7 @@ export function settleClosedAsk(db, ticket) {
   });
   return true;
 }
-// The questions left open on tickets he closed, cancelled or parked before this rule: closed once. Safe to run at every start.
+// Every question open on a ticket he closed, cancelled or parked: closed once. Run at start and after each read of events.
 export const settleClosedAsks = db => db.openQuestionIds().filter(id => settleClosedAsk(db, id)).length;
 
 // ---- His pick is his yes (owner, 2026-12-09) -------------------------------------------------------------------------
