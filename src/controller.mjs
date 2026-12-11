@@ -60,7 +60,7 @@ export function createController(db, cfg) {
       // name stands for its intent; 'running' and 'waiting' are only open, since a run makes them. A payload with both
       // (a whole ticket row) states its intent by a stage that differs from the stored one.
       // A ticket the adapter refuses (such as two repo labels) is kept with no job; the reason is a finding, once.
-      const { stage, refused, ...rest } = p;
+      const { stage, refused, unmapped, ...rest } = p;
       const { stage: before, intent: was } = db.ticket(p.id) ?? {};
       const said = stage !== undefined && (p.intent === undefined || stage !== before);
       const t = { ...rest, ...(said ? { intent: intentOfStage(stage) } : {}), source: ev.source };
@@ -69,6 +69,8 @@ export function createController(db, cfg) {
       // His move to Done, Canceled or Backlog closes the ticket's open question; an engine write of the intent never does.
       if (db.ticket(p.id)?.intent !== was) settleClosedAsk(db, p.id);
       if (refused) db.addEntry({ ticket: p.id, kind: 'finding', body: { error: refused }, key: `refused:${p.id}:${refused}` });
+      // A tracker status nothing maps holds the ticket; the owner is asked once per status (the first ticket seen in it carries the finding).
+      if (unmapped) db.addEntry({ ticket: p.id, kind: 'finding', body: { error: `${ev.source}: the status "${unmapped}" is not mapped, so its tickets are held and never built. Map it in tracker.states.in to open, held, closed or cancelled.` }, key: `unmapped:${ev.source}:${unmapped}` });
       // A stopped ticket the tracker moves to a state mapped to 'ready' starts again; an "In Progress" echo does not.
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id, ev.source);
     }

@@ -28,6 +28,7 @@ only what is its tracker's own.
      issue whose link changed). `wholeEvery(ms)` says when a pull reads everything: at start, then every `ms`.
    - `statusMap(defaults, config.states)`: your status defaults with the config's overrides layered over them.
      `stageOf(status)` and `intentOf(stage)` translate a tracker status to the engine's words: open, held, closed, cancelled.
+     `unmapped(status)` names a status nothing maps; send it as the ticket's `unmapped` field and the engine asks about it once.
    - `ticketRules`: the job, gate and skip rules from labels and titles.
    - `writeOnce(write, exists)` and `stableId(key)`: write, then read back, so a retried write is made once.
    - `pushStages`: the push of stage changes, with the per-entry retries and the level check (it compares the
@@ -120,9 +121,11 @@ Take `now` as an option so tests need no real clock.
 
 Two maps, both configurable:
 
-- `states.in`: a tracker state (by name first, then by type) to an intent (`open`, `held`, `closed`,
-  `cancelled`) or a stage name that stands for one (`done` is closed, `stopped` is cancelled, `new` is
-  held; `ready`, `running` and `waiting` are open). A state not listed is held, so it is never built.
+- `states.in`: a tracker state to an intent (`open`, `held`, `closed`, `cancelled`) or a stage name that stands
+  for one (`done` is closed, `stopped` is cancelled, `new` is held; `ready`, `running` and `waiting` are open).
+  The lookup is the config's mapping (by name, then by type), then the adapter's defaults (by name, then by the
+  tracker's built-in type). Names match whatever their case and spaces, so "Todo" and "To Do" are one state. A
+  state nothing maps is held, so it is never built, and the engine records one finding for that state.
 - `states.out`: an engine stage (`ready`, `running`, `waiting`, `done`, `stopped`) to a tracker state name.
   `push()` moves the item there; a stage mapped to `null` is not written. Each comment the push writes carries a
   stable id from its entry, so a retried push writes it once.
@@ -154,10 +157,14 @@ see `tests/linear.test.mjs`.
 ```
 
 The API key comes from `LINEAR_API_KEY`. The pull and push cursors are kept in the database; an old `linear-cursor.json` beside it is ignored. `pushFrom: "now"` makes the first push skip history; `"start"` sends all of it.
-Defaults for `states.in` are `unstarted -> open`, `started -> open`, `completed -> done`, `canceled -> stopped`
-and `duplicate -> stopped`: backlog and triage states are held. `states.out` defaults to `ready -> Todo`,
-`running -> In Progress`, `done -> Done` and `stopped -> Canceled`; map `waiting` to a state your team has (such as
-`In Review`). A default name the team does not use falls back to the team's state of that type
-(unstarted, started, completed, canceled); with no match the engine records one finding for the team and state
-and sends no move. A stopped issue sits in Canceled, so moving it back to an open state restarts it.
+A team with only Linear's default states needs no `states`: Todo and In Progress are open, Backlog and Triage
+are held (a state named Triage is held whatever its type), Done is closed, and Canceled and Duplicate are cancelled.
+By type, `unstarted` and `started` are open, `completed` is done, `canceled` and `duplicate` are stopped, and
+`backlog` and `triage` are held. `states.out` defaults to `ready -> Todo`, `running -> In Progress`, `done -> Done`
+and `stopped -> Canceled`. The engine needs no state of its own: a wait on the owner is an open question, and a
+wait on another ticket is a blocked-by link (you may still map `waiting` to a state such as `In Review`). A default
+name the team does not use ("Todo" on a team with "To Do") matches by name first, then picks the team's first state
+of that type (unstarted, started, completed, canceled, backlog) whose name never holds a ticket: never Triage, and
+never a state named blocked, review, waiting or hold. With no match the engine records one finding for the team
+and state and sends no move; filing approved work then fails rather than land in a state that holds it. A stopped issue sits in Canceled, so moving it back to an open state restarts it.
 The first full pull skips canceled issues; later pulls carry them so a cancel reaches the engine.

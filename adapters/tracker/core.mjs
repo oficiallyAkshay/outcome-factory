@@ -11,17 +11,22 @@ export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker
 // A stable id (UUID v4 shape) from a write's key, so a retried write is the same comment, issue or link.
 export const stableId = key => { const h = createHash('sha256').update(key).digest('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${'89ab'[parseInt(h[16], 16) & 3]}${h.slice(17, 20)}-${h.slice(20, 32)}`; };
 
-// Statuses: the adapter's defaults with the config's overrides layered over them. `in` maps a tracker status (by name,
-// then by type) to an intent (open, held, closed, cancelled) or a stage that stands for one; a status not listed is held.
+// Statuses: the adapter's defaults with the config's overrides layered over them. `in` maps a tracker status to an intent
+// (open, held, closed, cancelled) or a stage that stands for one: the config's own mapping (by name, then by category), then
+// the adapter's (by name, then by the tracker's built-in category). A name matches whatever its case, spaces and dashes, so
+// "Todo" and "To Do" are one status. A status nothing maps is held and named by `unmapped`, so the engine asks about it once.
 // `out` maps an engine stage to a tracker status name; null writes nothing.
+export const statusKey = name => String(name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 export function statusMap(defaults, overrides = {}) {
   const map = { in: { ...defaults.in, ...overrides.in }, out: { ...defaults.out, ...overrides.out } };
   // Backlog is parked, not stopped: nobody started the ticket, so no config may map it to a stop (a stopped ticket reads as
   // failed or cancelled and can be refiled). A mapping to an open or ready intent stays; a stop or cancel becomes held.
-  for (const k of Object.keys(map.in)) if (/^backlog$/i.test(k) && ['stopped', 'cancelled'].includes(map.in[k])) map.in[k] = 'held';
-  const stageOf = s => map.in[s?.name] ?? map.in[s?.type];
+  const layers = [overrides.in ?? {}, defaults.in].map(m => new Map(Object.entries(m).map(([k, v]) => [statusKey(k), /^backlog$/i.test(k) && ['stopped', 'cancelled'].includes(v) ? 'held' : v])));
+  const look = s => { for (const m of layers) { const v = m.get(statusKey(s?.name)) ?? m.get(statusKey(s?.type)); if (v !== undefined) return v; } };
+  const stageOf = s => look(s);
   const intentOf = stage => (!stage || stage === 'new' ? 'held' : intentOfStage(stage));
-  return { ...map, stageOf, intentOf };
+  const unmapped = s => (s && look(s) === undefined ? String(s.name ?? s.type ?? '') || null : null);
+  return { ...map, stageOf, intentOf, unmapped };
 }
 
 // Job, gate and skip rules from labels and titles, the same for every tracker.
@@ -214,7 +219,7 @@ export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comm
     const id = k.slice(owed.length);
     try {
       const want = out[db.entries(id, 'stage').at(-1)?.body?.stage];
-      if (want && await statusOf(id) !== want) await move(id, want);
+      if (want && statusKey(await statusOf(id)) !== statusKey(want)) await move(id, want);
       db.kvDelete(k);
     } catch { /* still owed: the next push checks again */ }
   }
