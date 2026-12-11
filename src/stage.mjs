@@ -84,7 +84,11 @@ export function stageFacts(raw, ids = null) {
 // without one). A child ticket ties to the line by that key in its title (tieOf).
 export const doneWhenDetail = body => items(String(body ?? '').split('\n')).map(x => ({ text: x.text, detail: x.detail, key: x.key }));
 const KEY = '[a-z0-9][a-z0-9-]*[a-z0-9]';
-const LINE_KEY = new RegExp(`^(.*?)\\s*\\[(${KEY})\\]$`), TITLE_KEYS = new RegExp(`\\[(${KEY})\\]`, 'g');
+// A tracker that stores markdown may escape the brackets (Linear writes `\[key\]`), and an earlier engine that missed that
+// appended a key on every pass: every trailing key is read, the last one counts, and stampKeys writes the line back with one.
+const LINE_KEY = new RegExp(`^(.*?)((?:\\s*\\\\?\\[${KEY}\\\\?\\])+)$`), ONE_KEY = new RegExp(`\\\\?\\[(${KEY})\\\\?\\]`, 'g');
+const TITLE_KEYS = new RegExp(`\\[(${KEY})\\]`, 'g');
+const lineKey = s => { const m = s.match(LINE_KEY); if (!m) return null; const ks = [...m[2].matchAll(ONE_KEY)].map(k => k[1]); return { text: m[1], key: ks.at(-1), count: ks.length }; };
 // The line keys a title names, each once.
 export const titleKeys = title => [...new Set([...String(title ?? '').matchAll(TITLE_KEYS)].map(m => m[1]))];
 // The title with its keys taken off and `key` put at the end (no key: only taken off).
@@ -99,11 +103,13 @@ export function deriveKey(text, taken = new Set()) {
   for (let n = 2; taken.has(k); n++) k = `${root}-${n}`;
   return k;
 }
-// The text with a key written at the end of each Done-when line that has none; the same text when every line has one.
+// The text with a key written at the end of each Done-when line that has none, and a line that carries its key more than
+// once written back with one; the same text when every line has exactly one.
 export function stampKeys(body) {
   const rows = String(body ?? '').split('\n'), its = items(rows);
   const taken = new Set(its.map(x => x.key).filter(Boolean));
   let changed = false;
+  for (const it of its.filter(x => x.keys > 1)) { rows[it.i] = `${it.head}${it.text} [${it.key}]`; changed = true; }
   for (const it of its.filter(x => !x.key)) { const k = deriveKey(it.text, taken); taken.add(k); rows[it.i] = `${rows[it.i].trimEnd()} [${k}]`; changed = true; }
   return changed ? rows.join('\n') : String(body ?? '');
 }
@@ -132,7 +138,7 @@ function items(rows) {
   for (let i = at + 1; i < rows.length; i++) {
     if (/^\s*#/.test(rows[i]) || (out.length && !rows[i].trim())) break;
     const m = rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?(.+?)\s*$/);
-    if (m) { const k = m[2].match(LINE_KEY); out.push({ i, text: k ? k[1] : m[2], key: k ? k[2] : null, detail: null }); }
+    if (m) { const k = lineKey(m[2]); out.push({ i, text: k ? k.text : m[2], key: k ? k.key : null, keys: k ? k.count : 0, head: rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?/)[0], detail: null }); }
     else if (out.length && /^\s+\S/.test(rows[i]) && !/^\s*\d+[.)]\s/.test(rows[i])) {
       const last = out[out.length - 1];
       last.detail = last.detail ? `${last.detail} ${rows[i].trim()}` : rows[i].trim();
