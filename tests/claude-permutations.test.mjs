@@ -19,8 +19,12 @@ const WHERE = {
   desktop: { files: [BUNDLE], bare: BARE, rc: '', want: BUNDLE },
   broken: { files: ['/shim/claude', GOOD], bare: `/shim:${BARE}`, rc: dirOf(GOOD), want: GOOD },
   nowhere: { files: [], bare: BARE, rc: '', want: null },
+  // npm's claude is `#!/usr/bin/env node`: it runs only with its own folder on PATH (the fake refuses it otherwise).
+  'lazy nvm': { files: [NVM], bare: BARE, rc: '', want: NVM, lazy: NVM },
+  // The newest nvm version has no claude; an older one has: every version folder is tried.
+  'older nvm version only': { files: [`${HOME}/.nvm/versions/node/v22.9.0/bin/node`, `${HOME}/.nvm/versions/node/v20.1.0/bin/claude`], bare: BARE, rc: '', want: `${HOME}/.nvm/versions/node/v20.1.0/bin/claude` },
 };
-const SECRETS = ['sk-secret-rc', 'tok-secret-rc', 'prof-secret', '/cfg-secret', 'sk-kc', 'tok-kc'];
+const SECRETS = ['sk-secret-rc', 'tok-secret-rc', 'prof-secret', '/cfg-secret', 'sk-kc', 'tok-kc', 'foundry-secret', 'gw-secret'];
 // login: what the shell rc exports, what the Keychain holds, what the CLI itself is signed in with, and the right answer.
 const LOGIN = {
   'claude.ai': { native: 'claude.ai', method: 'claude.ai' },
@@ -32,12 +36,19 @@ const LOGIN = {
   'bedrock in rc': { rc: { CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'prof-secret' }, method: 'third_party' },
   'custom config dir in rc': { rc: { CLAUDE_CONFIG_DIR: '/cfg-secret' }, method: 'claude.ai' },
   'two claude-swap logins': { cswap: true, method: 'cswap' },
+  'foundry in rc': { rc: { CLAUDE_CODE_USE_FOUNDRY: '1', ANTHROPIC_FOUNDRY_RESOURCE: 'foundry-secret' }, method: 'third_party' },
+  'mantle in rc': { rc: { CLAUDE_CODE_USE_MANTLE: '1', AWS_REGION: 'us-east-1', AWS_PROFILE: 'prof-secret' }, method: 'third_party' },
+  'gateway with a token in rc': { rc: { ANTHROPIC_BASE_URL: 'http://gw.invalid', ANTHROPIC_AUTH_TOKEN: 'gw-secret' }, method: 'third_party', imports: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'] },
+  'setup token in rc, claude.ai login in the Keychain': { native: 'claude.ai', rc: { CLAUDE_CODE_OAUTH_TOKEN: 'tok-secret-rc' }, method: 'oauth_token', imports: ['CLAUDE_CODE_OAUTH_TOKEN'] },
+  // At boot signed out with a key in the rc (the key serves meanwhile); then the person signs in: the key must not outlive that.
+  'signed in after boot, api key in rc': { rc: { ANTHROPIC_API_KEY: 'sk-secret-rc' }, method: 'claude.ai', before: 'api_key', later: 'claude.ai', noKey: true },
+  'credit balance empty': { native: 'claude.ai', method: 'claude.ai', credit: true },
   'logged out': { method: 'none', next: 'login' },
   'old CLI': { old: true, next: 'update' },
 };
 
 function cell(where, loginName, launch) {
-  const w = WHERE[where], l = LOGIN[loginName];
+  const w = WHERE[where], l = { ...LOGIN[loginName] };
   const shell = { PATH: [w.bare, w.rc].filter(Boolean).join(':'), HOME, ...l.rc };
   const env = launch === 'tty' ? { ...shell } : { PATH: w.bare, HOME };
   const files = w.files;
@@ -47,13 +58,17 @@ function cell(where, loginName, launch) {
     if (/\/(zsh|bash|fish)$/.test(cmd)) return dump;
     if (cmd === 'cswap') { if (!l.cswap) throw bad; return JSON.stringify({ accounts: [1, 2].map(number => ({ number, usageStatus: 'ok', usage: { sevenDay: { pct: 1 } } })) }); }
     if (cmd === '/shim/claude') throw bad;
+    if (w.lazy && cmd === w.lazy && !(opts.env?.PATH ?? '').split(':').includes(dirOf(w.lazy))) throw bad;
+    if (args.includes('-p')) { if (l.credit) throw Object.assign(new Error('exit 1'), { code: 1, out: JSON.stringify({ is_error: true, result: 'Credit balance is too low' }) }); return JSON.stringify({ type: 'result', is_error: false, result: 'OK' }); }
     if (args[0] === '--version') return l.old ? '1.0.3' : '2.1.341 (Claude Code)';
     if (args[0] === 'auth' && args[1] === '--help') { if (l.old) throw bad; return 'login status'; }
     if (args[0] === 'auth') {
       if (l.old) throw bad;
       const e = opts.env;
       const native = l.native ?? (e.CLAUDE_CONFIG_DIR ? 'claude.ai' : null); // a config folder is where that login lives
-      const method = native ?? (e.CLAUDE_CODE_OAUTH_TOKEN && 'oauth_token') ?? (e.ANTHROPIC_API_KEY && 'api_key') ?? (e.CLAUDE_CODE_USE_BEDROCK && 'third_party') ?? null;
+      // A token in the environment, then the stored login, then a key (a terminal that exports one chose it), then a cloud.
+      const cloud = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE', 'ANTHROPIC_AUTH_TOKEN'].some(k => e[k]);
+      const method = (e.CLAUDE_CODE_OAUTH_TOKEN && 'oauth_token') || native || (e.ANTHROPIC_API_KEY && 'api_key') || (cloud && 'third_party') || null;
       const out = JSON.stringify({ loggedIn: !!method, authMethod: method ?? 'none', email: ['me', 'noreply.invalid'].join('@') });
       if (!method) throw Object.assign(new Error('exit 1'), { code: 1, out });
       return out;
@@ -73,14 +88,17 @@ for (const where of Object.keys(WHERE)) for (const loginName of Object.keys(LOGI
     cells++;
     const { w, l, env, run, platform, opts, tty } = cell(where, loginName, launch);
     const report = await prepareClaudeEnv({ ...opts, platform, isTTY: tty });
-    const s = await claudeStatus({ ...opts, run, cswap: undefined });
+    if (l.before && !tty && w.want) assert.equal((await claudeStatus({ ...opts, run, cswap: undefined })).method, l.before, 'signed out at boot: the shell key serves');
+    if (l.later) l.native = l.later; // the person signs in after the engine booted
+    const s = await claudeStatus({ ...opts, run, cswap: undefined, check: !!l.credit });
     const found = !!w.want;
+    if (l.credit && found) assert.deepEqual([s.works, s.kind, s.loggedIn, s.fix], [false, 'credit', true, 'Your Anthropic credit balance is empty. Add credit, or sign in with your Claude plan.']);
     assert.equal(s.found, found);
     assert.equal(report.path, w.want);
     if (!found) assert.deepEqual([s.loggedIn, s.next, s.fix?.startsWith('Install')], [false, 'install', true]);
     else {
       assert.equal(s.path, w.want);
-      assert.equal(s.loggedIn, !l.next, `${s.method}`);
+      assert.equal(s.loggedIn, l.next === 'update' ? null : !l.next, `${s.method}`);
       assert.equal(s.next, l.next ?? null);
       assert.equal(s.method, l.next === 'update' ? null : l.method);
       assert.equal(env.PATH.split(':').find(d => opts.exists(`${d}/claude`)), dirOf(w.want), 'claude by name resolves to the working one');
@@ -90,6 +108,10 @@ for (const where of Object.keys(WHERE)) for (const loginName of Object.keys(LOGI
       assert.ok(!report.imported.includes('ANTHROPIC_API_KEY'));
       if (!tty) assert.equal(env.ANTHROPIC_API_KEY, undefined);
     }
+    // The setup token and a gateway's token come from the shell whatever Claude says; only a GUI start reads the shell.
+    if (!tty) for (const k of l.imports ?? []) assert.ok(report.imported.includes(k) && env[k], `${k} imported`);
+    // The shell's API key never sits in the environment of the process, signed in or not.
+    if (l.rc?.ANTHROPIC_API_KEY && !tty) assert.equal(env.ANTHROPIC_API_KEY, undefined);
     for (const v of SECRETS) {
       assert.ok(!JSON.stringify(report).includes(v), `report holds ${v}`);
       assert.ok(!JSON.stringify(s).includes(v), `status holds ${v}`);
