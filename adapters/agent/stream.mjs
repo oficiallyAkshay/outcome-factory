@@ -16,6 +16,7 @@ export function parseStream(text) {
     isError: Boolean(res.is_error),
     subtype: res.subtype ?? null,
     apiStatus: Number(res.api_error_status) || null, // the HTTP status of a failed model call, when the CLI says one
+    apiError: typeof res.api_error === 'string' ? res.api_error : (res.api_error?.type ?? null), // its typed name ("no_credential", "token_revoked"), when the CLI says one
     sessionId: res.session_id ?? init.session_id ?? null,
     model: init.model ?? null,
     costUsd: res.total_cost_usd ?? res.cost_usd ?? null,
