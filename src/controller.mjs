@@ -13,7 +13,7 @@ import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason } fro
 import { watchDue } from './watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { takeNote, repost, answer, settleClosedAsk } from './questions.mjs';
+import { takeNote, repost, answer, settleClosedAsks } from './questions.mjs';
 import { waitsOnJoin, askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal } from './outcomes.mjs';
@@ -65,13 +65,11 @@ export function createController(db, cfg) {
       // (a whole ticket row) states its intent by a stage that differs from the stored one.
       // A ticket the adapter refuses (such as two repo labels) is kept with no job; the reason is a finding, once.
       const { stage, refused, unmapped, ...rest } = p;
-      const { stage: before, intent: was } = db.ticket(p.id) ?? {};
+      const { stage: before } = db.ticket(p.id) ?? {};
       const said = stage !== undefined && (p.intent === undefined || stage !== before);
       const t = { ...rest, ...(said ? { intent: intentOfStage(stage) } : {}), source: ev.source };
       if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t, { job: adapters.tracker?.parentJob });
       else db.upsertTicket(t);
-      // His move to Done, Canceled or Backlog closes the ticket's open question; an engine write of the intent never does.
-      if (db.ticket(p.id)?.intent !== was) settleClosedAsk(db, p.id);
       if (refused) db.addEntry({ ticket: p.id, kind: 'finding', body: { error: refused }, key: `refused:${p.id}:${refused}` });
       // A tracker status nothing maps holds the ticket; the owner is asked once per status (the first ticket seen in it carries the finding).
       if (unmapped) db.addEntry({ ticket: p.id, kind: 'finding', body: { error: `${ev.source}: the status "${unmapped}" is not mapped, so its tickets are held and never built. Map it in tracker.states.in to open, held, closed or cancelled.` }, key: `unmapped:${ev.source}:${unmapped}` });
@@ -353,6 +351,8 @@ export function createController(db, cfg) {
       // may resume a run. An engine that stops first reads it again on its next start.
       chores.set(ev.key, reading.then(() => db.markHandled(ev.key), e => failed(ev, e)).finally(() => { chores.delete(ev.key); db.wake(); }));
     }
+    // A question open on a ticket he moved to Done, Canceled or Backlog closes, whether it was asked before or after his move was read.
+    settleClosedAsks(db);
   }
 
   async function tick() {
