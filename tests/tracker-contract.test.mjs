@@ -239,4 +239,22 @@ for (const A of ADAPTERS) {
     assert.deepEqual([readsOf(h, g.id).at(-1).payload.intent, readsOf(h, c.id).at(-1).payload.intent], ['closed', 'open']);
     assert.deepEqual(h.db.kvKeys(OWED_INTENT), [], 'each owed status is written once');
   }, { trackerOnly: true });
+
+  it('a done ticket taken back for picks reopens in the tracker first; an owed write that fails stays owed with an alarm', async () => {
+    const h = A.make(), parent = await h.parent();
+    const d = await h.adapter.create({ title: 'D', parent, key: 'k:d', start: true });
+    h.api.setStatus(d.id, 'Done');
+    h.db.upsertTicket({ id: d.id, source: A.name, job: 'build', intent: 'closed' });
+    assert.equal(h.db.reopenDone(d.id, A.name), true);
+    assert.equal(h.db.ticket(d.id).intent, 'closed', 'nothing is set before the tracker is read');
+    h.api.limit(6_000);
+    await h.adapter.push(h.db);
+    assert.deepEqual(h.db.kvKeys(OWED_INTENT), [`${OWED_INTENT}${d.id}`], 'still owed');
+    assert.match(h.db.alarms().find(a => a.key === `owed:${d.id}`).text, /could not write the open status/);
+    h.clock.t = 6_001;
+    await h.adapter.push(h.db);
+    assert.equal(h.api.find(d.id).state.name, 'Todo');
+    assert.equal(readsOf(h, d.id).at(-1).payload.intent, 'open');
+    assert.equal(h.db.alarms().some(a => a.key === `owed:${d.id}`), false);
+  }, { trackerOnly: true });
 }
