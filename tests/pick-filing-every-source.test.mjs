@@ -4,6 +4,7 @@ import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { pendingPicks } from '../src/filing.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { withKey } from '../src/stage.mjs';
 
 function world() {
   const db = open(':memory:');
@@ -19,7 +20,7 @@ const apply = (db, outputs) => builtins({ tracker: local({ db }) }).code['outcom
 test('with no plan from the review, every answered pick gets its own ticket', async () => {
   const db = world();
   await apply(db, { filing: { only: true, picks: pendingPicks(db, 'TOP') }, review: { status: 'done', result: 'r', verdict: 'files', files: [] } });
-  const titles = db.tickets().map(t => t.title);
+  const titles = db.tickets().map(t => withKey(t.title, null));
   assert.ok(titles.includes('Fix of A1') && titles.includes('Fix of A2'), titles.join(' | '));
 });
 

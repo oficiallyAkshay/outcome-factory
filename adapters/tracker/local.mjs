@@ -49,6 +49,11 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
       const t = db.ticket(id);
       if (t) db.upsertTicket({ id, source: t.source, body });
     },
+    // The ticket's title replaced (a Done-when line's key put in it).
+    async setTitle(id, title) {
+      const t = db.ticket(id);
+      if (t) db.upsertTicket({ id, source: t.source, title });
+    },
     async tick(id, line, text) {
       const t = db.ticket(id);
       const body = tickLine(t?.body, line, text);

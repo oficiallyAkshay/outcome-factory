@@ -9,6 +9,8 @@ import { local } from '../adapters/tracker/local.mjs';
 import { findingsOf, pickQuestion } from '../src/picks.mjs';
 import { doneWhenDetail } from '../src/stage.mjs';
 import { settle } from './fixtures/conductor-review.mjs';
+import { withKey } from '../src/stage.mjs';
+const bare = t => withKey(t); // a filed title carries its line's key; these asserts read the words
 
 const RB = { id: 'audit', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 const HEAD_BODY = 'Outcome head.\n\n## Done when\n- Every secret is rotated\n- The audit finds no open hole\n';
@@ -36,14 +38,14 @@ function setup({ findings = FINDINGS, headBody = HEAD_BODY, rules = {}, repo = '
 test('a filed pick is titled with the finding sentence, and the key is only the idempotency key', async () => {
   const { db, pick, filed, repos } = setup();
   assert.equal((await pick('leakgate-ci-x')).state, 'done');
-  assert.deepEqual(filed().map(t => t.title), ['The leak check does not run in CI']);
+  assert.deepEqual(filed().map(t => bare(t.title)), ['The leak check does not run in CI']);
   assert.ok(db.entries(repos()[0].id, 'made').some(e => e.key === 'pick:OF-2:1:repo-ensemble:leakgate-ci-x'));
 });
 
 test('a filed pick body holds a Done-when section from the finding, else the fallback line', async () => {
   const { pick, filed } = setup();
   await pick('leakgate-ci-x; no-security-policy');
-  const by = Object.fromEntries(filed().map(t => [t.title, t]));
+  const by = Object.fromEntries(filed().map(t => [bare(t.title), t]));
   assert.deepEqual(doneWhenDetail(by['The leak check does not run in CI'].body).map(l => l.text), ['CI runs the leak scan on every pull request', 'A seeded leak fails the check']);
   assert.match(by['The leak check does not run in CI'].body, /^The leak scan is never started by CI\./);
   assert.deepEqual(doneWhenDetail(by['The repository has no SECURITY.md'].body).map(l => l.text), ['The problem described above no longer occurs, and a check proves it']);
@@ -58,10 +60,10 @@ test('picks are filed as a fixing outcome beside the conductor, one repository o
   assert.equal(h.job, 'review', 'the head runs the outcome review');
   assert.equal(h.intent, 'open', 'the head is To Do too');
   assert.equal(h.line ?? null, null, 'it serves no line of the conductor');
-  assert.deepEqual(repos().map(r => [r.title, r.parent, r.repo]), [['Fix Ensemble findings', h.id, 'ensemble']]);
+  assert.deepEqual(repos().map(r => [bare(r.title), r.parent, r.repo]), [['Fix Ensemble findings', h.id, 'ensemble']]);
   const [r] = repos();
-  assert.deepEqual(doneWhenDetail(r.body).map(l => l.text), ['Every picked finding in Ensemble is fixed']);
-  assert.deepEqual(filed().map(t => [t.title, t.parent, t.line]), [['The leak check does not run in CI', r.id, 1], ['The repository has no SECURITY.md', r.id, 1]]);
+  assert.deepEqual(doneWhenDetail(r.body).map(l => bare(l.text)), ['Every picked finding in Ensemble is fixed']);
+  assert.deepEqual(filed().map(t => [bare(t.title), t.parent, t.line]), [['The leak check does not run in CI', r.id, 1], ['The repository has no SECURITY.md', r.id, 1]]);
 });
 
 test('the fixing outcome serves no line of the conductor, whatever line the finding names', async () => {

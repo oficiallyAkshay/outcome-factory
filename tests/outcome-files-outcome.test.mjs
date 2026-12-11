@@ -10,6 +10,8 @@ import { answer } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { doneWhenDetail } from '../src/stage.mjs';
 import { settle } from './fixtures/conductor-review.mjs';
+import { withKey } from '../src/stage.mjs';
+const bare = t => withKey(t); // a filed title carries its line's key; these asserts read the words
 
 function world() {
   const db = open(':memory:');
@@ -167,8 +169,8 @@ test('the owner\'s pick is filed as a fixing outcome beside the audit conductor 
   assert.equal(rest.length, 0);
   assert.equal(head.parent ?? null, db.ticket('C-1').parent ?? null, 'beside the conductor');
   const [repo] = db.children(head.id);
-  assert.equal(repo.title, 'Fix Ensemble findings');
-  assert.deepEqual(db.children(repo.id).map(k => [k.title, k.line]), [['A key leaked', 1], ['A port is open', 1]]);
+  assert.equal(bare(repo.title), 'Fix Ensemble findings');
+  assert.deepEqual(db.children(repo.id).map(k => [bare(k.title), k.line]), [['A key leaked', 1], ['A port is open', 1]]);
   const [need] = db.entries('C-2', 'need');
   assert.deepEqual([need.body.kind, need.body.source, need.body.answer, need.body.outcome], ['new-outcome', 'C-2', 'a-leak; b-port', head.id]);
 });
