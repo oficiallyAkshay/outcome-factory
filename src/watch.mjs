@@ -3,22 +3,15 @@
 // no agent). The look at the date that still finds a line at wait asks the owner once: watch 30 more days, or stop watching.
 import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling } from './questions.mjs';
+import { dueOf as dateOf } from './due.mjs';
 
 const DAY = 86_400_000;
 export const RESULTS = ['met', 'wait', 'not met'];
 export const WATCH_MORE = 'Watch 30 more days', WATCH_STOP = 'Stop watching';
 export const lookKey = (outcome, run = '') => `look:${outcome}:${run}`;
 
-// A line's date (ms): an ISO date in its text (the end of that day, UTC), or "within N days" or "within N weeks" from when it was
-// stored, else the day it was stored plus watchDays.
-export function dueOf(text, stored, days = DEFAULT_POLICY.watchDays) {
-  const iso = /\b(\d{4}-\d{2}-\d{2})\b/.exec(text ?? '');
-  const end = iso && Date.parse(`${iso[1]}T23:59:59.999Z`);
-  if (Number.isFinite(end)) return end;
-  const m = /\bwithin\s+(\d+)\s+(day|week)s?\b/i.exec(text ?? '');
-  if (m) return stored + Number(m[1]) * (m[2].toLowerCase() === 'week' ? 7 : 1) * DAY;
-  return stored + days * DAY;
-}
+// A line's date (ms): see due.mjs; the days past storing default to the policy's watchDays.
+export const dueOf = (text, stored, days = DEFAULT_POLICY.watchDays) => dateOf(text, stored, days);
 
 const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.isArray(w.events) && w.events.length > 0
   && w.events.every(e => typeof e === 'string' && e) && (w.ticket === undefined || (typeof w.ticket === 'string' && !!w.ticket));

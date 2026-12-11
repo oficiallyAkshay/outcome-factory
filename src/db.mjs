@@ -9,7 +9,7 @@ import { httpError } from './http-error.mjs';
 import { stageOf, stageFacts, openQuestionRows, doneWhenDetail, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
-import { dueOf } from './watch.mjs';
+import { dueOf } from './due.mjs';
 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
@@ -125,7 +125,7 @@ function watchLines(db) {
     CREATE INDEX lines_change ON lines(change);
     ${changeTriggers('lines').join('\n    ')}`);
   const set = db.prepare('UPDATE lines SET due=? WHERE outcome=? AND line=?');
-  for (const l of db.prepare('SELECT outcome, line, text FROM lines').all()) set.run(dueOf(l.text, Date.now()), l.outcome, l.line);
+  for (const l of db.prepare('SELECT outcome, line, text FROM lines').all()) set.run(dueOf(l.text, Date.now(), DEFAULT_POLICY.watchDays), l.outcome, l.line);
 }
 const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
@@ -519,7 +519,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           const { text, detail = null } = typeof l === 'string' ? { text: l } : l;
           const was = old.find(o => o.text === text && !used.has(o.line));
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
-          return { ...(was ?? { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now()) }), line: i + 1, text, detail };
+          return { ...(was ?? { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays) }), line: i + 1, text, detail };
         });
         const COLS = LINE_COLS.split(', ');
         for (const n of next) {
