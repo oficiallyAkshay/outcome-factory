@@ -23,18 +23,48 @@ export function keep(db, dir, path) {
 
 // A finding or a choice with its picture made drawable: `image` becomes the kept file's hash (`picture` names the file), a
 // data or web address stays, and anything the page cannot draw is dropped.
-export function pictured(db, dir, item) {
-  if (typeof item?.image !== 'string') return item;
-  const { image, ...rest } = item;
-  if (isRef(image)) return item;
-  const picture = keep(db, dir, image);
-  return picture ? { ...rest, image: picture.hash, picture } : rest;
+// `names`: attachment file names, which the page draws as they are.
+export function pictured(db, dir, item, names = []) {
+  const one = image => (isRef(image) || names.includes(image) ? { image } : (p => p && { image: p.hash, picture: p })(keep(db, dir, image)));
+  let out = item;
+  if (typeof item?.image === 'string') {
+    const { image, ...rest } = item, got = one(image);
+    out = got ? { ...rest, ...got } : rest;
+  }
+  // Several screens of one choice (owner ticket: four screens stitched into one strip read as a thin line): each is its own
+  // picture with a short label, kept in order. A picture the page cannot draw is dropped.
+  if (Array.isArray(item?.images)) {
+    const got = item.images.filter(x => typeof x?.image === 'string').map(x => ({ label: String(x.label ?? '').trim().slice(0, 80), ...one(x.image) })).filter(x => x.image);
+    const { images, ...rest } = out;
+    out = got.length ? { ...rest, images: got.map(({ label, image }) => ({ label, image })), pictures: got.map(x => x.picture).filter(Boolean) } : rest;
+  }
+  return out;
 }
+
+// A picture far wider than it is high is several screens stitched into one strip: the page shows it as a thin unreadable line.
+export const WIDE = 4;
+export function sizeOf(buf) {
+  const b = Buffer.from(buf ?? []);
+  if (b.length >= 24 && b.readUInt32BE(0) === 0x89504e47) return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
+  if (b.length >= 10 && b.toString('latin1', 0, 3) === 'GIF') return { width: b.readUInt16LE(6), height: b.readUInt16LE(8) };
+  if (b.length >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+    for (let i = 2; i + 9 < b.length;) {
+      if (b[i] !== 0xff) { i++; continue; }
+      const m = b[i + 1];
+      if (m >= 0xc0 && m <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(m)) return { width: b.readUInt16BE(i + 7), height: b.readUInt16BE(i + 5) };
+      i += 2 + b.readUInt16BE(i + 2);
+    }
+  }
+  return null;
+}
+export const stitched = buf => { const s = sizeOf(buf); return !!s && s.height > 0 && s.width > WIDE * s.height; };
+export const ASK_SPLIT = names => `${names.join('; ').slice(0, 1500)} ${names.length === 1 ? 'is' : 'are'} more than ${WIDE} times wider than high: several screens stitched into one strip, which the owner sees as a thin unreadable line. ` +
+  'Do no new work and change no code. Save one file for each screen or state, never a contact sheet or a stitched strip, and ask again with that choice\'s "images": [{"label":"<short name of the screen>","image":"<path of its file in the worktree>"}], in order.';
 
 // Words that say a thing can be seen. A finding or a choice may say so itself: `visible` true or false.
 const SEEN = /\b(?:page|site|screen|screenshot|phone|mobile|desktop view|layout|button|contrast|overlaps?|footer|header|menu|viewport|font|colou?r|icon|dark mode|light mode|dashboard|wide|width|scrolls?)\b|\b\d+ ?px\b/i;
 export const seen = x => x?.visible !== false && (x?.visible === true || SEEN.test([x?.title, x?.label, x?.plain, x?.description, x?.text, x?.detail].filter(Boolean).join(' ')));
-export const unpictured = list => list.filter(x => !x?.image && seen(x));
+export const unpictured = list => list.filter(x => !x?.image && !x?.images?.length && seen(x));
 
 export const ASK_AGAIN = names => `${names.length} thing${names.length === 1 ? '' : 's'} you put to the owner can be seen and ${names.length === 1 ? 'has' : 'have'} no picture: ${names.join('; ').slice(0, 1500)}. ` +
   'Do no new work and change no code. For each one, take (or use again) a picture that shows the fault itself, cut to that part. Save it in your worktree, do not commit it, and give the same list again with "image":"<path of the picture in the worktree>" on each. Set "visible":false on one that cannot be seen.';

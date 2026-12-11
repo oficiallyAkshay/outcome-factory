@@ -1,6 +1,6 @@
 {"$id":"question","version":1,"type":"object","additionalProperties":false,"required":["text"],"properties":{
  "text":{"type":"string","minLength":1},
- "choices":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["label"],"properties":{"label":{"type":"string","minLength":1},"description":{"type":"string"},"image":{"type":"string","maxLength":1500000}}}},
+ "choices":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["label"],"properties":{"label":{"type":"string","minLength":1},"description":{"type":"string"},"image":{"type":"string","maxLength":1500000},"images":{"type":"array","maxItems":20,"items":{"type":"object","additionalProperties":false,"required":["label","image"],"properties":{"label":{"type":"string","maxLength":80},"image":{"type":"string","minLength":1,"maxLength":1500000}}}}}}},
  "suggestion":{"type":["string","null"]},
  "command":{"type":"string","maxLength":8000},
  "commands":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":8000}},
