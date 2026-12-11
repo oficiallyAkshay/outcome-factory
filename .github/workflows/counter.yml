@@ -25,3 +25,5 @@ jobs:
         with:
           token: ${{ secrets.TRAFFIC_TOKEN }}
           runs-per-day: ${{ vars.CLONOMETER_RUNS_PER_DAY }}
+          # Views too: the README's views badge reads badges/views.json.
+          metrics: clones,views
