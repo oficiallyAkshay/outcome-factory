@@ -456,6 +456,18 @@ test('a branch that never reached the pull request repo is an error, not "no cha
   assert.equal(await hub.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), NO_CHANGE);
 });
 
+test('a branch whose pull request merged and was deleted before the pull request step ran is "no change", not "went elsewhere"', async () => {
+  const { github, NO_CHANGE } = await import('../adapters/github.mjs');
+  const run = async (cmd, args) => {
+    if (cmd === 'git' && args[0] === 'ls-remote') return '';
+    if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/T-1 (createPullRequest)');
+    if (args.includes('merged')) return '[{"number":127}]';
+    return '[]';
+  };
+  const hub = github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } });
+  assert.equal(await hub.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), NO_CHANGE);
+});
+
 test('doctor fails the config when a repo pushes to another repository than its pull requests open in', async () => {
   const { doctor } = await import('../src/setup.mjs');
   const { readFileSync, cpSync } = await import('node:fs');
