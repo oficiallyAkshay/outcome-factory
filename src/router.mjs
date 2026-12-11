@@ -98,23 +98,22 @@ export function board(db, L, all = db.tickets()) {
   const poolOfJob = new Map();
   for (const p of L.pools) for (const j of p.jobs) poolOfJob.set(j, p.id);
   const place = new Map();
-  // An outcome with no lane of its own takes the lane of the nearest outcome above it that has one; an outcome filed from a ticket's
-  // answer (a `need` link: the owner's picks) takes the lane of the outcome of that ticket, which it sits beside.
+  // An outcome with no lane of its own takes the lane of the nearest outcome above it that has one. An outcome filed from a ticket's
+  // answer (the owner's picks) sits beside its source, not under it, and is placed by its own repository like any other.
   const idOf = new Map(all.map(t => [t.id, t]));
-  const sourceOf = new Map();
-  for (const e of db.keyed('need:')) if (e.body?.outcome && e.ticket !== e.body.outcome && !sourceOf.has(e.body.outcome)) sourceOf.set(e.body.outcome, e.ticket);
   const inherited = (k, seen = new Set()) => {
     if (seen.has(k)) return null;
     seen.add(k);
     if (laneOfOutcome.has(k)) return laneOfOutcome.get(k);
-    const h = idOf.get(k), src = sourceOf.get(k) ? idOf.get(sourceOf.get(k)) : null;
-    return (h?.parent ? inherited(h.parent, seen) : null) ?? (src ? inherited(outcomeKey(src), seen) : null);
+    const h = idOf.get(k);
+    return h?.parent ? inherited(h.parent, seen) : null;
   };
   for (const [k, ts] of byKey) {
     const head = ts.find(t => t.id === k);
-    // Home: the head's repo (or team), else the most common one among its tickets.
+    // Home: the head's own repo (or team). With none it stays null (the catch-all lane), whatever its tickets use, so a ticket
+    // added or changed never moves it. Only an outcome with no head ticket (a project) takes the most common one among its tickets.
     let home = head?.[L.key] ?? null;
-    if (!home) {
+    if (!head) {
       const n = {};
       for (const t of ts) if (t[L.key]) n[t[L.key]] = (n[t[L.key]] ?? 0) + 1;
       home = Object.entries(n).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;

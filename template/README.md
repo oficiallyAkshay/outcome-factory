@@ -72,8 +72,13 @@ the slots of every lane and pool.
 | `slots` | How many of this lane's tickets run at the same time. |
 | `mode` | `live` (the default) or `off`. See `outcome-factory lane`. |
 
-An outcome lives in one lane, chosen by its home: the outcome's own `repo` (or `team`), else the most common one
-among its tickets. All its build tickets run in that lane. Inside a lane, free slots go to outcomes by their
+An outcome lives in one lane. A lane that lists it in `outcomes` keeps it. Else the outcome's own `repo:` label (or its
+`team`) picks the lane whose `values` hold it. An outcome with no repository label goes to the catch-all lane, whatever
+repositories its tickets use, and its tickets do not start there. An outcome never takes a repository from
+`tracker.teamRepos` or from a guess, and the engine writes no `repo:` label on it. An outcome filed from your picks on
+another outcome sits beside that outcome and is placed by its own label too. A child outcome with no lane of its own takes
+the lane of the outcome above it. Adding or changing tickets never moves an outcome to another lane. An outcome that is no
+ticket (`outcomeFrom: "project"`) takes the most common repository among its tickets. All its build tickets run in that lane. Inside a lane, free slots go to outcomes by their
 `order` (creation order, until the web page moves one). One outcome waits on another only through a blocker
 between their tickets. A ticket that waits on a blocker or on your answer holds no slot. Blockers may cross lanes.
 
@@ -106,13 +111,13 @@ says `kind: "gate"`.
 | --- | --- |
 | `tracker.kind` | The board. `local` (the default, also when `tracker` is left out): tickets live in the work database. Or `linear`. |
 | `tracker.team` | Linear only: the team key, or a list of keys. One install then reads every listed team. |
-| `tracker.teamRepos` | Linear only: `{ "<team key>": "<repo name>" }`, the repository a ticket with no `repo:` label lands in. |
+| `tracker.teamRepos` | Linear only: `{ "<team key>": "<repo name>" }`, the repository a build ticket with no `repo:` label lands in. An outcome never takes it. |
 | `tracker.skipTitles` | Linear only: title patterns (regular expressions) never built. A skipped child still holds its outcome's review; a closing ticket is a gate instead. |
 | `tracker.gateTitles` | Title patterns (regular expressions) that make a child a gate: it never runs and never holds its outcome's review, and it closes with the outcome. None by default. |
 | `tracker.gateLabels` | Linear only: labels that make a child a gate. A gate the review files gets the first one. None by default. |
 | `tracker.commenters` | Ignored. An older config may still hold it: the engine never reads tracker comments, so no comment answers a question or instructs a run. |
 | `tracker.parentJob` | Linear only: the job a parent ticket runs. `review` by default, so every outcome is reviewed. |
-| `tracker.outcomes` | Linear only: the outcome ids this install works. When set, only those outcomes and their child tickets are read. |
+| `tracker.outcomes` | Linear only: the outcome ids this install works. When set, only those outcomes, every top-level ticket made in the teams after the first pull with this list, Urgent tickets, and their child tickets are read. A new outcome needs no listing: it comes in on the next pull. An older outcome not listed stays out. |
 | `tracker.apiKey` | Linear only. Leave it out. The key comes from `LINEAR_API_KEY` in the environment. |
 | `github.repo` | `owner/name` of the repository the pull requests go to. |
 | `github.requiredCheck` | The one check that decides a merge, such as `gate`. Other checks on the pull request are not read, and no merge is made or armed while its newest run on the base branch failed. Empty: every check counts. |

@@ -79,28 +79,35 @@ export async function writeOnce(write, exists) {
 }
 
 // The outcomes an install works. Unset: every ticket is in scope. Set: a listed outcome, a ticket the engine already
-// holds, and any ticket under one of them (`parentOf` asks the tracker for a parent id, each answer kept).
-export function outcomeScope(outcomes, parentOf) {
+// holds, a new top-level outcome, and any ticket under one of them (`parentOf` asks the tracker for a parent id, each answer kept).
+// New: a ticket with no parent made at or after the scope's start (`createdOf(id)`, an ISO time), so an outcome filed on the
+// tracker comes in with no listing. The start is stored once in the work database (`<name>:outcomes-from`, by `start`): an
+// outcome made before it and not listed stays out.
+export function outcomeScope(outcomes, parentOf, createdOf = () => null) {
   const cache = new Map(), sought = new Set();
   let reread = false; // a newly listed outcome: the next pull reads the whole board, for its tickets did not change
+  let from = null;
   const known = (db, id) => !!(id && db?.ticket?.(id));
+  const fresh = id => { const c = createdOf(id); return !!(from && c && c >= from); };
   async function ancestorIn(id, db) {
     if (known(db, id)) return true; // never cached: a ticket the engine holds now may not be held later
     if (!cache.has(id)) {
       if (outcomes.includes(id)) cache.set(id, true);
-      else { const up = await parentOf(id); cache.set(id, up ? await ancestorIn(up, db) : false); }
+      else { const up = await parentOf(id); cache.set(id, up ? await ancestorIn(up, db) : fresh(id)); }
     }
     return cache.get(id);
   }
   return {
     known, get on() { return !!outcomes; },
+    // The time new top-level outcomes count from: set at the first pull that has a database, then kept.
+    start(db, name, at) { if (!db || !outcomes) return; const k = `${name}:outcomes-from`; if (db.kv(k) === null) db.kv(k, at); from = db.kv(k); },
     // The outcomes the workstreams list (the config reloads live): they are in scope at once, with no restart.
     include(ids) {
       if (!outcomes) return;
       const add = ids.filter(id => !outcomes.includes(id));
       if (add.length) { outcomes = [...outcomes, ...add]; cache.clear(); reread = true; }
     },
-    async has(id, parentId, db) { return !outcomes || outcomes.includes(id) || known(db, id) || (parentId ? ancestorIn(parentId, db) : false); },
+    async has(id, parentId, db) { return !outcomes || outcomes.includes(id) || known(db, id) || (parentId ? ancestorIn(parentId, db) : fresh(id)); },
     // listed outcomes the engine does not hold yet, each asked for with one whole read; `whole` says this pull reads all
     missing: db => (db && outcomes ? outcomes : []).filter(id => !sought.has(id) && !known(db, id)),
     whole: missing => reread || missing.length > 0,

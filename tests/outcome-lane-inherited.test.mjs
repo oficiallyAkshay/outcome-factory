@@ -1,5 +1,5 @@
-// An outcome with no lane of its own takes the lane of the nearest outcome above it that has one, and an outcome filed from a ticket's
-// answer (the owner's picks, filed beside its source) takes the lane of its source: its tickets are placed, not "Unplaced".
+// An outcome with no lane of its own takes the lane of the nearest outcome above it that has one. An outcome filed from a ticket's
+// answer (the owner's picks, filed beside its source) is placed by its own repository, not by the lane of its source.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -18,14 +18,14 @@ test('an outcome the config does not list takes the lane of the nearest outcome 
   assert.equal(B.unplaced(db.ticket('W-1')), false);
 });
 
-test('an outcome filed beside its source (no parent) takes the lane of the source, found by the stored need link', () => {
+test('an outcome filed beside its source (no parent) does not take the lane of the source: with no repository it is unplaced', () => {
   const db = open(':memory:');
   head(db, 'SRC'); leaf(db, 'AUD', 'SRC');
   head(db, 'FIX'); head(db, 'REPO', { parent: 'FIX' }); leaf(db, 'W-2', 'REPO');
   db.addEntry({ ticket: 'SRC', kind: 'need', key: 'need:fix:SRC:FIX', body: { kind: 'new-outcome', title: 'Fix', source: 'SRC', outcome: 'FIX' } });
   const B = board(db, L());
-  assert.equal(B.route(db.ticket('W-2')), 'os');
-  assert.equal(B.unplaced(db.ticket('W-2')), false);
+  assert.equal(B.route(db.ticket('W-2')), 'all');
+  assert.equal(B.unplaced(db.ticket('W-2')), true);
 });
 
 test('an outcome with no lane above it and no source still falls to the catch-all lane and is unplaced', () => {
