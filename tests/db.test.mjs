@@ -449,7 +449,7 @@ test('a v0.3.5 database (schema 33) climbs to the shape a new one has and keeps 
       const meta = k => d.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value; const out = [o, meta('version'), meta('pr:kept#1')]; d.close(); return out; };
     const [was, version, pr] = shape(path), [want] = shape(fresh);
     assert.deepEqual(was, want);
-    assert.deepEqual([version, pr], ['8', '12']);
+    assert.deepEqual([version, pr], ['9', '12']);
     assert.equal(readdirSync(`${path}.snapshots`).length, 1, 'a copy was taken before the climb');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

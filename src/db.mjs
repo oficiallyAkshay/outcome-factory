@@ -9,6 +9,7 @@ import { httpError } from './http-error.mjs';
 import { stageOf, stageFacts, openQuestionRows, doneWhenDetail, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
+import { dueOf } from './due.mjs';
 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
@@ -27,11 +28,12 @@ const KNOWN = [['runs', 'state', 'run state', `${OPEN},${ENDED}`], ['steps', 'st
 const ABORT = (name, on, table, when, text) =>
   `CREATE TRIGGER ${name} BEFORE ${on} ON ${table} ${when ? `WHEN ${when} ` : ''}BEGIN SELECT RAISE(ABORT, '${text}'); END;`;
 const RUN_ENDED = `EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN (${ENDED}))`, STEP_OPEN = 'a step is written only while its run is open';
-const TRIGGERS = `${COUNTED.flatMap(t => [['INSERT', ''], ['UPDATE', `WHEN NEW.change IS OLD.change${t !== 'runs' ? '' : ` AND NOT (NEW.claim_until IS NOT OLD.claim_until
+const changeTriggers = t => [['INSERT', ''], ['UPDATE', `WHEN NEW.change IS OLD.change${t !== 'runs' ? '' : ` AND NOT (NEW.claim_until IS NOT OLD.claim_until
       AND NEW.state IS OLD.state AND NEW.owner IS OLD.owner AND NEW.epoch IS OLD.epoch AND NEW.ended IS OLD.ended)`}`]].map(([on, when]) =>
     `CREATE TRIGGER ${t}_change_${on.toLowerCase()} AFTER ${on} ON ${t} ${when} BEGIN
       UPDATE meta SET value=value+1 WHERE key='change';
-      UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`)).join('\n  ')}
+      UPDATE ${t} SET change=(SELECT value FROM meta WHERE key='change') WHERE rowid=NEW.rowid; END;`);
+const TRIGGERS = `${COUNTED.flatMap(changeTriggers).join('\n  ')}
   ${ABORT('runs_end_once', 'UPDATE OF state', 'runs', `OLD.state IN (${ENDED}) AND NEW.state IS NOT OLD.state`, 'a run ends once')}
   ${ABORT('events_append_only', 'UPDATE', 'events', `NEW.key IS NOT OLD.key OR NEW.source IS NOT OLD.source OR NEW.type IS NOT OLD.type
     OR NEW.ticket IS NOT OLD.ticket OR NEW.payload IS NOT OLD.payload OR NEW.at IS NOT OLD.at`, 'events are append only')}
@@ -108,6 +110,23 @@ function addExtras(db) {
   if (!has('runs', 'act_at')) db.exec('ALTER TABLE runs ADD COLUMN act_at INTEGER');
   db.exec('CREATE TABLE IF NOT EXISTS question_views (ticket TEXT NOT NULL, round INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (ticket, round))');
 }
+// The outcome watch (src/watch.mjs): a line may be at wait, and carries its method, next look, wake events and date. A CHECK cannot
+// change in place, so the table is rebuilt with its index and triggers; each line's date comes from its text, else 30 days from now.
+function watchLines(db) {
+  const cols = db.prepare('PRAGMA table_info(lines)').all();
+  if (!cols.length || cols.some(x => x.name === 'due')) return;
+  const KEPT = 'outcome,line,text,detail,state,value,evidence,run,at,change';
+  db.exec(`CREATE TABLE lines_watch (outcome TEXT NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL, detail TEXT,
+      state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','met','wait','not met')), value TEXT, evidence TEXT, run TEXT, at INTEGER, ${COUNT},
+      method TEXT, next INTEGER, wake TEXT, due INTEGER, PRIMARY KEY (outcome, line));
+    INSERT INTO lines_watch (${KEPT}) SELECT ${KEPT} FROM lines;
+    DROP TABLE lines;
+    ALTER TABLE lines_watch RENAME TO lines;
+    CREATE INDEX lines_change ON lines(change);
+    ${changeTriggers('lines').join('\n    ')}`);
+  const set = db.prepare('UPDATE lines SET due=? WHERE outcome=? AND line=?');
+  for (const l of db.prepare('SELECT outcome, line, text FROM lines').all()) set.run(dueOf(l.text, Date.now(), DEFAULT_POLICY.watchDays), l.outcome, l.line);
+}
 const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
     parent TEXT, blockers TEXT NOT NULL DEFAULT '[]', rank REAL NOT NULL DEFAULT 0, stage TEXT NOT NULL DEFAULT 'new',
@@ -136,7 +155,9 @@ const MIGRATIONS = [
       doneWhenDetail(t.body).forEach((l, i) => db.prepare('INSERT INTO lines (outcome,line,text,detail) VALUES (?,?,?,?)').run(t.id, i + 1, l.text, l.detail));
   },
   addExtras,
+  watchLines,
 ];
+const LINE_COLS = 'line, text, detail, state, value, evidence, run, at, method, next, wake, due';
 const PENDING_LINE_MS = 7 * 24 * 3600 * 1000;
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -199,6 +220,7 @@ function fromReleased(db) {
     ${PR_KEYS}
     CREATE INDEX IF NOT EXISTS events_ticket_at ON events(ticket, at, type);
     ${TRIGGERS}`);
+  watchLines(db);
 }
 
 function migrate(db, path) {
@@ -296,6 +318,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   const lineList = l => (Array.isArray(l) ? [...new Set(l)].sort((a, b) => a - b) : l === null || l === undefined ? [] : [l]);
   const lineStore = l => { const a = lineList(l); return a.length === 0 ? null : a.length === 1 ? a[0] : a.join(','); };
   const api = {
+    // The database file, for a reader that opens it read-only (the outcome review); null in memory.
+    file: path === ':memory:' ? null : path,
     snapshot: () => { if (path === ':memory:') return null; const copy = snapshot(db, path, SCHEMA_VERSION); prune(snapDir(path)); if (copyTo) mirror(path, copyTo); return copy; },
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
@@ -429,7 +453,25 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         return api.refreshStage(id);
       });
     },
-    lines: outcome => st('SELECT line, text, detail, state, value, evidence, run, at FROM lines WHERE outcome=? ORDER BY line').all(outcome),
+    lines: outcome => st(`SELECT ${LINE_COLS} FROM lines WHERE outcome=? ORDER BY line`).all(outcome),
+    // The lines of every outcome that has a line at wait, by outcome: the router's one read for its watch holds.
+    watched() {
+      const out = new Map();
+      for (const l of st(`SELECT outcome, ${LINE_COLS} FROM lines WHERE outcome IN (SELECT outcome FROM lines WHERE state='wait') ORDER BY outcome, line`).all()) {
+        const { outcome, ...line } = l;
+        if (!out.has(outcome)) out.set(outcome, []);
+        out.get(outcome).push(line);
+      }
+      return out;
+    },
+    // The owner's answer at a line's date: a new date for lines still at wait, or stop (not met, with no date, so it cannot wait again).
+    watchLines(outcome, lines, { due = null, stop = false }) {
+      for (const n of lines) {
+        if (stop) st(`UPDATE lines SET state='not met', next=NULL, wake=NULL, due=NULL WHERE outcome=? AND line=? AND state='wait'`).run(outcome, n);
+        else st(`UPDATE lines SET due=? WHERE outcome=? AND line=? AND state='wait'`).run(due, outcome, n);
+      }
+      changed('line');
+    },
     // Pause or start a ticket (an outcome pauses everything under it). True when the ticket exists.
     setPaused(id, paused) {
       if (!api.ticket(id)) return false;
@@ -477,9 +519,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           const { text, detail = null } = typeof l === 'string' ? { text: l } : l;
           const was = old.find(o => o.text === text && !used.has(o.line));
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
-          return { ...(was ?? { state: 'open', value: null, evidence: null, run: null, at: null }), line: i + 1, text, detail };
+          return { ...(was ?? { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays) }), line: i + 1, text, detail };
         });
-        const COLS = ['line', 'text', 'detail', 'state', 'value', 'evidence', 'run', 'at'];
+        const COLS = LINE_COLS.split(', ');
         for (const n of next) {
           const cur = old.find(o => o.line === n.line);
           if (cur && COLS.every(c => cur[c] === n[c])) continue;
@@ -498,11 +540,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         changed('line');
       });
     },
+    // verdicts: { line, state (met, wait or not met; an older `met` boolean still counts), value, evidence, method, and for a wait
+    // its next look and wake events }. A method left out keeps the line's last one, so the next look counts the same way.
     judgeLines(outcome, run, verdicts) {
       api.tx(() => {
         for (const v of verdicts) {
-          const r = st('UPDATE lines SET state=?, value=?, evidence=?, run=?, at=? WHERE outcome=? AND line=?')
-            .run(v.met ? 'met' : 'not met', v.value == null ? null : String(v.value), v.evidence == null ? null : String(v.evidence), run, now(), outcome, v.line);
+          const state = v.state ?? (v.met ? 'met' : 'not met'), text = x => (x == null ? null : String(x));
+          const r = st('UPDATE lines SET state=?, value=?, evidence=?, method=coalesce(?, method), next=?, wake=?, run=?, at=? WHERE outcome=? AND line=?')
+            .run(state, text(v.value), text(v.evidence), text(v.method), state === 'wait' ? v.next : null, state === 'wait' ? v.wake ?? null : null, run, now(), outcome, v.line);
           if (r.changes !== 1) throw new Error(`${outcome} has no Done-when line ${v.line}`);
         }
         changed('line');
@@ -699,7 +744,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'questionsWithoutView', 'capacityUntil', 'guardReason', 'pr', 'openQuestion', 'openQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'watched', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'questionsWithoutView', 'capacityUntil', 'guardReason', 'pr', 'openQuestion', 'openQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'entriesAfter', 'filedOutcomes', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);

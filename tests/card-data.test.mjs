@@ -31,7 +31,7 @@ test('a ticket the review writes stores the Done-when line it serves, and the ch
     const out = await code['outcome.apply']({ db, run: 'G-1#1', ticket: db.ticket('G-1'), step: {}, outputs: { review } });
     assert.deepEqual(out.made.map(id => db.ticket(id).line), [1, 2, null], `tracker ${tracker}`);
     const kids = code['outcome.children']({ db, ticket: db.ticket('G-1') });
-    assert.deepEqual(kids.map(k => k.line).sort(), [1, 2, null].sort(), 'the review reads each child\'s line');
+    assert.deepEqual(kids.filter(k => k.kind !== 'lines').map(k => k.line).sort(), [1, 2, null].sort(), 'the review reads each child\'s line');
   }
 });
 
