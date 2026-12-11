@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { intentOf as intentOfState, tickLine } from '../../src/stage.mjs';
 import { PUSH_TRIES } from '../../src/policy.mjs';
 import { rolesOf, withAsked, ROLE_HOST } from '../../src/roles.mjs';
-import { signOf } from '../../src/router.mjs';
+import { signOf } from '../../src/sign.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
