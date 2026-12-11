@@ -106,6 +106,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       }
       // An answer on another ticket reaches this ticket's agent as its own instruction.
       if (said.where.ticket !== ticket.id) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${said.where.ticket}:${said.where.round}`, body: { text: answerInstruction(db.entries(said.where.ticket, 'question').find(x => x.round === said.where.round)?.body?.text, said.choice, said.words) } });
+      // "Try again" on a step that sends work back to an agent step (onConflict, onFail) starts a new agent round with the failure and his
+      // words, and the redo count starts again from his answer; before, the wait only looked again and asked again in seconds (owner, 2026-12-10).
+      const back = step.onConflict ?? step.onFail;
+      if (back && !failure.failed) {
+        const r = redo(db, { run, runbook, ticket, step, sid, scope, to: back, owner: `redo:${run}:${sid}:retry:${said.where.ticket}:${said.where.round}`,
+          text: `The step failed and the owner asked you to try again. ${failure.error}${said.words ? `\nThe owner said: ${said.words}` : ''}` });
+        if (r) return r;
+      }
       db.setStep(run, sid, 'redo'); // its retry and cut-off counts start again
       prior = db.step(run, sid);
     }
@@ -130,7 +138,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
         const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
-        if (cwd && transientLeft(prior, policy, e) && (await settleGenerated({ cwd, timeout: policy.pushTimeout, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote, push: () => (adapters.githubFor?.(ticket) ?? adapters.github).push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id }) }).catch(() => false))) return holdTransient(db, { run, sid, prior, e, policy });
+        if (cwd && transientLeft(prior, policy, e) && (await settleGenerated({ cwd, timeout: policy.pushTimeout, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote, push: () => (adapters.githubFor?.(ticket) ?? adapters.github).push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id }) }).catch(err => { const k = `settle-failed:${run}:${sid}:`; db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, error: String(err?.message ?? err) } }); return false; }))) return holdTransient(db, { run, sid, prior, e, policy });
         // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
         // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
         if (e?.checksFailed && e.head) {
@@ -145,9 +153,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         if ((e?.conflict || e?.checksFailed) && step.onConflict) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head,
+            // The checks text names the failing tests when the logs showed them, and sends the agent to the full suite: a
+            // fix that runs only its own test files left an unrelated test red twice (owner, 2026-12-10).
             text: e.conflict
-              ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main, resolve the conflicts, run only the test files of the files you changed, by path, and commit. ${String(e.message ?? e)}`
-              : `The pull request's checks failed. Read each failing check's log, fix the cause in this branch, run only the test files of the files you changed, by path, and commit. ${String(e.message ?? e)}` });
+              ? `The pull request conflicts with main. Fetch origin, rebase this branch on origin/main and resolve the conflicts. Then run the repository's full test command, not only the test files of the files you changed, and fix what fails before you commit. ${String(e.message ?? e)}`
+              : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}Read each failing check's log and fix the cause in this branch. Run the failing tests first, by path. Then run the repository's full test command, and do not report done while any test fails, even one in a file you did not change. Commit when it passes. ${String(e.message ?? e)}` });
           if (r) return r;
         }
         return failStep(db, run, sid, e, rules.classes);
@@ -471,8 +481,11 @@ function failStep(db, run, sid, e, classes) {
 // owner that sends the work back; each answer does so once and is not counted, since only a new answer makes another.
 function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner }) {
   const target = runbook.steps.findIndex(s => s.id === to);
-  const redos = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
-  if (target < 0 || (owner ? db.entrySeq(owner) : redos >= (step.maxRedo ?? 2))) return null;
+  const made = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
+  const redos = made.length;
+  // The count starts again after the owner's last "Try again" (a key with :retry:), which is no redo of its own.
+  const fresh = made.length - (made.findLastIndex(x => x.key.includes(':retry:')) + 1);
+  if (target < 0 || (owner ? db.entrySeq(owner) : fresh >= (step.maxRedo ?? 2))) return null;
   // The instruction and every step reset are one transaction: a cut part-way (a lost claim, SQLITE_BUSY, a crash)
   // leaves no redo at all, never a reset agent step with the push and pull request steps still done.
   db.tx(() => {
