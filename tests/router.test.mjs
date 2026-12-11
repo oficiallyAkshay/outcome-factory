@@ -356,3 +356,29 @@ test('a blocker borrows the rank of the higher lane it holds up', () => {
   db.setIntent('L-2', 'closed');
   assert.deepEqual(ids(plan(db, lanes)), ['A-2@top']);
 });
+
+const WIDE = layoutOf([{ id: 'all', catchAll: true, slots: 5 }], 5, []);
+
+test('open work behind a finished blocker holds what comes after it, however far back', () => {
+  const db = fresh();
+  goal(db, 'ABC-1'); kid(db, 'ABC-2', 'ABC-1');                              // first, still open
+  goal(db, 'ABC-3', { blockers: ['ABC-1'], intent: 'closed' });              // finished, then linked after ABC-1
+  goal(db, 'ABC-4', { blockers: ['ABC-3'], intent: 'closed' });              // finished too
+  goal(db, 'ABC-5', { blockers: ['ABC-4'] }); kid(db, 'ABC-6', 'ABC-5');     // held through both
+  goal(db, 'ABC-7'); kid(db, 'ABC-8', 'ABC-7', { blockers: ['ABC-3'] });     // a ticket's own blocker too
+  assert.equal(db.ticket('ABC-3').stage, 'done');
+  assert.deepEqual(plan(db, WIDE).map(p => p.ticket.id), ['ABC-2']);
+  assert.equal(explain(db, 'ABC-6', WIDE), 'its outcome ABC-5 is blocked by ABC-1');
+  assert.equal(explain(db, 'ABC-8', WIDE), 'Blocked by ABC-1');
+});
+
+test('finished work behind a blocker, and the ticket itself behind one, hold nothing', () => {
+  const db = fresh();
+  goal(db, 'ABC-1', { intent: 'closed' });
+  goal(db, 'ABC-3', { blockers: ['ABC-1'], intent: 'closed' });
+  goal(db, 'ABC-5', { blockers: ['ABC-3'] }); kid(db, 'ABC-6', 'ABC-5');
+  // A finished card wired back to the ticket it unblocks is a loop, not a hold.
+  goal(db, 'ABC-7', { blockers: ['ABC-8'], intent: 'closed' });
+  kid(db, 'ABC-8', 'ABC-5', { blockers: ['ABC-7'] });
+  assert.deepEqual(plan(db, WIDE).map(p => p.ticket.id).sort(), ['ABC-6', 'ABC-8']);
+});

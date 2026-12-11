@@ -15,6 +15,25 @@ export function mayMove(t, B, L) {
   return !heldBy(t) && !!lane && modeOf(lane) === 'live';
 }
 
+// The open work behind a finished blocker, however far back: what it waited on, and what its outcomes waited on. A blocker
+// that is done says nothing about its own blockers: a link added to finished work still holds everything after it.
+export function behind(get, id, memo = new Map()) {
+  if (memo.has(id)) return memo.get(id);
+  memo.set(id, []); // a loop ends here
+  const out = new Set(), path = new Set();
+  for (let a = get(id), hops = 0; a && !path.has(a.id) && hops < 50; a = a.parent ? get(a.parent) : null, hops++) {
+    path.add(a.id);
+    for (const b of a.blockers ?? []) {
+      const x = get(b);
+      if (!x || path.has(b) || (a.id !== id && x.parent === a.id)) continue;
+      if (x.stage === 'done') for (const o of behind(get, b, memo)) out.add(o);
+      else if (!settled(x)) out.add(b);
+    }
+  }
+  memo.set(id, [...out]);
+  return memo.get(id);
+}
+
 // The first reason a ticket is not ready, as { code, text, n? }, or null. The planner and the explainer both ask this one
 // function, so the rules and their reasons cannot drift.
 export function holdReason(db, t, ctx) {
@@ -30,7 +49,13 @@ export function holdReason(db, t, ctx) {
   }
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
   if (!t.job) return { code: 'nojob', text: 'no job is set' };
-  const open = (t.blockers ?? []).filter(b => (ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done');
+  const get = id => (ctx ? ctx.byId.get(id) : db.ticket(id));
+  const memo = ctx ? (ctx.behind ??= new Map()) : new Map();
+  // The ticket and the outcomes above it: work behind a finished blocker never holds on these.
+  const own = new Set();
+  for (let a = t, hops = 0; a && !own.has(a.id) && hops < 50; a = a.parent ? get(a.parent) : null, hops++) own.add(a.id);
+  const waits = bs => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : [b])))];
+  const open = waits(t.blockers ?? []);
   if (open.length) return { code: 'blocked', text: `Blocked by ${open.join(', ')}`, open };
   // A blocked outcome holds everything under it, however deep: an outcome's blockers mean its work waits, not only its
   // review. A blocker that is this ticket, a ticket between it and that outcome, or a child of that outcome is its own work, never a hold.
@@ -39,7 +64,10 @@ export function holdReason(db, t, ctx) {
     const a = ctx ? ctx.byId.get(p) : db.ticket(p);
     if (!a) break;
     path.add(a.id);
-    const up = (a.blockers ?? []).filter(b => { const x = ctx ? ctx.byId.get(b) : db.ticket(b); return !path.has(b) && x?.parent !== a.id && x?.stage !== 'done'; });
+    // Its own work, at any depth, never holds it, so a blocker behind a finished one that sits under it does not either.
+    const inside = id => { for (let x = get(id), n = 0; x && n < 50; x = x.parent ? get(x.parent) : null, n++) if (x.parent === a.id) return true; return false; };
+    const direct = (a.blockers ?? []).filter(b => !path.has(b) && get(b)?.parent !== a.id);
+    const up = waits(direct).filter(b => !path.has(b) && (direct.includes(b) || !inside(b)));
     if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${up.join(', ')}`, open: up };
     p = a.parent;
   }
