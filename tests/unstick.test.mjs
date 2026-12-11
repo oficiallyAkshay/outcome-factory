@@ -203,3 +203,31 @@ test('Keep waiting holds the ticket and is not asked again; a blocker cancelled 
   assert.equal(db2.openQuestion('O-2'), null);
   assert.ok(schedule(db2, L).some(p => p.ticket.id === 'O-2'));
 });
+
+// The repository question closes by itself once its cause is fixed, suggests the repository the ticket text names, and says what
+// each answer does (a wrong pick cost a run cancel and restart, 2026-12-10).
+test('a repo label added after the ask closes the open repository question, and the ticket starts', async () => {
+  const db = board(['O', null, { job: 'review' }], ['O-1', 'O']);
+  await unstick(db, L, {}, rules);
+  assert.deepEqual(db.openQuestionIds(), ['O-1']);
+  db.upsertTicket({ id: 'O-1', source: 'local', repo: 'web' });
+  await unstick(db, L, {}, rules);
+  assert.deepEqual(db.openQuestionIds(), []);
+  assert.ok(schedule(db, L).some(p => p.ticket.id === 'O-1'));
+  await unstick(db, L, {}, rules);
+  assert.equal(db.entries('O-1', 'question').length, 1, 'not asked again');
+});
+
+test('the question suggests the repository the ticket text names, and each choice says what it does', async () => {
+  const three = { repos: ['web', 'api', 'cli'] };
+  const db = board(['O', null, { job: 'review' }], ['O-1', 'O', { repo: 'web' }], ['O-2', 'O', { repo: 'cli' }],
+    ['O-3', 'O', { title: 'Fix the login page', body: 'The api service returns 500 on login (see web-api, not this).' }]);
+  await unstick(db, L, {}, three);
+  const q = db.openQuestion('O-3').body;
+  assert.equal(q.suggestion, 'api');
+  assert.equal(q.choices[0].label, 'api');
+  assert.match(q.evidence, /text names api/);
+  assert.match(q.choices.find(c => c.label === 'api').description, /repo:api label/);
+  assert.match(q.choices.find(c => c.label === 'Drop it').description, /cancelled/);
+  assert.match(q.text, /label .* closes this question/);
+});
