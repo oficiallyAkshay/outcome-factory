@@ -8,10 +8,12 @@ import { open } from '../src/db.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { ADAPTER_STAGES, MAX_ADAPTER_LINES } from '../adapters/tracker/core.mjs';
+import { closeOutcome } from '../src/outcomes.mjs';
+import { OWED_INTENT } from '../src/stage.mjs';
 
 const REQUIRED = { name: 'string', stage: 'string', maintainer: 'string', parentJob: 'string', defaultJob: 'string', pull: 'function', comment: 'function', create: 'function' };
 const OPTIONAL = { pollSeconds: 'number', push: 'function', webhook: 'function', hook: 'object', toTicket: 'function', roles: 'function',
-  block: 'function', unblock: 'function', setRepo: 'function', updateBody: 'function', tick: 'function', moveTo: 'function', include: 'function', forDb: 'function' };
+  block: 'function', unblock: 'function', setRepo: 'function', updateBody: 'function', tick: 'function', moveTo: 'function', read: 'function', include: 'function', forDb: 'function' };
 
 // A fake Linear: one in-memory team answering the GraphQL calls the adapter makes, with real-shaped rate-limit headers.
 function fakeLinear() {
@@ -188,5 +190,71 @@ for (const A of ADAPTERS) {
     assert.equal(await h.adapter.push(h.db), 0);
     const evs = await h.adapter.pull();
     assert.equal(evs.find(e => e.ticket === a.id).payload.intent, 'closed');
+  }, { trackerOnly: true });
+
+  // The events the push stored from its reads of one ticket, oldest first.
+  const readsOf = (h, id) => h.db.pendingEvents().filter(e => e.key.startsWith(`${A.name}:read:${id}:`));
+
+  it('every status write is followed by a read of that ticket, and only that read changes its intent', async () => {
+    const h = A.make(), parent = await h.parent();
+    const a = await h.adapter.create({ title: 'A', parent, key: 'k:a', start: true });
+    h.db.upsertTicket({ id: a.id, source: A.name, job: 'build', intent: 'open' });
+    h.db.addEntry({ ticket: a.id, kind: 'stage', body: { stage: 'done' } });
+    const from = h.api.calls.length;
+    assert.equal(await h.adapter.push(h.db), 1);
+    const calls = h.api.calls.slice(from), write = calls.findIndex(q => /issueUpdate/.test(q));
+    assert.ok(write >= 0, 'the status is written');
+    assert.ok(calls.slice(write + 1).some(q => /issue\(id/.test(q)), 'the ticket is read after the write');
+    assert.deepEqual(readsOf(h, a.id).map(e => e.payload.intent), ['closed'], 'the read after the write is stored');
+    assert.equal(h.db.ticket(a.id).intent, 'open', 'the write itself sets no intent: the stored read does, at the next tick');
+  }, { trackerOnly: true });
+
+  it('a status the owner set since the last read is kept: the engine writes nothing over it', async () => {
+    const h = A.make(), parent = await h.parent();
+    const a = await h.adapter.create({ title: 'A', parent, key: 'k:a', start: true });
+    h.db.upsertTicket({ id: a.id, source: A.name, job: 'build', intent: 'open' });
+    h.api.setStatus(a.id, 'Canceled'); // the owner, during the run
+    h.db.addEntry({ ticket: a.id, kind: 'stage', body: { stage: 'done' } });
+    const from = h.api.calls.length;
+    await h.adapter.push(h.db);
+    assert.equal(h.api.calls.slice(from).filter(q => /issueUpdate/.test(q)).length, 0, 'no status is written');
+    assert.equal(h.api.find(a.id).state.name, 'Canceled');
+    assert.deepEqual(readsOf(h, a.id).map(e => e.payload.intent), ['cancelled']);
+    assert.match(h.db.entries(a.id, 'note').at(-1).body.text, /owner moved this ticket.*kept/);
+  }, { trackerOnly: true });
+
+  it('an intent the engine wants for a tracker ticket (a gate it closes, a restart) is written and read back, never set', async () => {
+    const h = A.make(), parent = await h.parent();
+    const g = await h.adapter.create({ title: 'Round check', parent, key: 'k:g', start: true });
+    const c = await h.adapter.create({ title: 'C', parent, key: 'k:c', start: true });
+    h.db.upsertTicket({ id: parent, source: A.name, job: 'review' });
+    h.db.upsertTicket({ id: g.id, source: A.name, parent, kind: 'gate', intent: 'open' });
+    h.api.setStatus(c.id, 'Canceled');
+    h.db.upsertTicket({ id: c.id, source: A.name, job: 'build', intent: 'cancelled' });
+    await closeOutcome(h.db, h.db.ticket(parent), A.name);
+    h.db.reopen(c.id, A.name);
+    assert.deepEqual([h.db.ticket(g.id).intent, h.db.ticket(c.id).intent], ['open', 'cancelled'], 'nothing is set before the tracker is read');
+    await h.adapter.push(h.db);
+    assert.deepEqual([h.api.find(g.id).state.name, h.api.find(c.id).state.name], ['Done', 'Todo']);
+    assert.deepEqual([readsOf(h, g.id).at(-1).payload.intent, readsOf(h, c.id).at(-1).payload.intent], ['closed', 'open']);
+    assert.deepEqual(h.db.kvKeys(OWED_INTENT), [], 'each owed status is written once');
+  }, { trackerOnly: true });
+
+  it('a done ticket taken back for picks reopens in the tracker first; an owed write that fails stays owed with an alarm', async () => {
+    const h = A.make(), parent = await h.parent();
+    const d = await h.adapter.create({ title: 'D', parent, key: 'k:d', start: true });
+    h.api.setStatus(d.id, 'Done');
+    h.db.upsertTicket({ id: d.id, source: A.name, job: 'build', intent: 'closed' });
+    assert.equal(h.db.reopenDone(d.id, A.name), true);
+    assert.equal(h.db.ticket(d.id).intent, 'closed', 'nothing is set before the tracker is read');
+    h.api.limit(6_000);
+    await h.adapter.push(h.db);
+    assert.deepEqual(h.db.kvKeys(OWED_INTENT), [`${OWED_INTENT}${d.id}`], 'still owed');
+    assert.match(h.db.alarms().find(a => a.key === `owed:${d.id}`).text, /could not write the open status/);
+    h.clock.t = 6_001;
+    await h.adapter.push(h.db);
+    assert.equal(h.api.find(d.id).state.name, 'Todo');
+    assert.equal(readsOf(h, d.id).at(-1).payload.intent, 'open');
+    assert.equal(h.db.alarms().some(a => a.key === `owed:${d.id}`), false);
   }, { trackerOnly: true });
 }

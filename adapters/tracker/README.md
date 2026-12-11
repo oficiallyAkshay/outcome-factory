@@ -31,7 +31,10 @@ only what is its tracker's own.
    - `ticketRules`: the job, gate and skip rules from labels and titles.
    - `writeOnce(write, exists)` and `stableId(key)`: write, then read back, so a retried write is made once.
    - `pushStages`: the push of stage changes, with the per-entry retries and the level check (it compares the
-     status now with the one the stage maps to). Give it `moveTo`, `comment` and `statusOf`.
+     status now with the one the stage maps to). Give it `moveTo`, `comment`, `statusOf` and `read`. Every status write
+     reads the ticket before and after, and stores the read as a ticket event: only a tracker read sets a ticket's
+     intent. A status the owner set since the last read is kept. It also writes the intents the engine owes the tracker
+     (a gate its outcome closed, a restart), queued by `db.setIntent(id, intent, trackerName)`.
    - `outcomeScope`: the `outcomes` list of a scoped install.
 3. Config: the user sets the key, the team and only status overrides (`states.in`, `states.out`); everything else has
    your adapter's default. An existing config keeps working unchanged.
@@ -70,6 +73,7 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `tick(ticketId, line, text)` | no | Ticks the checkbox of Done-when line `line` (from 1) when it still reads `text`. Nothing else in the text changes. The review calls it once for each met line. |
 | `updateBody(ticketId, body)` | no | Replaces the ticket's text (a reused outcome gains new Done-when lines). |
 | `moveTo(ticketId, status)` | no | Moves the ticket to a tracker status; `false` when the tracker has none of that name. |
+| `read(ticketId)` | no | Reads one ticket now, as `toTicket` maps it; `null` when there is none. The push reads a ticket before and after each status write. |
 | `include(outcomeIds)` | no | Adds outcomes to a scoped install's `outcomes` at once, with no restart. |
 | `forDb(db)` | no | The same adapter over another database handle (the local board, for a job's fenced handle). |
 
