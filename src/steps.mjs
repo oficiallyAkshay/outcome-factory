@@ -9,6 +9,7 @@ import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs'
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild } from './child.mjs';
 import { fileTree } from './outcome-file.mjs';
+import { withKey } from './stage.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
@@ -105,7 +106,7 @@ export function builtins(adapters, rules = {}) {
         const { result, documents } = JSON.parse(String(db.blob(made.hash).data));
         return { report: { result, documents: documents.map(a => { const text = textOf(db, a).slice(0, room); room -= text.length; return { name: a.name, text }; }) } };
       };
-      return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, blockers: t.blockers, ...reported(t) })),
+      return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...reported(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : [])];
     },
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
@@ -190,12 +191,23 @@ function refuseChoices(db, ticket, q) {
   if (faults.length) throw reask(`the review's question was refused: ${faults.join('; ')}`, `${askAgain(q.text, faults)} Send the whole RESULT line again.`);
 }
 
+// ties: [{ ticket, line }] from the review: each child of this outcome named gets the key of that line in its title, in place of
+// any key it had (a flag of none, unknown or several heals). A ticket or line that is not this outcome's is skipped.
+function healTies(db, outcome, ties) {
+  const lines = db.lines(outcome), mine = new Set(db.children(outcome).map(c => c.id));
+  for (const { ticket, line } of Array.isArray(ties) ? ties : []) {
+    const key = lines.find(l => l.line === line)?.key;
+    if (mine.has(ticket) && key) db.retitle(ticket, withKey(db.ticket(ticket).title, key));
+  }
+}
+
 // met: the outcome closes, with its gates, and the blocks it holds are released. ask: the question goes on the outcome. more: each ticket
 // is made once per run, under the outcome, with its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner.
 async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds = REVIEW_ROUNDS } = {}) {
   let r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
   // A filing-only run (the job `filing`, started when an audit's picks wait) files the picks and never judges lines or closes the outcome.
   const only = outputs.filing?.only === true;
+  healTies(db, ticket.id, r.ties);
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
   let judged = [];
   if (!only) {

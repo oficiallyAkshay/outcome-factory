@@ -88,6 +88,8 @@ changed line is open again, and a tick on the tracker is not a result. The revie
 (`lines: [{ line, met, value, evidence }]`), written in one transaction. A `met` verdict is refused while any line is
 not met. Each met line's checkbox is then ticked on the tracker once (a `ticked` entry); nothing else in the text changes.
 
+Each Done-when line carries a key in brackets at its end in the tracker, such as `Linear wins [linear-wins]`; the record gives it as `key` and `text` has it taken off. The engine makes a key from the line's first words and writes it to the tracker when a line has none; a key stays when its line is reworded or moved. A child ticket ties to one line by that key in its title, read on every tracker read, so a ticket filed by hand ties and a rebuilt database gets every tie back. A child whose title names no key, a key no line has, or two keys carries `tie` (`none`, `unknown` or `several`); it still runs. The review heals a flag with `ties: [{ ticket, line }]`: the engine puts that line's key in the child's title. A tie stored before keys existed gets its key in the child's title once.
+
 Each ticket the review writes may give `line`: the outcome's Done-when line it serves (`tickets: [{ title, body, line, blockedBy }]`).
 The engine stores it on the child (`line` on the ticket, null when none); the tracker does not keep it, so a tracker pull or
 webhook never clears it. The `outcome.children` step gives the review each child's `line`.
@@ -156,7 +158,7 @@ an answer to an open question, a new question, or an instruction.
 
 - `PUT /api/tickets/:id/pause` with `{ "paused": true }` or `{ "paused": false }` pauses or starts a ticket or an outcome. A paused outcome holds every ticket under it, at any depth (`explain` says `paused: its outcome <id>`); runs already going finish. The field is the engine's: any source's ticket accepts it, and a tracker pull never clears it. A paused ticket carries `paused: true`; the field is absent otherwise. 400 when `paused` is not true or false; 404 when the ticket is unknown.
 - `PUT /api/tickets/:id/blockers` with `{ "add": [ids], "remove": [ids] }` puts blockers on a ticket or takes them off. The tracker that owns the ticket writes the relation (a repeat changes nothing); the answer is the ticket. A block that would make a loop is refused (`cycle`); an unknown blocker answers `no_blocker`; an engine with no tracker answers 501.
-- `PUT /api/tickets/:id/line` takes a whole number, a list of them (a ticket may serve several Done-when lines) or `null`.
+- `PUT /api/tickets/:id/line` takes a whole number, a list of them (a ticket may serve several Done-when lines) or `null`. One line puts its key in the ticket's title (sent to the tracker on the next tick); `null` takes the keys off.
 - `GET /api/tickets/:id/ci` reads the ticket's pull request and its checks from GitHub now: `{ pr, url, state, merge, ci, checks }`, `ci` being `pass`, `fail`, `pending` or `none`; `{ "pr": null }` for a ticket with no pull request; 501 when the engine has no GitHub access.
 - `GET /api/questions?state=open|answered|all&ticket=` lists the questions with their readable wording laid over the entry. The entry is the decision record and never changes; its plain text, choices and suggestion are kept per ticket and round (`question_views`), and the ticket route and the stream's entries carry the same wording. `now.act` on a ticket says what its agent does now, in a few plain words.
 

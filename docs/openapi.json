@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.6",
+    "version": "0.9.7",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -45,6 +45,7 @@
         "properties": {
           "line": { "type": "integer", "description": "Its place in the Done-when list, from 1." },
           "text": { "type": "string", "description": "The line's short title: the list item's text." },
+          "key": { "type": ["string", "null"], "description": "The line's key, written in brackets at the end of the line in the tracker (`Linear wins [linear-wins]`) and taken off `text`. A child ticket ties to the line by this key in its title. Null until the engine writes one." },
           "detail": { "type": ["string", "null"], "description": "The line's longer description: the indented rows under the list item in the ticket text, joined with a space; null when it has none. Changing it alone does not reopen the line." },
           "state": { "type": "string", "enum": ["open", "met", "not met"] },
           "value": { "type": ["string", "null"] },
@@ -151,8 +152,9 @@
             "type": ["integer", "array", "null"],
             "items": { "type": "integer", "minimum": 1 },
             "minimum": 1,
-            "description": "The Done-when line (from 1) of its outcome (its parent head) that this ticket serves, or null (a list when it serves several lines). The review that files the ticket gives it; a ui or cli ticket.upsert may set it; a tracker pull never clears it."
+            "description": "The Done-when line (from 1) of its outcome (its parent head) that this ticket serves, or null (a list when it serves several lines). A line key in the ticket's title (`[linear-wins]`) decides it on every read; a title with no key keeps the stored line."
           },
+          "tie": { "enum": ["none", "unknown", "several", null], "description": "Set when the title does not name exactly one line of its outcome: no key, a key no line has, or two keys. It never stops the ticket. Null when tied, and for a ticket whose outcome has no keys yet." },
           "paused": { "type": "boolean", "description": "True when the ticket, or an outcome above it, is paused." },
           "filed": {
             "type": "array",

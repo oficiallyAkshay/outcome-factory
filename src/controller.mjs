@@ -15,7 +15,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, settleClosedAsk } from './questions.mjs';
 import { waitsOnJoin, askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { layoutOf } from './lanes.mjs';
-import { createOutcome, isOutcomeHead, addGoal } from './outcomes.mjs';
+import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
@@ -365,6 +365,7 @@ export function createController(db, cfg) {
     endCancels();
     await disarmArmed(['cancelled'], 'cancelled');
     await bound(repost(db, adapters, rules)).catch(e => log(`questions not reposted: ${e.message ?? e}`));
+    try { keyLines(db, { parentJob: adapters.tracker?.parentJob }); await bound(sendKeys(db, adapters.tracker)); } catch (e) { log(`line keys not written: ${e.message ?? e}`); }
     if (stopping) return 0;
     if (db.now() < pausedUntil()) return 0;
     db.setCapacityUntil(null);

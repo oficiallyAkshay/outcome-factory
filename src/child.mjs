@@ -2,6 +2,7 @@
 import { privateWords, screenText } from './screen.mjs';
 import { cleared } from './questions.mjs';
 import { asksOwner } from './roles.mjs';
+import { titleKeys, withKey } from './stage.mjs';
 
 // A stop raises its question on the parent.
 // A child ticket goes to the tracker, which is private: with screen.tracker false (the owner's tracker) its words are not screened.
@@ -36,10 +37,13 @@ export async function fileChild(db, adapters, parent, spec) {
     : t.repo ?? repoFrom(t, db.ticket(place) ?? db.ticket(parent), place ? db.children(place) : []) ?? db.ticket(parent)?.repo ?? null;
   const reviewed = asksOwner(t) || db.ticket(parent)?.roles?.includes('owner-review');
   const roles = t.roles?.length ? t.roles : reviewed && t.kind !== 'gate' ? ['owner-review'] : [];
-  const made = await adapters.tracker.create({ ...t, ...(repo ? { repo } : {}), ...(roles.length ? { roles } : {}), parent: place, ...(under === undefined ? {} : { teamFrom: parent }), key });
-  // line: the parent's Done-when line the child serves. The tracker does not keep it, so it is stored here, also on a
-  // ticket the tracker's create (or a pull that came first) already wrote.
+  // line: the parent's Done-when line the child serves. Its key goes in the title, which is where the tie lives (a rebuilt
+  // database reads it back); the line is also stored here, so it holds before the parent's lines have keys.
   const line = Number.isInteger(t.line) && t.line >= 1 ? t.line : null;
+  const lineKey = line && !titleKeys(t.title).length ? db.lines(parent).find(l => l.line === line)?.key : null;
+  if (lineKey) t.title = withKey(t.title, lineKey);
+  const made = await adapters.tracker.create({ ...t, ...(repo ? { repo } : {}), ...(roles.length ? { roles } : {}), parent: place, ...(under === undefined ? {} : { teamFrom: parent }), key });
+  // The line is stored also on a ticket the tracker's create (or a pull that came first) already wrote.
   // The ticket row and the 'made' record go in together, so a retry finds the record or finds neither.
   db.tx(() => {
     const stored = db.ticket(made.id);

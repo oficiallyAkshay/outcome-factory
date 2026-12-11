@@ -5,6 +5,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { nextId } from '../adapters/tracker/local.mjs';
+import { stampKeys, withKey } from './stage.mjs';
 
 export const REVIEW_JOB = 'review';
 export const REVIEW_ROUNDS = DEFAULT_POLICY.reviewRounds; // the policy default, not a second literal
@@ -42,6 +43,40 @@ const OWN_SOURCES = ['ui', 'cli'];
 export function isOutcomeHead(t, runbooks = {}) {
   if (!OWN_SOURCES.includes(t.source) || t.parent || isGate(t)) return false;
   return !t.job || (Object.keys(runbooks).length > 0 && !(t.job in runbooks));
+}
+
+// Every Done-when line of an open outcome carries a key, and a child tied before keys existed gets its line's key in its title,
+// once (a later hand edit that takes it off is his). Both are stored at once and sent to the tracker by sendKeys.
+export function keyLines(db, { parentJob = REVIEW_JOB } = {}) {
+  const all = db.tickets(), parents = new Set(all.map(t => t.parent).filter(Boolean));
+  for (const t of all) {
+    if (settled(t) || isGate(t) || !(parents.has(t.id) || t.job === parentJob)) continue;
+    const lines = db.lines(t.id);
+    if (lines.length && lines.some(l => !l.key)) db.rebody(t.id, stampKeys(t.body));
+  }
+  for (const { id } of all) {
+    const t = db.ticket(id);
+    if (t.tie !== 'none' || !Number.isInteger(t.line) || db.kv(`keyed:${id}`) !== null) continue;
+    const key = db.lines(t.outcome ?? t.parent).find(l => l.line === t.line)?.key;
+    if (!key) continue;
+    db.retitle(id, withKey(t.title, key));
+    db.kv(`keyed:${id}`, '1');
+  }
+}
+
+// The titles and texts the engine changed, sent to the tracker. A ticket the tracker does not own (the app's) needs no send.
+// A send that fails is an alarm and is tried again on the next tick.
+export async function sendKeys(db, tracker) {
+  for (const name of db.kvKeys('send:')) {
+    const [, what, id] = name.match(/^send:(title|body):(.+)$/) ?? [];
+    const t = id ? db.ticket(id) : null, fn = tracker?.[what === 'title' ? 'setTitle' : 'updateBody'];
+    if (t && fn && t.source === tracker.name) {
+      try { await fn.call(tracker, id, what === 'title' ? t.title : t.body); }
+      catch (e) { db.alarm({ key: `keys:${id}`, ticket: id, text: `could not write the line keys of ${id}: ${e.message ?? e}` }); continue; }
+      db.clearAlarm(`keys:${id}`);
+    }
+    db.kvDelete(name);
+  }
 }
 
 // A tick that fails is an alarm and is tried again after the next review; it never fails the review.

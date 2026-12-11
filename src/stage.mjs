@@ -73,7 +73,42 @@ export function stageFacts(raw, ids = null) {
 // blank line after the list, with any checkbox taken off. The text is the tracker's; a tick on it is not a result.
 // An indented row under an item that is not itself an item is that item's description (several join with a space).
 // doneWhenDetail is { text, detail } with detail null when the item has none.
-export const doneWhenDetail = body => items(String(body ?? '').split('\n')).map(x => ({ text: x.text, detail: x.detail }));
+// A line may end with its key in brackets, `Linear wins [linear-wins]`: the key is taken off the text and kept as `key` (null
+// without one). A child ticket ties to the line by that key in its title (tieOf).
+export const doneWhenDetail = body => items(String(body ?? '').split('\n')).map(x => ({ text: x.text, detail: x.detail, key: x.key }));
+const KEY = '[a-z0-9][a-z0-9-]*[a-z0-9]';
+const LINE_KEY = new RegExp(`^(.*?)\\s*\\[(${KEY})\\]$`), TITLE_KEYS = new RegExp(`\\[(${KEY})\\]`, 'g');
+// The line keys a title names, each once.
+export const titleKeys = title => [...new Set([...String(title ?? '').matchAll(TITLE_KEYS)].map(m => m[1]))];
+// The title with its keys taken off and `key` put at the end (no key: only taken off).
+export const withKey = (title, key) => `${String(title ?? '').replace(TITLE_KEYS, '').replace(/\s+/g, ' ').trim()}${key ? ` [${key}]` : ''}`;
+// A key made from a line's first words, unique among `taken`.
+export function deriveKey(text, taken = new Set()) {
+  const words = String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean).slice(0, 3);
+  while (words.length > 1 && words.join('-').length > 24) words.pop(); // whole words only
+  const base = words.join('-').slice(0, 24);
+  const root = base.length >= 2 ? base : `line${base}`;
+  let k = root;
+  for (let n = 2; taken.has(k); n++) k = `${root}-${n}`;
+  return k;
+}
+// The text with a key written at the end of each Done-when line that has none; the same text when every line has one.
+export function stampKeys(body) {
+  const rows = String(body ?? '').split('\n'), its = items(rows);
+  const taken = new Set(its.map(x => x.key).filter(Boolean));
+  let changed = false;
+  for (const it of its.filter(x => !x.key)) { const k = deriveKey(it.text, taken); taken.add(k); rows[it.i] = `${rows[it.i].trimEnd()} [${k}]`; changed = true; }
+  return changed ? rows.join('\n') : String(body ?? '');
+}
+// How a child ties to its outcome's lines: one known key in its title gives { line }; a title with no key, an unknown key or
+// two keys gives { flag: 'none' | 'unknown' | 'several' } and no line. An outcome whose lines have no keys yet flags nothing.
+export function tieOf(title, lines) {
+  const keyed = (lines ?? []).filter(l => l.key);
+  if (!keyed.length) return { line: null, flag: null };
+  const keys = titleKeys(title), hit = keys.length === 1 ? keyed.find(l => l.key === keys[0]) : null;
+  if (hit) return { line: hit.line, flag: null };
+  return { line: null, flag: !keys.length ? 'none' : keys.length > 1 ? 'several' : 'unknown' };
+}
 // The row index of each Done-when item, and the row after the last item and its description rows (where a new item goes); null with no list.
 export function doneWhenEnd(body) {
   const rows = String(body ?? '').split('\n');
@@ -90,7 +125,7 @@ function items(rows) {
   for (let i = at + 1; i < rows.length; i++) {
     if (/^\s*#/.test(rows[i]) || (out.length && !rows[i].trim())) break;
     const m = rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?(.+?)\s*$/);
-    if (m) out.push({ i, text: m[2], detail: null });
+    if (m) { const k = m[2].match(LINE_KEY); out.push({ i, text: k ? k[1] : m[2], key: k ? k[2] : null, detail: null }); }
     else if (out.length && /^\s+\S/.test(rows[i]) && !/^\s*\d+[.)]\s/.test(rows[i])) {
       const last = out[out.length - 1];
       last.detail = last.detail ? `${last.detail} ${rows[i].trim()}` : rows[i].trim();
