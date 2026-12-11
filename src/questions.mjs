@@ -67,7 +67,11 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
   if (cmds.length) text = plainTitle(text, cmds);
   // `visible` is the picture check's word, not the question's, and an address past the schema's limit is no picture: either one
   // would fail the schema and the run, so the question is stored without it.
-  const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c && (({ visible, image, ...kept }) => (image === undefined || image?.length > 1_500_000 ? kept : { ...kept, image }))(c)));
+  const fits = image => typeof image === 'string' && image.length > 0 && image.length <= 1_500_000;
+  const typed = choices.map(c => (typeof c === 'string' ? { label: c } : c && (({ visible, image, images, ...kept }) => {
+    const shots = Array.isArray(images) ? images.filter(x => fits(x?.image)).slice(0, 20).map(x => ({ label: String(x.label ?? '').trim().slice(0, 80), image: x.image })) : [];
+    return { ...kept, ...(fits(image) ? { image } : {}), ...(shots.length ? { images: shots } : {}) };
+  })(c)));
   // The open-question check and the new question are one transaction: two asks at once make one question.
   return db.tx(() => {
     const open = db.openQuestion(ticket);
@@ -277,7 +281,7 @@ export function pickedYes(db, run, ticket) {
   if (body.approval || body.screen || body.cap || body.picks || q.at < started || !asksMerge(body.text) || wordsOf(body, a.body)) return null;
   const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
   const picked = (body.choices ?? []).filter(c => found.includes(c?.label ?? c));
-  if (!picked.length || picked.some(c => !(c.image || c.picture))) return null;
+  if (!picked.length || picked.some(c => !(c.image || c.picture || c.images?.length))) return null;
   const key = `answer:${ticket}:${q.round}`;
   if (!db.entries(ticket, 'instruction').some(e => e.body.given === key && e.body.run === run)) return null;
   if (['note', 'instruction'].some(k => db.entries(ticket, k).some(e => e.key.startsWith(`n:${ticket}:`) && e.at >= a.at))) return null;
@@ -306,7 +310,7 @@ export function reviewYes(db, id) {
     // A question that says itself that nothing merges is no yes to a merge.
     if (/\b(?:no|not|nothing|never|without)\b[^.?!\n]{0,20}\bmerg/i.test(shown.text ?? '')) continue;
     const { found } = takeLabels(shown, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
-    const picked = (shown.choices ?? []).filter(c => found.includes(c?.label ?? c) && (c.image || c.picture));
+    const picked = (shown.choices ?? []).filter(c => found.includes(c?.label ?? c) && (c.image || c.picture || c.images?.length));
     const words = wordsOf(shown, a.body);
     if (picked.length) { held = { ticket, round: a.round, picked: picked.map(c => c.label), at: a.at }; pending = !!words; }
     else pending = !!words && !/\bskip\b/i.test(words);
@@ -522,7 +526,7 @@ export function rewriteQuestion(db, ticket, { round, text, choices, suggestion, 
     // A question with picks keeps its count, so each choice still maps to its pick. One with none may be asked again item by item.
     const fixed = (open.body.picks ?? []).length > 0;
     if (!Array.isArray(choices) || !choices.length || (fixed && choices.length !== old.length)) throw refuse(400, `choices must keep the count (${old.length})`);
-    const next = choices.map(c => ({ label: String(label(c) ?? '').trim(), ...(typeof c?.description === 'string' && c.description.trim() ? { description: c.description.trim() } : {}), ...(typeof c?.image === 'string' && c.image ? { image: c.image } : {}) }));
+    const next = choices.map(c => ({ label: String(label(c) ?? '').trim(), ...(typeof c?.description === 'string' && c.description.trim() ? { description: c.description.trim() } : {}), ...(typeof c?.image === 'string' && c.image ? { image: c.image } : {}), ...(Array.isArray(c?.images) && c.images.length ? { images: c.images.filter(x => typeof x?.image === 'string' && x.image).slice(0, 20).map(x => ({ label: String(x.label ?? '').trim().slice(0, 80), image: x.image })) } : {}) }));
     if (next.some(c => !c.label)) throw refuse(400, 'every choice needs a label');
     if (new Set(next.map(c => c.label.toLowerCase())).size !== next.length) throw refuse(400, 'choice labels must differ');
     const picks = (open.body.picks ?? []).map((p, i) => ({ ...p, label: next[i].label }));
