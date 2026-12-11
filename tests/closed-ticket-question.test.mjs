@@ -101,13 +101,54 @@ test('an engine write of the intent, and a read that does not change it, close n
   assert.notEqual(db.openQuestion('D-2'), null);
 });
 
+test('a question asked on a ticket whose cancel was already read closes on the next tick', async () => {
+  const { db, c } = board();
+  db.upsertTicket(T('G-1', { job: null })); // an outcome head with no job and no run
+  read(db, 'G-1', 'cancelled');
+  await turn(c);
+  assert.equal(db.ticket('G-1').stage, 'stopped');
+  const round = ask(db, 'G-1', Q('Which repository is it for?', ['one', 'two']));
+  await turn(c);
+  assert.equal(db.openQuestion('G-1'), null);
+  assert.ok(db.entries('G-1', 'note').some(e => e.key === `settled:G-1:${round}`));
+});
+
+test('a ticket stopped once and opened again: his cancel after the ask is his move, not the old Canceled', async () => {
+  const { db, c } = board();
+  db.upsertTicket(T('G-2'));
+  assert.ok(db.startRun({ id: 'r-G-2', ticket: 'G-2', job: 'ship', lane: 'main' }));
+  assert.ok(db.moveRun('r-G-2', ['running'], 'failed'));
+  assert.equal(db.ticket('G-2').stage, 'stopped', 'the engine wrote Canceled');
+  db.upsertTicket({ id: 'G-2', source: 'linear', job: null }); // now a head with no job
+  db.reopen('G-2');
+  assert.equal(db.ticket('G-2').stage, 'new');
+  ask(db, 'G-2', Q('Which repository is it for?', ['one', 'two']));
+  read(db, 'G-2', 'cancelled');
+  await turn(c);
+  assert.equal(db.openQuestion('G-2'), null);
+});
+
+test('the tracker showing back a Canceled the engine pushed for a failed run keeps its question open', async () => {
+  const { db, c } = board();
+  db.upsertTicket(T('G-3'));
+  assert.ok(db.startRun({ id: 'r-G-3', ticket: 'G-3', job: 'ship', lane: 'main' }));
+  assert.ok(db.moveRun('r-G-3', ['running'], 'failed'));
+  ask(db, 'G-3', Q('The run failed. Try again?', ['Try again', 'Drop it']));
+  read(db, 'G-3', 'cancelled');
+  await turn(c);
+  await turn(c);
+  assert.notEqual(db.openQuestion('G-3'), null);
+});
+
 test('questions left open on closed, cancelled and parked tickets close once at start', () => {
   const { db } = board();
   for (const [id, intent] of [['E-1', 'closed'], ['E-2', 'cancelled'], ['E-3', 'held'], ['E-4', 'open']]) {
     failedAsk(db, id);
     db.upsertTicket({ id, source: 'linear', intent });
   }
-  assert.equal(settleClosedAsks(db), 3);
+  db.upsertTicket(T('E-5', { job: null, intent: 'cancelled' })); // asked after its cancel was read
+  ask(db, 'E-5', Q('Which repository is it for?', ['one', 'two']));
+  assert.equal(settleClosedAsks(db), 4);
   assert.deepEqual(db.openQuestionIds(), ['E-4']);
   assert.equal(settleClosedAsks(db), 0, 'once');
   assert.deepEqual(['E-1', 'E-2', 'E-3'].map(id => db.ticket(id).stage), ['done', 'stopped', 'new']);
