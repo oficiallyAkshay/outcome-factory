@@ -33,24 +33,26 @@ function chain(db) {
 test('a signed outcome holds itself, every ticket under it and every card after it along the links, even past a Done card', () => {
   const db = fresh();
   chain(db);
-  db.setIntent('B-1', 'closed'); // B's work is Done: B reviews, C-1 is free
-  assert.deepEqual(ids(plan(db, ALL)), ['A-1', 'B', 'C-1', 'D-1']);
+  db.setIntent('A-1', 'closed'); db.setIntent('B-1', 'closed'); // A's and B's work is Done: both review, C-1 is free
+  assert.deepEqual(ids(plan(db, ALL)), ['A', 'B', 'C-1', 'D-1']);
   db.upsertTicket({ id: 'A', source: 'test', intent: 'held', signed: true });
   assert.deepEqual(ids(plan(db, ALL)), ['D-1'], 'nothing at the sign or after it starts');
-  assert.equal(explain(db, 'A-1', ALL), 'held: the stop sign on A');
+  assert.equal(explain(db, 'B', ALL), 'held: the stop sign on A');
   assert.equal(explain(db, 'C-1', ALL), 'held: the stop sign on A');
   assert.equal(explain(db, 'A', ALL), 'held: a stop sign is on it');
   assert.equal(db.ticket('B-1').stage, 'done', 'no status of a held ticket changes');
   db.upsertTicket({ id: 'A', source: 'test', intent: 'open', signed: false }); // a move out of Backlog lifts it
-  assert.deepEqual(ids(plan(db, ALL)), ['A-1', 'B', 'C-1', 'D-1']);
+  assert.deepEqual(ids(plan(db, ALL)), ['A', 'B', 'C-1', 'D-1']);
 });
 
 test('another held state (Triage, any unmapped state) is no sign: work under it and after it is not held by it', () => {
   const db = fresh();
   chain(db);
   db.setIntent('B-1', 'closed');
-  db.upsertTicket({ id: 'A', source: 'test', intent: 'held' });
-  assert.deepEqual(ids(plan(db, ALL)), ['A-1', 'B', 'C-1', 'D-1']);
+  db.upsertTicket({ id: 'A', source: 'test', intent: 'held' }); // Triage: A itself waits, A-1 and the cards after it do not
+  assert.deepEqual(ids(plan(db, ALL)), ['A-1', 'B', 'D-1']);
+  db.setIntent('A-1', 'closed');
+  assert.deepEqual(ids(plan(db, ALL)), ['B', 'C-1', 'D-1']);
 });
 
 test('Linear marks an outcome in Backlog signed; Triage, an unmapped state and a Backlog leaf are no sign', () => {
@@ -65,15 +67,21 @@ test('Linear marks an outcome in Backlog signed; Triage, an unmapped state and a
   assert.equal(t.toTicket(issue({ name: 'Todo', type: 'unstarted' })).signed, false);
 });
 
+const STATES = [{ id: 's-todo', name: 'Todo', type: 'unstarted' }, { id: 's-prog', name: 'In Progress', type: 'started' }, { id: 's-done', name: 'Done', type: 'completed' }, { id: 's-back', name: 'Backlog', type: 'backlog' }];
 // A fake Linear for the push: each issue's state, the workflow states, and the moves made.
 function fakeLinear(states) {
   const moves = [], reads = [];
   const fetchImpl = async (_u, init) => {
     const b = JSON.parse(init.body);
     let data = {};
-    if (/workflowStates/.test(b.query)) data = { workflowStates: { nodes: [{ id: 's-todo', name: 'Todo', type: 'unstarted' }, { id: 's-prog', name: 'In Progress', type: 'started' }, { id: 's-done', name: 'Done', type: 'completed' }, { id: 's-back', name: 'Backlog', type: 'backlog' }] } };
-    else if (/state\{name type\}/.test(b.query)) { reads.push(b.variables.id); data = { issue: { state: states[b.variables.id] } }; }
-    else if (/issueUpdate/.test(b.query)) { moves.push([b.variables.i, b.variables.s]); data = { issueUpdate: { success: true } }; }
+    if (/workflowStates/.test(b.query)) data = { workflowStates: { nodes: STATES } };
+    else if (/state\{name type\}/.test(b.query)) { // a whole issue read, as the push's read before and after a write
+      const id = b.variables.id;
+      reads.push(id);
+      data = { issue: { id, identifier: id, title: id, sortOrder: 0, state: states[id] ?? { name: 'Todo', type: 'unstarted' }, parent: null, labels: { nodes: [] }, inverseRelations: { nodes: [] }, children: { nodes: [] }, attachments: { nodes: [] } } };
+    }
+    else if (/state\{name\}/.test(b.query)) data = { issue: { state: states[b.variables.id] ?? { name: 'Todo', type: 'unstarted' } } };
+    else if (/issueUpdate/.test(b.query)) { moves.push([b.variables.i, b.variables.s]); states[b.variables.i] = STATES.find(x => x.id === b.variables.s); data = { issueUpdate: { success: true } }; }
     return new Response(JSON.stringify({ data }), { status: 200 });
   };
   return { fetchImpl, moves, reads };
@@ -84,17 +92,16 @@ test('the push reads the state before each status write and writes nothing over 
   const BACK = { name: 'Backlog', type: 'backlog' };
   db.upsertTicket({ id: 'T-1', source: 'linear', job: 'review', intent: 'held', signed: true });
   db.upsertTicket({ id: 'T-2', source: 'linear', job: 'build', parent: 'T-1' }); // under the sign
-  db.upsertTicket({ id: 'T-3', source: 'linear', job: 'build' }); // moved to Backlog by hand, not an outcome
+  db.upsertTicket({ id: 'T-3', source: 'linear', job: 'build', intent: 'held' }); // in Backlog, not an outcome
   db.upsertTicket({ id: 'T-4', source: 'linear', job: 'build', parent: 'T-1' }); // its pull request merged behind the sign
   db.upsertTicket({ id: 'T-5', source: 'linear', job: 'build' }); // free
   const f = fakeLinear({ 'T-3': BACK, 'T-5': { name: 'Todo', type: 'unstarted' } });
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, pushFrom: 'start' });
-  for (const id of ['T-2', 'T-3', 'T-5']) { db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); db.refreshStage(id); }
-  db.setIntent('T-4', 'closed');
+  for (const id of ['T-2', 'T-3', 'T-4', 'T-5']) { db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); db.refreshStage(id); }
+  db.moveRun('T-4#1', ['running'], 'done'); db.refreshStage('T-4'); // its pull request merged: the run ends done
   await t.push(db);
   assert.deepEqual(f.moves.sort(), [['T-4', 's-done'], ['T-5', 's-prog']]);
-  assert.ok(f.reads.includes('T-3') && f.reads.includes('T-5'), 'the state is read before the write');
-  assert.ok(!f.reads.includes('T-2') && !f.reads.includes('T-4'), 'a ticket the sign holds needs no read; Done needs none');
+  assert.ok(['T-2', 'T-3', 'T-4', 'T-5'].every(id => f.reads.includes(id)), 'the state is read before each write');
   assert.ok(db.kv('linear:owed:T-2') !== null && db.kv('linear:owed:T-3') !== null, 'a skipped write is owed');
   await t.push(db);
   assert.equal(f.moves.length, 2, 'still owed while the sign is on');
@@ -116,7 +123,7 @@ test('the sign route moves the outcome to Backlog; off moves it to In Progress w
   goal(db, 'P-1', { source: 'linear' }); kid(db, 'P-2', 'P-1', { source: 'linear', blockers: ['O-2'] });
   goal(db, 'Q-1', { source: 'linear' }); kid(db, 'Q-2', 'Q-1', { source: 'linear' });
   const moved = [];
-  const { srv, base } = await serve(db, { moveTo: async (id, s) => { moved.push([id, s]); return true; } });
+  const { srv, base } = await serve(db, { name: 'linear', moveTo: async (id, s) => { moved.push([id, s]); return true; } });
   const put = (id, b) => fetch(`${base}/api/tickets/${id}/sign`, { method: 'PUT', body: JSON.stringify(b) });
   try {
     const on = await put('O-1', { signed: true });
@@ -149,7 +156,7 @@ test('the sign route closes the outcome\'s open question, as a move to Backlog b
   const db = fresh();
   goal(db, 'O-1', { source: 'linear' }); kid(db, 'O-2', 'O-1', { source: 'linear' });
   ask(db, 'O-1', { text: 'Which?', choices: ['a', 'b'], suggestion: 'a', evidence: 'x' });
-  const { srv, base } = await serve(db, { moveTo: async () => true });
+  const { srv, base } = await serve(db, { name: 'linear', moveTo: async () => true });
   try {
     await fetch(`${base}/api/tickets/O-1/sign`, { method: 'PUT', body: '{"signed":true}' });
     assert.equal(db.openQuestion('O-1'), null);
