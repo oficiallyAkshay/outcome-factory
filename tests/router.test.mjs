@@ -272,7 +272,7 @@ test('random boards keep the router invariants', () => {
       else if (picked.has(id)) assert.match(why, /^starts next in /, ctx);
       else if (isReady(db, t) && B.route(t)) {
         assert.ok((used[B.route(t)] ?? 0) >= lay[lay.lanes.some(l => l.id === B.route(t)) ? 'lanes' : 'pools'].find(x => x.id === B.route(t)).slots, `${ctx}: ${id} left out of a free slot`);
-        assert.match(why, /^\d+(st|nd|rd|th) in \w+, \d+ slots?$/, `${ctx}: ${id} ${why}`);
+        assert.match(why, /^\d+(st|nd|rd|th) in \w+, \d+ slots?(; it no longer waits on [\w, -]+: cancelled)?$/, `${ctx}: ${id} ${why}`);
       }
     }
     db.close();
