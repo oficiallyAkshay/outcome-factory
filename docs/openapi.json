@@ -1848,7 +1848,13 @@
                       "attachments": {
                         "type": "array",
                         "items": {
-                          "type": "object"
+                          "type": "object",
+                          "properties": {
+                            "version": { "type": "integer", "description": "A document's version per ticket and file name." },
+                            "date": { "type": "string", "description": "The day this version was attached." },
+                            "change": { "type": "string", "description": "One line on what changed." },
+                            "replaced": { "type": "boolean", "description": "A later question carries a newer version." }
+                          }
                         }
                       },
                       "at": {

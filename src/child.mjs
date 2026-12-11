@@ -2,6 +2,7 @@
 import { privateWords, screenText } from './screen.mjs';
 import { cleared } from './questions.mjs';
 import { asksOwner } from './roles.mjs';
+import { approvedPlan, followsLine } from './documents.mjs';
 
 // A stop raises its question on the parent.
 // A child ticket goes to the tracker, which is private: with screen.tracker false (the owner's tracker) its words are not screened.
@@ -29,6 +30,9 @@ export async function fileChild(db, adapters, parent, spec) {
   const place = under === undefined ? parent : under;
   const had = key && db.entries(parent, 'made').find(e => e.key === key);
   if (had) return had.body.id;
+  // A ticket filed after the owner approved a plan names the plan's version and links its file (src/documents.mjs).
+  const plan = t.kind === 'gate' ? null : approvedPlan(db, parent);
+  if (plan && !String(t.body ?? '').includes(followsLine(plan))) t.body = `${followsLine(plan)}\n\n${t.body ?? ''}`.trim();
   // A ticket filed under an outcome carries its repository: its own, else one taken as repoFrom says (a filed ticket with no repo label
   // gets no job and never runs). A gate, and a head over several repositories (noRepo), have none. A ticket meant for the owner's look
   // (its text asks him, src/roles.mjs asksOwner, or a parent for his look) carries the owner-review role.

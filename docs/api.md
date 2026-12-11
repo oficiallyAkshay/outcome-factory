@@ -201,6 +201,13 @@ its first heading. Read or save it from `GET /api/blobs/:hash?name=<name>`, whic
 agent, and one with fewer than 2 described choices is sent back once. The agent that reads the answer gets the document's text
 with it. An agent whose ticket says no repository change ends its RESULT with `"noChange": true`: no push and no pull
 request follow, and a branch that holds commits is never pushed.
+
+Each document attached to a question gets a version per ticket and file name: `version` (1, 2, ...), `date` (`YYYY-MM-DD`)
+and `change` (one line on what changed, from the agent's `"change"`; `First version` for v1). The same bytes asked again keep
+their version. The question text and its approve choices (a label such as Approve, Build or Apply) name it as `<name> v<n>`.
+Build notes, `<plan>.build-notes.md`, are no second plan: they carry `notes: true`, `plan` and their plan's version.
+`GET /api/questions` adds `replaced: true` to a version that a later question of the ticket revised; earlier versions stay
+stored. A ticket filed after the owner approved a plan starts with `Follows plan <name> v<n> (<date>): <link to the file>`.
 A question is posted to the tracker each tick while it is open and no `{ "posted": "tracker" }` note (key `qt:<ticket>:<round>`, added when the comment lands) exists, so it lands once. A post that keeps failing, or that the outbound screen refuses, leaves one alarm on its ticket. The question asks to be answered in the app.
 Every answer (from the app, the API or chat) is posted under its question on the tracker ticket as `Answer to question <round> on <ticket>: <choice>: <text>`, keyed `a:<ticket>:<round>`, so it lands once. The answer takes effect when it is stored; the post follows at the next tick and is tried again on each tick until it lands, also after a restart. A post that keeps failing leaves one alarm on its ticket.
 
