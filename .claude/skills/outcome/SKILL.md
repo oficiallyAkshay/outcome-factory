@@ -54,9 +54,13 @@ conversation. No tickets and no build steps.
 
 ## 3. Attack
 
-Give only the draft to a fresh reviewer with no access to the conversation. Ask: what would be built wrong, what can
-pass while the goal fails, what is missing. A hole goes back to Grill. After three rounds that still find one, show the
-draft with what is open.
+First save the draft to a file and run `node scripts/check-filing.mjs --draft <file>`. A draft it refuses goes back to
+Draft, not to a reviewer.
+
+Then give only the draft to a fresh reviewer with no access to the conversation. Ask: what would be built wrong, what can
+pass while the goal fails, what is missing. Tell the reviewer:
+each fix goes into the sentence under an existing line or into Rulings, never into a new line.
+A hole goes back to Grill. After three rounds that still find one, show the draft with what is open.
 
 ## 4. Approve and file
 

@@ -1,4 +1,5 @@
 // Checks filed outcomes against docs/filing.md, as the running engine reads them: node scripts/check-filing.mjs <id>...
+// Draft mode checks an unfiled outcome's text, from a file or stdin (-): node scripts/check-filing.mjs --draft <file>
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +8,26 @@ import { doneWhenDetail } from '../src/stage.mjs';
 
 const OPEN = ['open', 'held'];
 const labelsOf = t => (t.labels ?? []).filter(l => l.startsWith('repo:'));
+
+// Each Done-when line is a 2 to 5 word title with its sentence indented under it; a bare requirement is no line.
+function lineProblems(lines, say) {
+  lines.forEach((l, i) => {
+    const words = l.text.split(/\s+/).length;
+    if (words > 5) say(`line ${i + 1} title is over 5 words`);
+    if (words < 2) say(`line ${i + 1} title is under 2 words`);
+    if (!l.detail) say(`line ${i + 1} has no description under it`);
+  });
+}
+
+// The filing rules a draft can meet before anything is filed.
+export function draftProblems(text) {
+  const out = [];
+  const say = what => out.push(`draft: ${what}`);
+  const lines = doneWhenDetail(text);
+  if (!lines.length) say('no "Done when" list');
+  lineProblems(lines, say);
+  return out;
+}
 
 export function problems(head, children) {
   const out = [];
@@ -18,9 +39,8 @@ export function problems(head, children) {
   // An outcome with no ticket yet is complete: the engine writes its tickets.
   const live = children.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate');
   const served = c => [c.line].flat().filter(Boolean);
+  lineProblems(lines, what => say(head.id, what));
   lines.forEach((l, i) => {
-    if (l.text.split(/\s+/).length > 5) say(head.id, `line ${i + 1} title is over 5 words`);
-    if (!l.detail) say(head.id, `line ${i + 1} has no description under it`);
     if (live.length && !live.some(c => served(c).includes(i + 1))) say(head.id, `line ${i + 1} has no ticket`);
   });
   for (const c of live.filter(c => OPEN.includes(c.intent) && !/^\s*parent:/i.test(c.title))) {
@@ -33,6 +53,13 @@ export function problems(head, children) {
 }
 
 async function main(ids) {
+  if (ids[0] === '--draft') {
+    if (!ids[1]) throw new Error('give a draft file, or - for stdin');
+    const found = draftProblems(readFileSync(ids[1] === '-' ? 0 : ids[1], 'utf8'));
+    console.log(found.length ? found.join('\n') : 'draft: ok');
+    if (found.length) process.exitCode = 1;
+    return;
+  }
   if (!ids.length) throw new Error('give at least one outcome id');
   const { url, token } = JSON.parse(readFileSync(join(homedir(), '.outcome-factory/engine.json'), 'utf8'));
   const get = async path => {

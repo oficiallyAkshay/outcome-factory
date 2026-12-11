@@ -20,6 +20,7 @@ You see why a ticket is not running without opening it.
 
 - Each line is a short title (2 to 5 words) with the full sentence indented under it.
 - File it with no tickets and the engine writes them. If you file tickets yourself, every line has one.
+- Check a draft before anyone reviews it: `node scripts/check-filing.mjs --draft <file>` (`-` reads stdin).
 - No `repo:` label when its tickets use several repositories; one label when they use one. The label picks its work stream.
   With none it goes to the catch-all work stream, where nothing starts: list it in a work stream's `outcomes` to run it there.
 
