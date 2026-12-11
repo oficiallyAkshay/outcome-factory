@@ -35,7 +35,7 @@ The HTTP API is in [docs/api.md](../docs/api.md), with the full contract in [doc
 
 1. Branch from main.
 2. `npm test` must pass, and `node scripts/leak-scan.mjs` must print a clean scan.
-3. Open a pull request with one line `Kind: feature` (it gives an app user or a developer using the public API more power) or `Kind: fix` (fixes and internal work). The `gate` check must be green before it merges; it fails a pull request with no kind.
+3. Open a pull request with one line `Kind: feature` (it gives an app user or a developer using the public API more power) or `Kind: fix` (fixes and internal work). The `gate` check must be green before it merges; it fails a pull request with no kind. A feature also needs its note: `Note: <one line>` and `Motion: <a .gif, .mp4, .webm or .mov of it working>`, or `Still: <a picture>` and `Motion failed: <the reason>` (see [the release guide](../docs/guides/release.md)).
 
 ## Repository workflows
 
@@ -56,6 +56,10 @@ Each one has a guide under [docs/guides](../docs/guides/).
 ## The README picture
 
 `assets/readme/hero.png` is the website's finished run, captured by `node scripts/readme-shot.mjs <out.png> 3000 end` while the site is served on port 4321.
+
+## The demo workspace
+
+A capture of the real app runs against a made-up board, never a real one. `node scripts/demo.mjs [folder] [--port n] [--web <app folder>]` makes the folder (a new temporary one when none is named), seeds it with invented outcomes, tickets, runs and two open questions, and serves the engine on port 7499 with the API token `demo`. The engine starts no work there, and its agent is a command that does nothing, so the board stays the same and costs nothing. It keeps its own engine home in the folder, so it runs beside a real engine.
 
 ## Badge recipes
 
