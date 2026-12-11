@@ -37,7 +37,8 @@ export async function fileChild(db, adapters, parent, spec) {
     : t.repo ?? repoFrom(t, db.ticket(place) ?? db.ticket(parent), place ? db.children(place) : []) ?? db.ticket(parent)?.repo ?? null;
   const reviewed = asksOwner(t) || db.ticket(parent)?.roles?.includes('owner-review');
   const roles = t.roles?.length ? t.roles : reviewed && t.kind !== 'gate' ? ['owner-review'] : [];
-  const { refused: _r, unmapped: _u, ...made } = await adapters.tracker.create({ ...t, ...(repo ? { repo } : {}), ...(roles.length ? { roles } : {}), parent: place, ...(under === undefined ? {} : { teamFrom: parent }), key });
+  // The tracker's read of the new ticket may carry its stage (Linear: To Do reads as ready): the stage is derived, never stored.
+  const { refused: _r, unmapped: _u, stage: _s, ...made } = await adapters.tracker.create({ ...t, ...(repo ? { repo } : {}), ...(roles.length ? { roles } : {}), parent: place, ...(under === undefined ? {} : { teamFrom: parent }), key });
   // line: the parent's Done-when line the child serves. The tracker does not keep it, so it is stored here, also on a
   // ticket the tracker's create (or a pull that came first) already wrote.
   const line = Number.isInteger(t.line) && t.line >= 1 ? t.line : null;

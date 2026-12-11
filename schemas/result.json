@@ -14,7 +14,7 @@
  "noChange":{"type":"boolean"},
  "verdict":{"type":"string","enum":["met","more","ask","files","wait"]},
  "lines":{"type":"array","items":{"type":"object","required":["line"],"properties":{"line":{"type":"integer"},"result":{},"met":{"type":"boolean"},"next":{},"wakeOn":{},"value":{},"method":{},"evidence":{}}}},
- "tickets":{"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"body":{"type":["string","null"]},"blockedBy":{"type":"array","items":{"type":"string"}},"job":{"type":"string"},"kind":{"type":"string"}}}},
+ "tickets":{"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"body":{"type":["string","null"]},"blockedBy":{"type":"array","items":{"type":"string"}},"job":{"type":"string"},"kind":{"type":"string"},"line":{},"repo":{},"roles":{}}}},
  "files":{"type":"array","items":{"$ref":"plan#/$defs/node"}},
  "question":{"type":"object"},
  "lessons":{"type":"array","items":{"type":"string"}},
