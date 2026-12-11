@@ -26,7 +26,7 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
     // The same board over another handle: a job builds its adapters on its fenced handle (db.forRun), so a board write
     // from a run that was taken over is refused like every other write of that job.
     forDb: h => local({ db: h, gateTitles, parentJob, defaultJob }),
-    name: 'local', parentJob, defaultJob, // the config's job names; the controller, the review filing step and the goal command read them
+    name: 'local', stage: 'stable', maintainer: 'Outcome Factory maintainers', parentJob, defaultJob, // the config's job names; the controller, the review filing step and the goal command read them
     async pull() { return []; },
     async comment(id, text) { db.addEntry({ ticket: id, kind: 'finding', body: { text, by: 'engine' } }); },
     async create(t) {
@@ -38,7 +38,7 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
     async roles(id) { const t = db.ticket(id); return withAsked((t?.labels ?? []).filter(l => String(l).startsWith('role:')).map(l => String(l).slice(5)), t); },
     async block(blocker, id) {
       const t = db.ticket(id);
-      if (t && !t.blockers.includes(blocker)) db.upsertTicket({ ...t, blockers: [...t.blockers, blocker] });
+      if (t && !t.blockers.includes(blocker)) db.upsertTicket({ id, source: t.source, blockers: [...t.blockers, blocker] });
     },
     async unblock(blocker, id) {
       const t = db.ticket(id);
