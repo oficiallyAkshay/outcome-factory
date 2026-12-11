@@ -21,7 +21,7 @@ test('the Linear adapter turns issues and comments into events', async () => {
   const fetchImpl = async () => ({ json: async () => ({ data: { issues: { pageInfo: { hasNextPage: false }, nodes: [issue] } } }) });
   // A cursor from an earlier pull ('u0'): the comment after it becomes a note.
   const db = open();
-  db.kv('linear:since', 'u0'); db.kv('linear:roles-read', 1); // the one full pull for roles is done
+  db.kv('linear:since', 'u0'); db.kv('linear:signs-read', 1); // the one full pull for roles is done
   const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl }).pull(db);
   assert.equal(evs.length, 2);
   assert.deepEqual(evs[0].payload.blockers, ['T-2']);

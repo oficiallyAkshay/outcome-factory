@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { intentOf as intentOfState, tickLine } from '../../src/stage.mjs';
 import { PUSH_TRIES } from '../../src/policy.mjs';
 import { rolesOf, withAsked, ROLE_HOST } from '../../src/roles.mjs';
+import { signOf } from '../../src/router.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -18,6 +19,8 @@ const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'd
 // A stable id (UUID v4 shape) from a write's key, so a retried write is the same comment, issue or link.
 const idOf = key => { const h = createHash('sha256').update(key).digest('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${'89ab'[parseInt(h[16], 16) & 3]}${h.slice(17, 20)}-${h.slice(20, 32)}`; };
 const intentOf = v => (v === 'new' ? 'held' : intentOfState(v));
+// A stop sign is the Backlog state (by type or name); Triage and every other unmapped state hold a ticket but are no sign.
+const isBacklog = s => s?.type === 'backlog' || /^backlog$/i.test(s?.name ?? '');
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
@@ -120,7 +123,7 @@ export function linear({
 
   let self; // the id of the account that owns the API key
   const teamStates = {}, teamIds = {};
-  const TYPE_OF = { Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Canceled: 'canceled' };
+  const TYPE_OF = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Canceled: 'canceled' };
   // A label's id by name, created in the team when it is missing. Linear keeps one label of a name, whatever its case, across the
   // team and the whole workspace: a workspace label is used, because creating a team one beside it is refused as a duplicate.
   async function labelId(teamId, name) {
@@ -157,17 +160,18 @@ export function linear({
       // An outcome head the board wrote as "Parent: ..." with Done-when lines and no child yet has no ticket to build: it runs the outcome review at once,
       // which files its tickets (not only after children finish). A title pattern that skips such tickets does not skip it.
       const bareHead = !i.children?.nodes?.length && !gate && /^\s*parent:/i.test(i.title ?? '') && /^\s*(#+\s*)?done when\b/im.test(i.description ?? '');
+      const job = i.children?.nodes?.length || bareHead ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && repo && !repos.includes(repo)) ? null /* a missing repo is not an unknown one: src/unstick.mjs finds it or asks */ : pickJob(i);
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, labels: (i.labels?.nodes ?? []).map(l => l.name), ...(i.attachments ? { roles: rolesOf(i.attachments.nodes) } : {}) /* a read with no links (a webhook) leaves the stored roles */, rank: -i.sortOrder, priority: i.priority ?? 0,
-        outcome: outcomeFor(i), job: i.children?.nodes?.length || bareHead ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || skips.some(r => r.test(i.title ?? '')) || (repos && repo && !repos.includes(repo)) ? null /* a missing repo is not an unknown one: src/unstick.mjs finds it or asks */ : pickJob(i),
+        outcome: outcomeFor(i), job, signed: job === parentJob && !gone && isBacklog(i.state), // a sign is on an outcome only
         ...(gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: i.state?.type === 'canceled' ? 'cancelled' /* Canceled and Duplicate: closed for good, whatever the config maps them to */ : stage ? intentOf(stage) : 'held', ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
     },
     // The read position lives in the work database, beside the push cursor, so a restored or recreated database
     // never trusts a file left beside it. With no database (or no position yet) the pull is a full pull.
     async pull(db) {
       const events = [];
-      // The tickets held before roles were stored have none: the first pull that reads the role links is a full pull (the event key names them, so a
-      // ticket that has not changed is not skipped as a repeat), and the flag below says it ran.
-      const rolesRead = !db || db.kv('linear:roles-read') !== null;
+      // The tickets held before the stop sign was read have no mark: the first pull that reads it is a full pull (the event key names it, so a
+      // ticket that has not changed is not skipped as a repeat), and the flag below says it ran. It reads the role links again too.
+      const rolesRead = !db || db.kv('linear:signs-read') !== null;
       const missing = (db && outcomes ? outcomes : []).filter(id => !sought.has(id) && !known(db, id));
       const whole = reread || missing.length > 0;
       const since = rolesRead && !whole ? db?.kv('linear:since') ?? null : null;
@@ -181,7 +185,7 @@ export function linear({
           // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work.
           // An Urgent issue (priority 1) needs no outcome: it always comes in.
           if (outcomes && i.priority !== 1 && !(await inScope(i.identifier, i.parent?.identifier, db))) continue;
-          events.push({ key: `linear:${i.identifier}:${i.updatedAt}:roles`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
+          events.push({ key: `linear:${i.identifier}:${i.updatedAt}:signs`, source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) });
           for (const c of i.comments.nodes) {
             if (c.body?.startsWith(MARKER)) continue; // the engine's own comment, never a note
             if (!since || c.createdAt < since) continue;
@@ -195,7 +199,7 @@ export function linear({
       // and the store reads them again; their keys make a repeat harmless.
       events.commit = () => {
         if (db && newest && newest !== db.kv('linear:since')) db.kv('linear:since', newest);
-        if (db && !rolesRead) db.kv('linear:roles-read', 1);
+        if (db && !rolesRead) db.kv('linear:signs-read', 1);
         if (whole) { reread = false; for (const id of missing) sought.add(id); }
       };
       return events;
@@ -334,6 +338,11 @@ export function linear({
         if (!await api.moveTo(id, name)) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${teamOfId(id)}:${name}`, body: { error: `linear: team ${teamOfId(id)} has no workflow state "${name}": map it in states.out` } });
       };
       const owe = id => { if (db.kv(`linear:owed:${id}`) === null) db.kv(`linear:owed:${id}`, 1); };
+      // Behind a stop sign no status changes: before each status write the issue's state is read, and a write over Backlog or over a
+      // ticket a sign holds is skipped and owed (the level check below sets it once the sign is off). Done after a merge still lands.
+      const stateOf = async id => (await gql(`query($id:String!){issue(id:$id){state{name type}}}`, { id }))?.issue?.state;
+      const signed = id => { const t = db.ticket(id); return !!t && !!signOf(t, x => db.ticket(x), x => db.children(x)); };
+      const held = (id, name, state) => name !== map.out.done && (signed(id) || isBacklog(state));
       const list = db.entriesAfter(pushed, { kind: 'stage', source: 'linear' });
       for (const e of list) {
         const body = e.body;
@@ -344,7 +353,9 @@ export function linear({
           const { error: why, kind = 'fatal', class: cls } = db.entries(e.ticket, 'finding').at(-1)?.body ?? {};
           await this.comment(e.ticket, `The engine stopped work on this ticket (${kind}${cls ? `, ${cls}` : ''})${why ? `: ${String(why).slice(0, 500)}` : '.'}`, `stop:${e.ticket}:${kind}`);
         }
-        if (map.out[body.stage]) await move(e.ticket, map.out[body.stage]);
+        const want = map.out[body.stage];
+        if (want && held(e.ticket, want, want === map.out.done || signed(e.ticket) ? null : await stateOf(e.ticket))) owe(e.ticket);
+        else if (want) await move(e.ticket, want);
         } catch (err) {
           // An entry that keeps failing (a state the team lacks, a deleted issue) must not block every later one:
           // each try is counted on an alarm row, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
@@ -362,8 +373,10 @@ export function linear({
           const stage = db.entries(id, 'stage').at(-1)?.body?.stage;
           const want = stage && map.out[stage];
           if (want) {
-            const seen = (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name;
-            if (seen !== want) await move(id, want);
+            if (want !== map.out.done && signed(id)) continue; // still owed: the sign is on
+            const seen = await stateOf(id);
+            if (held(id, want, seen)) continue;
+            if (seen?.name !== want) await move(id, want);
           }
           db.kvDelete(name);
         } catch { /* still owed: the next push checks again */ }

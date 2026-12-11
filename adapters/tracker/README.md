@@ -51,6 +51,9 @@ outcome's review, and closes with its outcome. A parent ticket gets the review j
   config does not map: never built), `closed` (done) or `cancelled`. The engine derives the stage from
   the intent and its own runs; the tracker never makes a ticket `running` or `waiting`.
 - Send `stage: 'ready'` only for a state mapped to `ready`: it starts a stopped ticket again.
+- Send `signed: true` for an outcome (a parent) in the tracker's Backlog, and `signed: false` otherwise: it is a stop sign
+  (src/router.mjs `signOf`). Other held states are no sign. The push reads an item's state before each status write and
+  writes nothing over Backlog or over a ticket a sign holds, except Done.
 - `rank`: higher goes first. Convert the tracker's own order to this.
 
 ### Incremental pull

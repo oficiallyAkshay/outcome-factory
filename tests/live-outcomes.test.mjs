@@ -10,7 +10,7 @@ const issue = (id, over = {}) => ({ id: `uuid-${id}`, identifier: id, title: `T 
 
 test('an outcome added to a workstream comes in on the next pull, with its old tickets', async () => {
   const db = open(':memory:');
-  db.kv('linear:since', '2026-12-09T16:00:00.000Z'); db.kv('linear:roles-read', 1);
+  db.kv('linear:since', '2026-12-09T16:00:00.000Z'); db.kv('linear:signs-read', 1);
   const filters = [];
   const fetchImpl = async (url, init) => {
     const b = JSON.parse(init.body); filters.push(b.variables?.filter?.updatedAt?.gte ?? null);
@@ -29,7 +29,7 @@ test('an outcome added to a workstream comes in on the next pull, with its old t
 
 test('a listed outcome the engine does not hold is read after a start too, once', async () => {
   const db = open(':memory:');
-  db.kv('linear:since', '2026-12-09T16:00:00.000Z'); db.kv('linear:roles-read', 1);
+  db.kv('linear:since', '2026-12-09T16:00:00.000Z'); db.kv('linear:signs-read', 1);
   const filters = [];
   const fetchImpl = async (url, init) => {
     const b = JSON.parse(init.body); filters.push(b.variables?.filter?.updatedAt?.gte ?? null);

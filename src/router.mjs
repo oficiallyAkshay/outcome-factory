@@ -9,25 +9,46 @@ import { modeOf } from './lanes.mjs';
 const heldBy = t => ((t.intent ?? 'open') !== 'open' ? `held: its intent is ${t.intent}` : null);
 
 // The start path asks only the intent half (holdReason); a waiting run asks both before it resumes, and so does the stop of a run.
-export function mayMove(t, B, L) {
+// A stop sign holds it too, except a run whose pull request waits to merge (merging): that one goes on and lands.
+export function mayMove(t, B, L, { merging = false } = {}) {
   const at = B.route(t);
   const lane = at && [...L.lanes, ...L.pools].find(x => x.id === at);
-  return !heldBy(t) && !!lane && modeOf(lane) === 'live';
+  return !heldBy(t) && !!lane && modeOf(lane) === 'live' && (merging || !B.signed(t));
+}
+
+// A stop sign is an outcome in the tracker's Backlog (its `signed` mark). It holds the outcome, every ticket under it, and every card
+// reached after it along the links: a ticket is held when it is signed, when what is above it is held, when it waits on a held
+// ticket, or when it is an outcome a ticket under which waits on a held ticket outside it (the whole card comes after the sign).
+// A link is followed whatever the stage of the ticket it names, so a Done ticket inside or after a signed outcome still holds what
+// follows. Returns the id of the signed outcome, or null. get: id -> ticket; kids: id -> its children; memo: shared by one pass.
+export function signOf(t, get, kids, memo = new Map()) {
+  const walk = x => {
+    if (!x) return null;
+    if (memo.has(x.id)) return memo.get(x.id);
+    memo.set(x.id, null); // a loop of links adds no sign
+    let found = x.signed ? x.id : (x.parent ? walk(get(x.parent)) : null);
+    for (const b of found ? [] : x.blockers ?? []) if ((found = walk(get(b)))) break;
+    if (!found) {
+      const inside = new Set([x.id]), all = [x];
+      for (let i = 0; i < all.length; i++) for (const k of kids(all[i].id)) if (!inside.has(k.id)) { inside.add(k.id); all.push(k); }
+      for (const k of all.slice(1)) {
+        for (const b of k.blockers ?? []) if (!inside.has(b) && (found = walk(get(b)))) break;
+        if (found) break;
+      }
+    }
+    memo.set(x.id, found);
+    return found;
+  };
+  return walk(t);
 }
 
 // The first reason a ticket is not ready, as { code, text, n? }, or null. The planner and the explainer both ask this one
 // function, so the rules and their reasons cannot drift.
 export function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
+  const sign = signOf(t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)), id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id)), ctx?.signs);
+  if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}` };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
-  // A paused ticket, or one under a paused outcome at any depth, waits until the owner starts it again.
-  if (t.paused) return { code: 'paused', text: 'paused' };
-  for (let p = t.parent, hops = 0; p && hops < 50; hops++) {
-    const a = ctx ? ctx.byId.get(p) : db.ticket(p);
-    if (!a) break;
-    if (a.paused) return { code: 'paused', text: `paused: its outcome ${a.id}` };
-    p = a.parent;
-  }
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
   if (!t.job) return { code: 'nojob', text: 'no job is set' };
   const open = (t.blockers ?? []).filter(b => (ctx ? ctx.byId.get(b) : db.ticket(b))?.stage !== 'done');
@@ -144,7 +165,10 @@ export function board(db, L, all = db.tickets()) {
     const jobs = laneById.get(lane)?.jobs;
     return lane && (!jobs?.length || jobs.includes(t.job)) ? lane : null;
   };
-  return { place, route, unplaced };
+  const signs = new Map(), kids = new Map();
+  for (const t of all) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
+  const signed = t => !!signOf(t, id => byId.get(id), id => kids.get(id) ?? [], signs);
+  return { place, route, unplaced, signed };
 }
 
 const byTurn = (B, keep = new Set()) => (a, b) => {
@@ -196,7 +220,7 @@ function planState(db, L, { fresh = false } = {}) {
   const inc = new Set(fresh ? [...working, ...db.runsIn('interrupted', 'waiting').filter(r => r.state === 'interrupted' || !db.waitingStep(r.id))].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
-  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.openQuestionIds()) };
+  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.openQuestionIds()), signs: new Map() };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.kids = new Map();

@@ -514,11 +514,12 @@ test('a database an older build took to schema 36 opens, keeps its columns and r
   db.close();
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   const raw = new DatabaseSync(file);
-  raw.exec(`UPDATE meta SET value='36' WHERE key='version'`);
+  raw.exec(`UPDATE meta SET value='36' WHERE key='version'; ALTER TABLE tickets ADD COLUMN paused INTEGER NOT NULL DEFAULT 0`); // that build's paused flag
   raw.close();
   const again = open(file);
   assert.equal(again.ticket('A-1').title, 'kept');
   assert.deepEqual(again.questionView('A-1', 1), { text: 'plain' });
-  assert.equal(again.setPaused('A-1', true), true);
+  assert.equal(again.upsertTicket({ id: 'A-1', source: 'local', signed: true }).signed, true);
+  assert.equal(again.raw.prepare('PRAGMA table_info(tickets)').all().some(c => c.name === 'paused'), false);
   again.close();
 });

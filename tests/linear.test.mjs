@@ -106,7 +106,7 @@ test('the engine never reads its own comments back as notes', async () => {
   ] } })] });
   // A cursor from an earlier pull: comments written after it are notes (a first pull takes no old comments).
   const db = open();
-  db.kv('linear:since', '2026-11-30T00:00:00.000Z'); db.kv('linear:roles-read', 1); // a database that has already had its one full pull for roles
+  db.kv('linear:since', '2026-11-30T00:00:00.000Z'); db.kv('linear:signs-read', 1); // a database that has already had its one full pull for roles
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
   const notes = (await t.pull(db)).filter(e => e.type === 'note');
   assert.deepEqual(notes.map(n => n.payload), [{ text: 'please also fix the docs', author: 'u7' }]);
@@ -425,7 +425,7 @@ test('an install that still has a linear-cursor.json beside its database keeps w
 test('an archived Linear issue is pulled and becomes a cancelled ticket', async () => {
   const f = fakeLinear({ issues: [issue('T-1'), issue('T-2', { archivedAt: '2026-12-02T00:00:00.000Z' })] });
   const db = open();
-  db.kv('linear:since', '2026-11-01T00:00:00.000Z'); db.kv('linear:roles-read', 1); // a database that has already had its one full pull for roles
+  db.kv('linear:since', '2026-11-01T00:00:00.000Z'); db.kv('linear:signs-read', 1); // a database that has already had its one full pull for roles
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
   const by = Object.fromEntries((await t.pull(db)).map(e => [e.ticket, e.payload.intent]));
   assert.deepEqual(by, { 'T-1': 'open', 'T-2': 'cancelled' });
