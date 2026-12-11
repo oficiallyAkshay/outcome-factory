@@ -64,8 +64,8 @@ test('fileOutcome through Linear files the head and the children in To Do, under
 
 test('a reused head gains the new Done-when lines in Linear and in the engine, and the new child serves the new line', async () => {
   const { f, db, adapters, rules } = world();
-  const first = await fileOutcome(db, adapters, rules, SPEC);
-  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', reuse: first.head, children: [{ key: 'c', title: 'Close the open port', body: 'Port 22.', repo: 'ensemble' }] });
+  const first = await fileOutcome(db, adapters, rules, { ...SPEC, lines: ['Fixed: Rotate the key', 'Fixed: Scan in CI'], children: SPEC.children.map((k, i) => ({ ...k, line: i + 1 })) });
+  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', reuse: first.head, lines: ['Fixed: Close the open port'], children: [{ key: 'c', title: 'Close the open port', body: 'Port 22.', repo: 'ensemble', line: 1 }] });
   assert.equal(second.head, first.head);
   const want = ['Fixed: Rotate the key', 'Fixed: Scan in CI', 'Fixed: Close the open port'];
   assert.deepEqual(doneWhenDetail(db.ticket(first.head).body).map(l => l.text), want);

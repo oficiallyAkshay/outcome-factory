@@ -159,6 +159,9 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       try { out = await gh('pr', 'create', '--head', branch, '--title', title, '--body', body, ...((base ?? baseName) ? ['--base', base ?? baseName] : [])); }
       catch (e) {
         if (!/No commits between/i.test(String(e.message ?? e))) throw e;
+        // A pull request for the branch that merged while the run was between steps (a CI fix pushed, then auto-merge fired
+        // and deleted the branch): main holds the work, and the run ends done.
+        if ((await json('pr', 'list', '--head', branch, '--state', 'merged', '--json', 'number', '--limit', '1'))?.length) return NO_CHANGE;
         // Only a branch that reached this repository and holds nothing new is "no change". A branch missing here
         // means the push went to another repository (origin's push URL differs), and its work would be lost.
         const there = repo ? (await run('git', ['ls-remote', `https://github.com/${repo}.git`, `refs/heads/${branch}`], cwd ? { cwd } : undefined)).trim() : 'unknown';
