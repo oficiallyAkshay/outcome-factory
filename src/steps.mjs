@@ -12,6 +12,7 @@ import { fileTree } from './outcome-file.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { closeOutcome, capDecision, reviewRounds, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
+import { shapeFaults, judgedRows, applyWatchAnswer, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -95,6 +96,8 @@ export function builtins(adapters, rules = {}) {
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
     'outcome.children': ({ db, ticket }) => {
+      // The owner's answer at a watched line's date is written first, so this review reads the lines as he left them.
+      applyWatchAnswer(db, ticket.id, rules.policy ?? DEFAULT_POLICY);
       const alarmed = t => { const a = db.alarms(t.id); return a.length ? { ...t, alarms: a } : t; };
       const own = db.alarms(ticket.id);
       let room = REPORT_ROOM;
@@ -105,8 +108,13 @@ export function builtins(adapters, rules = {}) {
         const { result, documents } = JSON.parse(String(db.blob(made.hash).data));
         return { report: { result, documents: documents.map(a => { const text = textOf(db, a).slice(0, room); room -= text.length; return { name: a.name, text }; }) } };
       };
+      // The outcome's lines, as the last review left them (state, value, method, next look, date), and the database a review reads
+      // them from, read-only: each look measures again the same way.
+      const iso = ms => (ms == null ? null : new Date(ms).toISOString());
+      const lines = db.lines(ticket.id).map(l => ({ line: l.line, text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due) }));
       return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, blockers: t.blockers, ...reported(t) })),
-        ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : [])];
+        ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
+        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines }] : [])];
     },
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
@@ -196,15 +204,28 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   let r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
   // A filing-only run (the job `filing`, started when an audit's picks wait) files the picks and never judges lines or closes the outcome.
   const only = outputs.filing?.only === true;
+  // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
+  const faults = only ? [] : shapeFaults(r);
+  if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method". Send the whole RESULT line again.`);
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
+  // A line at wait is not missing work: met with a line at wait is a wait.
   let judged = [];
+  const now = db.now(), policy = rules.policy ?? DEFAULT_POLICY;
   if (!only) {
     db.tx(() => {
-      judged = r.lines?.length ? db.judgeLines(ticket.id, run, r.lines) : db.lines(ticket.id);
-      const open = judged.filter(l => l.state !== 'met').map(l => l.line);
+      judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy)) : db.lines(ticket.id);
+      const open = judged.filter(l => l.state !== 'met' && l.state !== 'wait').map(l => l.line);
       if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
     });
     await tickMet(db, ticket, adapters);
+  }
+  // The line states decide between met, more and wait: a line not met files work, and only for lines not at wait; ask and files stay.
+  const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.map(l => l.line));
+  const onWait = t => { const ls = [t.line].flat().filter(Number.isInteger); return ls.length > 0 && ls.every(n => atWait.has(n)); };
+  if (waiting.length && ['met', 'more', 'wait'].includes(r.verdict)) {
+    const tickets = (r.tickets ?? []).filter(t => !onWait(t));
+    const notMet = judged.some(l => l.state === 'not met');
+    r = { ...r, tickets, verdict: notMet || (r.verdict === 'more' && tickets.length) ? 'more' : 'wait' };
   }
   // files: the review's own agent session decided a shape (src/filing.mjs): `files` holds plan trees, each filed under this outcome
   // through fileTree. An item with no children is a request: the deterministic fallback files it as one outcome. A plan the schema
@@ -296,11 +317,12 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, command: q.command, commands: q.commands, ...(attachments.length ? { attachments } : {}) }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
-  if (r.verdict !== 'more') throw reask('the review gave no verdict: met, more, ask or files', 'Your RESULT had no verdict. End with a verdict of met, more, ask or files.');
+  if (r.verdict === 'wait') return watchLook(db, run, ticket, judged, now, adapters, rules);
+  if (r.verdict !== 'more') throw reask('the review gave no verdict: met, more, ask, files or wait', 'Your RESULT had no verdict. End with a verdict of met, more, ask, files or wait.');
   // A review that wants more work and names no ticket does not fail: each line it found not met becomes one ticket, from the review's
   // own value and evidence for it, and serves that line. With every line met and no ticket named, only the owner can say what is missing.
   if (!r.tickets?.length) {
-    const unmet = judged.filter(l => l.state !== 'met');
+    const unmet = judged.filter(l => l.state !== 'met' && l.state !== 'wait');
     if (!unmet.length) {
       await raise(db, ticket.id, { quoted: true, text: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
         choices: [{ label: 'Review again', description: 'One more review run. No ticket is filed until it names one.' }], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
@@ -339,6 +361,25 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     at.set(i, id); ids.push(id);
   }
   return { verdict: 'more', made: ids, keepOpen: true };
+}
+
+// A wait files no work and ends the run; the router holds the outcome until its next look (src/watch.mjs). A wait round writes no
+// `made` entry, so it never counts toward the review-round cap. Lines still at wait at their date ask the owner, once for the outcome.
+async function watchLook(db, run, ticket, judged, now, adapters, rules) {
+  const open = judged.filter(l => l.state === 'open').map(l => l.line);
+  if (open.length) throw reask(`the review waits but did not judge line${open.length > 1 ? 's' : ''} ${open.join(', ')}`, `Your answer waits, but it gives no result for line${open.length > 1 ? 's' : ''} ${open.join(', ')}. Give a result for every Done-when line. Send the whole RESULT line again.`);
+  const waiting = judged.filter(l => l.state === 'wait'), late = waiting.filter(l => l.due <= now);
+  if (late.length) {
+    const n = late.map(l => l.line), s = late.length > 1 ? 's' : '';
+    await raise(db, ticket.id, { text: `Done-when line${s} ${n.join(', ')} ${late.length > 1 ? 'have' : 'has'} reached ${late.length > 1 ? 'their' : 'its'} date and ${late.length > 1 ? 'are' : 'is'} still not there. Watch 30 more days, or stop watching?`,
+      choices: [{ label: WATCH_MORE, description: `The date of line${s} ${n.join(', ')} moves 30 days out. The engine looks again by itself and files no work.` },
+        { label: WATCH_STOP, description: `Line${s} ${n.join(', ')} read not met. The next review files work for ${late.length > 1 ? 'them' : 'it'}, or asks you.` }],
+      suggestion: WATCH_MORE, evidence: late.map(l => `line ${l.line} "${l.text}": now ${l.value ?? 'no value'}, measured by ${l.method ?? 'no method'}`), watch: n, class: 'other' }, adapters, rules);
+    return { verdict: 'ask', watch: n, keepOpen: true };
+  }
+  const next = Math.min(...waiting.map(l => l.next));
+  db.addEntry({ ticket: ticket.id, kind: 'note', key: lookKey(ticket.id, run), body: { text: `Watching line${waiting.length > 1 ? 's' : ''} ${waiting.map(l => l.line).join(', ')}: next look at ${new Date(next).toISOString()}.` } });
+  return { verdict: 'wait', next, keepOpen: true };
 }
 
 // Once a pull request's checks finish, the run record adds the CI minutes and spend of its head, once per head.
