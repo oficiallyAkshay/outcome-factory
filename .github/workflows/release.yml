@@ -39,3 +39,11 @@ jobs:
             prev="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
             if [ -n "$prev" ]; then gh release download "$prev" --pattern 'OutcomeFactory.*' --dir mac || true; fi; }
           gh release create "$v" ./*.tgz mac/* --target "$GITHUB_SHA" --title "$v" --generate-notes --latest
+          # The app workflow may have put a newer app on "app" while this ran (it uploads to the latest release it sees, which
+          # was the one before this): carry the newer files over, so releases/latest/download never serves an older app.
+          app="$(gh release view app --json assets -q '.assets[] | select(.name=="OutcomeFactory.dmg") | .digest' 2>/dev/null || true)"
+          here="$(gh release view "$v" --json assets -q '.assets[] | select(.name=="OutcomeFactory.dmg") | .digest' 2>/dev/null || true)"
+          if [ -n "$app" ] && [ "$app" != "$here" ]; then
+            rm -rf mac-new && mkdir mac-new && gh release download app --pattern 'OutcomeFactory.*' --dir mac-new
+            gh release upload "$v" mac-new/OutcomeFactory.dmg --clobber && gh release upload "$v" mac-new/OutcomeFactory.json --clobber # the disk image before the feed
+          fi
