@@ -181,13 +181,13 @@ export function picksPlan({ auditTitle, sourceTitle = null, findings, prefs = DE
   const merged = mergeFindings(findings);
   const n = findings.length;
   const goal = why ?? `The owner picked ${n} finding${n === 1 ? '' : 's'} of ${auditTitle} to fix. Each ticket below fixes one or more of them; this outcome is done when every one is fixed.`;
-  const leaf = (f, i) => ({ key: f.key, title: f.title, body: f.body ?? '', ...(f.done?.length ? { done: f.done } : {}), ...(f.repo ? { repo: f.repo } : {}), covers: f.covers, line: i + 1 });
+  const leaf = (f, i) => ({ key: f.key, title: f.title, body: f.body ?? '', ...(f.done?.length ? { done: f.done } : {}), ...(f.repo ? { repo: f.repo } : {}), covers: f.covers, line: 1 });
   const repos = [...new Set(merged.map(f => f.repo ?? null))];
-  if (shapeOf(prefs) !== 'per-repo' || repos.every(r => r === null)) return { title, goal, lines: merged.map(f => `Fixed: ${f.title}`), covers: findings.map(f => f.key), children: merged.map(leaf) };
+  if (shapeOf(prefs) !== 'per-repo' || repos.every(r => r === null)) return { title, goal, lines: ['Every picked finding is fixed'], covers: findings.map(f => f.key), children: merged.map(leaf) };
   const groups = repos.map(repo => ({ repo, items: merged.filter(f => (f.repo ?? null) === repo) }));
   return { title, goal, lines: groups.map(g => `Every picked finding in ${display(g.repo, names) ?? 'the audited repository'} is fixed`), covers: findings.map(f => f.key),
     children: groups.map((g, gi) => ({ key: `repo-${slug(g.repo ?? 'none')}`, title: g.repo ? `Fix ${display(g.repo, names)} findings` : `Fix ${shortOf(auditTitle)} findings`, goal: `The picked findings of ${auditTitle} that belong to ${display(g.repo, names) ?? 'the audited repository'}. This outcome is done when every one is fixed.`,
-      lines: g.items.map(f => `Fixed: ${f.title}`), ...(g.repo ? { repo: g.repo } : {}), line: gi + 1, children: g.items.map(leaf) })) };
+      lines: [`Every picked finding in ${display(g.repo, names) ?? 'the audited repository'} is fixed`], ...(g.repo ? { repo: g.repo } : {}), line: gi + 1, children: g.items.map(leaf) })) };
 }
 
 // A plan the review's agent made for picks gets the same names (owner, 2026-12-09): the top head "Fix the findings of ...", every
@@ -232,9 +232,9 @@ export function itemPlan(item) {
   const leaves = (Array.isArray(o.children) ? o.children : []).flatMap(function walk(c) { return c && typeof c === 'object' ? (Array.isArray(c.children) && c.children.length ? c.children.flatMap(walk) : text(c.title) ? [c] : []) : []; });
   const title = text(o.title) || text(o.request).split('\n')[0].slice(0, 200) || 'New outcome';
   const goal = text(o.goal ?? o.why ?? o.request);
-  const kids = leaves.length ? leaves.map((c, i) => ({ key: `c${i}`, title: text(c.title).slice(0, 300), body: text(c.body), ...(Array.isArray(c.done) && c.done.length ? { done: c.done.map(text).filter(Boolean) } : {}), ...(text(c.repo) ? { repo: text(c.repo) } : {}), line: i + 1 }))
+  const kids = leaves.length ? leaves.map((c, i) => ({ key: `c${i}`, title: text(c.title).slice(0, 300), body: text(c.body), ...(Array.isArray(c.done) && c.done.length ? { done: c.done.map(text).filter(Boolean) } : {}), ...(text(c.repo) ? { repo: text(c.repo) } : {}), line: 1 }))
     : [{ key: 'c0', title: title.slice(0, 300), body: goal, line: 1 }];
-  return { title: title.slice(0, 300), goal, lines: kids.map(k => `Fixed: ${k.title}`), ...(Number.isInteger(o.line) && o.line >= 1 ? { line: o.line } : {}), children: kids };
+  return { title: title.slice(0, 300), goal, lines: [title.slice(0, 300)], ...(Number.isInteger(o.line) && o.line >= 1 ? { line: o.line } : {}), children: kids };
 }
 
 // ---- Picks the owner approved ------------------------------------------------------------------------------------------

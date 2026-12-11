@@ -62,8 +62,8 @@ test('picks are filed as a fixing outcome beside the conductor, one repository o
   assert.equal(h.line ?? null, null, 'it serves no line of the conductor');
   assert.deepEqual(repos().map(r => [bare(r.title), r.parent, r.repo]), [['Fix Ensemble findings', h.id, 'ensemble']]);
   const [r] = repos();
-  assert.deepEqual(doneWhenDetail(r.body).map(l => l.text), ['Fixed: The leak check does not run in CI', 'Fixed: The repository has no SECURITY.md']);
-  assert.deepEqual(filed().map(t => [bare(t.title), t.parent, t.line]), [['The leak check does not run in CI', r.id, 1], ['The repository has no SECURITY.md', r.id, 2]]);
+  assert.deepEqual(doneWhenDetail(r.body).map(l => bare(l.text)), ['Every picked finding in Ensemble is fixed']);
+  assert.deepEqual(filed().map(t => [bare(t.title), t.parent, t.line]), [['The leak check does not run in CI', r.id, 1], ['The repository has no SECURITY.md', r.id, 1]]);
 });
 
 test('the fixing outcome serves no line of the conductor, whatever line the finding names', async () => {
