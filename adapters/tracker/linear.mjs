@@ -85,9 +85,7 @@ export function linear({
     include: ids => scope.include(ids),
     name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
     toTicket(i) {
-      const blocks = i.inverseRelations.nodes.filter(r => r.type === 'blocks'), blockers = blocks.map(r => r.issue.identifier);
-      // The blockers closed in the tracker (done or cancelled): one the board never read holds nothing (src/router.mjs).
-      const closedBlockers = blocks.filter(r => ['completed', 'canceled'].includes(r.issue.state?.type)).map(r => r.issue.identifier);
+      const blocks = i.inverseRelations.nodes.filter(r => r.type === 'blocks'), blockers = blocks.map(r => r.issue.identifier), closedBlockers = blocks.filter(r => ['completed', 'canceled'].includes(r.issue.state?.type)).map(r => r.issue.identifier); // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)
       const gone = !!(i.archivedAt || i.removed);
       const stage = gone ? 'stopped' : map.stageOf(i.state);
       const repoLabels = (i.labels?.nodes ?? []).map(l => l.name).filter(n => n.startsWith('repo:')).map(n => n.slice(5));
