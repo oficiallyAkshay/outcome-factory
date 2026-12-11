@@ -82,9 +82,13 @@ export function builtins(adapters, rules = {}) {
     'github.pr.open': async ({ db, run, ticket, outputs, step }) => {
       if (noPr(outputs)) return NO_CHANGE;
       const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `Closes ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge */, base: step.base };
+      // Its kind, from the agent's result: the gate check fails a pull request without one, and the release sets the version from it.
+      const kind = Object.values(outputs).findLast(v => v?.prKind)?.prKind;
+      if (kind) pr.body += `\n\nKind: ${kind}`;
       const url = await hub(ticket).openPr({ ...pr, ticket: ticket.id });
       // The run's one pull request fact: later steps and the controller read it, never an output.
       db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1]));
+      if (kind) db.meta(`kind:${run}`, kind);
       return url;
     },
     'github.pr.arm': async ({ db, run, ticket, outputs }) => {
@@ -115,7 +119,12 @@ export function builtins(adapters, rules = {}) {
       const lines = db.lines(ticket.id).map(l => ({ line: l.line, text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due) }));
       // A line review (other work of the outcome is still open): `judge` names the finished lines, the only ones this run judges.
       const judge = finishedLines(db, ticket);
-      return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, blockers: t.blockers, ...reported(t) })),
+      // A child's last pull request and the kind it was marked with, so the review can check the kind against the change.
+      const pulled = t => {
+        const r = db.runsOf(t.id).findLast(r => db.pr(r.id));
+        return r ? { pull: { number: db.pr(r.id), kind: db.meta(`kind:${r.id}`) ?? null } } : {};
+      };
+      return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, blockers: t.blockers, ...pulled(t), ...reported(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
         ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}) }] : [])];
     },

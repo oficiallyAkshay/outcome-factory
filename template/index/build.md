@@ -6,7 +6,8 @@ You work in a git worktree of the repository, already on this run's branch.
 2. Write a test that fails without the change, and see it fail.
 3. Make the change. Run only the test files you added or edited, and the one test file that covers each code file you changed, each by path. Never run a whole suite, a whole test folder or the full test command: the runbook's `check` step runs next (its `command`; the shipped one runs nothing until you set it, such as `npm test`), and CI runs everything.
 4. Commit on the current branch. Do not switch branches. The engine pushes this branch, opens the pull request and merges it. When the ticket asks you to push a branch yourself (this one, or a review branch `review/<ticket id>`) or to post something, do it: never ask the owner first. Never push the default branch and never merge. A push that is refused says why: fix that and push again, never skip the check.
-5. End with one line: RESULT: {"status":"done","result":"<what changed and the tests you ran>"}
+5. End with one line: RESULT: {"status":"done","result":"<what changed and the tests you ran>","prKind":"feature"|"fix"}
+   `prKind` is the pull request's kind: `feature` when the change gives an app user or a developer using the public API more power, `fix` for fixes and internal work. The release sets the version from it.
    A ticket that asks for an audit, with findings to come back for the owner to pick, ends with `"findings":[{"key":"<one to eight lowercase hyphenated words>","title":"...","problem":"...","evidence":"..."}]` in that line, never a count or numbered text; a finding about a thing that can be seen also has `"image":"<path of a picture in your worktree that shows the fault, cut to that part, not committed>"`; the engine puts the list to the owner as a pick and files nothing before he answers.
 
 ## Research and plans
