@@ -1,0 +1,53 @@
+# Filing tickets
+
+How to file work by hand, or from an agent session, so the engine picks it up and runs it without asking anything.
+
+## Outcome
+
+Title it `Parent: <what is true when it is done>`. The body is the goal in one or two sentences, then the lines:
+
+<!-- example:outcome -->
+```markdown
+You see why a ticket is not running without opening it.
+
+## Done when
+
+- [ ] Waits are visible
+      A ticket held by a blocker shows what it waits on.
+- [ ] Questions are named
+      A ticket waiting on you shows its question.
+```
+
+- Each line is a short title (2 to 5 words) with the full sentence indented under it.
+- File it with no tickets and the engine writes them. If you file tickets yourself, every line has one.
+- No `repo:` label when its tickets use several repositories; one label when they use one.
+
+## Ticket
+
+Set the outcome as its parent. Give it exactly one `repo:<key>` label, a key from `adapters.repos` in the config.
+
+<!-- example:ticket -->
+```markdown
+Today a blocked ticket looks like any queued one.
+
+## Change
+
+Draw a wire from the blocker to the waiting ticket.
+
+## Done when
+
+- A blocked ticket shows what it waits on, with a test that fails without the change.
+```
+
+- One ticket, one repository, one outcome line. Split anything else.
+- Order is a "blocked by" link, never a sentence in the text. Two tickets that touch the same code are linked.
+- File it in the To Do status so it starts. Backlog parks it.
+- Before filing, look for an open ticket that already does the work.
+
+## After filing
+
+1. Tie each ticket to its line (1 is the first). The tracker cannot hold this; the engine does:
+   `PUT /api/tickets/<id>/line` with `{"line": 1}`.
+2. If the install lists outcomes by name (`adapters.tracker.outcomes`), add a new top-level outcome to that list and to its
+   work stream's `outcomes`. Without it the engine does not read it.
+3. Check: `node scripts/check-filing.mjs <outcome id>`. Fix every line it prints.
