@@ -20,7 +20,8 @@ You see why a ticket is not running without opening it.
 
 - Each line is a short title (2 to 5 words) with the full sentence indented under it.
 - File it with no tickets and the engine writes them. If you file tickets yourself, every line has one.
-- No `repo:` label when its tickets use several repositories; one label when they use one.
+- No `repo:` label when its tickets use several repositories; one label when they use one. The label picks its work stream.
+  With none it goes to the catch-all work stream, where nothing starts: list it in a work stream's `outcomes` to run it there.
 
 ## Ticket
 
@@ -48,6 +49,6 @@ Draw a wire from the blocker to the waiting ticket.
 
 1. Tie each ticket to its line (1 is the first). The tracker cannot hold this; the engine does:
    `PUT /api/tickets/<id>/line` with `{"line": 1}`.
-2. If the install lists outcomes by name (`adapters.tracker.outcomes`), add a new top-level outcome to that list and to its
-   work stream's `outcomes`. Without it the engine does not read it.
+2. A new top-level outcome needs no listing: the engine reads it on its next pull. List it in a work stream's `outcomes` only to
+   put it in that stream instead of the one its `repo:` label picks.
 3. Check: `node scripts/check-filing.mjs <outcome id>`. Fix every line it prints.

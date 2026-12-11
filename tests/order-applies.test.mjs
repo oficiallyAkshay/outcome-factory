@@ -76,7 +76,7 @@ test('a build with a pull request waiting to merge goes on when the order change
   db.meta(`pr:${run}`, 7);
   db.upsertTicket(T('high', 'a'));
   db.placeOutcome('a', { order: 0 }); db.placeOutcome('b', { order: 1 });
-  db.upsertTicket(T('dep', 'c')); db.upsertTicket({ id: 'b', source: 'test', blockers: ['dep'] });
+  db.upsertTicket(T('dep', 'c')); db.upsertTicket({ id: 'b', source: 'test', repo: 'x', blockers: ['dep'] }); // an outcome is placed by its own repo label
   await ctl.tick();
   assert.equal(db.run(run).state, 'running', 'its pull request still merges');
   await free();

@@ -28,11 +28,14 @@ test('an outcome runs in the lane of its home repository', () => {
   assert.deepEqual(ids(plan(db, L())), ['ABC-2@web', 'ABC-3@web', 'ABC-5@api']);
 });
 
-test('with no home on the outcome, the most common repo of its tickets picks the lane', () => {
+test('with no repository of its own, an outcome goes to the catch-all lane whatever its tickets use; one with no head ticket takes their most common repo', () => {
   const db = fresh();
   goal(db, 'ABC-1'); kid(db, 'ABC-2', 'ABC-1', { repo: 'api-svc' }); kid(db, 'ABC-3', 'ABC-1', { repo: 'api-svc' }); kid(db, 'ABC-4', 'ABC-1', { repo: 'web-app' });
-  // Every build ticket of the outcome runs in its lane, whatever its own repo: api has 1 slot.
-  assert.deepEqual(ids(plan(db, L())), ['ABC-2@api']);
+  assert.equal(board(db, L()).place.get('ABC-1').lane, 'rest');
+  assert.deepEqual(ids(plan(db, L())), [], 'the catch-all lane is unplaced work: nothing starts');
+  // An outcome that is no ticket (a project): every build ticket runs in the lane of their most common repo; api has 1 slot.
+  for (const [id, repo] of [['P-1', 'api-svc'], ['P-2', 'api-svc'], ['P-3', 'web-app']]) db.upsertTicket({ id, source: 'test', job: 'build', outcome: 'Proj', repo });
+  assert.deepEqual(ids(plan(db, L())), ['P-1@api']);
 });
 
 test('lanes by team route on the tracker team', () => {

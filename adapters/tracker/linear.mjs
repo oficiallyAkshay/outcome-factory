@@ -31,7 +31,7 @@ export function linear({
   skipTitles = [], // title patterns never built
   gateTitles = [], gateLabels = [],
   // commenters: an older config's list of accounts whose comments answered; comments are never read now, so it is accepted and ignored.
-  outcomes = null, // outcomes: the outcome ids this install works; set, only those and their child tickets are read
+  outcomes = null, // outcomes: the outcome ids this install works; set, only those, new top-level outcomes and their child tickets are read
   minRemaining = 5, now = () => Date.now(),
 } = {}) {
   const teams = [team].flat().filter(Boolean);
@@ -49,7 +49,7 @@ export function linear({
   const once = (mutation, variables, lookup, id) => writeOnce(() => gql(mutation, variables), async () => (await gql(`query($id:String!){${lookup}(id:$id){id}}`, { id }))?.[lookup]);
 
   // With a cursor the pull asks only for issues updated at or after it. Canceled issues come too, to map their stage.
-  const FIELDS = `id identifier title description sortOrder priority updatedAt archivedAt state{name type} parent{identifier} project{name}
+  const FIELDS = `id identifier title description sortOrder priority createdAt updatedAt archivedAt state{name type} parent{identifier} project{name}
     labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier}}}`;
   const ISSUES = `query($filter:IssueFilter,$after:String){issues(first:100,after:$after,orderBy:updatedAt,filter:$filter,includeArchived:true){
     pageInfo{hasNextPage endCursor} nodes{${FIELDS}
@@ -58,8 +58,9 @@ export function linear({
   const LINKS = `query($filter:AttachmentFilter,$after:String){attachments(first:100,after:$after,filter:$filter){pageInfo{hasNextPage endCursor} nodes{updatedAt issue{id}}}}`;
   const whole = wholeEvery(15 * 60_000, now); // a change that moves no updatedAt (a rename, drag order, a removed link) is read within 15 minutes and at start
 
-  // A ticket the engine already holds is in scope, and so is a ticket under one: an outcome the engine files (and its whole tree) is its own work, whether or not the config lists it in `outcomes`.
-  const scope = outcomeScope(outcomes, async id => (await gql(`query($id:String!){issue(id:$id){parent{identifier}}}`, { id })).issue?.parent?.identifier);
+  // A ticket the engine already holds is in scope, and so is a ticket under one: an outcome the engine files (and its whole tree) is its own work, whether or not the config lists it in `outcomes`. A top-level issue made since the scope started is a new outcome: in scope with its tree (core.mjs outcomeScope).
+  const made = new Map();
+  const scope = outcomeScope(outcomes, async id => { const i = (await gql(`query($id:String!){issue(id:$id){parent{identifier} createdAt}}`, { id })).issue; if (i?.createdAt) made.set(id, i.createdAt); return i?.parent?.identifier; }, id => made.get(id));
 
   const teamStates = {}, teamIds = {};
   // A label's id by name, created in the team when it is missing. Linear keeps one label of a name, whatever its case, across the
@@ -89,16 +90,17 @@ export function linear({
       const stage = gone ? 'stopped' : map.stageOf(i.state);
       const repoLabels = (i.labels?.nodes ?? []).map(l => l.name).filter(n => n.startsWith('repo:')).map(n => n.slice(5));
       const refused = repoLabels.length > 1 ? `two repo labels: ${repoLabels.join(', ')}` : null;
-      const repo = refused ? undefined : repoLabels[0] ?? teamRepos[teamOfId(i.identifier)];
       const gate = !i.children?.nodes?.length && !!i.parent && rules.isGate(i.title, labelsOf(i));
       // An outcome head the board wrote as "Parent: ..." with Done-when lines and no child yet has no ticket to build: it runs the outcome review at once,
       // which files its tickets (not only after children finish). A title pattern that skips such tickets does not skip it.
-      const bareHead = !i.children?.nodes?.length && !gate && /^\s*parent:/i.test(i.title ?? '') && /^\s*(#+\s*)?done when\b/im.test(i.description ?? '');
+      const bareHead = !i.children?.nodes?.length && !gate && /^\s*parent:/i.test(i.title ?? '') && /^\s*(#+\s*)?done when\b/im.test(i.description ?? ''); // An outcome's repository is its own repo: label only, never the team default: with none it goes to the catch-all lane (src/router.mjs).
+      const repo = refused ? undefined : repoLabels[0] ?? (i.children?.nodes?.length || bareHead ? undefined : teamRepos[teamOfId(i.identifier)]);
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, labels: labelsOf(i), ...(i.attachments ? { roles: rolesOf(i.attachments.nodes) } : {}) /* a read with no links (a webhook) leaves the stored roles */, rank: -i.sortOrder, priority: i.priority ?? 0,
         outcome: outcomeFor(i), job: i.children?.nodes?.length || bareHead ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || rules.skipped(i.title) || (repos && repo && !repos.includes(repo)) ? null /* a missing repo is not an unknown one: src/unstick.mjs finds it or asks */ : rules.jobOf(labelsOf(i)),
         ...(rules.gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: i.state?.type === 'canceled' ? 'cancelled' /* Canceled and Duplicate: closed for good, whatever the config maps them to */ : map.intentOf(stage), ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}), ...(!gone && map.unmapped(i.state) ? { unmapped: map.unmapped(i.state) } : {}) };
     },
     async pull(db) {
+      scope.start(db, 'linear', new Date(now()).toISOString());
       const missing = scope.missing(db), full = whole.due() || scope.whole(missing);
       return pullChanged({ db, name: 'linear', full,
         async page(since, after, ids) { // ids: the issues whose links changed
@@ -114,7 +116,8 @@ export function linear({
         async visit(i, since) {
           // A full read leaves out a cancelled or archived issue the engine never held; one it holds is read, so it closes here too.
           if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type)) && !scope.known(db, i.identifier)) return null;
-          // A scoped install keeps only its own outcomes and their tickets: other goals on the team are not its work. An Urgent issue (priority 1) needs no outcome: it always comes in.
+          // A scoped install keeps only its own outcomes (listed, held or new) and their tickets: older goals on the team are not its work. An Urgent issue (priority 1) needs no outcome: it always comes in.
+          if (i.createdAt) made.set(i.identifier, i.createdAt);
           if (i.priority !== 1 && !(await scope.has(i.identifier, i.parent?.identifier, db))) return null;
           return [{ source: 'linear', type: 'ticket.upsert', ticket: i.identifier, payload: api.toTicket(i) }]; // the key is its content (core.mjs)
         },

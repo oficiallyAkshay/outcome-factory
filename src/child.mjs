@@ -33,6 +33,7 @@ export async function fileChild(db, adapters, parent, spec) {
   // gets no job and never runs). A gate, and a head over several repositories (noRepo), have none. A ticket meant for the owner's look
   // (its text asks him, src/roles.mjs asksOwner, or a parent for his look) carries the owner-review role.
   const repo = t.kind === 'gate' || t.noRepo ? null
+    : t.job === (adapters.tracker?.parentJob ?? 'review') ? t.repo ?? null // an outcome: its own repository only, never a guess
     : t.repo ?? repoFrom(t, db.ticket(place) ?? db.ticket(parent), place ? db.children(place) : []) ?? db.ticket(parent)?.repo ?? null;
   const reviewed = asksOwner(t) || db.ticket(parent)?.roles?.includes('owner-review');
   const roles = t.roles?.length ? t.roles : reviewed && t.kind !== 'gate' ? ['owner-review'] : [];
