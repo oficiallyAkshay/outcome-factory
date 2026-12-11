@@ -3,17 +3,24 @@
 // The interface every tracker adapter follows is in README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, ROLE_HOST } from '../../src/roles.mjs';
-import { stableId as idOf, statusMap, ticketRules, limitedClient, writeOnce, outcomeScope, pullChanged, wholeEvery, pushStages } from './core.mjs';
+import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, writeOnce, outcomeScope, pullChanged, wholeEvery, pushStages } from './core.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
 
-// Inbound: a Linear state (by name, then by type) maps to the ticket's intent; a state not listed is held (known, never built).
-// The engine derives the stage from the intent and its runs, so "In Progress" never makes a ticket running; a state mapped to
-// 'ready' starts a stopped ticket again. Outbound: each stage the map names moves the issue; null writes nothing.
-// A stopped ticket goes to Canceled, so moving it back to an open state restarts it. A 'duplicate' type is never work.
-const DEFAULT_STATES = { in: { unstarted: 'open', started: 'open', completed: 'done', canceled: 'stopped', duplicate: 'stopped' },
+// Inbound: a Linear state maps to the ticket's intent by the config, then by Linear's own names and types (core.mjs statusMap), so a
+// team with only Linear's default states needs no `states`: Todo and In Progress open, Backlog and Triage held (a "Triage" of any
+// type), Done closed, Canceled and Duplicate cancelled. A state nothing maps is held and asked about once. The engine derives the
+// stage from the intent and its runs, so "In Progress" never makes a ticket running; a state mapped to 'ready' starts a stopped
+// ticket again. Outbound: each stage the map names moves the issue; null writes nothing. Waiting needs no state of its own: a wait
+// on the owner is an open question, a wait on a ticket a blocked-by link. A stopped ticket goes to Canceled, so moving it back to an open state restarts it.
+const DEFAULT_STATES = { in: { Triage: 'held', Backlog: 'held', Duplicate: 'stopped',
+  unstarted: 'open', started: 'open', completed: 'done', canceled: 'stopped', duplicate: 'stopped', backlog: 'held', triage: 'held' },
   out: { ready: 'Todo', running: 'In Progress', done: 'Done', stopped: 'Canceled' } };
+// A write by a name the team lacks picks a state of the same Linear type, first in the team's order, never one whose
+// name holds a ticket (Triage, blocked, review, waiting, hold): a ticket filed there would sit for ever.
+const TYPE_OF = { todo: 'unstarted', inprogress: 'started', done: 'completed', canceled: 'canceled', cancelled: 'canceled', backlog: 'backlog' };
+const UNSAFE = /triage|block|review|wait|hold|pause/i;
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
@@ -55,7 +62,6 @@ export function linear({
   const scope = outcomeScope(outcomes, async id => (await gql(`query($id:String!){issue(id:$id){parent{identifier}}}`, { id })).issue?.parent?.identifier);
 
   const teamStates = {}, teamIds = {};
-  const TYPE_OF = { Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Canceled: 'canceled' };
   // A label's id by name, created in the team when it is missing. Linear keeps one label of a name, whatever its case, across the
   // team and the whole workspace: a workspace label is used, because creating a team one beside it is refused as a duplicate.
   async function labelId(teamId, name) {
@@ -68,8 +74,10 @@ export function linear({
     return id;
   }
   async function stateId(name, key = teams[0]) {
-    teamStates[key] ??= (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type}}}`, { team: key })).workflowStates.nodes;
-    return (teamStates[key].find(s => s.name === name) ?? teamStates[key].find(s => s.type === TYPE_OF[name]))?.id;
+    const all = teamStates[key] ??= (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type position}}}`, { team: key })).workflowStates.nodes;
+    const type = TYPE_OF[statusKey(name)];
+    return (all.find(s => s.name === name) ?? all.find(s => statusKey(s.name) === statusKey(name))
+      ?? (type && all.filter(s => s.type === type && !UNSAFE.test(s.name)).sort((a, b) => (a.position ?? 0) - (b.position ?? 0))[0]))?.id;
   }
 
   const api = {
@@ -88,7 +96,7 @@ export function linear({
       const bareHead = !i.children?.nodes?.length && !gate && /^\s*parent:/i.test(i.title ?? '') && /^\s*(#+\s*)?done when\b/im.test(i.description ?? '');
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, labels: labelsOf(i), ...(i.attachments ? { roles: rolesOf(i.attachments.nodes) } : {}) /* a read with no links (a webhook) leaves the stored roles */, rank: -i.sortOrder, priority: i.priority ?? 0,
         outcome: outcomeFor(i), job: i.children?.nodes?.length || bareHead ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || rules.skipped(i.title) || (repos && repo && !repos.includes(repo)) ? null /* a missing repo is not an unknown one: src/unstick.mjs finds it or asks */ : rules.jobOf(labelsOf(i)),
-        ...(rules.gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: i.state?.type === 'canceled' ? 'cancelled' /* Canceled and Duplicate: closed for good, whatever the config maps them to */ : map.intentOf(stage), ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}) };
+        ...(rules.gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: i.state?.type === 'canceled' ? 'cancelled' /* Canceled and Duplicate: closed for good, whatever the config maps them to */ : map.intentOf(stage), ...(stage === 'ready' ? { stage } : {}), ...(refused ? { refused } : {}), ...(!gone && map.unmapped(i.state) ? { unmapped: map.unmapped(i.state) } : {}) };
     },
     async pull(db) {
       const missing = scope.missing(db), full = whole.due() || scope.whole(missing);
