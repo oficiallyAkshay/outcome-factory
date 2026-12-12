@@ -32,7 +32,7 @@ a closed or cancelled ticket to an open state, or a restart lifts a stop, the ru
 makes the ticket `done` or `stopped`.
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
-Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `answer_conflict`, `ticket_owned`, `no_outcome`, `no_line`, `no_blocker`, `not_outcome`, `cycle`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
+Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `answer_conflict`, `ticket_owned`, `no_outcome`, `no_line`, `no_blocker`, `not_outcome`, `cycle`, `layout_refused`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
 
 ## Token
 
@@ -211,6 +211,19 @@ every override away. 400 for an unknown key or write, 409 with no config file or
 - `PUT /api/tickets/:id/line` takes a whole number, a list of them (a ticket may serve several Done-when lines) or `null`. One line puts its key in the ticket's title (sent to the tracker on the next tick); `null` takes the keys off.
 - `GET /api/tickets/:id/ci` reads the ticket's pull request and its checks from GitHub now: `{ pr, url, state, merge, ci, checks }`, `ci` being `pass`, `fail`, `pending` or `none`; `{ "pr": null }` for a ticket with no pull request; 501 when the engine has no GitHub access.
 - `GET /api/questions?state=open|answered|all&ticket=` lists the questions with their readable wording laid over the entry. The entry is the decision record and never changes; its plain text, choices and suggestion are kept per ticket and round (`question_views`), and the ticket route and the stream's entries carry the same wording. `now.act` on a ticket says what its agent does now, in a few plain words.
+
+## Layout
+
+Each work stream's graph keeps its layout in the engine's database, for display only: the planner, the router and the tracker
+sync never read it, and it is never written to the tracker. `GET /api/streams/:id/layout` answers `{ stream, cards, frames, notes }`,
+each a map by item id: a card (keyed by outcome id) is `{ x, y, w, h }`, a frame `{ title, x, y, w, h, members }` (`members`: the
+outcome ids of its cards), a note (keyed by the outcome id of its card) `{ text, w, h }`. `PUT /api/streams/:id/layout/:kind/:item`
+writes one item (`kind` is `cards`, `frames` or `notes`) and `DELETE` on the same path takes it away; both answer the whole layout.
+The last write of an item wins, and writes to other items are kept. A write that breaks a frame rule is refused with `409`
+`layout_refused` and nothing is written: two frames overlap, a card is in two frames, a frame is narrower or lower than its cards
+take together, or a note is over 80 characters. Its `details` holds `problems` (`{ rule, item, message }`, `rule` being `overlap`,
+`two_frames`, `too_small` or `note_too_long`) and `layout`, the stored layout, which the client loads in place of its own. An
+unknown work stream is `404`; an unknown kind or a wrong field is `400`.
 
 ## Questions
 

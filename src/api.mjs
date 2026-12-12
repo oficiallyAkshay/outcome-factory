@@ -5,6 +5,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { schedule, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
+import { writeItem } from './layout.mjs';
 import { createHooks, trackerHealth, readRaw } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { planGoal, REVIEW_JOB } from './outcomes.mjs';
@@ -35,7 +36,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.11';
+const API_VERSION = '0.9.12';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -235,6 +236,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   };
   const updater = () => { if (!updates) throw httpError(409, 'this engine has no updater'); return updates; };
 
+  const streamOf = id => { if (!L.lanes.some(l => l.id === id)) throw httpError(404, 'no work stream'); return id; };
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
     // Updates, for the app: is a newer engine out, install it now (even when auto is off), and the auto switch.
@@ -493,6 +495,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const at = placeCtx().B.place.get(key);
       json(res, 200, { id: key, lane: at?.lane ?? null, order: at?.pos ?? 0 });
     } },
+    // A work stream graph's display layout (src/layout.mjs): read whole, written one card, frame or note at a time. A write that breaks a
+    // frame rule is 409 layout_refused, carrying the stored layout for the client to load.
+    { method: 'GET', path: '/api/streams/:id/layout', handler: ({ params, res }) => json(res, 200, { stream: streamOf(params.id), ...db.layout(params.id) }) },
+    { method: 'PUT', path: '/api/streams/:id/layout/:kind/:item', handler: async ({ params, req, res }) => {
+      const item = await body(req);
+      json(res, 200, { stream: streamOf(params.id), ...writeItem(db, params.id, params.kind, params.item, item) });
+    } },
+    { method: 'DELETE', path: '/api/streams/:id/layout/:kind/:item', handler: ({ params, res }) =>
+      json(res, 200, { stream: streamOf(params.id), ...writeItem(db, params.id, params.kind, params.item, null) }) },
     // The Chat tab of an outcome as an AI SDK UI message stream (protocol v1): a fresh agent session with the outcome's read context. It
     // answers, and it may file one ticket or one outcome under this outcome (src/chat.mjs); it has no other write.
     { method: 'POST', path: '/api/outcomes/:id/chat', handler: async ({ params, req, res, signal }) => {
@@ -706,7 +717,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         }
         if (req.method === 'OPTIONS') {
           if (origin) {
-            res.setHeader('access-control-allow-methods', 'GET, POST, PUT, OPTIONS');
+            res.setHeader('access-control-allow-methods', 'GET, POST, PUT, DELETE, OPTIONS');
             res.setHeader('access-control-allow-headers', 'authorization, content-type, idempotency-key, last-event-id');
             res.setHeader('access-control-max-age', '600');
           }

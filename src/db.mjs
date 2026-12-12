@@ -118,6 +118,9 @@ function addExtras(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS watch_findings (outcome TEXT NOT NULL, fingerprint TEXT NOT NULL, title TEXT, detail TEXT, measure REAL NOT NULL,
     seen TEXT, state TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new','asked','fixing','fixed','skipped','dropped')), skipMeasure REAL, fix TEXT,
     fixedIn TEXT, looks INTEGER NOT NULL DEFAULT 1, at INTEGER NOT NULL, PRIMARY KEY (outcome, fingerprint))`);
+  // The display layout of each work stream's graph (src/layout.mjs): one row per card, frame or note; the last write of a row wins.
+  db.exec(`CREATE TABLE IF NOT EXISTS layout (stream TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('cards','frames','notes')), id TEXT NOT NULL,
+    body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (stream, kind, id))`);
 }
 // The outcome watch (src/watch.mjs): a line may be at wait, and carries its method, next look, wake events and date. A CHECK cannot
 // change in place, so the table is rebuilt with its index and triggers; each line's date comes from its text, else 30 days from now.
@@ -257,7 +260,7 @@ function migrate(db, path) {
     const cols = db.prepare('PRAGMA table_info(tickets)').all().map(x => x.name);
     const table = name => db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(name);
     const waits = db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === 'waits');
-    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings') || !waits) {
+    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings') || !table('layout') || !waits) {
       db.exec('BEGIN IMMEDIATE');
       try { addExtras(db); lineKeys(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
     }
@@ -885,6 +888,17 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     report: outcome => { const r = st('SELECT body FROM reports WHERE outcome=?').get(outcome); return r ? JSON.parse(r.body) : null; },
     reports: () => st('SELECT body FROM reports ORDER BY at DESC, outcome').all().map(r => JSON.parse(r.body)),
+    // A work stream graph's layout, each item as it was written; only src/layout.mjs writes it, after its rules pass.
+    layout(stream) {
+      const out = { cards: {}, frames: {}, notes: {} };
+      for (const r of st('SELECT kind, id, body FROM layout WHERE stream=? ORDER BY kind, id').all(stream)) out[r.kind][r.id] = JSON.parse(r.body);
+      return out;
+    },
+    setLayoutItem(stream, kind, id, body) {
+      if (body === null) st('DELETE FROM layout WHERE stream=? AND kind=? AND id=?').run(stream, kind, id);
+      else st('INSERT INTO layout (stream,kind,id,body,at) VALUES (?,?,?,?,?) ON CONFLICT(stream,kind,id) DO UPDATE SET body=excluded.body, at=excluded.at')
+        .run(stream, kind, id, JSON.stringify(body), now());
+    },
     kv(name, value) {
       if (value === undefined) return st('SELECT value FROM intake WHERE name=?').get(name)?.value ?? null;
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
