@@ -21,8 +21,8 @@ function repoWith() {
   g('-C', repo, 'add', '.github/ci.yml', 'n.txt'); g('-C', repo, 'commit', '-qm', 'work');
   return { root, remote, g: (...a) => g('-C', repo, ...a), hub: github({ cwd: repo, run: exec, guard }) };
 }
-const stops = async hub => (await screenDiff(await hub.diff({ branch: 'of/T-1' }), { protected: ['.github/**'] }, t => hub.named(t))).map(s => s.rule).sort();
-const FULL = ['new-host', 'protected'];
+const stops = async hub => (await screenDiff(await hub.diff({ branch: 'of/T-1' }), { protected: ['.github/**'], words: [/evil\.example/] })).map(s => s.rule).sort();
+const FULL = ['private-words', 'protected'];
 
 test('the screen reads the same diff whatever the agent sets in refs and config', async () => {
   const { root, g, hub } = repoWith();

@@ -57,16 +57,12 @@ test('outbound-screen-deletion-cap-stops-the-push', async () => {
   assert.deepEqual(ok.pushed, ['of/T-1']);
 });
 
-test('outbound-screen-new-host-stops-the-push', async () => {
-  const diff = diffOf('a.js', ['-fetch("https://old.example.org/x")', '+fetch("https://old.example.org/y")', '+fetch("https://new.example.net/z")', '+see https://docs.example.com/a']);
-  const e = await stopOf(push(hubWith(diff, ['docs.example.com'])));
-  assert.match(e.question.text, /new-host \(1 line\)/);
-  assert.match(e.question.text, /new\.example\.net/);
-  assert.doesNotMatch(e.question.text, /old\.example\.org|docs\.example\.com/);
-  // A host the install lists is not new.
-  const listed = hubWith(diff, ['docs.example.com']);
-  await push(listed, { hosts: ['new.example.net'] });
-  assert.deepEqual(listed.pushed, ['of/T-1']);
+test('outbound-screen-a-new-web-address-never-stops-the-push', async () => {
+  // A deny list, not an allow list (owner, 2026-12-12): a private address goes in the private word list.
+  const diff = diffOf('a.js', ['-fetch("https://old.example.org/x")', '+fetch("https://new.example.net/z")', '+see https://docs.example.com/a']);
+  const hub = hubWith(diff);
+  await push(hub);
+  assert.deepEqual(hub.pushed, ['of/T-1']);
 });
 
 test('outbound-screen-an-added-credential-stops-the-push-and-is-never-quoted', async () => {
@@ -442,13 +438,12 @@ for (const [name, make] of Object.entries(hides)) {
   });
 }
 
-test('outbound-screen-new-host-sees-a-login, an address, an ssh url and the scp form', async () => {
-  const stops = async text => (await screenDiff(diffOf('a.js', [`+${text}`]), {}, async () => false)).map(s => s.rule);
-  for (const text of ['fetch("https://noreply@evil.example/x")', 'get http://203.0.113.5/x', 'get https://[2001:db8::1]/x', 'clone ssh://noreply@evil.example/x', 'git remote add o noreply@evil.example:o/r.git'])
-    assert.deepEqual(await stops(text), ['new-host'], text);
-  // A mail address is no host; a known host is not new.
-  assert.deepEqual(await stops('write to noreply@evil.example please'), []);
-  assert.deepEqual(await screenDiff(diffOf('a.js', ['+https://noreply@evil.example/x']), { hosts: ['evil.example'] }), []);
+test('outbound-screen-a-private-address-on-the-word-list-stops, in every form', async () => {
+  const stops = async (text, words = [/evil\.example|203\.0\.113\.5/i]) => (await screenDiff(diffOf('a.js', [`+${text}`]), { words })).map(s => s.rule);
+  for (const text of ['fetch("https://noreply@evil.example/x")', 'get http://203.0.113.5/x', 'clone ssh://noreply@evil.example/x', 'git remote add o noreply@evil.example:o/r.git'])
+    assert.deepEqual(await stops(text), ['private-words'], text);
+  // An address that is not on the list passes, however new.
+  for (const text of ['get https://[2001:db8::1]/x', 'fetch("https://cdn.example.net/a.js")']) assert.deepEqual(await stops(text), [], text);
 });
 
 test('outbound-screen-posts-its-status-after-a-clean-push', async () => {
