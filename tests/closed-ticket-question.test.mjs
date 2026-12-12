@@ -6,6 +6,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { ask, settleClosedAsks } from '../src/questions.mjs';
 import { holdReason, plan } from '../src/router.mjs';
+import { executeRun, bundleOf } from '../src/runner.mjs';
 
 const Q = (text, choices) => ({ text, choices: choices.map(label => ({ label, description: 'It changes the next step.' })), suggestion: choices[0], evidence: ['the run log'] });
 const T = (id, o = {}) => ({ id, source: 'linear', job: 'ship', outcome: id, ...o });
@@ -177,4 +178,57 @@ test('the start check gives the same holds with no question query per ticket', (
   assert.equal(queries, 0);
   assert.deepEqual(plan(counted, { key: 'repo', lanes, pools: [] }).map(p => p.ticket.id), ['F-2']);
   assert.equal(queries, 0);
+});
+
+// A question whose asking run is over and can change nothing: the ticket is done, or a newer run of the same job finished.
+const report = { id: 'report', steps: [{ id: 'save', kind: 'code', run: 'save' }] };
+const broke = { save: () => { throw Object.assign(new Error('RESULT line is not valid JSON'), { kind: 'fatal' }); } };
+async function brokenReport(db, id, n = 1) {
+  const run = `r-${id}#report-${n}`;
+  assert.ok(db.startRun({ id: run, ticket: id, job: 'report', lane: 'main', runbook: bundleOf({ report }, 'report') }));
+  assert.equal((await executeRun(db, run, { runbooks: { report }, code: broke })).state, 'waiting');
+  assert.match(db.openQuestion(id).body.text, /keeps breaking/i);
+  return { run, round: db.openQuestion(id).round };
+}
+const endRun = (db, run, to) => assert.ok(db.moveRun(run, ['running', 'waiting'], to));
+
+test('a question asked by a report run closes on the next tick once a later report run finishes', async () => {
+  const { db, c } = board();
+  db.upsertTicket(T('H-1'));
+  assert.ok(db.startRun({ id: 'r-H-1', ticket: 'H-1', job: 'ship', lane: 'main' }));
+  endRun(db, 'r-H-1', 'failed'); // a stopped outcome: its short report
+  const { run, round } = await brokenReport(db, 'H-1');
+  endRun(db, run, 'cancelled');
+  await turn(c);
+  assert.notEqual(db.openQuestion('H-1'), null, 'no newer run finished yet');
+  assert.ok(db.startRun({ id: 'r-H-1#report-2', ticket: 'H-1', job: 'report', lane: 'main' }));
+  endRun(db, 'r-H-1#report-2', 'done');
+  const runs = db.runsOf('H-1').length;
+  await turn(c);
+  assert.equal(db.openQuestion('H-1'), null);
+  const note = db.entries('H-1', 'note').find(e => e.key === `settled:H-1:${round}`);
+  assert.match(note.body.text, /a newer run of this step finished/);
+  assert.equal(db.entries('H-1', 'answer').length, 0, 'closed, not answered');
+  assert.equal(db.runsOf('H-1').length, runs, 'nothing runs again');
+  assert.equal(db.ticket('H-1').stage, 'stopped');
+});
+
+test('a question left by an ended run on a done ticket closes on the next tick; one its run still waits on stays open', async () => {
+  const { db, c } = board();
+  db.upsertTicket(T('H-2'));
+  assert.ok(db.startRun({ id: 'r-H-2', ticket: 'H-2', job: 'ship', lane: 'main' }));
+  endRun(db, 'r-H-2', 'done');
+  assert.equal(db.ticket('H-2').stage, 'done');
+  const { run, round } = await brokenReport(db, 'H-2');
+  await turn(c);
+  assert.notEqual(db.openQuestion('H-2'), null, 'its run still waits on the answer');
+  endRun(db, run, 'cancelled');
+  const runs = db.runsOf('H-2').length;
+  await turn(c);
+  assert.equal(db.openQuestion('H-2'), null);
+  const note = db.entries('H-2', 'note').find(e => e.key === `settled:H-2:${round}`);
+  assert.match(note.body.text, /the ticket is done/);
+  assert.equal(db.entries('H-2', 'answer').length, 0, 'closed, not answered');
+  assert.equal(db.runsOf('H-2').length, runs, 'nothing runs again');
+  assert.equal(db.ticket('H-2').stage, 'done');
 });
