@@ -62,7 +62,7 @@ const ASKS = {
   'the answer picked nothing': { text: 'None, all are broken. Skip' },
   'words beside the picks ask for a change': { text: `${BOTH}\nThe phone pictures are broken. Fix them.` },
   'the question was about a push for review, not a merge': { q: { ...PICK, text: 'Which of the 2 fixes go on the review branch, with no merge?' }, text: BOTH },
-  'a statement about merging is not the question': { q: { ...PICK, text: 'Which fixes do you want shown? Nothing is merged yet.' }, text: BOTH },
+  'a statement about merging is not the question': { q: { ...PICK, text: 'Nothing is merged yet. Which fixes do you want shown?' }, text: BOTH },
   'the picked choices had no picture': { q: { ...PICK, choices: PICK.choices.map(({ image, ...c }) => c) }, text: BOTH },
 };
 
