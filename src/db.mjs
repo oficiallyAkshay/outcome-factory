@@ -660,6 +660,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     openQuestion: ticket => openQuestionRows(db, [ticket]).map(r => ({ ...r, body: viewed(r) }))[0] ?? null,
     openQuestionIds: () => openQuestionRows(db).map(r => r.ticket),
+    // Open questions that hold work: a watcher's missed-look alarm (src/watch.mjs) holds none. One query for the whole board.
+    workQuestionIds: () => openQuestionRows(db).filter(r => !JSON.parse(r.body)?.missed).map(r => r.ticket),
     putBlob(data, type = 'application/octet-stream') {
       const hash = createHash('sha256').update(data).digest('hex');
       st('INSERT OR IGNORE INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run(hash, type, data, now());
@@ -793,7 +795,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'questionsWithoutView', 'capacityUntil', 'guardReason', 'pr', 'openQuestion', 'openQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'questionsWithoutView', 'capacityUntil', 'guardReason', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'entriesAfter', 'filedOutcomes', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);
