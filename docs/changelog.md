@@ -2,6 +2,7 @@
 
 ## Next
 
+- `docs/design/illustrations.md` is the release note guide: the title and sentence, the drawn picture, the What's new page, the walkthrough and the checks a note passes. Its worked examples are the five benchmark pictures, as SVG files in `docs/design/illustrations/`. The plain-writing guide, the pull request template and the outcome review's feature note rule point to it.
 - An agent's result that gives a list of texts (`lessons`, `commands`, `waitsOn`, `attachments`) as one text is read as a list of one. It no longer fails the step and asks the owner "This keeps breaking: invalid result: $.lessons: expected array, got string".
 - A run whose pull request is armed to merge finishes in a work stream that is off, as it already does behind a stop sign. It starts no new work: it reads the merge and closes its ticket. A run whose stream was turned off after its merge was armed no longer waits for ever on a pull request that has merged.
 - A code step's send-back budget counts each kind of fault on its own. An outcome review sent back once for a line with no ticket is sent back once more when its next answer names no repository, instead of asking the owner "This keeps breaking". The same fault twice still asks; all kinds together stop at three times the step's `maxRedo`.
