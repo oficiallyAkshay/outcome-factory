@@ -371,10 +371,11 @@ export function createController(db, cfg) {
     holdAdopted();
     withdraw();
     // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now. A closed ticket is not:
-    // the engine's own pull request closes it on merge, and the run must still read the merge and finish its last steps.
+    // the engine's own pull request closes it on merge, and the run must still read the merge and finish its last steps. A report
+    // run is not: it writes the stopped outcome's short report, and waits only to write it again.
     for (const r of db.runsIn('waiting')) {
       const t = db.ticket(r.ticket);
-      if (t?.intent !== 'cancelled' || !db.moveRun(r.id, ['waiting'], 'cancelled')) continue;
+      if (t?.intent !== 'cancelled' || r.job === REPORT_JOB || !db.moveRun(r.id, ['waiting'], 'cancelled')) continue;
       log(`${r.ticket} waiting run ${r.id} cancelled: the tracker stopped the ticket`);
     }
     endCancels();

@@ -101,6 +101,18 @@ test('a report in a bad shape is sent back once, and the corrected one is saved'
   assert.equal(db.alarms('G').length, 0);
 });
 
+test('a cancelled outcome whose report is sent back once still gets the corrected report saved', async () => {
+  // Live, the report run of a cancelled outcome waited after the first refusal and the sweep of stopped tickets cancelled it.
+  const bad = id => { const r = short(id); delete r.why; return r; };
+  const { db, c, calls } = world([bad, short]);
+  await c.tick();
+  db.upsertTicket({ id: 'X', source: 's', title: 'Drop it', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'X', source: 's', intent: 'cancelled' });
+  assert.ok(await drive(c, db, () => db.report('X')), 'the corrected short report is saved');
+  assert.equal(calls(), 2);
+  assert.equal(db.runsOf('X').filter(x => x.job === REPORT_JOB && x.state === 'cancelled').length, 0);
+});
+
 test('a report that is bad twice raises an alarm and is never saved', async () => {
   for (const bad of [id => ({ ...full(id), impact: [] }), id => ({ ...full(id), kind: 'short' }), () => 'a report', id => { const r = full(id); r.impact[0].source = 'npm'; return r; }]) {
     const { db, c, calls } = world([bad]);
