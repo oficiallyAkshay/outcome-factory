@@ -131,7 +131,7 @@ test('a "more" verdict with no ticket files one ticket for each line that is not
   assert.equal(db.ticket('G').stage !== 'done', true);
 });
 
-test('a "more" verdict with every line met and no ticket asks the owner instead of failing the review', async () => {
+test('a "more" verdict with every line met and no ticket asks the owner instead of failing the review, when the runbook has no redo', async () => {
   const db = open(':memory:');
   const adapters = { tracker: local({ db }), agent: { run: async ({ ticket }) => ({ status: 'done', result: 'I think more is needed but cannot say what', verdict: 'more', lines: db.lines(ticket.id).map(l => ({ line: l.line, met: true })) }) } };
   const { code, waits } = builtins(adapters);
