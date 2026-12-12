@@ -123,3 +123,65 @@ test('paused, a new order starts and stops nothing; an off lane still stops its 
   assert.deepEqual(db.runsIn('running').map(r => r.ticket), ['high'], 'the new order holds once live');
   await free();
 });
+
+// The live case of 2026-12-12 00:03 ET: every slot full, an outcome's review sent back to its apply step (a redo), its own run of
+// another outcome waking, and a build of a higher outcome whose retry falls due. None of them is a change of order or slots, so none
+// withdraws a running build: each goes on only into a free slot, and the first free slot goes to the highest of them.
+test('a review in redo, own runs and a retry waking with every slot full withdraw no build; the review takes the next free slot', async () => {
+  const db = open(':memory:', { now: clock() });
+  const review = { id: 'review', steps: [{ id: 's', kind: 'code', run: 'ok' }] };
+  const goal = (id, o = {}) => db.upsertTicket({ id, source: 'test', job: 'review', repo: 'x', ...o });
+  goal('A'); db.upsertTicket(T('a1', 'A', { parent: 'A', blockers: ['ext-1'] }));
+  db.upsertTicket(T('d1', 'D'));
+  goal('C'); db.upsertTicket(T('c1', 'C', { parent: 'C', blockers: ['ext-1'] }));
+  db.upsertTicket(T('b1', 'B')); db.upsertTicket(T('b2', 'B'));
+  ['A', 'D', 'C', 'B'].forEach((o, order) => db.placeOutcome(o, { order }));
+  db.setIntent('d1', 'cancelled'); // d1 is not ready yet, so B's builds take both slots
+  const { ctl, held, free, running } = rig(db, { lane: { slots: 2 }, cfg: { runbooks: { ...runbooks, review } } });
+  assert.equal(await ctl.tick(), 2);
+  assert.ok(await until(() => held.has('b1') && held.has('b2')));
+  // A run that waits: started, its step set, then moved to waiting, as the runner leaves it.
+  const waiting = (id, ticket, job, rb, state, output) => {
+    db.startRun({ id, ticket, job, lane: 'x', ttl: 60_000, runbook: rb });
+    db.setStep(id, `${rb.id}/s`, state, output);
+    assert.ok(db.moveRun(id, ['running'], 'waiting'));
+  };
+  db.setIntent('d1', 'open');
+  waiting('A#1', 'A', 'review', review, 'redo');                          // the review sent back to its apply step
+  waiting('C#1', 'C', 'review', review, 'waiting', { retryAt: 0 });         // an outcome's own run, held by its open child
+  waiting('d1#1', 'd1', 'build', runbooks.build, 'waiting', { retryAt: 0 }); // a build whose retry falls due
+  db.setIntent('a1', 'closed'); // A's child is done: its review is open work, placed above every build
+  for (let i = 0; i < 3; i++) await ctl.tick();
+  assert.deepEqual(db.runsOf('b1').concat(db.runsOf('b2')).filter(r => r.end_reason === 'withdrawn').map(r => r.id), [], 'no build is withdrawn');
+  assert.deepEqual(running().filter(t => t.startsWith('b')), ['b1', 'b2'], 'both builds keep their slots');
+  assert.equal(db.run('A#1').state, 'waiting', 'the review waits for a free slot');
+  assert.equal(db.run('d1#1').state, 'waiting', 'the retry waits for a free slot');
+  assert.ok(await until(() => held.has('C')), 'the own run held by its open child goes on at once');
+  for (const t of ['b1', 'C']) { held.get(t)(); held.delete(t); }
+  assert.ok(await until(() => db.runsOf('b1')[0].state === 'done' && db.run('C#1').state === 'done'));
+  await ctl.tick();
+  assert.equal(db.run('A#1').state, 'running', 'the first free slot goes to the highest waiting run');
+  assert.equal(db.run('d1#1').state, 'waiting');
+  assert.equal(db.runsOf('b2')[0].state, 'running');
+  assert.ok(await until(() => held.has('A')));
+  await free();
+});
+
+test('an outcome review that becomes ready waits for a free slot and never withdraws a running build', async () => {
+  const db = open(':memory:', { now: clock() });
+  db.upsertTicket({ id: 'A', source: 'test', job: 'review', repo: 'x' }); db.upsertTicket(T('a1', 'A', { parent: 'A', blockers: ['ext-1'] }));
+  db.upsertTicket(T('b1', 'B'));
+  db.placeOutcome('A', { order: 0 }); db.placeOutcome('B', { order: 1 });
+  const review = { id: 'review', steps: [{ id: 's', kind: 'code', run: 'ok' }] };
+  const { ctl, held, free } = rig(db, { cfg: { runbooks: { ...runbooks, review } } });
+  assert.equal(await ctl.tick(), 1);
+  assert.ok(await until(() => held.has('b1')));
+  db.setIntent('a1', 'closed'); // a child finished: A's review is ready, and A is placed above B
+  await ctl.tick();
+  assert.equal(db.runsOf('b1')[0].state, 'running', 'the build keeps its slot');
+  held.get('b1')(); held.delete('b1');
+  assert.ok(await until(() => db.runsOf('b1')[0].state === 'done'));
+  await ctl.tick();
+  assert.ok(await until(() => held.has('A')), 'the review takes the next free slot');
+  await free();
+});

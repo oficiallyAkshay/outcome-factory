@@ -230,10 +230,25 @@ export function checkingRuns(db) {
     if (ids.has(r.id) || db.pr(r.id) === null) continue;
     const rb = db.runbookOf(r.id);
     if (!Array.isArray(rb?.steps)) continue;
-    const agent = rb.steps.filter(s => s.kind === 'agent').map(s => `${rb.id}/${s.id}`);
-    if (!db.runSteps(r.id).some(s => (s.state === 'running' || s.state === 'redo') && agent.some(a => s.id.endsWith(a)))) ids.add(r.id);
+    if (!db.runSteps(r.id).some(s => (s.state === 'running' || s.state === 'redo') && isAgentStep(rb, s.id))) ids.add(r.id);
   }
   return ids;
+}
+
+const isAgentStep = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.kind === 'agent' && String(id).endsWith(`${rb.id}/${s.id}`));
+
+// Does a waiting run hold a slot once it goes on? Yes, unless it has a pull request and waits on a step that is no agent work
+// (a check or merge wait only re-checks: checkingRuns). A redo, a retry of agent work, or any step before the pull request holds one.
+export function resumesIntoWork(db, r, held = db.waitingStep(r.id)) {
+  return !held || db.pr(r.id) === null || isAgentStep(db.runbookOf(r.id), held.id);
+}
+
+// A waiting run goes back to work that holds a slot only into a free slot, like a new start: the start plan, which counts every
+// working run, must pick its ticket ahead of the ready tickets. It never displaces a running build, so a wake, a retry or a redo
+// withdraws nothing (live, 2026-12-12: a review sent back to its apply step resumed into the slot a build had just started in, and
+// the fresh plan withdrew that build 18 s later).
+export function fits(db, L, ticket) {
+  return planState(db, L, { resuming: new Set([ticket]) }).picks.some(p => p.ticket.id === ticket);
 }
 
 // The runs that hold a slot: running, except a run that only re-checks a wait. The planner, the withdraw check and the
@@ -269,15 +284,20 @@ export function schedule(db, L, { paused = false, busy = false } = {}) {
 // The builds that should run now if nothing ran: every working build competes again with every ready ticket. A build that is not
 // picked should stop; at a tie the build that already runs wins. A build whose ticket the tracker closed keeps its slot only when it
 // already has a pull request (it finishes its last steps); with none it is stopped like a cancelled one.
+// Only a change of order or slots withdraws a build: a waiting run holds no slot here (it goes on only into a free slot: fits), a
+// filing or report run is an outcome's side work that holds no planned slot, and an outcome's review that is not running waits for
+// a free slot. Each of these used to withdraw running builds when it woke, resumed or became ready (live, 2026-12-12).
 export function ideal(db, L) {
   return planState(db, L, { fresh: true }).picks;
 }
 
-function planState(db, L, { fresh = false } = {}) {
+const SIDE_JOBS = new Set(['filing', 'report']); // FILING_JOB and REPORT_JOB (src/filing.mjs, src/report.mjs import this file)
+
+// resuming: the tickets of waiting runs that ask the start plan for a free slot (fits); they compete like running work.
+function planState(db, L, { fresh = false, resuming = new Set() } = {}) {
   const working = workingRuns(db);
   const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && db.pr(r.id) !== null) : working;
-  // A waiting run with no step left to wait on (a redo) is about to resume into agent work: it competes like a running build.
-  const inc = new Set(fresh ? [...working, ...db.runsIn('interrupted', 'waiting').filter(r => r.state === 'interrupted' || !db.waitingStep(r.id))].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
+  const inc = fresh ? new Set([...working.filter(r => !SIDE_JOBS.has(r.job)), ...db.runsIn('interrupted')].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage))) : resuming;
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), signs: new Map() };
@@ -302,7 +322,7 @@ function planState(db, L, { fresh = false } = {}) {
   const lend = (t, r) => { for (const b of t.blockers ?? []) { const bt = ctx.byId.get(b); if (bt && !settled(bt) && !(lent.get(b) >= r)) { lent.set(b, r); lend(bt, r); } } };
   for (const t of all) if (!settled(t) && B.route(t)) lend(t, rank[B.route(t)]);
   const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
-  const ready = all.filter(t => can(t) && B.route(t) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b));
+  const ready = all.filter(t => can(t) && B.route(t) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   let room = shared ? L.total - Object.values(used).reduce((n, x) => n + x, 0) : Infinity;
