@@ -34,6 +34,9 @@ test('stream-json with no result line is an error', () => {
 test('a RESULT line that starts with { but does not parse throws instead of counting as done', () => {
   assert.throws(() => parseResult('RESULT: {"status":"blocked","result":"Which logo?","choices":["a","b",]}'), /not valid JSON/);
   assert.throws(() => parseResult('RESULT: {"status":"failed","result":"x'), /not valid JSON/);
+  // One closing bracket too many after a whole object: the object counts. Brackets inside strings do not end it.
+  assert.deepEqual(parseResult('RESULT: {"status":"done","result":"a } b","report":{"x":[1,{"y":"]"}]}}}').result, 'a } b');
+  assert.throws(() => parseResult('RESULT: {"status":"done","result":"x"} and more'), /not valid JSON/);
 });
 
 test('a long RESULT line with one or two closing brackets too many reads the object before them', () => {
