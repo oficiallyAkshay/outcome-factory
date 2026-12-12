@@ -80,7 +80,7 @@ export function titled(q) {
 // screen: the approval key of an outbound screen stop; its answer approves those lines only.
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
 // A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
-export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, command = null, commands = null, watch = null, change = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, command = null, commands = null, watch = null, missed = null, change = null, class: cls, classes }) {
   const detail = typeof body === 'string' ? body.replace(/\r/g, '').trim().slice(0, QUESTION_CHARS) : '';
   const cmds = commandsOf({ commands, command });
   if (cmds.length) text = plainTitle(text, cmds);
@@ -94,16 +94,19 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
   // The open-question check and the new question are one transaction: two asks at once make one question.
   return db.tx(() => {
     const open = db.openQuestion(ticket);
-    if (open) return open.round;
+    // A watcher's missed-look alarm (src/watch.mjs) gives way to any other question: that one says more, and the alarm comes again
+    // for the same gap only if no good look follows.
+    if (open?.body?.missed) db.addEntry({ ticket, kind: 'note', round: open.round, key: `settled:${ticket}:${open.round}`, body: { text: `Question ${open.round} is closed with no answer needed: a newer question replaces it.` } });
+    else if (open) return open.round;
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
-    const faults = picks || screen || approval || cap || watch || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
+    const faults = picks || screen || approval || cap || watch || missed || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
     if (faults.length) throw Object.assign(new Error(`the question is refused: ${faults.join('; ')}`), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(detail ? { body: detail } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(detail ? { body: detail } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
     db.refreshStage(ticket);
     return round;
   });
