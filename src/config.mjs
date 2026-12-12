@@ -69,7 +69,7 @@ export function loadConfig(file, { job = false } = {}) {
     ...cfg, text, base, runbooks, workflows,
     db: join(base, cfg.db ?? 'state/work.db'),
     snapshotCopyTo: cfg.snapshots?.copyTo ? resolve(base, cfg.snapshots.copyTo) : null,
-    slots: layout.total, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key,
+    slots: layout.total, machineSlots: layout.cap, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key,
     port: portOf(cfg),
     web: cfg.web ? resolve(base, cfg.web) : installedWeb(),
     paused: cfg.paused === true,
@@ -148,6 +148,18 @@ export function setLaneMode(file, id, mode) {
   lane.mode = mode;
   writeConfig(path, raw);
   return lane;
+}
+
+// POST /api/lanes/:id { slots }: one lane's or pool's slots. The config reload brings it to the scheduler with no restart.
+export function setLaneSlots(file, id, slots) {
+  if (!Number.isInteger(slots) || slots < 0 || slots > 1000) throw httpError(400, 'slots must be a whole number, 0 to 1000');
+  const path = resolve(file);
+  const raw = JSON.parse(readFileSync(path, 'utf8'));
+  const lane = [...(raw.lanes ?? []), ...(raw.pools ?? [])].find(l => l.id === id);
+  if (!lane) throw httpError(404, `no lane or pool ${id}`);
+  lane.slots = slots;
+  writeConfig(path, raw);
+  return layoutOf(raw.lanes ?? [], raw.slots ?? DEFAULTS.slots, raw.pools ?? []);
 }
 
 export function saveLanes(file, body) {

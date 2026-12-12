@@ -82,6 +82,7 @@ function record(db, call, err) {
   cursor(db, `tracker:${call}`, JSON.stringify(next));
   if (err && next.failures >= 5) db.alarm({ key: `tracker:${call}`, text: `the tracker ${call} failed ${next.failures} times in a row: ${err.message}` });
   else if (!err) db.clearAlarm?.(`tracker:${call}`);
+  return next.failures;
 }
 export function trackerHealth(db) {
   const out = {};
@@ -93,19 +94,19 @@ export function trackerHealth(db) {
 // applies only ticket data and the owner's commands and starts nothing) and the push does not. A failing pull or push logs one line, is recorded for status
 // and /api/stats, and never stops the tick, so events posted to /api/events still become tickets and jobs. After a failed pull the
 // next waits, doubling per failure in a row. With webhooks registered (hooked), the pull is a slow fallback.
-export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false }, { warn = m => console.error(m), pull: pulls = true } = {}) {
+export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faults }, { warn = m => console.error(m), pull: pulls = true } = {}) {
   const pull = trackerHealth(db)?.pull;
   const D = SCHEMAS.config.properties, due = !hooked || Date.now() - (pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? D.webhooks.properties.fallbackMinutes.default) * 60_000;
   const wait = pull?.failures ? backoff(pull.failures + 1, (cfg.pullBackoffSeconds ?? D.pullBackoffSeconds.default) * 1000, (cfg.pullBackoffMaxMinutes ?? D.pullBackoffMaxMinutes.default) * 60_000) : 0;
   const backedOff = wait > 0 && Date.now() - (pull.at ?? 0) < wait;
   if (pulls && adapters.tracker && due && !backedOff) {
     // The read position moves in the transaction that stores the events, so a crash between the two replays or loses none.
-    try { const pulled = await adapters.tracker.pull(db); db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); record(db, 'pull', e); }
+    try { const pulled = await adapters.tracker.pull(db); db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
   }
   const started = await ctl.tick();
   // Paused, the engine reads the tracker and stores what it says, but sends nothing back: a push moves tickets in the tracker.
   if (!cfg.paused && adapters.tracker?.push) {
-    try { await adapters.tracker.push(db); record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); record(db, 'push', e); }
+    try { await adapters.tracker.push(db); record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); const n = record(db, 'push', e); faults?.connect(adapters.tracker.name, n, e); }
   }
   return started;
 }

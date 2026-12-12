@@ -26,6 +26,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { settleStrays } from '../src/strays.mjs';
+import { createFaults, plantedKinds, plantFaults } from '../src/faults.mjs';
 import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
@@ -213,13 +214,20 @@ const commands = {
     for (const end = Date.now() + 70_000; why && isStopping() && Date.now() < end; why = await standDown({ except })) await new Promise(ok => setTimeout(ok, 500));
     if (why) return console.log(why);
     process.once('exit', () => release());
-    const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); try { bootFailed(loadConfig(o.config).db, e); } catch {} release(); process.exit(1); };
+    // Engine faults to PostHog (src/faults.mjs), only with usage sharing on: a hard exit leaves a crash marker, sent at the next start.
+    const faults = createFaults({ log: m => console.error(m) });
+    const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); faults.crashed(e); try { bootFailed(loadConfig(o.config).db, e); } catch {} release(); process.exit(1); };
     if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
-    const b = await boot();
+    let b;
+    try { b = await boot(); } catch (e) { faults.crashed(e); throw e; }
+    b.faults = faults;
+    faults.lastCrash();
+    const planted = plantedKinds(); // test builds only: OF_PLANT_FAULTS fires each named fault kind once, as a test report
+    if (planted.length) plantFaults(planted, { log: m => console.error(m) }).then(() => console.log(`planted faults: ${planted.join(', ')}`), e => console.error(`planted faults: ${e.message}`));
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
-    const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, lanes: b.cfg.lanes, slots: b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, lanes: b.cfg.lanes, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
       hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, limits: b.cfg.apiLimits,
       updates: { status: () => updateStatus(), run: () => updateNow(), setAuto: on => (autoSwitch = on), notes: () => notesNow() } });
@@ -232,8 +240,8 @@ const commands = {
         console.log(`api on http://127.0.0.1:${bound}`);
       } catch (e) { fatal(e); }
     });
-    process.on('uncaughtException', e => console.error('uncaught:', e?.stack ?? e));
-    process.on('unhandledRejection', e => console.error('unhandled rejection:', e?.stack ?? e));
+    process.on('uncaughtException', e => { console.error('uncaught:', e?.stack ?? e); faults.uncaught(e); });
+    process.on('unhandledRejection', e => { console.error('unhandled rejection:', e?.stack ?? e); faults.uncaught(e); });
     const one = serial(e => { console.error(e.message); fault(b.db, 'tick', e); }); // one tick at a time; a tick that throws leaves its reason as an alarm
     tickFinished(b.db); // the clock of the stalled-tick check starts with the engine
     const work = tracker(); // the periodic chains below: a stop or a restart waits for them (bounded) before the database closes
@@ -248,8 +256,9 @@ const commands = {
       const ms = b.ctl.nextDue?.();
       if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(Math.max(ms + 5, 1000), 2 ** 31 - 1)); dueTimer.unref?.(); }
     };
-    const loop = one(async () => { try { platform.rotateLog(); await pullAndTick(b); tickFinished(b.db); } finally { arm(); } });
-    const wake = one(async () => { try { await pullAndTick(b, { pull: false }); tickFinished(b.db); } finally { arm(); } });
+    const timed = async opts => { const t0 = Date.now(); await pullAndTick(b, opts); faults.slow(Date.now() - t0); };
+    const loop = one(async () => { try { platform.rotateLog(); await timed(); tickFinished(b.db); } finally { arm(); } });
+    const wake = one(async () => { try { await timed({ pull: false }); tickFinished(b.db); } finally { arm(); } });
     sched.listen(b.db, 'event', wake);
     loop();
     const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg, b.adapters?.tracker) * 1000);
@@ -308,6 +317,7 @@ const commands = {
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     sched.interval(() => { try { b.db.snapshot(); healed(b.db, 'snapshot'); } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(b.db, 'snapshot', e); } }, 3_600_000).unref();
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
+    sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
     sched.own(watchConfig(o.config, next => { // Jobs follow the file only while no boot key differs from the one they were pinned at: a changed boot key applies to jobs and the controller together, after a restart.
       const follow = !restartKeys(b.pinned, next, ['boot']).length;
       if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; b.setRepos?.(next.adapters?.repos); b.adapters.tracker?.setStates?.(next.adapters?.tracker?.states); } // the repository list is live: the controller takes it with the pin

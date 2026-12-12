@@ -12,7 +12,7 @@ import { totals } from './totals.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
 import { VERSION, notesSince } from './update.mjs';
-import { settings, saveSettings, saveLanes, setLaneMode, saveStates } from './config.mjs';
+import { settings, saveSettings, saveLanes, setLaneMode, setLaneSlots, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
@@ -22,6 +22,7 @@ import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
 import { chat } from './chat.mjs';
+import { lineRow } from './db.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -34,7 +35,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.10';
+const API_VERSION = '0.9.11';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -81,7 +82,7 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
     entry: src('entries', r => ({ ...r, body: JSON.parse(r.body) })),
     // The stored sort key is sent as sort_key: `order` elsewhere is the position from 0 inside the lane.
     outcome: src('outcomes', ({ ord, ...r }) => ({ ...r, sort_key: ord })),
-    line: src('lines'),
+    line: src('lines', lineRow),
   };
   const BOARD = new Set(['ticket', 'run', 'outcome', 'line']);
   const moves = (k, d) => BOARD.has(k) || (k === 'entry' && (d.kind === 'question' || d.kind === 'answer' || d.kind === 'finding'));
@@ -193,7 +194,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const isPaused = () => paused() || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : db.guardReason() || false);
   const laneView = () => {
     const used = usage(db, L);
-    return { key: L.key, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
+    return { key: L.key, total: L.total, cap: L.cap, lanes: L.lanes.map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
       pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0, mode: modeOf(p) })) };
   };
   const headTest = () => {
@@ -459,12 +460,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       json(res, 200, laneView());
     } },
     { method: 'POST', path: '/api/lanes/:id', handler: async ({ params, req, res }) => {
-      const { mode } = await body(req);
-      if (!MODES.includes(mode)) throw httpError(400, `mode must be one of ${MODES.join(', ')}`);
+      const { mode, slots } = await body(req);
+      if (mode === undefined && slots === undefined) throw httpError(400, 'send mode, slots or both');
+      if (mode !== undefined && !MODES.includes(mode)) throw httpError(400, `mode must be one of ${MODES.join(', ')}`);
       const lane = [...L.lanes, ...L.pools].find(l => l.id === params.id);
       if (!lane) throw httpError(404, 'no lane or pool');
       if (!configFile) throw httpError(409, 'no config file');
-      lane.mode = setLaneMode(configFile, params.id, mode).mode; // the config reload brings the same; the answer shows it now
+      // The config reload brings the same to the scheduler; the answer shows it now.
+      if (slots !== undefined) L = setLaneSlots(configFile, params.id, slots);
+      if (mode !== undefined) [...L.lanes, ...L.pools].find(l => l.id === params.id).mode = setLaneMode(configFile, params.id, mode).mode;
       watcher.config();
       json(res, 200, laneView());
     } },
@@ -731,7 +735,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   });
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   server.changed = () => watcher.config(); // the controller's pause or guard reason changed (it is a meta write: no row sends a frame)
-  server.configure = next => { L = layoutOf(next.lanes ?? [], next.slots, next.pools ?? []); machine.configure(next.meters, next.guard); watcher.config(); };
+  server.configure = next => { L = layoutOf(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? []); machine.configure(next.meters, next.guard); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
   server.close = cb => { watcher.close(); return close(cb); };

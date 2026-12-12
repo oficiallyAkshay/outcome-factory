@@ -95,6 +95,12 @@ changed line is open again, and a tick on the tracker is not a result. The revie
 (`lines: [{ line, met, value, evidence }]`), written in one transaction. A `met` verdict is refused while any line is
 not met. Each met line's checkbox is then ticked on the tracker once (a `ticked` entry); nothing else in the text changes.
 
+A line judged not met that no ticket serves carries `waits`, why it waits: a list of the other line numbers it waits on (`[1]`), or
+`"owner"` for a pick or an answer of the owner. Every other line has `waits: null`, and so does a record written before the field.
+The review gives it per line (`lines: [{ line, result, waits }]`); a ticket the engine leaves out because it waits on an open owner
+pick gives its line `"owner"`. A line not met with no ticket and no `waits` is a filing fault: the review is sent back once, and on
+the second miss the engine files that line's ticket. `GET /api/tickets` and the event stream send `waits` with each line.
+
 Each Done-when line carries a key in brackets at its end in the tracker, such as `Linear wins [linear-wins]`; the record gives it as `key` and `text` has it taken off. The engine makes a key from the line's first words and writes it to the tracker when a line has none; a key stays when its line is reworded or moved. A child ticket ties to one line by that key in its title, read on every tracker read, so a ticket filed by hand ties and a rebuilt database gets every tie back. A child whose title names no key, a key no line has, or two keys carries `tie` (`none`, `unknown` or `several`); it still runs. The review heals a flag with `ties: [{ ticket, line }]`: the engine puts that line's key in the child's title. A tie stored before keys existed gets its key in the child's title once.
 
 Each ticket the review writes may give `line`: the outcome's Done-when line it serves (`tickets: [{ title, body, line, blockedBy }]`).
@@ -371,6 +377,14 @@ notification from stalling the stream.
 A page the engine serves may call the API from its own origin. A front end on another origin or port must be listed in the config.
 To allow other origins, set `"cors": ["https://ui.example"]` in the config (`"*"` allows any).
 Preflight `OPTIONS` answers `204`. The `x-total-count` header is exposed.
+
+## Lanes
+
+`GET /api/lanes` gives each lane and pool with its `slots`, `used` and `mode`, the slots the scheduler uses now (`total`) and
+the machine total (`cap`, the most one lane can use). `POST /api/lanes/:id` with `{ "slots": 6 }`, `{ "mode": "off" }` or both
+writes the lane's config key; the scheduler and the `slots` of `/api/stats` use it on the next tick, with no restart. Slots of
+the live lanes that add up to more than `cap` are not refused: higher-ranked work goes first. A lane with `0` slots starts
+nothing until it has a slot again.
 
 ## Lessons
 

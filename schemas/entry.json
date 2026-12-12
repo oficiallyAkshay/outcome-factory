@@ -11,6 +11,7 @@
   "need":{"type":"object","additionalProperties":false,"required":["kind","title","source","outcome"],"properties":{"kind":{"type":"string"},"title":{"type":"string"},"why":{"type":"string"},"source":{"type":"string"},"answer":{"type":["string","null"]},"outcome":{"type":"string"},"plan":{"type":"object"}}},
   "pick":{"type":"object","required":["ticket","round","findings"],"properties":{"ticket":{"type":"string"},"round":{"type":"integer"},"answer":{"type":"string"},"repo":{"type":["string","null"]},"findings":{"type":"array"}}},
   "covers":{"type":"object","required":["keys"],"properties":{"keys":{"type":"array","items":{"type":"string"}},"source":{"type":["string","null"]}}},
+  "watchfix":{"type":"object","additionalProperties":false,"required":["text","outcome"],"properties":{"text":{"type":"string"},"outcome":{"type":"string"},"fingerprint":{"type":"string"},"ask":{"type":"string"}}},
   "made":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},
   "released":{"type":"object","additionalProperties":false,"required":["blocker","ticket"],"properties":{"blocker":{"type":"string"},"ticket":{"type":"string"}}},
   "ticked":{"type":"object","additionalProperties":false,"required":["line"],"properties":{"line":{"type":"integer"}}},

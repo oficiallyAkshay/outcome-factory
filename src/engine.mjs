@@ -14,6 +14,7 @@ import { jira } from '../adapters/tracker/jira.mjs';
 import { github } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize } from './screen.mjs';
+import { mask } from './secrets.mjs';
 import { cleared, backfillQuestionViews, settleMergeAsks, settleRepicks, settleClosedAsks } from './questions.mjs';
 import { backfillPickLabels } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
@@ -105,6 +106,11 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
 export function screened(adapters, { screen = {}, db } = {}) {
   const gate = (ticket, stops) => {
     if (!stops.length) return;
+    // A stop quotes its lines to the owner: a secret value in one is masked first.
+    stops = stops.map(s => ({ ...s, lines: s.lines.map(l => ({ ...l, text: mask(l.text) })) }));
+    // A value read from 1Password is never approved out: the push is refused, its lines masked.
+    const held = stops.find(s => s.rule === 'secret-value');
+    if (held) throw Object.assign(refusal(`a secret value read for a run is in ${held.lines.map(l => `${l.path}: ${l.text.trim()}`).join('; ').slice(0, 500)}`), { stops });
     if (!db || !ticket) throw Object.assign(refusal(`${stops.map(s => s.rule).join(', ')}; there is no ticket to ask`), { stops });
     cleared(db, ticket, stops);
   };
@@ -140,7 +146,7 @@ export function screened(adapters, { screen = {}, db } = {}) {
         let diff;
         try { a = { ...a, commit: await g.tip?.(a) }; diff = await g.diff(a); }
         catch (e) { throw refusal(`the diff cannot be read: ${e.message}`); }
-        stops.push(...await screenDiff(diff, { ...screen, words }));
+        stops.push(...await screenDiff(diff, { ...screen, words, held: t => mask(t) !== t }));
       }
       gate(a.ticket, stops);
       const pushed = await go(a);
@@ -150,12 +156,14 @@ export function screened(adapters, { screen = {}, db } = {}) {
       return pushed;
     },
     async openPr(go, a) {
+      a = { ...a, title: mask(a.title), body: mask(a.body) }; // a secret value never leaves, to any repository
       if (await closed(g)) return go(a);
       const w = await listed(), clean = { ...a, title: generalize(a.title, w), body: generalize(a.body, w) };
       await say(a.ticket, { branch: a.branch, title: clean.title, body: clean.body });
       return go(clean);
     },
     async release(go, a) {
+      a = { ...a, title: mask(a.title), ...(a.notes != null && { notes: mask(a.notes) }) };
       if (await closed(g)) return go(a);
       const w = await listed(), clean = { ...a, title: generalize(a.title, w), ...(a.notes != null && { notes: generalize(a.notes, w) }) };
       await say(a.ticket, { tag: a.tag, title: clean.title, notes: clean.notes });
@@ -165,8 +173,9 @@ export function screened(adapters, { screen = {}, db } = {}) {
   return {
     ...adapters,
     // screen.tracker false: the tracker is private, so its comments are not screened for private words.
-    tracker: wrap(adapters.tracker, { async comment(go, ticket, text, key) { if (screen.tracker !== false) await say(ticket, { comment: text }); return go(ticket, text, key); } }),
-    chat: wrap(adapters.chat, { async post(go, text, o) { await say(null, { post: text }); return go(text, o); } }),
+    // A comment (a question is posted as one) and a chat post carry a secret value masked (src/secrets.mjs).
+    tracker: wrap(adapters.tracker, { async comment(go, ticket, text, key) { text = mask(text); if (screen.tracker !== false) await say(ticket, { comment: text }); return go(ticket, text, key); } }),
+    chat: wrap(adapters.chat, { async post(go, text, o) { text = mask(text); await say(null, { post: text }); return go(text, o); } }),
     github: code(adapters.github),
     githubFor: adapters.githubFor && (t => code(adapters.githubFor(t))),
   };

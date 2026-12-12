@@ -1,0 +1,10 @@
+{
+  "about": "When the engine reports each fault kind to PostHog (src/faults.mjs). Every kind reads its limit here and nowhere else.",
+  "crash": { "count": 1, "summary": "A hard crash: reported on the next start from the marker written before exit." },
+  "uncaught": { "count": 1, "summary": "An uncaught error or an unhandled rejection." },
+  "loop": { "repeats": 3, "summary": "One step of an open run started this many times." },
+  "stuck": { "minutes": 60, "summary": "A running run with no progress (no step change and no agent action) for this long." },
+  "idle": { "minutes": 30, "summary": "The engine is up and not paused, ready work that no question or hold blocks has a free slot, and nothing runs for this long." },
+  "slow": { "seconds": 120, "summary": "One engine action (a pull and tick) that took longer than this." },
+  "connect": { "failures": 3, "summary": "A connector call failed this many times in a row." }
+}
