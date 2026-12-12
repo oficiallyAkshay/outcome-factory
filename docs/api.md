@@ -189,6 +189,13 @@ The app keeps the version it last showed and sends it as `since`, so it shows wh
 the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
 or no feed answers an empty list; a `since` that is not a version is `400`, a failed read `502`, an engine with no updater `409`.
 
+## Engine restart
+
+`POST /api/engine/restart` answers `202 { restarting: true }`, then runs the same restart an update runs: running jobs are
+handed over and keep running, the claim is released, and the engine exits (`75` under a supervisor, which starts it again;
+on its own it starts the new process itself). The app calls it when the settings it gives the engine at start changed. A
+second call while it restarts does nothing more. An engine with no updater answers `409`; an older engine `404`.
+
 ## Statuses
 
 `GET /api/statuses` answers what the Settings > Statuses screen shows: `{ tracker, statuses, writes, asks }`. Each entry of
