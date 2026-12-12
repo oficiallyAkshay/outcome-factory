@@ -25,6 +25,7 @@
  "lines":{"type":"array","items":{"type":"object","required":["line"],"properties":{"line":{"type":"integer"},"result":{},"met":{"type":"boolean"},"next":{},"wakeOn":{},"value":{},"method":{},"evidence":{},"waits":{}}}},
  "tickets":{"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"body":{"type":["string","null"]},"blockedBy":{"type":"array","items":{"type":"string"}},"job":{"type":"string"},"kind":{"type":"string"},"line":{},"repo":{},"roles":{}}}},
  "files":{"type":"array","items":{"$ref":"plan#/$defs/node"}},
+ "fixOutcome":{"type":"string","description":"The outcome a watch files its findings under (src/watch.mjs)."},
  "seen":{"type":"array","items":{"type":"object","properties":{"fingerprint":{},"measure":{},"title":{},"detail":{},"state":{}}}},
  "ties":{"type":"array","items":{"type":"object","required":["ticket","line"],"properties":{"ticket":{"type":"string"},"line":{"type":"integer"}}}},
  "question":{"type":"object"},
