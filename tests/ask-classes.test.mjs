@@ -155,7 +155,7 @@ test('an agent run pushes its own and review branches, screened, and never the d
   assert.match(results.stranger, /a run pushes only/);
   assert.match(results.main, /default branch and merges are the engine's/);
   assert.match(results.word, /private-words/);
-  assert.match(results.word, /c\.txt \+zebracorn/);
+  assert.match(results.word, /file c\.txt \(added line\): "zebracorn"/);
   assert.ok(existsSync(ran), "the repository's own pre-push still runs");
   assert.doesNotMatch(readFileSync(join(repo, '.git', 'config'), 'utf8'), /hooksPath/);
   assert.equal(g('-C', remote, 'log', '--format=%s', 'refs/heads/main').trim(), 'base');
