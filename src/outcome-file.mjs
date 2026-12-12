@@ -13,7 +13,7 @@
 import { fileChild, screenChildren } from './child.mjs';
 import { isGate } from './router.mjs';
 import { doneWhenDetail, stampKeys } from './stage.mjs';
-import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf } from './filing.mjs';
+import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf, filedKeys, isFiled, pathsOf } from './filing.mjs';
 
 export const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
 const text = x => String(x ?? '').trim();
@@ -144,6 +144,37 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
   if (need && source && !db.entries(source, 'need').some(e => e.key === `need:${key}`))
     db.addEntry({ ticket: source, kind: 'need', key: `need:${key}`, body: { kind: 'new-outcome', title: readable(plan.title), why: text(plan.goal ?? plan.why), source, answer: answer == null ? null : text(answer), outcome: done.head, plan } });
   return { ...done, reused: reusedTop, all, refused };
+}
+
+// The owner's picks as tickets under the outcome that holds the audit, on the line they serve (owner, 2026-12-12: "should have been
+// filed intelligently by the filer in the correct blocking order"). leaves: [{ key, title, body, done, repo, covers, job, roles }],
+// in the order picked; picks: the pick entries' bodies they come from. A leaf whose every key is already filed under the holder (a
+// `covers` entry) is not filed again. Each serves the line its finding names, else its pick's line. Blockers follow the outcome's order: the audit a fix came from while it is open, and an open
+// fix of the same repository, picked before it, that names one of the same files. What is done blocks nothing. Returns [ids].
+export async function filePicksUnder(db, adapters, rules, holder, leaves, { key, picks, line = null, screened = false }) {
+  if (!screened) screenChildren(db, rules?.screen, holder, leaves.map(c => ({ title: text(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}` })));
+  const from = new Map(picks.flatMap(p => (p.findings ?? []).map(f => [f.key, p]))), own = new Map(picks.flatMap(p => (p.findings ?? []).map(f => [f.key, f.line])));
+  const live = id => { const t = db.ticket(id); return !!t && !isGate(t) && !['done', 'stopped'].includes(t.stage) && !['done', 'cancelled', 'closed'].includes(t.intent); };
+  const filed = filedKeys(db, holder);
+  const fixes = [...new Set(filed.map(f => f.id))].filter(live).map(id => ({ id, repo: db.ticket(id).repo ?? null, paths: pathsOf(db.ticket(id).body) }));
+  const n = db.lines(holder).length || doneWhenDetail(db.ticket(holder)?.body).length;
+  const out = [];
+  for (const [i, c] of leaves.entries()) {
+    const keys = (c.covers?.length ? c.covers : [c.key]).map(text).filter(Boolean);
+    const audit = keys.map(k => from.get(k)?.ticket).find(Boolean) ?? null;
+    if (keys.length && keys.every(k => isFiled(filed, k, from.get(k)?.ticket ?? null, holder))) continue;
+    const serve = [...keys.map(k => own.get(k)), ...keys.map(k => from.get(k)?.line), line].find(x => Number.isInteger(x) && x >= 1 && x <= n) ?? null;
+    const paths = pathsOf(c.body), repo = text(c.repo) || null;
+    const audits = [...new Set(keys.map(k => from.get(k)?.ticket).filter(Boolean))].filter(live);
+    const same = fixes.filter(f => f.repo === repo && paths.some(x => f.paths.includes(x))).map(f => f.id);
+    const id = await fileChild(db, adapters, holder, { key: `${key}:${keyOf(c, i)}`, title: readable(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}`, ...(repo ? { repo } : {}), line: serve,
+      blockers: [...new Set([...audits, ...same])], job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}), start: true });
+    if (keys.length && !db.entries(id, 'covers').length) db.addEntry({ ticket: id, kind: 'covers', key: `covers:${id}`, body: { keys, source: audit ?? holder } });
+    filed.push(...keys.map(k => ({ key: k, source: audit ?? holder, id })));
+    fixes.push({ id, repo, paths });
+    out.push(id);
+  }
+  return out;
 }
 
 // The one-level form: spec: { key, parent, title, why, lines: [text], children: [{ key, title, body, done: [text], repo, line (1-based, into lines), needs: [child keys], job }],

@@ -8,9 +8,9 @@ import { keep } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild, repoFrom } from './child.mjs';
-import { fileTree, fixLineOf } from './outcome-file.mjs';
+import { fileTree, fixLineOf, filePicksUnder } from './outcome-file.mjs';
 import { withKey } from './stage.mjs';
-import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers } from './filing.mjs';
+import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
@@ -362,7 +362,15 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // A plan for the owner's picks (a filing-only run, or a plan that accounts for a pick) is the fixing goal: it sits BESIDE this
     // outcome, extends the fix outcome an earlier filing made, and files approved work (owner, 2026-12-09).
     const owedSet = new Set(owed), names = namesOf(pending);
-    const target = picksTarget(rules, db, ticket.id);
+    const raiseAsks = async () => { for (const { plan, i, ok } of plans) {
+      if (!ok || !plan.ask) continue;
+      const key = `asked:${run}:${i}`;
+      if (db.entries(ticket.id, 'note').some(e => e.key === key)) continue;
+      await raise(db, ticket.id, { ...split({ text: plan.ask.text, body: plan.ask.body }), choices: plan.ask.choices ?? [], suggestion: plan.ask.suggestion, evidence: plan.ask.evidence, multi: plan.ask.multi === true, class: 'other' }, adapters, rules);
+      db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text: `Asked the owner instead of filing: ${(plan.ask.covers ?? []).join(', ') || plan.ask.text.slice(0, 80)}` } });
+    } };
+    const target = picksTarget(rules, db, ticket.id, pending);
+    if (target.under) return (await raiseAsks(), filePicksHere({ db, adapters, rules, ticket, run, plans, pending, missing, owedSet, line: target.line, seen }));
     const picksOpts = { beside: target.beside, approved: true };
     const fixLine = target.inside && !target.into && pending.length ? await fixLineOf(db, adapters, ticket.id) : null;
     const titled = plan => (target.title ? { ...plan, title: target.title } : plan);
@@ -373,13 +381,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       filed.push(x); refused.push(...x.refused);
     }
     // An owner's choice inside a finding is a question on this outcome, never a ticket.
-    for (const { plan, i, ok } of plans) {
-      if (!ok || !plan.ask) continue;
-      const key = `asked:${run}:${i}`;
-      if (db.entries(ticket.id, 'note').some(e => e.key === key)) continue;
-      await raise(db, ticket.id, { ...split({ text: plan.ask.text, body: plan.ask.body }), choices: plan.ask.choices ?? [], suggestion: plan.ask.suggestion, evidence: plan.ask.evidence, multi: plan.ask.multi === true, class: 'other' }, adapters, rules);
-      db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text: `Asked the owner instead of filing: ${(plan.ask.covers ?? []).join(', ') || plan.ask.text.slice(0, 80)}` } });
-    }
+    await raiseAsks();
     // A pick the plan left out (after the re-ask) is filed by the fallback.
     if (missing.length) {
       const left = pending.flatMap(p => p.findings.filter(f => missing.includes(f.key)));
@@ -402,6 +404,15 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       db.addEntry({ ticket: p.ticket, kind: 'need', key, body: { kind: 'new-outcome', title: db.ticket(head)?.title ?? '', source: p.ticket, answer: p.answer ?? null, outcome: head, plan } });
     }
     return { verdict: 'files', filed: filed.map(x => x.head), made: filed.flatMap(x => x.all), keepOpen: true, ...(refused.length ? { refused } : {}) };
+  }
+  // A review's ticket that lists picked finding keys (`covers`) already filed under this outcome is not filed again.
+  if (r.verdict === 'more' && r.tickets?.length) {
+    const filed = filedKeys(db, ticket.id), dup = r.tickets.filter(t => t.covers?.length && t.covers.every(k => filed.some(f => f.key === String(k))));
+    if (dup.length) {
+      db.addEntry({ ticket: ticket.id, kind: 'note', key: `pickdup:${run}`, body: { text: `Not filed again, because a ticket under this outcome already covers its picked findings: ${dup.map(t => t.title).join('; ').slice(0, 400)}` } });
+      r = { ...r, tickets: r.tickets.filter(t => !dup.includes(t)) };
+      if (!r.tickets.length) return { verdict: 'more', made: [], keepOpen: true };
+    }
   }
   // A line review never closes the outcome: its met lines are ticked above, and the whole review closes it.
   if (r.verdict === 'met' && part) return { verdict: 'lines', lines: [...part], keepOpen: true };
@@ -515,9 +526,47 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (waitsOnPick(t)) continue;
     const blockers = (t.blockedBy ?? []).map(b => (/^#\d+$/.test(b) ? at.get(Number(b.slice(1)) - 1) : b)).filter(Boolean);
     const id = await fileChild(db, adapters, ticket.id, { title: t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: t.line ?? null, start: true, key: `made:${run}:${i}` });
+    if (t.covers?.length && !db.entries(id, 'covers').length) db.addEntry({ ticket: id, kind: 'covers', key: `covers:${id}`, body: { keys: t.covers.map(String), source: ticket.id } });
     at.set(i, id); ids.push(id);
   }
   return { verdict: 'more', made: ids, keepOpen: true };
+}
+
+// The owner's picks filed under this outcome, on the line they serve (owner, 2026-12-12), never as a root outcome beside it. The
+// review's plans that are not for picks are filed as plans; the leaves of a plan for picks, the fallback's tickets for picks it left
+// out, and the picks no plan accounts for are tickets here, in the order they were picked, with the blockers filePicksUnder gives.
+// Each pick is marked filed by the tickets that cover it; one already filed (by `covers`) files nothing more.
+async function filePicksHere({ db, adapters, rules, ticket, run, plans, pending, missing, owedSet, line, seen }) {
+  const at = p => db.entries(p.ticket, 'pick').find(e => e.key === `picked:${p.ticket}:${p.round}`)?.at ?? 0;
+  const picks = [...pending].sort((a, b) => at(a) - at(b));
+  const order = new Map(picks.flatMap((p, i) => p.findings.map(f => [f.key, i])));
+  for (const x of plans) x.picks = x.ok && [...accountedKeys(x.plan)].some(k => owedSet.has(k));
+  const filed = [], refused = [];
+  for (const { plan, line: l, answer, i, picks: forPicks } of plans) {
+    if (forPicks) continue;
+    const x = await fileTree(db, adapters, rules, { key: `outcome:${run}:${i}`, parent: ticket.id, source: ticket.id, plan, answer, line: l, candidates: seen });
+    filed.push(x); refused.push(...x.refused);
+  }
+  // A review plan that names no `covers` stands for every pick, as a plan always has: nothing more is filed for them.
+  const standsFor = plans.length > 0 && !plans.some(x => x.ok && usesCovers(x.plan)) ? filed[0]?.head ?? null : null;
+  const planned = plans.filter(x => x.picks).flatMap(x => planLeaves(x.plan));
+  const covered = new Set(planned.flatMap(c => c.covers ?? []));
+  const rest = standsFor ? [] : planned.length ? pending.flatMap(p => p.findings.filter(f => missing.includes(f.key) && !covered.has(f.key))) : pending.flatMap(p => p.findings);
+  const skipped = plans.filter(x => x.picks).flatMap(x => x.plan.skipped ?? []);
+  const first = c => Math.min(...(c.covers?.length ? c.covers : [c.key]).map(k => order.get(k) ?? Infinity));
+  const leaves = [...planned.map(c => ({ ...c, agent: true })), ...mergeFindings(rest)].sort((a, b) => first(a) - first(b));
+  if (planned.length) screenChildren(db, rules.screen, ticket.id, planned.map(c => ({ title: c.title, body: c.body ?? '' })));
+  const ids = await filePicksUnder(db, adapters, rules, ticket.id, leaves, { key: `pick:${run}`, picks, line, screened: true });
+  const all = filedKeys(db, ticket.id);
+  for (const p of picks) {
+    if (pickFiled(db, p.ticket, p.round)) continue;
+    const firstKey = pickNeedKey(p.ticket, p.round), key = db.entries(p.ticket, 'need').some(n => n.key === firstKey) ? `${firstKey}:again` : firstKey;
+    const by = [...new Set(all.filter(f => p.findings.some(x => x.key === f.key)).map(f => f.id))];
+    const body = standsFor ? { kind: 'new-outcome', title: db.ticket(standsFor)?.title ?? '', outcome: standsFor, plan: plans[0].plan }
+      : { kind: 'tickets', title: db.ticket(ticket.id)?.title ?? '', outcome: ticket.id, plan: { under: ticket.id, line, tickets: by, ...(skipped.length ? { skipped } : {}) } };
+    db.addEntry({ ticket: p.ticket, kind: 'need', key, body: { ...body, source: p.ticket, answer: p.answer ?? null } });
+  }
+  return { verdict: 'files', filed: [...filed.map(x => x.head), ...ids], made: [...filed.flatMap(x => x.all), ...ids], keepOpen: true, ...(refused.length ? { refused } : {}) };
 }
 
 // The repository a line's own tickets used last: the one an engine-made ticket for that line takes (its agent may move it).

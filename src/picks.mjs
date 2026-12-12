@@ -237,7 +237,7 @@ export async function filePicks(db, adapters, rules, ticket, round, question, a,
   const children = keys.map(k => by.get(k)).filter(Boolean).map(p => {
     const repo = chosen[p.key] ?? p.repo ?? ticket.repo ?? null; // the owner's answer, else the finding's own repository, else the ticket's
     if (known && p.repo && !chosen[p.key] && !known.includes(p.repo)) throw Object.assign(new Error(`file under which repository? ${p.repo} is not in the config`), { needRepo: { key: p.key, title: p.title || p.key, repo: p.repo, known } });
-    return { key: p.key, title: p.title || p.key, body: p.text, done: p.done, repo };
+    return { key: p.key, title: p.title || p.key, body: p.text, done: p.done, repo, ...(Number.isInteger(p.line) ? { line: p.line } : {}) };
   });
   if (other) children.push({ key: 'else', title: clip(other.split('\n')[0], 100), body: other, repo: ticket.repo ?? null });
   if (!children.length) return [];

@@ -25,10 +25,10 @@ const AUDIT = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' 
 const PREF = AUDIT_PREFERENCE.rule;
 
 // A conductor C-1 (two lines) holding an audit C-2 with three findings in two repositories, and the run of that audit.
-function world({ rules = {} } = {}) {
+function world({ rules = {}, line = 1 } = {}) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'C-1', source: 'test', title: 'Keep the products safe', body: 'Goal.\n\n## Done when\n- Every hole is closed\n- The audit is clean\n', job: 'review', intent: 'open', repo: 'ensemble' });
-  db.upsertTicket({ id: 'C-2', source: 'test', title: 'Full audit', parent: 'C-1', job: 'build', intent: 'open', repo: 'ensemble', line: 1 });
+  db.upsertTicket({ id: 'C-2', source: 'test', title: 'Full audit', parent: 'C-1', job: 'build', intent: 'open', repo: 'ensemble', ...(line ? { line } : {}) });
   db.startRun({ id: 'C-2#1', ticket: 'C-2', job: 'build' });
   const tracker = local({ db });
   return { db, tracker, rules };
@@ -124,22 +124,19 @@ test('a compound per-repository audit tree: the review agent\'s plan is filed as
   assert.equal(w.db.ticket('C-1').intent, 'open', 'the review keeps the outcome open');
 });
 
-test('a review with no plan for waiting picks files them by the deterministic fallback: per repository, one fixing outcome inside the conductor', async () => {
+test('a review with no plan for waiting picks files them by the deterministic fallback: tickets under the conductor on the audit\'s line', async () => {
   const w = world();
   await audited(w);
   const r = review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'Something else', line: 1 }] });
   assert.equal((await r.go()).state, 'done');
   const t = tree(w.db, 'C-1').filter(x => x.id !== 'C-2');
-  assert.deepEqual(t.map(x => [x.depth, bare(x.title), x.repo]), [
-    [0, 'Fix the findings of Keep the products safe', null],
-    [1, 'Fix Ensemble findings', 'ensemble'], [2, 'A key leaked into the history', 'ensemble'],
-    [1, 'Fix Astra findings', 'astra'], [2, 'CI runs no leak scan', 'astra'], [2, 'The repository has no SECURITY.md', 'astra']]);
+  assert.deepEqual(t.map(x => [x.depth, bare(x.title), x.repo, x.line]), FINDINGS.map(f => [0, f.title, f.repo, 1]));
   assert.equal(pendingPicks(w.db, 'C-1').length, 0);
   assert.equal(w.db.children('C-1').filter(x => bare(x.title) === 'Something else').length, 0, 'the picks come first; the verdict more waits for the next review');
 });
 
 test('the fallback follows a config preference with shape single: one outcome holds every pick', async () => {
-  const w = world({ rules: { filing: { preferences: [{ source: 'audit-pick', shape: 'single', rule: 'One outcome for all picks.' }] } } });
+  const w = world({ rules: { filing: { preferences: [{ source: 'audit-pick', shape: 'single', rule: 'One outcome for all picks.' }] } }, line: null }); // no line the pick serves: the root fixing outcome
   await audited(w);
   await review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'x' }] }).go();
   const t = tree(w.db, 'C-1').filter(x => x.id !== 'C-2');
@@ -297,7 +294,7 @@ test('the fallback merges two picked findings of one repository that name the sa
     { key: 'c-other', title: 'The docs are stale', problem: 'Old text.', evidence: 'docs/api.md', repo: 'ensemble' },
     { key: 'd-same-file-other-repo', title: 'Another runner problem', problem: 'x', evidence: 'src/runner.mjs', repo: 'astra' }]);
   await review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'x' }] }).go();
-  const leaves = tree(w.db, 'C-1').filter(x => x.depth === 2 || (x.depth === 1 && x.job === 'build')).map(x => bare(x.title));
+  const leaves = w.db.tickets().filter(t => w.db.entries(t.id, 'covers').length).map(t => bare(t.title));
   assert.deepEqual(leaves.sort(), ['Another runner problem', 'The docs are stale', 'The retry limit is wrong']);
   const one = w.db.tickets().find(t => bare(t.title) === 'The retry limit is wrong');
   assert.deepEqual(merged(w.db, one.id), ['a-wrong-limit', 'b-no-test'], 'the ticket records the picked keys it covers');

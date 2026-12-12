@@ -15,7 +15,7 @@ import { doneWhenDetail } from './stage.mjs';
 
 export const AUDIT_PREFERENCE = {
   source: 'audit-pick', shape: 'per-repo',
-  rule: "Audit picks (the owner's pick is his approval: the heads and tickets start). When the config names a compound fix outcome (`filing.compound`), file into it: never a new top outcome. A repository that has a child outcome under it gets the tickets there and its Done-when lines extended; a new repository gets a new child \"Fix <Repo> findings\" with its repository label. Without a compound, file one outcome INSIDE the source outcome, tied to its fix line: \"<Repo> Fixes (<date>)\" for an audit round \"<Repo> Audit (<date>)\", else \"Fix the findings of <the source outcome in short>\". Under it file one child outcome per repository named exactly \"Fix <Repo> findings\" (the repository's display name as its audit ticket names it, for example \"Fix Trashpanda findings\"), holding that repository's fix tickets. Later picks of the same source extend the same top outcome (set `reuse` to it, it is in `candidates`) and the same repository outcome: a repository already present gets new tickets under its existing outcome.",
+  rule: "Audit picks (the owner's pick is his approval: the tickets start). When the config names a compound fix outcome (`filing.compound`), file into it: never a new top outcome; a repository that has a child outcome under it gets the tickets there, a new repository gets a new child \"Fix <Repo> findings\". Otherwise, when the outcome that holds the audit is open and has a Done-when line the pick serves (the pick names it), file the picked findings as tickets under that outcome, on that line: never a root outcome beside it. Each fix waits on the audit it came from while that audit is open, and a fix that changes the same files as an earlier pick waits on that fix. A pick already filed under the outcome (a ticket lists its keys in `covers`) is not filed again. When the pick names no line, file one outcome INSIDE the open source outcome, tied to its fix line: \"<Repo> Fixes (<date>)\" for an audit round \"<Repo> Audit (<date>)\", else \"Fix the findings of <the source outcome in short>\", with one child outcome per repository named exactly \"Fix <Repo> findings\" (the repository's display name as its audit ticket names it, for example \"Fix Trashpanda findings\"). Only a source that is no longer open gets that outcome BESIDE it, as a root outcome when the source is top level. Later picks of the same source extend the same outcomes (set `reuse` to it, it is in `candidates`).",
 };
 // The consolidation rules (owner, 2026-12-09), ported from the triage and audit runbooks: a picked finding is not always one ticket.
 export const CONSOLIDATION_PREFERENCES = [
@@ -231,18 +231,43 @@ export function namePicksPlan(plan, { sourceTitle, names = null }) {
 // never a new top outcome per audit. With none named, or it closed, the outcome an earlier filing from this source made beside it, else a new one beside it.
 // A source that `filing.apart` names (or any ticket under it) keeps a fix outcome of its own, under that title, and never
 // feeds the compound (owner, 2026-12-09: the CI audit, the full audit and the design reviews each get their own).
-export function picksTarget(rules, db, source) {
+// A source that is open and has a Done-when line its picks serve takes them as tickets on that line (owner, 2026-12-12: "should have
+// been filed not at the root, should have been filed intelligently by the filer in the correct blocking order"): { under, line }.
+export function picksTarget(rules, db, source, picks = []) {
   for (let at = source, n = 0; at && n < 8; at = db.ticket(at)?.parent, n++) {
     const title = rules?.filing?.apart?.[at];
     if (title) return { into: db.tickets().find(t => open(t) && t.title?.endsWith(title))?.id ?? null, beside: true, title };
   }
   const id = rules?.filing?.compound, t = id ? db.ticket(id) : null;
   if (t && open(t)) return { into: id, beside: false };
-  // With no compound, the fixes go inside the outcome that holds the audit, on its fix line (owner, 2026-12-12: a round is "audit
-  // and fix, week of ..."; fixes filed beside it, or at the top of the tree, were misplaced). `inside` asks the caller for that line.
-  return { into: fixOutcomeFor(db, source), beside: false, inside: true };
+  const line = pickLine(db, source, picks);
+  if (line) return { into: null, beside: false, under: source, line };
+  // With no line the pick serves, the fixes go inside the open outcome that holds the audit, on its fix line (owner, 2026-12-12: a
+  // round is "audit and fix, week of ..."). `inside` asks the caller for that line. Only a closed source gets its fix outcome beside it.
+  if (open(db.ticket(source))) return { into: fixOutcomeFor(db, source), beside: false, inside: true };
+  return { into: fixOutcomeFor(db, source), beside: true };
 }
 
+// The Done-when line of the holder the picks serve: the first pick whose recorded line (its finding's line, else the audit's own)
+// is on the open holder. None: no open outcome serves the picks.
+export function pickLine(db, holder, picks) {
+  const t = db.ticket(holder);
+  if (!open(t)) return null;
+  const n = db.lines(holder).length || doneWhenDetail(t.body).length;
+  return (picks ?? []).map(p => p?.line).find(x => Number.isInteger(x) && x >= 1 && x <= n) ?? null;
+}
+
+// The picked finding keys already filed in the holder's tree: each ticket's `covers` entry, with the audit it came from.
+export function filedKeys(db, holder) {
+  const out = [];
+  const walk = (id, depth) => { if (depth > MAX_DEPTH + 2) return; for (const c of db.children(id)) {
+    for (const e of db.entries(c.id, 'covers')) for (const key of e.body?.keys ?? []) out.push({ key, source: e.body?.source ?? null, id: c.id });
+    walk(c.id, depth + 1); } };
+  walk(holder, 0);
+  return out;
+}
+// Is this key of this audit filed? A covers entry of the same audit, or of the holder itself (a review's own ticket), counts.
+export const isFiled = (filed, key, audit, holder) => filed.some(f => f.key === key && [audit, holder, null].includes(f.source));
 
 // The outcome an earlier filing from this source made beside it, still open: later picks extend it, found by the stored need link
 // from the source, never by title.

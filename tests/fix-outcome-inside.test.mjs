@@ -1,6 +1,7 @@
 // The owner's picks are filed as a fixing goal INSIDE the outcome that asked for them, on its fix line (owner, 2026-12-12; this
 // replaces "beside" of 2026-12-09): "Fix the findings of <source in short>", or "<Repo> Fixes (<date>)" for an audit round, one child
 // outcome per repository named "Fix <Repo> findings", and fix tickets that start (To Do). A later pick of the same source extends the same outcomes.
+// A pick that names a line the source has is filed as tickets on that line instead (tests/picks-filed-under-holder.test.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -33,7 +34,7 @@ function world(topParent = null) {
   if (topParent) db.upsertTicket({ id: topParent, source: 's', title: 'Programme', job: 'review', intent: 'open', repo: 'ensemble', body: 'Goal.\n\n## Done when\n- the source is done' });
   db.upsertTicket({ id: 'TOP', source: 's', title: 'Parent: run the full weekly audit again on every repository', repo: 'ensemble', job: 'review', intent: 'open', ...(topParent ? { parent: topParent, line: 1 } : {}), body: 'Goal.\n\n## Done when\n- every audit is picked' });
   for (const [i, [id, repo, name]] of [['A1', 'ensemble', 'Ensemble'], ['A2', 'ensemble', 'Ensemble'], ['A3', 'clonometer', 'Clonometer']].entries())
-    db.upsertTicket({ id, source: 's', title: `${name}: full audit — pick the fixes`, parent: 'TOP', job: 'build', intent: 'open', line: 1, repo, labels: ['role:audit-pick'] });
+    db.upsertTicket({ id, source: 's', title: `${name}: full audit — pick the fixes`, parent: 'TOP', job: 'build', intent: 'open', repo, labels: ['role:audit-pick'] }); // no line: the pick names no line of the source, so it gets the fixing outcome inside it
   return { db, c };
 }
 async function pick(db, c, id, text) {
