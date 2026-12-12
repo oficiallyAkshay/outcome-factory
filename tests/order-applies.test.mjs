@@ -36,10 +36,11 @@ test('a running build whose outcome must now wait stops, keeps its work, and res
   await ctl.tick();
   assert.equal(db.run(first).state, 'cancelling', 'the build of an outcome that must now wait is told to stop');
   assert.equal(db.run(first).end_reason, 'withdrawn');
-  assert.deepEqual(running(), ['dep'], 'the blocker takes the slot in the same tick');
-  assert.ok(await until(() => held.has('w') && held.has('dep')));
+  assert.deepEqual(running(), [], 'the stopped build holds its slot until its job ends: the blocker waits');
   held.get('w')(); held.delete('w');
   assert.ok(await until(() => db.run(first).state === 'cancelled'));
+  await ctl.tick();
+  assert.deepEqual(running(), ['dep'], 'the blocker takes the slot once the stopped job has ended');
   assert.equal(db.run(first).state, 'cancelled');
   assert.deepEqual(closed.find(c => c.run === first), { run: first, done: false }, 'its worktree closes as not done, so its branch and commits stay');
   assert.equal(db.ticket('w').stage, 'ready', 'a withdrawn build is no stop');
@@ -60,8 +61,10 @@ test('a higher place takes the slot: the lowest running build stops and runs aga
   db.upsertTicket(T('high', 'a'));
   db.placeOutcome('a', { order: 0 }); db.placeOutcome('b', { order: 1 });
   await ctl.tick();
-  assert.deepEqual(running(), ['high'], 'the higher place starts in the same tick; the lowest build stops');
-  assert.equal(db.runsOf('low')[0].state, 'cancelling');
+  assert.equal(db.runsOf('low')[0].state, 'cancelling', 'the lowest build stops');
+  assert.deepEqual(running(), [], 'it holds its slot until its job ends');
+  await free(); await ctl.tick();
+  assert.deepEqual(running(), ['high'], 'then the higher place starts');
   for (let i = 0; i < 20 && ['low', 'high', 'peer'].some(t => db.ticket(t).stage !== 'done'); i++) { await free(); await ctl.tick(); await until(() => held.size || !db.runsIn('running').length, 500); }
   for (const t of ['high', 'low', 'peer']) assert.equal(db.ticket(t).stage, 'done', `${t} reaches Done`);
 });
@@ -93,11 +96,16 @@ test('an undo of a new place is the same write in reverse and restores the same 
   const before = running();
   db.placeOutcome('a', { order: 2 }); // the move
   await ctl.tick();
-  assert.deepEqual(running(), ['two']);
-  assert.ok(await until(() => held.has('two')));
+  assert.equal(db.runsOf('one')[0].state, 'cancelling');
   held.get('one')(); held.delete('one');
   assert.ok(await until(() => db.runsOf('one')[0].state === 'cancelled'), 'the moved build has stopped');
+  await ctl.tick();
+  assert.deepEqual(running(), ['two'], 'the build placed above it starts once that job has ended');
+  assert.ok(await until(() => held.has('two')));
   db.placeOutcome('a', { order: 0 }); // the undo
+  await ctl.tick();
+  held.get('two')(); held.delete('two');
+  assert.ok(await until(() => db.runsOf('two')[0].state === 'cancelled'));
   await ctl.tick();
   assert.deepEqual(running(), before, 'the undo restores the running set');
   await free();
@@ -184,4 +192,44 @@ test('an outcome review that becomes ready waits for a free slot and never withd
   await ctl.tick();
   assert.ok(await until(() => held.has('A')), 'the review takes the next free slot');
   await free();
+});
+
+// The live case of 2026-12-12 02:55 ET (19 runs withdrawn in 15 minutes): a one-slot lane of watched outcomes. A review's apply step
+// judges its line at wait and files a child outcome whose tickets come a moment later. The withdraw plan then read the review as held
+// and withdrew it although its agent work was done, and the start plan, which did not count the run while its job still ended, started
+// the next review beside it. Here an engine restart (a second controller on the same database) also lands in the middle of the apply.
+test('a one-slot lane where a running review files a child outcome across an engine restart runs one run at a time and withdraws none', async () => {
+  const db = open(':memory:', { now: clock() });
+  const heads = ['A', 'B', 'C'];
+  for (const id of heads) db.upsertTicket({ id, source: 'test', job: 'review', repo: id.toLowerCase(), body: '## Done when\n- Rounds keep running\n' });
+  heads.forEach((o, order) => db.placeOutcome(o, { order }));
+  const review = { id: 'review', steps: [{ id: 'judge', kind: 'agent', index: '/review.md' }, { id: 'apply', kind: 'code', run: 'apply' }] };
+  const gates = new Map();
+  const code = {
+    apply: async ({ ticket, run }) => {
+      db.judgeLines(ticket.id, run, [{ line: 1, state: 'wait', next: 1440, value: 'round filed', method: 'merge count' }]);
+      await new Promise(ok => gates.set(ticket.id, ok)); // the filing reaches the tracker
+      db.upsertTicket({ id: `${ticket.id}1`, source: 'test', job: 'review', repo: ticket.repo, parent: ticket.id, outcome: ticket.id }); // the child outcome's head
+      db.upsertTicket({ id: `${ticket.id}1a`, source: 'test', job: 'build', repo: ticket.repo, parent: `${ticket.id}1` });
+      return { verdict: 'files', keepOpen: true };
+    },
+  };
+  const cfg = { lanes: [{ id: 'audits', outcomes: heads, slots: 1 }], slots: 6, runbooks: { review }, code,
+    adapters: { agent: { run: async () => ({ status: 'done', result: 'judged' }), finish: async () => {} } } };
+  const most = { n: 0 };
+  const count = () => { most.n = Math.max(most.n, db.runsIn('running', 'cancelling').filter(r => r.lane === 'audits').length); };
+  const before = createController(db, cfg);
+  await before.tick(); count();
+  assert.ok(await until(() => gates.has('A')), 'the review of A is in its apply step');
+  const after = createController(db, cfg); // the engine restarts: the job of A goes on under the earlier process
+  for (let i = 0; i < 3; i++) { await after.tick(); count(); }
+  gates.get('A')(); gates.delete('A');
+  assert.ok(await until(() => db.runsOf('A')[0].state !== 'running' && db.runsOf('A')[0].state !== 'cancelling'));
+  for (let i = 0; i < 3; i++) { await after.tick(); count(); }
+  assert.ok(await until(() => gates.size > 0), 'the next review starts once the slot is free');
+  for (const ok of gates.values()) ok();
+  await before.settle(); await after.settle(); count();
+  assert.equal(most.n, 1, 'one run at a time in the one-slot lane');
+  assert.deepEqual(db.runsOf('A').map(r => [r.state, r.end_reason]), [['done', 'keep_open']], 'the review that filed its child ends done, kept open');
+  assert.deepEqual(heads.flatMap(h => db.runsOf(h)).filter(r => r.end_reason === 'withdrawn').map(r => r.id), [], 'no run is withdrawn');
 });

@@ -252,6 +252,16 @@ export function resumesIntoWork(db, r, held = db.waitingStep(r.id)) {
   return isAgentStep(rb, held.id) || (db.pr(r.id) === null && isWorkStep(rb, held.id));
 }
 
+// Is a run's agent work over: every agent step of the runbook it kept is done? Its last code steps only finish that work (a review's
+// apply judges its lines and files its children, a build pushes): withdrawn there, done work was thrown away and the review read as
+// withdrawn (live, 2026-12-12: each review that filed a child outcome). A redo sends its agent step back, and it counts as work again.
+export function agentDone(db, r) {
+  const rb = db.runbookOf(r.id);
+  const agents = Array.isArray(rb?.steps) ? rb.steps.filter(s => s.kind === 'agent') : [];
+  const steps = agents.length ? db.runSteps(r.id) : [];
+  return agents.length > 0 && agents.every(a => steps.some(s => s.state === 'done' && String(s.id).endsWith(`${rb.id}/${a.id}`)));
+}
+
 // A waiting run goes back to work that holds a slot only into a free slot, like a new start: the start plan, which counts every
 // working run, must pick its ticket ahead of the ready tickets. It never displaces a running build, so a wake, a retry or a redo
 // withdraws nothing (live, 2026-12-12: a review sent back to its apply step resumed into the slot a build had just started in, and
@@ -317,7 +327,9 @@ const SIDE_JOBS = new Set(['filing', 'report']); // FILING_JOB and REPORT_JOB (s
 // resuming: the tickets of waiting runs that ask the start plan for a free slot (fits); they compete like running work.
 function planState(db, L, { fresh = false, resuming = new Set() } = {}) {
   const working = workingRuns(db);
-  const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && db.pr(r.id) !== null) : working;
+  // A withdrawn run holds its slot in the start plan until its job has ended (cancelling): its slot given at once ran two jobs in a
+  // one-slot lane (live, 2026-12-12).
+  const running = fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && db.pr(r.id) !== null) : [...working, ...db.runsIn('cancelling')];
   const inc = fresh ? new Set([...working.filter(r => !SIDE_JOBS.has(r.job)), ...db.runsIn('interrupted')].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage))) : resuming;
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
