@@ -10,9 +10,10 @@
 // note ("No note:") and stays in docs/changelog.md. The picture is the drawn .svg (or, on a note whose motion failed, its
 // still); a motion is no picture, as a picture never moves. The steps are the in-app walkthrough. An entry of an older feed
 // is carried in today's shape (currentNote in src/update.mjs), then rewritten by scripts/note-rewrites.json: a rewrite keyed
-// by an entry's version and old line gives it a title and sentence, or drops it (a repeat, a note about the notes or the
+// by an entry's version and old line gives it a title and sentence (and may give it a picture and steps), or drops it (a repeat, a note about the notes or the
 // changelog, a change only a developer feels). A new app note recorded with no title takes one from a rewrite keyed by its app
-// pull request number. Every entry has a title (schemas/notes.json): an untitled one stops the release.
+// pull request number. A rewrite's picture is a committed .svg (the benchmark drawings in docs/design/illustrations/): the
+// release that applies it uploads it as an asset and links it, and later releases carry that link. Every entry has a title (schemas/notes.json): an untitled one stops the release.
 // The app repository is private: on each merged feature its workflow records the note here as an annotated tag, the ref
 // refs/app-notes/<merged at>-<number> (merged at as 20261211T031254Z), whose message holds the same lines (a motion as a link).
 // Usage (the release workflow): node scripts/release-notes.mjs --repo <owner/name> --version <x.y.z> [tag ...]
@@ -57,21 +58,32 @@ export function noteEntry(pr, { version, date, from, download }) {
 // repeated one).
 const same = (a, b) => a.sentence === b.sentence || (a.title && b.title && a.title.toLowerCase() === b.title.toLowerCase());
 const once = entries => entries.filter((e, i) => !entries.slice(i + 1).some(o => same(o, e)));
-// An entry after its rewrite (null when the rewrite drops it). rewrites: [{ version | app, line, title?, sentence?, drop? }]:
-// a carried entry is keyed by its version, a new app note (its version not yet known) by its app pull request number.
+// An entry after its rewrite (null when the rewrite drops it). rewrites: [{ version | app, line, title?, sentence?, picture?,
+// steps?, drop? }]: a carried entry is keyed by its version, a new app note (its version not yet known) by its app pull
+// request number. A picture here is a committed path; buildRelease uploads it and links the asset.
 export function rewritten(e, rewrites = REWRITES, app = null) {
   const r = rewrites.find(w => (app === null ? w.version === e.version : w.app === app) && w.line === e.sentence);
   if (!r) return e;
   if (r.drop) return null;
-  return { ...e, ...(r.title && { title: r.title }), ...(r.sentence && { sentence: r.sentence }) };
+  return { ...e, ...(r.title && { title: r.title }), ...(r.sentence && { sentence: r.sentence }), ...(r.picture && { picture: r.picture }),
+    ...(r.steps && { steps: r.steps }) };
 }
 export function buildRelease({ repo, version, date, pulls = [], appPulls = [], feed = null, exists = () => true, rewrites = REWRITES }) {
-  const before = { entries: once((feed?.entries ?? []).map(currentNote).map(e => rewritten(e, rewrites)).filter(Boolean)) };
-  if (!/^\d+\.\d+\.0$/.test(version)) return { text: '', feed: before, assets: [] }; // a patch release: no feature, no note
-  const download = `https://github.com/${repo}/releases/download/v${version}`;
+  const download = `https://github.com/${repo}/releases/download/v${version}`, drawn = [];
+  // A picture a rewrite set (a committed path) becomes an asset of this release, on a patch release too; a missing file, none.
+  const linked = e => {
+    if (!e?.picture || LINK.test(e.picture)) return e;
+    const path = e.picture.replace(/^\.?\//, ''), out = { ...e };
+    if (!exists(path)) { delete out.picture; return out; }
+    const name = `note-${e.version}-${basename(path).replace(/[^\w.-]/g, '-')}`;
+    drawn.push({ path, name });
+    return { ...out, picture: `${download}/${name}` };
+  };
+  const before = { entries: once((feed?.entries ?? []).map(currentNote).map(e => rewritten(e, rewrites)).filter(Boolean)).map(linked) };
+  if (!/^\d+\.\d+\.0$/.test(version)) return { text: '', feed: before, assets: drawn }; // a patch release: no feature, no note
   const made = [...pulls.map(p => noteEntry(p, { version, date, from: 'engine', download })),
     ...appPulls.map(p => {
-      const m = noteEntry(p, { version, date, from: 'app', download }), entry = m && rewritten(m.entry, rewrites, p.number);
+      const m = noteEntry(p, { version, date, from: 'app', download }), entry = m && linked(rewritten(m.entry, rewrites, p.number));
       return entry && { ...m, entry };
     })].filter(Boolean);
   for (const m of made) if (m.asset && !exists(m.asset.path)) { m.asset = null; delete m.entry.picture; }
@@ -79,7 +91,7 @@ export function buildRelease({ repo, version, date, pulls = [], appPulls = [], f
   const entries = made.map(m => m.entry);
   const shown = e => `- ${e.title ? `**${e.title}.** ` : ''}${e.sentence}${e.picture ? ` [Picture](${e.picture})` : ''}`;
   const text = entries.length ? `## What's new in v${version}\n\n${entries.map(shown).join('\n')}\n` : '';
-  return { text, feed: { entries: once([...entries, ...before.entries]) }, assets: made.map(m => m.asset).filter(Boolean) };
+  return { text, feed: { entries: once([...entries, ...before.entries]) }, assets: [...made.map(m => m.asset).filter(Boolean), ...drawn] };
 }
 
 // The app's feature notes recorded after a time (ISO), as pull requests. refs: [{ ref, sha }]; message(sha): the tag's message.
