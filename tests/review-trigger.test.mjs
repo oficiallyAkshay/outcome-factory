@@ -139,7 +139,7 @@ test('a "more" verdict with every line met and no ticket asks the owner instead 
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first' });
   await c.tick(); await c.settle();
   assert.ok(db.openQuestion('G'), 'the owner is asked');
-  assert.match(db.openQuestion('G').body.text, /cannot say what/);
+  assert.match(db.openQuestion('G').body.body, /cannot say what/);
   assert.notEqual(db.ticket('G').stage, 'stopped');
 });
 

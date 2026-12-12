@@ -1,7 +1,7 @@
 import { resolve as resolvePath } from 'node:path';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { raise, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
+import { raise, titled as split, titleFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { keep } from './pictures.mjs';
@@ -47,7 +47,7 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
   // A redo (a merge of main) may name no picture: the newest pictures any run of this ticket kept go with the question.
   const kept = make ? [] : db.runsOf(ticket.id).flatMap(r => db.runInputs(r.id)).filter(i => i.role === 'pictures').slice(-1).flatMap(i => JSON.parse(String(db.blob(i.hash).data)));
   throw Object.assign(new Error(`pull request ${n} waits for the owner's yes`), { blocked: true, question: { approval, class: 'brand',
-    text: `This change is for your look. Merge it? ${ticket.title ?? ticket.id}`,
+    text: 'This change is for your look. Merge it?', body: `${ticket.title ?? ticket.id}`,
     choices: [{ label: 'Merge it', description: 'The change goes live as shown.' }, { label: 'Do not merge', description: 'With a note, the work goes back to be fixed. With no note, the run stops.' }],
     suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [], ...(kept.length ? { attachments: kept } : {}) } });
 }
@@ -64,7 +64,7 @@ export function builtins(adapters, rules = {}) {
   const content = e => { if (typeof e?.code === 'number' && !e.timedOut && !e.aborted && !e.kind) e.kind = 'fatal'; throw e; };
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim(),
-    'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters, rules),
+    'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { text: step.text ?? `Is ${ticket.id} ready to go on?`, body: step.body, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters, rules),
     'repo.check': async ({ run, ticket, step }) => {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim().slice(-2000);
@@ -331,7 +331,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       if (!ok || !plan.ask) continue;
       const key = `asked:${run}:${i}`;
       if (db.entries(ticket.id, 'note').some(e => e.key === key)) continue;
-      await raise(db, ticket.id, { text: plan.ask.text, choices: plan.ask.choices ?? [], suggestion: plan.ask.suggestion, evidence: plan.ask.evidence, multi: plan.ask.multi === true, class: 'other' }, adapters, rules);
+      await raise(db, ticket.id, { ...split({ text: plan.ask.text, body: plan.ask.body }), choices: plan.ask.choices ?? [], suggestion: plan.ask.suggestion, evidence: plan.ask.evidence, multi: plan.ask.multi === true, class: 'other' }, adapters, rules);
       db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text: `Asked the owner instead of filing: ${(plan.ask.covers ?? []).join(', ') || plan.ask.text.slice(0, 80)}` } });
     }
     // A pick the plan left out (after the re-ask) is filed by the fallback.
@@ -376,7 +376,11 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const unapplied = reportFaults(q, attachments.filter(a => isDocument(a.name)).length);
     if (unapplied.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask(`the review's report offers no way to apply it`, `${askAgain(q.text ?? r.result, unapplied)} Send the whole RESULT line again.`);
-    await raise(db, ticket.id, { text: q.text ?? r.result, choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, command: q.command, commands: q.commands, change: q.change ?? null, ...(attachments.length ? { attachments } : {}) }, adapters, rules);
+    // A title that is too long or is no question goes back once; after that it is split at a sentence.
+    const long = titleFaults(q.text ?? r.result);
+    if (long.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
+      throw reask(`the review's question title was refused: ${long.join('; ')}`, `${ASK_TITLE(long).replace('"result"', '"question.text"').replace('"body"', '"question.body"')} Your question was: ${String(q.text ?? r.result).slice(0, 1500)}`);
+    await raise(db, ticket.id, { ...split({ text: q.text ?? r.result, body: q.body }), choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, command: q.command, commands: q.commands, change: q.change ?? null, ...(attachments.length ? { attachments } : {}) }, adapters, rules);
     return { verdict: 'ask', keepOpen: true };
   }
   if (r.verdict === 'wait') return watchLook(db, run, ticket, judged, now, adapters, rules);
@@ -390,7 +394,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (!unmet.length && judged.some(l => l.state === 'wait')) return watchLook(db, run, ticket, judged, now, adapters, rules);
     if (!unmet.length && part) return { verdict: 'lines', lines: [...part], keepOpen: true };
     if (!unmet.length) {
-      await raise(db, ticket.id, { quoted: true, text: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
+      await raise(db, ticket.id, { quoted: true, text: 'Review this outcome again?', body: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
         choices: [{ label: 'Review again', description: 'One more review run. No ticket is filed until it names one.' }], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
       return { verdict: 'ask', keepOpen: true };
     }
@@ -406,7 +410,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (!made && worn.length) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
     const who = worn.includes(null) ? 'This outcome has' : `Done-when line${worn.length > 1 ? 's' : ''} ${worn.join(', ')} of this outcome ${worn.length > 1 ? 'have' : 'has'}`;
-    await raise(db, ticket.id, { text: `${who} had ${rounds} review rounds and ${worn.length > 1 ? 'are' : 'is'} not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`,
+    await raise(db, ticket.id, { ...titleBody(`${who} had ${rounds} review rounds and ${worn.length > 1 ? 'are' : 'is'} not met yet. The review wants more work: ${next}. Go on with more rounds, or stop?`, 'Go on with more review rounds, or stop?'),
       choices: [{ label: 'Go on', description: 'The wanted work is filed and the review rounds count again from zero.' }, { label: 'Stop', description: 'No more tickets are filed. The review run ends.' }], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters, rules);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
@@ -451,7 +455,7 @@ async function watchLook(db, run, ticket, judged, now, adapters, rules) {
   const waiting = judged.filter(l => l.state === 'wait'), late = waiting.filter(l => l.due <= now);
   if (late.length) {
     const n = late.map(l => l.line), s = late.length > 1 ? 's' : '';
-    await raise(db, ticket.id, { text: `Done-when line${s} ${n.join(', ')} ${late.length > 1 ? 'have' : 'has'} reached ${late.length > 1 ? 'their' : 'its'} date and ${late.length > 1 ? 'are' : 'is'} still not there. Watch 30 more days, or stop watching?`,
+    await raise(db, ticket.id, { ...titleBody(`Done-when line${s} ${n.join(', ')} ${late.length > 1 ? 'have' : 'has'} reached ${late.length > 1 ? 'their' : 'its'} date and ${late.length > 1 ? 'are' : 'is'} still not there. Watch 30 more days, or stop watching?`, 'Watch the late Done-when lines 30 more days, or stop watching?'),
       choices: [{ label: WATCH_MORE, description: `The date of line${s} ${n.join(', ')} moves 30 days out. The engine looks again by itself and files no work.` },
         { label: WATCH_STOP, description: `Line${s} ${n.join(', ')} read not met. The next review files work for ${late.length > 1 ? 'them' : 'it'}, or asks you.` }],
       suggestion: WATCH_MORE, evidence: late.map(l => `line ${l.line} "${l.text}": now ${l.value ?? 'no value'}, measured by ${l.method ?? 'no method'}`), watch: n, class: 'other' }, adapters, rules);

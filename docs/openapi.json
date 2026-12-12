@@ -1995,7 +1995,12 @@
                     "type": "integer"
                   },
                   "text": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "The new title. A text over 120 characters is split at a sentence: the first whole question is the title, the rest goes to the body."
+                  },
+                  "body": {
+                    "type": "string",
+                    "description": "The new detail: what is asked, why, and what each answer changes."
                   },
                   "choices": {
                     "type": "array",
@@ -2107,7 +2112,12 @@
                         "type": "integer"
                       },
                       "text": {
-                        "type": "string"
+                        "type": "string",
+                        "description": "The title: one whole question of at most 120 characters, on one line. Never cut."
+                      },
+                      "body": {
+                        "type": "string",
+                        "description": "The detail: what is asked, why, and what each answer changes. Absent when the title says it all."
                       },
                       "choices": {
                         "type": "array",
