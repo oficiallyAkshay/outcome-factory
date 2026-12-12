@@ -252,8 +252,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A filing-only run (the job `filing`, started when an audit's picks wait) files the picks and never judges lines or closes the outcome.
   const only = outputs.filing?.only === true;
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
-  const faults = only ? [] : shapeFaults(r);
-  if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method". Send the whole RESULT line again.`);
+  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length);
+  if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method"; a line not met with no ticket gives "waits". Send the whole RESULT line again.`);
   healTies(db, ticket.id, r.ties);
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
   // A line at wait is not missing work: met with a line at wait is a wait.
@@ -270,6 +270,11 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (off.length) throw reask('a ticket of the line review serves no judged line', `This is a line review: each ticket gives "line", one of ${[...part].join(', ')}. Send the whole RESULT line again.`);
     db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: `Line review of line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}.` } });
   }
+  // A review never files a ticket that waits on an open pick question: the pick files its own tickets when the owner answers (owner, 2026-12-09:
+  // OSS-1950 waited on a Pierless pick and wired the outcome ahead of its column). Such a ticket is left out, and its line waits on the owner.
+  const waitsOnPick = t => (t.blockedBy ?? []).some(b => !/^#\d+$/.test(b) && db.openQuestion(b)?.body?.picks?.length);
+  const onPick = new Set((r.tickets ?? []).filter(waitsOnPick).flatMap(t => [t.line].flat()));
+  if (onPick.size && r.lines) r = { ...r, lines: r.lines.map(l => (onPick.has(l?.line) && l.waits === undefined ? { ...l, waits: 'owner' } : l)) };
   if (!only) {
     db.tx(() => {
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy)) : db.lines(ticket.id);
@@ -399,8 +404,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
         choices: [{ label: 'Review again', description: 'One more review run. No ticket is filed until it names one.' }], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
       return { verdict: 'ask', keepOpen: true };
     }
-    r = { ...r, tickets: unmet.map(l => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line,
-      body: [`The outcome review found this Done-when line not met.`, l.value != null ? `Measured: ${l.value}` : null, l.evidence ? `Evidence: ${l.evidence}` : null, '', 'Done when', `- ${l.text}`].filter(x => x !== null).join('\n') })) };
+    r = { ...r, tickets: unmet.map(lineTicket) };
   }
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
   // The owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again.
@@ -415,9 +419,6 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       choices: [{ label: 'Go on', description: 'The wanted work is filed and the review rounds count again from zero.' }, { label: 'Stop', description: 'No more tickets are filed. The review run ends.' }], suggestion: 'Go on', evidence: [`${rounds} review rounds`, `work it wants next: ${next}`], cap: true }, adapters, rules);
     return { verdict: 'ask', capped: rounds, keepOpen: true };
   }
-  // A review never files a ticket that waits on an open pick question: the pick files its own tickets when the owner answers (owner, 2026-12-09:
-  // OSS-1950 waited on a Pierless pick and wired the outcome ahead of its column). Such a ticket is left out, and the review says so.
-  const waitsOnPick = t => (t.blockedBy ?? []).some(b => !/^#\d+$/.test(b) && db.openQuestion(b)?.body?.picks?.length);
   const left = r.tickets.filter(waitsOnPick);
   if (left.length) db.addEntry({ ticket: ticket.id, kind: 'note', key: `pickwait:${run}`, body: { text: `Not filed, because it waits on an owner pick that is still open: ${left.map(t => t.title).join('; ').slice(0, 400)}` } });
   // A child filed while this review ran was not judged: filing on the old tree makes a second ticket for the same work.
@@ -425,6 +426,17 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (judgedKids && db.children(ticket.id).some(c => c.kind !== 'gate' && !judgedKids.has(c.id))) {
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `stale:${run}`, body: { text: 'No ticket filed: tickets were added while this review ran. The next review judges them too.' } });
     return { verdict: 'more', made: [], keepOpen: true };
+  }
+  // The filing check: a line judged not met that no ticket of this review and no open child serves, and that gives no wait reason,
+  // was missed by the filing. It goes back once; on the second miss the engine files its ticket.
+  const open = db.children(ticket.id).filter(k => k.kind !== 'gate' && !['done', 'stopped'].includes(k.stage));
+  const serves = n => [...r.tickets, ...open].some(t => [t.line].flat().includes(n));
+  const unfiled = judged.filter(l => l.state === 'not met' && l.waits == null && !serves(l.line));
+  if (unfiled.length) {
+    const n = unfiled.map(l => l.line), s = n.length > 1;
+    if (!db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
+      throw reask(`line${s ? 's' : ''} ${n.join(', ')} ${s ? 'are' : 'is'} not met with no ticket and no reason`, `Line${s ? 's' : ''} ${n.join(', ')} ${s ? 'are' : 'is'} not met and ${s ? 'have' : 'has'} no ticket and no reason. Write a ticket for each, or give it "waits": the numbers of the other lines it waits on, or "owner" when it waits on a pick or an answer of the owner. Send the whole RESULT line again.`);
+    r = { ...r, tickets: [...r.tickets, ...unfiled.map(lineTicket)] };
   }
   const kept = r.tickets.filter(t => !waitsOnPick(t));
   // Every work ticket it files must have a repository the engine can name (owner, 2026-12-11): an outcome over several repositories
@@ -447,6 +459,10 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   }
   return { verdict: 'more', made: ids, keepOpen: true };
 }
+
+// The ticket the engine files for a Done-when line the review found not met, from the review's own value and evidence for it.
+const lineTicket = l => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line,
+  body: [`The outcome review found this Done-when line not met.`, l.value != null ? `Measured: ${l.value}` : null, l.evidence ? `Evidence: ${l.evidence}` : null, '', 'Done when', `- ${l.text}`].filter(x => x !== null).join('\n') });
 
 // A wait files no work and ends the run; the router holds the outcome until its next look (src/watch.mjs). A wait round writes no
 // `made` entry, so it never counts toward the review-round cap. Lines still at wait at their date ask the owner, once for the outcome.

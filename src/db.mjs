@@ -142,6 +142,8 @@ function lineKeys(db) {
   const has = (t, c) => db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c);
   if (!has('lines', 'key')) db.exec('ALTER TABLE lines ADD COLUMN key TEXT');
   if (!has('tickets', 'tie')) db.exec('ALTER TABLE tickets ADD COLUMN tie TEXT');
+  // Why a line judged not met with no ticket waits (JSON: the line numbers it waits on, or "owner"); null on a record written before it.
+  if (!has('lines', 'waits')) db.exec('ALTER TABLE lines ADD COLUMN waits TEXT');
 }
 const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
@@ -174,7 +176,10 @@ const MIGRATIONS = [
   watchLines,
   lineKeys,
 ];
-const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due';
+const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits';
+// A line row as readers see it: its wait reason parsed. Stored as JSON text, so a row read back compares and writes as stored.
+export const lineRow = r => (r.waits == null ? r : { ...r, waits: JSON.parse(r.waits) });
+const waitsText = w => (w == null ? null : JSON.stringify(w));
 const PENDING_LINE_MS = 7 * 24 * 3600 * 1000;
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -251,9 +256,10 @@ function migrate(db, path) {
     // number that lacks one takes it here, under one write lock.
     const cols = db.prepare('PRAGMA table_info(tickets)').all().map(x => x.name);
     const table = name => db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(name);
-    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings')) {
+    const waits = db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === 'waits');
+    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings') || !waits) {
       db.exec('BEGIN IMMEDIATE');
-      try { addExtras(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
+      try { addExtras(db); lineKeys(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
     }
     return;
   }
@@ -478,7 +484,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         return api.refreshStage(id);
       });
     },
-    lines: outcome => st(`SELECT ${LINE_COLS} FROM lines WHERE outcome=? ORDER BY line`).all(outcome),
+    lines: outcome => st(`SELECT ${LINE_COLS} FROM lines WHERE outcome=? ORDER BY line`).all(outcome).map(lineRow),
     // The lines of every outcome that has a line at wait, by outcome: the router's one read for its watch holds.
     watched() {
       const out = new Map();
@@ -560,15 +566,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           // A line keeps its key when reworded or moved: the key matches first, then the text. A reworded line is open again.
           const was = (key && old.find(o => o.key === key && !used.has(o.line))) || old.find(o => o.text === text && !used.has(o.line));
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
-          const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays) };
+          const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays), waits: null };
           return { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail };
         });
         const COLS = LINE_COLS.split(', ');
+        const stored = (x, c) => (c === 'waits' ? waitsText(x[c]) : x[c]);
         for (const n of next) {
           const cur = old.find(o => o.line === n.line);
-          if (cur && COLS.every(c => cur[c] === n[c])) continue;
+          if (cur && COLS.every(c => stored(cur, c) === stored(n, c))) continue;
           st(`INSERT INTO lines (outcome,${COLS}) VALUES (?,${COLS.map(() => '?')}) ON CONFLICT(outcome,line) DO UPDATE
-            SET ${COLS.slice(1).map(c => `${c}=excluded.${c}`)}`).run(outcome, ...COLS.map(c => n[c]));
+            SET ${COLS.slice(1).map(c => `${c}=excluded.${c}`)}`).run(outcome, ...COLS.map(c => stored(n, c)));
         }
         st('DELETE FROM lines WHERE outcome=? AND line>?').run(outcome, lines.length);
         // Each ticket's line follows its line to where it moved; a line that is gone drops out (a list keeps the lines that remain).
@@ -589,14 +596,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         changed('line');
       });
     },
-    // verdicts: { line, state (met, wait or not met; an older `met` boolean still counts), value, evidence, method, and for a wait
-    // its next look and wake events }. A method left out keeps the line's last one, so the next look counts the same way.
+    // verdicts: { line, state (met, wait or not met; an older `met` boolean still counts), value, evidence, method, for a wait
+    // its next look and wake events, and for a line not met its wait reason (the line numbers it waits on, or "owner") }.
+    // A method left out keeps the line's last one, so the next look counts the same way.
     judgeLines(outcome, run, verdicts) {
       api.tx(() => {
         for (const v of verdicts) {
           const state = v.state ?? (v.met ? 'met' : 'not met'), text = x => (x == null ? null : String(x));
-          const r = st('UPDATE lines SET state=?, value=?, evidence=?, method=coalesce(?, method), next=?, wake=?, run=?, at=? WHERE outcome=? AND line=?')
-            .run(state, text(v.value), text(v.evidence), text(v.method), state === 'wait' ? v.next : null, state === 'wait' ? v.wake ?? null : null, run, now(), outcome, v.line);
+          const r = st('UPDATE lines SET state=?, value=?, evidence=?, method=coalesce(?, method), next=?, wake=?, waits=?, run=?, at=? WHERE outcome=? AND line=?')
+            .run(state, text(v.value), text(v.evidence), text(v.method), state === 'wait' ? v.next : null, state === 'wait' ? v.wake ?? null : null,
+              state === 'not met' ? waitsText(v.waits) : null, run, now(), outcome, v.line);
           if (r.changes !== 1) throw new Error(`${outcome} has no Done-when line ${v.line}`);
         }
         changed('line');
