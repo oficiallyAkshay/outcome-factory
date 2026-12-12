@@ -26,7 +26,7 @@
  "tickets":{"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"body":{"type":["string","null"]},"blockedBy":{"type":"array","items":{"type":"string"}},"job":{"type":"string"},"kind":{"type":"string"},"line":{},"repo":{},"roles":{}}}},
  "files":{"type":"array","items":{"$ref":"plan#/$defs/node"}},
  "fixOutcome":{"type":"string","description":"The outcome a watch files its findings under (src/watch.mjs)."},
- "seen":{"type":"array","items":{"type":"object","properties":{"fingerprint":{},"measure":{},"title":{},"detail":{},"state":{}}}},
+ "seen":{"type":"array","items":{"type":"object","properties":{"fingerprint":{},"measure":{},"title":{},"detail":{},"state":{},"holdsFix":{"type":"boolean"}}}},
  "ties":{"type":"array","items":{"type":"object","required":["ticket","line"],"properties":{"ticket":{"type":"string"},"line":{"type":"integer"}}}},
  "question":{"type":"object"},
  "report":{"type":"object","description":"The done report of the report job (schemas/report.json); the report step checks it."},
