@@ -431,7 +431,12 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
         choices: [{ label: 'Review again', description: 'One more review run. No ticket is filed until it names one.' }], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
       return { verdict: 'ask', keepOpen: true };
     }
-    r = { ...r, tickets: unmet.map(lineTicket) };
+    // A line an open child already serves gets no second ticket: its work is on the way. With every unmet line served, the review
+    // waits for that work (OSS-2399 filed a fresh ticket for lines whose tickets were still running, 2026-12-12).
+    const busy = new Set(db.children(ticket.id).filter(k => k.kind !== 'gate' && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
+    const todo = unmet.filter(l => !busy.has(l.line));
+    if (!todo.length) return { verdict: 'more', made: [], keepOpen: true };
+    r = { ...r, tickets: todo.map(l => lineTicket(l, lastRepoOf(db, ticket.id, l.line, rules.repos))) };
   }
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
   // The owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again.
@@ -463,7 +468,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const n = unfiled.map(l => l.line), s = n.length > 1;
     if (!db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask(`line${s ? 's' : ''} ${n.join(', ')} ${s ? 'are' : 'is'} not met with no ticket and no reason`, `Line${s ? 's' : ''} ${n.join(', ')} ${s ? 'are' : 'is'} not met and ${s ? 'have' : 'has'} no ticket and no reason. Write a ticket for each, or give it "waits": the numbers of the other lines it waits on, or "owner" when it waits on a pick or an answer of the owner. Send the whole RESULT line again.`);
-    r = { ...r, tickets: [...r.tickets, ...unfiled.map(lineTicket)] };
+    // Its repository: the one the line's own tickets used last (the agent of that ticket may move it), so a line over several
+    // repositories never sends the review back for a ticket only the engine wrote (OSS-2399 looped on this, 2026-12-12).
+    r = { ...r, tickets: [...r.tickets, ...unfiled.map(l => lineTicket(l, lastRepoOf(db, ticket.id, l.line, rules.repos)))] };
   }
   const kept = r.tickets.filter(t => !waitsOnPick(t));
   // Every work ticket it files must have a repository the engine can name (owner, 2026-12-11): an outcome over several repositories
@@ -471,7 +478,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (rules.repos?.length) {
     const outcomeJob = adapters.tracker?.parentJob ?? 'review', lent = adapters.tracker?.repoFallback?.(ticket.id) ?? null;
     const kids = db.children(ticket.id);
-    const bare = kept.map((t, i) => [t, i + 1]).filter(([t]) => t.kind !== 'gate' && (t.job ?? adapters.tracker?.defaultJob ?? 'build') !== outcomeJob
+    // A ticket the engine wrote itself (`auto`) is never sent back: the agent cannot change it. With no repository it is filed, and the
+    // repository question (src/unstick.mjs) asks once.
+    const bare = kept.map((t, i) => [t, i + 1]).filter(([t]) => t.kind !== 'gate' && !t.auto && (t.job ?? adapters.tracker?.defaultJob ?? 'build') !== outcomeJob
       && !(rules.repos.includes(t.repo) || repoFrom({ body: t.body, line: t.line }, ticket, kids, rules.repos) || lent));
     if (bare.length) throw reask(`${bare.length} new ticket${bare.length > 1 ? 's name' : ' names'} no repository`,
       `This outcome has no repository of its own, so each ticket you file needs "repo". Ticket${bare.length > 1 ? 's' : ''} ${bare.map(([, n]) => n).join(', ')} ${bare.length > 1 ? 'have' : 'has'} none. Give each one "repo", one of: ${rules.repos.join(', ')}. Split a ticket that needs two.`);
@@ -487,8 +496,14 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   return { verdict: 'more', made: ids, keepOpen: true };
 }
 
+// The repository a line's own tickets used last: the one an engine-made ticket for that line takes (its agent may move it).
+function lastRepoOf(db, outcome, line, repos) {
+  const kids = db.children(outcome).filter(k => k.kind !== 'gate' && k.repo && (!repos?.length || repos.includes(k.repo)) && [k.line].flat().includes(line));
+  return kids.sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0) || (b.change ?? 0) - (a.change ?? 0))[0]?.repo ?? null;
+}
+
 // The ticket the engine files for a Done-when line the review found not met, from the review's own value and evidence for it.
-const lineTicket = l => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line,
+const lineTicket = (l, repo = null) => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line, auto: true, ...(repo ? { repo } : {}),
   body: [`The outcome review found this Done-when line not met.`, l.value != null ? `Measured: ${l.value}` : null, l.evidence ? `Evidence: ${l.evidence}` : null, '', 'Done when', `- ${l.text}`].filter(x => x !== null).join('\n') });
 
 // A wait files no work and ends the run; the router holds the outcome until its next look (src/watch.mjs). A wait round writes no
