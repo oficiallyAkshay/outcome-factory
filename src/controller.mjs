@@ -20,6 +20,7 @@ import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './out
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
+import { REPORT_JOB, reportsDue, reportStarted, wantReport } from './report.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT } from './error-kind.mjs';
 
 const CLAUDE_CREDIT_ALARM = 'Your Anthropic credit balance is empty. Add credit, or sign in with your Claude plan.';
@@ -78,6 +79,7 @@ export function createController(db, cfg) {
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id, ev.source);
     }
     if (ev.type === 'cancel') { try { cancelRun(db, p.run); } catch (e) { if (!e.apiError) throw e; } }
+    if (ev.type === 'report') { const r = wantReport(db, ev.ticket); if (r.error) throw new Error(r.error); }
     if (ev.type === 'restart') db.reopen(ev.ticket, adapters.tracker?.name); // a tracker ticket's reopen is a status the push writes
     if (ev.type === 'answer' && !answer(db, ev.ticket, p)) db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });
     if (ev.type === 'goal') addGoal(db, p, { id: ev.ticket, job: adapters.tracker?.parentJob });
@@ -235,7 +237,8 @@ export function createController(db, cfg) {
   const merging = r => db.pr(r.id) !== null && db.runSteps(r.id).some(x => x.output === 'armed' || x.output === MERGE_LATER);
   const mover = () => {
     const L = layoutOf(lanes, slots, pools), B = board(db, L);
-    return r => { const t = db.ticket(r.ticket); return !!t && (mayMove(t, B, L, { merging: merging(r) }) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null))); };
+    // A done report's run works on a closed outcome: it always goes on.
+    return r => { const t = db.ticket(r.ticket); return !!t && (r.job === REPORT_JOB || mayMove(t, B, L, { merging: merging(r) }) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null))); };
   };
   // Behind a stop sign nothing is read or asked: a note there stays unread until the sign is off.
   const behindSign = id => { const t = id && db.ticket(id); return !!t && !!signOf(t, x => db.ticket(x), x => db.children(x)); };
@@ -251,7 +254,7 @@ export function createController(db, cfg) {
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null) || keep.has(t.id)) continue;
-      const own = r.job === FILING_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
+      const own = r.job === FILING_JOB || r.job === REPORT_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
       if (moves(r) && (db.pr(r.id) !== null || own)) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
@@ -345,7 +348,7 @@ export function createController(db, cfg) {
   };
   // What a paused tick applies: the owner's commands (a command the tracker sent waits), and the tracker's ticket data (title, body, parent, blockers, labels, state), so
   // the engine shows the tracker's truth while it starts no work. A note stays unread (reading one may resume a run) until unpause.
-  const COMMANDS = new Set(['cancel', 'restart', 'answer', 'goal']), DATA = 'ticket.upsert';
+  const COMMANDS = new Set(['cancel', 'restart', 'answer', 'goal', 'report']), DATA = 'ticket.upsert';
   const pausedReads = ev => ev.type === DATA || (COMMANDS.has(ev.type) && ev.source !== adapters.tracker?.name);
   function readEvents(only = null) {
     for (const ev of db.pendingEvents()) {
@@ -442,7 +445,7 @@ export function createController(db, cfg) {
       // It resumes only when the planner would pick its ticket, so withdraw() never cancels it on the next tick.
       // An outcome's own run (its review, or the filing of its picks) is never planned while its children are open, and a
       // sent-back one waited for ever: it goes on at once.
-      const own = r.job === FILING_JOB || db.children(r.ticket).length > 0;
+      const own = r.job === FILING_JOB || r.job === REPORT_JOB || db.children(r.ticket).length > 0;
       if (!held && !own && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) {
         // A wait for a slot, a blocker or a child ends by itself. A ticket with no job never does: say so.
         const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
@@ -485,7 +488,7 @@ export function createController(db, cfg) {
       if (!began) continue;
       launch(runId); started++;
     }
-    if (!(load?.busy || room || outage)) started += startFiling();
+    if (!(load?.busy || room || outage)) started += startFiling() + startReports();
     await sweep();
     return started;
   }
@@ -512,6 +515,30 @@ export function createController(db, cfg) {
       });
       if (!began) continue;
       log(`${holder} filing run ${runId}: an audit's approved picks wait`);
+      launch(runId); n++; working++;
+    }
+    return n;
+  }
+
+  // An outcome that closed gets its done report (src/report.mjs): one run at a time for an outcome, at most MAX_REPORTS at once.
+  const MAX_REPORTS = 2;
+  function startReports() {
+    if (!runbooks[REPORT_JOB]) return 0;
+    const open = db.openRuns(), busy = new Set(open.map(r => r.ticket));
+    let n = 0, working = open.filter(r => r.job === REPORT_JOB).length, route;
+    for (const id of reportsDue(db, { parentJob: adapters.tracker?.parentJob ?? 'review' })) {
+      if (working >= MAX_REPORTS) break;
+      if (busy.has(id)) continue;
+      const t = db.ticket(id);
+      route ??= board(db, layoutOf(lanes, slots, pools)).route;
+      const runId = `${id}#report-${db.now()}-${++seq}`;
+      const began = db.tx(() => {
+        if (!db.startRun({ id: runId, ticket: id, job: REPORT_JOB, lane: route(t) ?? t.lane ?? null, ttl, owner, runbook: runbookOf(REPORT_JOB) })) return false;
+        reportStarted(db, id);
+        return true;
+      });
+      if (!began) continue;
+      log(`${id} report run ${runId}: the outcome closed`);
       launch(runId); n++; working++;
     }
     return n;

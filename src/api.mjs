@@ -33,7 +33,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.9';
+const API_VERSION = '0.9.10';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -340,6 +340,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'ui', type: 'restart', ticket: t.id });
       }
       json(res, 200, placed([t])[0]);
+    } },
+    // Write the done report of a closed outcome again (src/report.mjs); the backfill uses it. An open outcome has none yet: 409.
+    { method: 'POST', path: '/api/tickets/:id/report', handler: ({ params, res }) => {
+      const t = db.ticket(params.id);
+      if (!t) throw httpError(404, 'no ticket');
+      if (!['done', 'stopped'].includes(t.stage)) throw httpError(409, `the ticket is ${t.stage}: only a closed outcome gets a report`);
+      db.addEvent({ key: `report:${t.id}:${db.now()}`, source: 'ui', type: 'report', ticket: t.id });
+      json(res, 202, { ok: true, ticket: t.id });
     } },
     // The pull request a ticket made and its checks, read from GitHub now: { pr, url, state, checks: [{ name, status, conclusion, url }], ci }.
     // ci: pass, fail, pending or none. A ticket with no pull request answers { pr: null }; no GitHub access answers 501.

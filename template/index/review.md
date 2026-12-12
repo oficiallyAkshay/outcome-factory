@@ -19,6 +19,10 @@ An outcome whose goal is research or a plan ends with a report for the owner. Wh
    Each "Done when" line ends with its key in brackets, such as `[linear-wins]`, and a child serves the one line whose key is in its title. A child with `tie` is flagged: `none` (no key in its title), `unknown` (a key no line has) or `several` (two keys). A flag never stops work. Heal each flagged child you can place: "ties" lists `{"ticket","line"}`, and the engine puts that line's key in the child's title, in place of any key it had. Leave "ties" out when no child is flagged.
    "lessons": a rule later work should follow, only when this round shows one (a repeated mistake, a check that was missing). Leave it out otherwise. The owner keeps or retires each one.
 
+## Hand-off at close
+
+When the whole review says met, the outcome closes, and the engine then starts the report job (`index/report.md`): an agent writes the outcome's done report with its impact, from the board data. An outcome that is cancelled or stopped gets a short report from the same job. Do not write the done report here, and do not hold met back for it. Your `lines` (each with its `value`, `method` and `evidence`) are what the report reads, so write them in full.
+
 ## Pull request kind
 
 A child with `pull` merged a pull request marked `kind` feature or fix; the release sets the version from it. A feature gives an app user or a developer using the public API more power (a new screen, setting, command, route or field); a fix is a fix or internal work. Read each pull request in a line you judge (`gh pr view <number> -R <owner>/<repo>`) and check its kind against what it changed. A pull request marked fix that gives a user more power, one marked feature that gives none, or one with no kind fails: the line it serves is not met, its `evidence` names the pull request, its kind and the power it gives or lacks ("pull request 12 is marked fix but adds the export route"), and you write one ticket that sets it right; a missed feature is set right by a ticket whose pull request is marked feature, so the next release raises the minor.

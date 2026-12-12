@@ -1,11 +1,13 @@
 import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { assertValid, SCHEMAS } from './schema.mjs';
 import { layoutOf, checkLanes, KEYS, MODES } from './lanes.mjs';
 import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
+import { REPORT_RUNBOOK, REPORT_INDEX } from './report.mjs';
 
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
 
@@ -51,6 +53,11 @@ export function loadConfig(file, { job = false } = {}) {
   const cfg = assertValid('config', JSON.parse(text));
   const runbooks = readDir(join(base, cfg.runbooks ?? 'runbooks'), 'runbook', job);
   if (!runbooks[FILING_RUNBOOK.id]) runbooks[FILING_RUNBOOK.id] = structuredClone(FILING_RUNBOOK); // the filing-only run of an outcome with picks waiting (src/filing.mjs)
+  // The done report of a closed outcome (src/report.mjs): the config's index/report.md, else the engine's own copy.
+  if (!runbooks[REPORT_RUNBOOK.id]) {
+    const rb = runbooks[REPORT_RUNBOOK.id] = structuredClone(REPORT_RUNBOOK), own = join(base, REPORT_INDEX);
+    rb.steps.find(s => s.kind === 'agent').index = existsSync(own) ? own : fileURLToPath(new URL(`../template/${REPORT_INDEX}`, import.meta.url));
+  }
   for (const rb of Object.values(runbooks)) for (const s of rb.steps) if (s.kind === 'agent' && s.index) s.index = resolve(base, s.index);
   const workflows = readDir(join(base, cfg.workflows ?? 'workflows'), 'workflow', job, runbooks);
   for (const wf of Object.values(workflows)) {

@@ -1,0 +1,165 @@
+// The done report job (src/report.mjs): an outcome that closes as met gets a full report with impact, a cancelled one a short
+// report with none, a report in a bad shape is never saved, and one outcome's report can be written again by id.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { createApi } from '../src/api.mjs';
+import { builtins } from '../src/steps.mjs';
+import { loadConfig } from '../src/config.mjs';
+import { REPORT_RUNBOOK, REPORT_JOB } from '../src/report.mjs';
+
+const REVIEW = { id: 'review', steps: [
+  { id: 'children', kind: 'code', run: 'outcome.children' },
+  { id: 'review', kind: 'agent', index: '/review.md' },
+  { id: 'apply', kind: 'code', run: 'outcome.apply' }] };
+const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/build.md' }] };
+const LANES = [{ id: 'l', catchAll: true, slots: 2 }];
+const BODY = 'Ship it.\n\n## Done when\n- the package is out [package-out]';
+
+const full = id => ({ outcome: id, kind: 'full', at: '2026-12-11T12:00:00Z', achieved: 'The package is out.', missed: [],
+  changed: { pullRequests: [{ repo: 'example/pkg', number: 3, title: 'Publish the package' }] },
+  lines: [{ line: 1, key: 'package-out', text: 'the package is out', state: 'met', evidence: 'pull request 3 merged' }],
+  impact: [{ label: 'Downloads from npm', value: 12, unit: 'downloads', source: { kind: 'npm', ref: 'pkg' }, read: '2026-12-11T12:00:00Z' }] });
+const short = id => ({ outcome: id, kind: 'short', at: '2026-12-11T12:00:00Z', why: 'The owner cancelled it.', done: ['The plan.'], left: ['The build.'] });
+
+// reports: what the report agent answers, in turn (the last one repeats).
+function world(reports, { review = 'met' } = {}) {
+  const db = open(':memory:');
+  const seen = [];
+  let n = 0;
+  const agent = { run: async ({ ticket, step, outputs }) => {
+    if (step.id === 'make') return { status: 'done', result: 'built' };
+    if (step.id === 'report') {
+      seen.push(outputs.data);
+      const r = reports[Math.min(n++, reports.length - 1)];
+      return { status: 'done', result: 'written', report: typeof r === 'function' ? r(ticket.id) : r };
+    }
+    return { status: 'done', result: 'met', verdict: review, lines: [{ line: 1, result: 'met', value: 'out', evidence: 'pull request 3' }] };
+  } };
+  const adapters = { agent };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD, report: REPORT_RUNBOOK }, code, waits, adapters });
+  return { db, c, seen, calls: () => n };
+}
+async function drive(c, db, until, max = 20) {
+  for (let i = 0; i < max && !until(); i++) { await c.tick(); await c.settle(); }
+  return until();
+}
+
+test('an outcome that closes as met gets a saved full report with at least one impact measure, and stays done', async () => {
+  const { db, c, seen } = world([full]);
+  await c.tick();
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', title: 'Publish [package-out]', job: 'build', intent: 'open', line: 1 });
+  assert.ok(await drive(c, db, () => db.report('G')), 'a report is saved');
+  const r = db.report('G');
+  assert.equal(r.kind, 'full');
+  assert.ok(r.impact.length >= 1);
+  assert.equal(r.impact[0].source.kind, 'npm');
+  assert.equal(db.ticket('G').stage, 'done', 'the report run does not move the outcome');
+  assert.equal(seen[0].kind, 'full');
+  assert.equal(seen[0].outcome, 'G');
+  assert.deepEqual(seen[0].children.map(k => k.id), ['C1']);
+  assert.equal(seen[0].lines[0].state, 'met');
+  assert.ok(seen[0].reviews.some(v => v.verdict === 'met'), 'the agent reads the review verdicts');
+  // One report per close: more ticks start no second run.
+  await c.tick(); await c.settle();
+  assert.equal(db.runsOf('G').filter(x => x.job === REPORT_JOB).length, 1);
+});
+
+test('a cancelled outcome gets a saved short report with no impact', async () => {
+  const { db, c, seen } = world([short]);
+  await c.tick();
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'C1', source: 's', parent: 'G', title: 'Publish', job: 'build', intent: 'held' });
+  await c.tick(); await c.settle();
+  db.upsertTicket({ id: 'G', source: 's', intent: 'cancelled' });
+  assert.ok(await drive(c, db, () => db.report('G')));
+  const r = db.report('G');
+  assert.equal(r.kind, 'short');
+  assert.equal(r.impact, undefined);
+  assert.equal(seen[0].kind, 'short');
+  assert.equal(seen[0].stopped.cancelled, true);
+  assert.equal(db.ticket('G').stage, 'stopped');
+});
+
+test('a report in a bad shape is sent back once, and the corrected one is saved', async () => {
+  const bad = id => { const r = full(id); delete r.lines[0].evidence; return r; };
+  const { db, c, calls } = world([bad, full]);
+  await c.tick();
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  assert.ok(await drive(c, db, () => db.report('G')));
+  assert.equal(calls(), 2);
+  const back = db.entries('G', 'instruction').find(e => e.key.startsWith('redo:'));
+  assert.match(back.body.text, /\$\.lines\[0\]\.evidence: missing/);
+  assert.equal(db.alarms('G').length, 0);
+});
+
+test('a report that is bad twice raises an alarm and is never saved', async () => {
+  for (const bad of [id => ({ ...full(id), impact: [] }), id => ({ ...full(id), kind: 'short' }), () => 'a report', id => { const r = full(id); r.impact[0].source = 'npm'; return r; }]) {
+    const { db, c, calls } = world([bad]);
+    await c.tick();
+    db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+    assert.ok(await drive(c, db, () => db.runsOf('G').some(x => x.job === REPORT_JOB && x.state === 'done')));
+    assert.equal(calls(), 2, 'one retry');
+    assert.equal(db.report('G'), null, 'nothing saved');
+    assert.equal(db.raw.prepare('SELECT count(*) n FROM reports').get().n, 0);
+    assert.match(db.alarms('G').map(a => a.text).join(), /done report of G was refused twice/);
+    assert.equal(db.ticket('G').stage, 'done');
+  }
+});
+
+test('the report job runs again for one outcome id through the event, the API route and the command', async () => {
+  const { db, c } = world([id => ({ ...full(id), achieved: 'First.' }), id => ({ ...full(id), achieved: 'Again.' })]);
+  await c.tick();
+  db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
+  assert.ok(await drive(c, db, () => db.report('G')));
+  assert.equal(db.report('G').achieved, 'First.');
+  // The API refuses an open outcome and an unknown id, and queues a closed one.
+  db.upsertTicket({ id: 'O', source: 's', job: 'review', intent: 'open', body: BODY });
+  const srv = createApi(db).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  const call = async id => (await fetch(`http://127.0.0.1:${srv.address().port}/api/tickets/${id}/report`, { method: 'POST' })).status;
+  try {
+    assert.equal(await call('NONE'), 404);
+    assert.equal(await call('O'), 409);
+    assert.equal(await call('G'), 202);
+  } finally { srv.close(); }
+  assert.ok(await drive(c, db, () => db.report('G').achieved === 'Again.'));
+  assert.equal(db.runsOf('G').filter(x => x.job === REPORT_JOB).length, 2);
+});
+
+test('outcome-factory report <id> queues the report of a closed outcome and refuses an open one, with no engine serving', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-report-'));
+  try {
+    const config = join(dir, 'outcome-factory.json');
+    writeFileSync(config, JSON.stringify({ db: 'work.db', lanes: [{ id: 'main', catchAll: true, slots: 1 }], adapters: { tracker: { kind: 'local' } } }));
+    const db = open(join(dir, 'work.db'));
+    db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'closed' });
+    db.upsertTicket({ id: 'O', source: 's', job: 'review', intent: 'open' });
+    db.close();
+    const env = { ...process.env, HOME: join(dir, 'home'), OF_HOME: join(dir, 'home') };
+    const of = (...a) => execFileSync(process.execPath, [new URL('../bin/of.mjs', import.meta.url).pathname, ...a, '--config', config], { env, encoding: 'utf8', stdio: 'pipe' });
+    assert.match(of('report', 'G'), /the report of G is queued/);
+    assert.throws(() => of('report', 'O'), e => /O is ready: only a closed outcome gets a report/.test(e.stderr));
+    const after = open(join(dir, 'work.db'));
+    assert.deepEqual(after.pendingEvents().map(e => [e.type, e.ticket]), [['report', 'G']]);
+    after.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the config carries the report job, with the engine\'s own runbook when the config has none', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-report-cfg-'));
+  try {
+    const config = join(dir, 'outcome-factory.json');
+    writeFileSync(config, JSON.stringify({ db: 'work.db', lanes: [{ id: 'main', catchAll: true, slots: 1 }], adapters: { tracker: { kind: 'local' } } }));
+    const step = loadConfig(config).runbooks[REPORT_JOB].steps.find(s => s.kind === 'agent');
+    assert.ok(step.index.endsWith(join('template', 'index', 'report.md')));
+    assert.ok(existsSync(step.index), 'the report runbook is committed');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
