@@ -21,6 +21,7 @@ import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
+import { chat } from './chat.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -163,7 +164,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, meters = {}, guard = {}, impactReaders = null, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
@@ -478,6 +479,22 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const at = placeCtx().B.place.get(key);
       json(res, 200, { id: key, lane: at?.lane ?? null, order: at?.pos ?? 0 });
     } },
+    // The Chat tab of an outcome as an AI SDK UI message stream (protocol v1): a fresh agent session with the outcome's read context. It
+    // answers, and it may file one ticket or one outcome under this outcome (src/chat.mjs); it has no other write.
+    { method: 'POST', path: '/api/outcomes/:id/chat', handler: async ({ params, req, res, signal }) => {
+      const t = db.ticket(params.id);
+      if (!t || !(db.outcome(t.id) || headTest()(t))) throw httpError(404, 'no outcome');
+      const b = await body(req);
+      const msgs = Array.isArray(b.messages) ? b.messages : [];
+      if (!msgs.some(m => m?.role === 'user')) throw httpError(400, 'a user message is required');
+      if (!agent?.complete) return fail(res, httpError(501, 'no agent configured'));
+      const out = await chat(agent, db, { outcome: t.id, messages: msgs }, { filing: { tracker, rules }, signal });
+      signal.throwIfAborted();
+      if (out.some(c => c.type === 'tool-output-available')) db.wake();
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });
+      for (const c of out) res.write(`data: ${JSON.stringify(c)}\n\n`);
+      res.end('data: [DONE]\n\n');
+    } },
     { method: 'GET', path: '/api/next', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 1000);
       const all = schedule(db, L, { paused: isPaused() }).map(x => ({ ticket: x.ticket.id, lane: x.lane }));
@@ -608,7 +625,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // The routes that call a model or start a process: each has a deadline (504 when it passes), an abort signal that
   // fires when the client leaves or the deadline passes, and a share of a small in-flight limit per class, model or process (429 above it).
   const MODEL = limits.model ?? MODEL_MS, PROC = limits.process ?? 30_000;
-  const guards = new Map([['POST /api/planner', ['model', MODEL]], ['POST /api/planner/stream', ['model', MODEL]], ['GET /api/integrations', ['process', PROC]],
+  const guards = new Map([['POST /api/planner', ['model', MODEL]], ['POST /api/planner/stream', ['model', MODEL]], ['POST /api/outcomes/:id/chat', ['model', MODEL]], ['GET /api/integrations', ['process', PROC]],
     ['POST /api/integrations/:id/install', ['process', limits.install ?? 6 * 60_000]], ['GET /api/roles', ['process', PROC]], ['POST /api/roles/:role', ['process', PROC]]]);
   // Each class (model calls, process routes) has its own in-flight count, so slow planner calls cannot take every
   // slot and lock the cheap settings reads out.
