@@ -9,7 +9,8 @@
 .v3copy .btn.ghost { background: #141516; border-color: #3a3c44; color: #f2efe9; }
 .v3copy .ffhero { margin-top: 22px; display: inline-block; padding: 0 18px; background: rgba(12,13,16,.82); border: 1px solid #2c2e34; border-radius: 12px; color: #f2efe9; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
 /* the demo window fits the page column by layout, no script and no scale */
-.v3demo { position: relative; z-index: 2; width: min(var(--page-w, 1240px), calc(100% - 2 * var(--gutter, 16px))); margin: -22vh auto 0; }
+.v3demo { position: relative; z-index: 2; width: calc(100% - 2 * var(--gutter, 16px)); /* the demo window spans the screen, not the page column */ margin: -22vh auto 0; }
+.v3demo .story .stage { padding-left: 0; padding-right: 0; } /* the window meets the demo's own edges */
 .v3demo .story { border-top: 0; background: none; }
 .v3feat { padding-top: clamp(80px, 12vh, 140px); padding-bottom: clamp(60px, 9vh, 110px); }
 /* feature pairs use the whole section width */
