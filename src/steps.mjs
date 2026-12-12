@@ -465,6 +465,13 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // repositories never sends the review back for a ticket only the engine wrote (OSS-2399 looped on this, 2026-12-12).
     r = { ...r, tickets: [...r.tickets, ...unfiled.map(l => lineTicket(l, lastRepoOf(db, ticket.id, l.line, rules.repos)))] };
   }
+  // A ticket the review files for a line and gives no repository takes the one that line's own tickets used last, so a review over
+  // several repositories is not sent back, and then held for the owner, for a repository its line already shows (OSS-2261, 2026-12-12).
+  if (rules.repos?.length) r = { ...r, tickets: r.tickets.map(t => {
+    if (t.repo || t.kind === 'gate' || t.line == null) return t;
+    const repo = [t.line].flat().map(n => lastRepoOf(db, ticket.id, n, rules.repos)).find(Boolean);
+    return repo ? { ...t, repo } : t;
+  }) };
   const kept = r.tickets.filter(t => !waitsOnPick(t));
   // Every work ticket it files must have a repository the engine can name (owner, 2026-12-11): an outcome over several repositories
   // has none to lend, and a ticket filed with none never starts and comes back to the owner as a question. So the review names it.
