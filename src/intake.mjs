@@ -62,7 +62,41 @@ export function serial(onError = () => {}) {
 // An engine fault leaves one visible reason: an alarm keyed engine:<what> that the stream, status and doctor read. The next
 // success of the same thing clears it. A database too broken to take the alarm leaves the log line only.
 export function fault(db, what, e) { try { db.alarm({ key: `engine:${what}`, text: `${what}: ${e?.message ?? e}` }); } catch {} }
-export function healed(db, what) { try { db.clearAlarm(`engine:${what}`); } catch {} }
+export function healed(db, what) { try { if (db.clearAlarm(`engine:${what}`)) recovered(db, `engine:${what}`); } catch {} }
+
+// An engine alarm that keeps recovering is a fault of its own: "no tick finished" recovered 22 times in a day and nothing kept the
+// count. Each recovery of an engine alarm is counted per key; the RECUR.count-th within RECUR.hours files one fix ticket that names
+// the alarm, its count and its window. While that ticket is open the key files nothing more and counts nothing; once it closes
+// (done, closed, cancelled or stopped), the count starts again from zero.
+export const RECUR = { count: 3, hours: 24 };
+const RECOVER = 'recover:';
+const recoveries = (db, name) => { try { const r = JSON.parse(db.kv(name) ?? 'null'); return { at: r?.at ?? [], ticket: r?.ticket ?? null }; } catch { return { at: [], ticket: null }; } };
+function recovered(db, key) {
+  const name = `${RECOVER}${key}`, r = recoveries(db, name);
+  if (!r.ticket) db.kv(name, JSON.stringify({ at: [...r.at, db.now()], ticket: null }));
+}
+const ended = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
+// Run once per tick, where the tracker is at hand. Returns the ids of the fix tickets it filed.
+export async function escalateAlarms(db, tracker, { count = RECUR.count, hours = RECUR.hours } = {}) {
+  const filed = [];
+  for (const name of db.kvKeys(RECOVER)) {
+    const key = name.slice(RECOVER.length), r = recoveries(db, name);
+    if (r.ticket) { if (ended(db.ticket(r.ticket))) db.kvDelete(name); continue; }
+    const at = r.at.filter(x => db.now() - x <= hours * 3600_000);
+    if (at.length < count || !tracker?.create) { if (at.length !== r.at.length) db.kv(name, JSON.stringify({ at, ticket: null })); continue; }
+    const title = `Fix the recurring alarm ${key}`;
+    const body = [`The engine alarm ${key} recovered ${at.length} times in ${hours} hours (from ${new Date(at[0]).toISOString()} to ${new Date(at.at(-1)).toISOString()}).`,
+      'Each time the engine recovered by itself, so the repeat was not seen. Find why the alarm keeps firing and fix that cause.',
+      `The engine files no other ticket for ${key} while this one is open; once it closes, the count starts again.`].join('\n\n');
+    const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: null, job: tracker.defaultJob ?? 'build', key: `alarm:${key}:${at[0]}` });
+    db.tx(() => {
+      if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: null, blockers: [], job: tracker.defaultJob ?? 'build', ...made, source: tracker.name ?? made.source ?? 'local' });
+      db.kv(name, JSON.stringify({ at, ticket: made.id }));
+    });
+    filed.push(made.id);
+  }
+  return filed;
+}
 // A config key that changed since the engine started and applies only after a restart: one alarm each, "restart needed: <key>".
 // A key changed back, or a restart, clears it.
 export function restartNeeded(db, keys) {
@@ -104,6 +138,8 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
     try { const pulled = await adapters.tracker.pull(db); db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
   }
   const started = await ctl.tick();
+  // A recurring engine alarm files its fix ticket; paused, the engine files nothing (the count is kept).
+  if (!cfg.paused) try { await escalateAlarms(db, adapters.tracker); } catch (e) { warn(`alarm escalation failed: ${e.message}`); }
   // Paused, the engine reads the tracker and stores what it says, but sends nothing back: a push moves tickets in the tracker.
   if (!cfg.paused && adapters.tracker?.push) {
     try { await adapters.tracker.push(db); record(db, 'push'); } catch (e) { warn(`tracker push failed: ${e.message}`); const n = record(db, 'push', e); faults?.connect(adapters.tracker.name, n, e); }
