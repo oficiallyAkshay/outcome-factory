@@ -477,7 +477,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         }
         if (tries++ < (step.retries ?? 0)) continue;
         if (step.kind === 'code' && step.onFail) {
-          const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail,
+          const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail, fault: e?.reask ? faultKey(e.message) : null,
             text: e?.reask ?? `The ${step.id} step failed. Fix the cause in this branch, run only the test files of the files you changed, by path, and commit. Its output:\n${String(e.message ?? e).slice(0, 5000)}` });
           if (r) return r;
         }
@@ -519,17 +519,21 @@ function failStep(db, run, sid, e, classes) {
 // Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the same worktree.
 // maxRedo (default 2) bounds the redos each step asks for in a run; null once it is used up. owner: the key of an answer of the
 // owner that sends the work back; each answer does so once and is not counted, since only a new answer makes another.
-function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner }) {
+// fault: the kind of a shape fault a code step sends back for (faultKey). Each kind has its own maxRedo, so a review that fixed one
+// fault is sent back once more for a different one, not held for the owner (OSS-2423, 2026-12-12); all kinds together stop at three times
+// maxRedo. A redo with no fault counts toward every kind.
+function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner, fault = null }) {
   const target = runbook.steps.findIndex(s => s.id === to);
   const made = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
   const redos = made.length;
   // The count starts again after the owner's last "Try again" (a key with :retry:), which is no redo of its own.
-  const fresh = made.length - (made.findLastIndex(x => x.key.includes(':retry:')) + 1);
-  if (target < 0 || (owner ? db.entrySeq(owner) : fresh >= (step.maxRedo ?? 2))) return null;
+  const since = made.slice(made.findLastIndex(x => x.key.includes(':retry:')) + 1);
+  const max = step.maxRedo ?? 2, same = fault ? since.filter(x => (x.body?.fault ?? null) === null || x.body.fault === fault).length : since.length;
+  if (target < 0 || (owner ? db.entrySeq(owner) : same >= max || since.length >= max * 3)) return null;
   // The instruction and every step reset are one transaction: a cut part-way (a lost claim, SQLITE_BUSY, a crash)
   // leaves no redo at all, never a reset agent step with the push and pull request steps still done.
   db.tx(() => {
-    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}) } });
+    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(fault ? { fault } : {}) } });
     for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
   });
   return { state: 'waiting', step: sid, redo: to };
@@ -680,3 +684,8 @@ export function orphanPick(db, ticket, run) {
   if (holder) return null;
   return { round, out: { findings: q.body.picks } };
 }
+
+// The kind of a fault, from its message: counts and line numbers dropped, so "1 new ticket names no repository" and "7 new tickets
+// name no repository" are one kind, and "line 2 is not met" another.
+const ONE = { tickets: 'ticket', lines: 'line', names: 'name', are: 'is', have: 'has' };
+export const faultKey = m => String(m ?? '').toLowerCase().replace(/\d+(?:,\s*\d+)*/g, '#').replace(/\b(tickets|lines|names|are|have)\b/g, w => ONE[w]).replace(/\bname\b/g, 'names').replace(/\s+/g, ' ').trim().slice(0, 120);
