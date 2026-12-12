@@ -1163,6 +1163,24 @@ test('the update routes report, install and switch updates through the engine up
   bare.srv.close();
 });
 
+test('POST /api/engine/restart answers 202 before it asks the engine to restart, and needs the token', async () => {
+  const order = [];
+  const updates = { status: async () => ({}), run: async () => ({}), setAuto: () => true, restart: () => order.push('restart') };
+  const { srv, base } = await serve(open(), { updates, token: 'tok' });
+  assert.equal((await fetch(`${base}/api/engine/restart`, { method: 'POST' })).status, 401);
+  assert.deepEqual(order, [], 'no token, no restart');
+  const r = await fetch(`${base}/api/engine/restart`, { method: 'POST', headers: { authorization: 'Bearer tok' } });
+  order.push('answer');
+  assert.equal(r.status, 202);
+  assert.deepEqual(await r.json(), { restarting: true });
+  for (let i = 0; i < 100 && order.length < 2; i++) await new Promise(ok => setTimeout(ok, 10));
+  assert.deepEqual(order, ['answer', 'restart'], 'the answer reaches the caller before the restart starts');
+  srv.close();
+  const bare = await serve(open(), { token: 'tok' });
+  assert.equal((await fetch(`${bare.base}/api/engine/restart`, { method: 'POST', headers: { authorization: 'Bearer tok' } })).status, 409);
+  bare.srv.close();
+});
+
 test('GET /api/notes serves the feed entries newer than since, newest first, and refuses a since that is no version', async () => {
   const e = (version, line) => ({ version, date: '2026-12-10', line, audience: 'app', media: { kind: 'none' } });
   let feed = { entries: [e('0.11.0', 'Newest'), e('0.10.0', 'Newer'), e('0.9.0', 'Seen')] };

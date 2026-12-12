@@ -36,7 +36,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.12';
+const API_VERSION = '0.9.13';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -254,6 +254,13 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       const { auto } = await body(req);
       if (typeof auto !== 'boolean') throw httpError(400, 'auto must be true or false');
       json(res, 200, { auto: updater().setAuto(auto) });
+    } },
+    // The app restarts the engine when the settings it gives the engine at start changed: the answer goes out first,
+    // then the same restart an update runs (jobs handed over, claim released). The engine runs it once.
+    { method: 'POST', path: '/api/engine/restart', handler: ({ res }) => {
+      const u = updater();
+      json(res, 202, { restarting: true });
+      setTimeout(() => u.restart(), 200);
     } },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100);
@@ -684,6 +691,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       slots: { used: running.length, total: L.total },
       capacity_until: capacityUntil(),
       guard: db.guardReason(),
+      // The heat cap: the Settings total, the total new starts may fill now, and why it is lower ('hot', or null).
+      heat: (h => ({ settings: L.total, total: h ? Math.min(h.total, L.total) : L.total, reason: h?.reason ?? null }))(db.heat()),
       // What the engine says needs a person (a lost Claude login, an outage): the Mac app shows these with their fix.
       alarms: db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text })),
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },

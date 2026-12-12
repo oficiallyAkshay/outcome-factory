@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.12",
+    "version": "0.9.13",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -1058,6 +1058,15 @@
             "state": { "type": "string", "enum": ["current", "available", "installed", "failed"] },
             "version": { "type": "string" },
             "error": { "type": "string" } } } } } },
+          "409": { "description": "This engine has no updater.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/engine/restart": {
+      "post": {
+        "summary": "Restart the engine, as after an update: the answer goes out first, then running jobs are handed over, the claim is released and the engine exits (75 under a supervisor, which starts it again). A second call while it restarts does nothing more.",
+        "responses": {
+          "202": { "description": "The restart starts after this answer.", "content": { "application/json": { "schema": { "type": "object", "required": ["restarting"], "properties": { "restarting": { "type": "boolean", "const": true } } } } } },
           "409": { "description": "This engine has no updater.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
@@ -2926,6 +2935,24 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "heat": {
+                      "type": "object",
+                      "description": "The heat cap from Virama's verdict: the Settings total, the total new starts may fill now, and why it is lower (hot, or null).",
+                      "properties": {
+                        "settings": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "type": "integer"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
                     },
                     "claim_to_done": {
                       "type": "object",
