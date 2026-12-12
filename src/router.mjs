@@ -295,6 +295,18 @@ export function ideal(db, L) {
   return planState(db, L, { fresh: true }).picks;
 }
 
+// What holdReason reads for many tickets at once, read once: every ticket by id, each ticket's children, the open questions,
+// watches, fix outcomes, billed repositories and a stop-sign memo. Without it each ticket's reason queries the database again
+// and walks the stop-sign links from scratch, which on a full board keeps the engine busy enough to starve its tick.
+export function holdContext(db, all = db.tickets()) {
+  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db), signs: new Map() };
+  const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
+  ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
+  ctx.kids = new Map();
+  for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
+  return ctx;
+}
+
 const SIDE_JOBS = new Set(['filing', 'report']); // FILING_JOB and REPORT_JOB (src/filing.mjs, src/report.mjs import this file)
 
 // resuming: the tickets of waiting runs that ask the start plan for a free slot (fits); they compete like running work.
@@ -304,11 +316,7 @@ function planState(db, L, { fresh = false, resuming = new Set() } = {}) {
   const inc = fresh ? new Set([...working.filter(r => !SIDE_JOBS.has(r.job)), ...db.runsIn('interrupted')].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage))) : resuming;
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
-  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db), signs: new Map() };
-  const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
-  ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
-  ctx.kids = new Map();
-  for (const t of all) if (t.parent) { if (!ctx.kids.has(t.parent)) ctx.kids.set(t.parent, []); ctx.kids.get(t.parent).push(t); }
+  const ctx = holdContext(db, all);
   // An open Urgent ticket's open blockers, and theirs, rank as Urgent too: the hold that keeps it waiting lifts first.
   const urgent = new Set();
   const lift = t => { if (!t || urgent.has(t.id) || settled(t)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(ctx.byId.get(b)); lift(ctx.byId.get(t.parent)); };
@@ -344,17 +352,18 @@ const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 export function explainer(db, L, { paused = false } = {}) {
-  let s, byId;
+  let s, byId, hc;
   const state = () => (s ??= planState(db, inMode(L, 'live')));
+  const holds = () => (hc ??= holdContext(db)); // one read of the board for every ticket this explainer explains
   return t => {
     if (t.stage === 'done') return 'done';
     // A run sent back to an earlier step reads as running and holds no slot until it is picked again: say what it waits for.
     if (t.stage === 'running') {
       const back = db.runsOf(t.id).some(r => r.state === 'waiting' && !db.waitingStep(r.id)) && !db.runsOf(t.id).some(r => r.state === 'running');
-      return back ? `not running: ${holdReason(db, { ...t, stage: 'ready' })?.text ?? 'waits for a free slot to go on'}` : 'running now';
+      return back ? `not running: ${holdReason(db, { ...t, stage: 'ready' }, holds())?.text ?? 'waits for a free slot to go on'}` : 'running now';
     }
     if (holdsWork(db, t.id)) return 'Waits for your answer';
-    const hold = holdReason(db, t);
+    const hold = holdReason(db, t, holds());
     if (hold && hold.code !== 'blocked') return hold.text;
     const cycle = cycleOf(byId ??= new Map(db.tickets().map(x => [x.id, x])), t.id);
     if (cycle) return `blocker cycle: ${cycle.join(' → ')}`;
