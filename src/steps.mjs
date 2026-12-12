@@ -8,7 +8,7 @@ import { keep } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { screenChildren, fileChild, repoFrom } from './child.mjs';
-import { fileTree } from './outcome-file.mjs';
+import { fileTree, fixLineOf } from './outcome-file.mjs';
 import { withKey } from './stage.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -364,11 +364,12 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const owedSet = new Set(owed), names = namesOf(pending);
     const target = picksTarget(rules, db, ticket.id);
     const picksOpts = { beside: target.beside, approved: true };
+    const fixLine = target.inside && !target.into && pending.length ? await fixLineOf(db, adapters, ticket.id) : null;
     const titled = plan => (target.title ? { ...plan, title: target.title } : plan);
     for (const x of plans) x.picks = x.ok && (only || [...accountedKeys(x.plan)].some(k => owedSet.has(k)));
     for (const x of plans) if (x.picks) x.plan = titled(namePicksPlan(x.plan, { sourceTitle: ticket.title ?? ticket.id, names }));
     for (const { plan, line, answer, i, picks } of plans) {
-      const x = await fileTree(db, adapters, rules, { key: `outcome:${run}:${i}`, parent: ticket.id, source: ticket.id, plan, answer, line, candidates: seen, ...(picks ? { ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: null } : {}) });
+      const x = await fileTree(db, adapters, rules, { key: `outcome:${run}:${i}`, parent: ticket.id, source: ticket.id, plan, answer, line, candidates: seen, ...(picks ? { ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: fixLine } : {}) });
       filed.push(x); refused.push(...x.refused);
     }
     // An owner's choice inside a finding is a question on this outcome, never a ticket.
@@ -382,7 +383,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // A pick the plan left out (after the re-ask) is filed by the fallback.
     if (missing.length) {
       const left = pending.flatMap(p => p.findings.filter(f => missing.includes(f.key)));
-      if (left.length) filed.push(await fileTree(db, adapters, rules, { key: `outcome:${run}:rest`, parent: ticket.id, source: ticket.id, plan: titled(picksPlan({ auditTitle: ticket.title ?? ticket.id, sourceTitle: ticket.title ?? ticket.id, findings: left, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) })), candidates: seen, screened: true, ...picksOpts, into: picksTarget(rules, db, ticket.id).into }));
+      if (left.length) filed.push(await fileTree(db, adapters, rules, { key: `outcome:${run}:rest`, parent: ticket.id, source: ticket.id, plan: titled(picksPlan({ auditTitle: ticket.title ?? ticket.id, sourceTitle: ticket.title ?? ticket.id, findings: left, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) })), candidates: seen, screened: true, ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: fixLine }));
     }
     // The owner's picks: marked filed by the plan's first outcome, or filed by the fallback (per the audit-pick preference) when the review gave no plan. Never dropped.
     // Only a plan of the review stands for several picks: a pick the fallback files never stands for the next one.
@@ -393,7 +394,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       let head = plannedHead, plan = planned;
       if (!head) {
         plan = titled(picksPlan({ auditTitle: p.title ?? p.ticket, sourceTitle: ticket.title ?? ticket.id, findings: p.findings, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) }));
-        const x = await fileTree(db, adapters, rules, { key: `pick:${p.ticket}:${p.round}`, parent: ticket.id, source: p.ticket, answer: p.answer, plan, candidates: seen, need: false, screened: true, ...picksOpts, into: picksTarget(rules, db, ticket.id).into });
+        const x = await fileTree(db, adapters, rules, { key: `pick:${p.ticket}:${p.round}`, parent: ticket.id, source: p.ticket, answer: p.answer, plan, candidates: seen, need: false, screened: true, ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: fixLine });
         filed.push(x); head = x.head;
         // The link from this source to the outcome, so the next pick extends it.
         db.addEntry({ ticket: ticket.id, kind: 'need', key: `need:fix:${ticket.id}:${head}`, body: { kind: 'new-outcome', title: db.ticket(head)?.title ?? '', source: ticket.id, answer: null, outcome: head, plan } });

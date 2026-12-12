@@ -17,7 +17,11 @@ import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, r
 
 export const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
 const text = x => String(x ?? '').trim();
-export const doneSection = lines => `## Done when\n${(lines?.length ? lines : [FALLBACK_DONE]).map(d => `- ${d}`).join('\n')}\n`;
+// A Done-when line is a short title, and may carry one sentence of detail after a line break ("Site matches main\nThe live
+// site serves the files main has."): the title is the item, the detail its indented row (src/stage.mjs reads it as the description).
+export const lineTitle = l => text(l).split('\n')[0].trim();
+const lineRows = l => { const [t, ...d] = text(l).split('\n'); const det = d.map(x => x.trim()).filter(Boolean).join(' '); return det ? [`- ${t.trim()}`, `      ${det}`] : [`- ${t.trim()}`]; };
+export const doneSection = lines => `## Done when\n${(lines?.length ? lines : [FALLBACK_DONE]).flatMap(lineRows).join('\n')}\n`;
 
 // A head's text: the goal in words, then its Done-when lines. The work is in the children.
 export const headBody = (why, lines) => stampKeys(`${text(why)}\n\n${doneSection(lines)}`); // each line with its key
@@ -30,7 +34,7 @@ export function appendLines(body, lines) {
   if (at < 0) return `${String(body ?? '').trimEnd()}\n\n${doneSection(lines)}`;
   let end = at;
   for (let i = at + 1; i < rows.length; i++) { if (end === at && rows[i].trim() === '') continue; /* Linear keeps a blank line under the heading */ if (/^\s*[-*]\s/.test(rows[i]) || (/^\s+\S/.test(rows[i]) && end > at)) end = i; else if (rows[i].trim() === '' || /^\s*#/.test(rows[i])) break; else end = i; }
-  rows.splice(end + 1, 0, ...lines.map(l => `- ${l}`));
+  rows.splice(end + 1, 0, ...lines.flatMap(lineRows));
   return rows.join('\n');
 }
 
@@ -82,7 +86,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
         reusedHeads.add(head);
         const t = db.ticket(head);
         const have = new Set(doneWhenDetail(t.body).map(l => norm(l.text)));
-        const add = n.lines?.length ? lines.filter(l => !have.has(norm(l))) : []; // a reuse with no lines named adds none: its tickets tie to a line it has
+        const add = n.lines?.length ? lines.filter(l => !have.has(norm(lineTitle(l)))) : []; // a reuse with no lines named adds none: its tickets tie to a line it has
         if (add.length) {
           const next = stampKeys(appendLines(t.body, add));
           if (adapters.tracker?.updateBody) await adapters.tracker.updateBody(head, next);
@@ -107,7 +111,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     const lineOf = (c, i) => {
       const want = Number.isInteger(c.line) && c.line >= 1 ? c.line : n.lines?.length ? (count === 1 ? 1 : null) : 1;
       if (want === null) return null;
-      const at = mine.indexOf(norm(lines[want - 1]));
+      const at = mine.indexOf(norm(lineTitle(lines[want - 1])));
       return at >= 0 ? at + 1 : want <= count ? want : null;
     };
     const ids = {}, out = [];
@@ -153,3 +157,17 @@ export async function fileOutcome(db, adapters, rules, spec) {
     children: children.map((c, i) => ({ ...c, key: c.key ?? `c${i}`, line: c.line ?? (lines ? undefined : 1) })) };
   return fileTree(db, adapters, rules, { key, parent, plan, source, answer, line: spec.line, candidates: spec.candidates });
 }
+
+// The holder's Done-when line its picked fixes serve: the first line that speaks of fixing, else a new line added to its text.
+export async function fixLineOf(db, adapters, holder) {
+  const t = db.ticket(holder);
+  if (!t) return null;
+  const lines = doneWhenDetail(t.body);
+  const at = lines.findIndex(l => /\bfix/i.test(`${l.text} ${l.detail ?? ''}`));
+  if (at >= 0) return at + 1;
+  const next = stampKeys(appendLines(t.body, [FIX_LINE]));
+  if (adapters?.tracker?.updateBody) await adapters.tracker.updateBody(holder, next);
+  db.upsertTicket({ id: holder, source: t.source, body: next });
+  return lines.length + 1;
+}
+export const FIX_LINE = 'Picked fixes landed\nThe findings you picked from these audits are fixed and merged.';
