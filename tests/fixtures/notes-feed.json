@@ -1,0 +1,6 @@
+{"entries":[
+ {"version":"0.4.0","date":"2026-12-10","line":"A failed run asks you first: try again with a note, or drop it.","audience":"app","media":{"kind":"motion","url":"https://example.com/notes/retry.mp4"}},
+ {"version":"0.4.0","date":"2026-12-10","line":"`GET /api/stats` gives totals: tickets, outcomes, runs and alarms.","audience":"developer","media":{"kind":"still","url":"https://example.com/notes/stats.png"}},
+ {"version":"0.3.0","date":"2026-11-20","line":"Work starts only when everything before it is done.","audience":"app","media":{"kind":"motion","url":"https://example.com/notes/graph.gif"}},
+ {"version":"0.10.0","date":"2027-02-01","line":"A choice in a question shows one picture for each screen <b>.","audience":"app","media":{"kind":"motion","url":"https://example.com/notes/choice.webm"}}
+]}

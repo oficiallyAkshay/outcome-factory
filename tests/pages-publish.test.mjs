@@ -1,4 +1,4 @@
-// The Pages workflow publishes the homepage and what it loads, never the design labs or earlier homepages in site/.
+// The Pages workflow publishes the homepage, What's new and what they load, never the design labs or earlier homepages in site/.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
@@ -48,7 +48,7 @@ function loadedFiles() {
     const f = queue.shift();
     if (seen.has(f)) continue;
     seen.add(f);
-    if (f === 'numbers.json') continue; // written by the workflow from the numbers branch
+    if (f === 'numbers.json' || f === 'notes.json') continue; // written by the workflow: numbers branch, latest release
     const path = join(site, f);
     if (!existsSync(path)) continue;
     const text = readFileSync(path, 'utf8');
@@ -72,6 +72,7 @@ function loadedFiles() {
     }
   }
   seen.delete('numbers.json');
+  seen.delete('notes.json');
   return seen;
 }
 
@@ -84,7 +85,7 @@ test('every file the homepage loads is published', () => {
 test('the lab pages and earlier homepages are not published', () => {
   const published = publishedFiles();
   const pages = [...published].filter((f) => f.endsWith('.html'));
-  assert.deepEqual(pages, ['index.html']);
+  assert.deepEqual(pages.sort(), ['index.html', 'whats-new.html']);
   for (const lab of ['next.html', 'kit.html', 'snapshot.html', 'vision.html', 'hero2.html', 'v3.html', 'story.js', 'facts.mjs', 'facts.json', 'method.json']) {
     assert.ok(!published.has(lab), `${lab} stays out`);
   }
@@ -93,4 +94,5 @@ test('the lab pages and earlier homepages are not published', () => {
 test('the Pages upload takes the published folder, not site/', () => {
   assert.match(workflow, /upload-pages-artifact@[\s\S]*?path:\s*_site\b/);
   assert.match(workflow, /if \[ -f numbers\.json \]; then cp numbers\.json \.\.\/_site\/; fi/);
+  assert.match(workflow, /if \[ -f notes\.json \]; then cp notes\.json \.\.\/_site\/; fi/);
 });

@@ -1,0 +1,36 @@
+/* What's new (whats-new.html): the owner's picked timeline (docs/design/notes-whats-new.md, screen 11).
+   Version and date on the left, a rail with a dot per version, one row per note: picture left, line right. */
+.wn { width: min(1240px, 100%); margin: 0 auto; padding: 120px var(--pad) 96px; }
+.wn-title, .wn-sub, #notes > .wn-state { margin-left: 188px; }
+.wn-title { font-weight: 600; letter-spacing: -0.04em; line-height: 1; font-size: clamp(44px, 5.4vw, 76px); }
+.wn-sub { margin-top: 14px; color: var(--muted); font-size: 17px; }
+#notes { margin-top: 44px; }
+.wn-state { color: var(--muted); font-size: 15px; }
+.wn-retry { margin-left: 8px; font: inherit; color: var(--ink); background: none; border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+.wn-retry:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+
+.wn-rel { display: grid; grid-template-columns: 140px 48px minmax(0, 1fr); }
+.wn-ver { text-align: right; padding-top: 4px; }
+.wn-ver b { display: block; font-size: 21px; font-weight: 600; }
+.wn-ver time { display: block; margin-top: 2px; color: var(--muted); font-size: 15px; }
+.wn-rail { position: relative; }
+.wn-rail::before { content: ""; position: absolute; left: 20px; top: 0; bottom: 0; width: 1px; background: var(--line); }
+.wn-rail i { position: absolute; left: 15px; top: 12px; width: 11px; height: 11px; border-radius: 50%; background: var(--amber); }
+
+.wn-rows { list-style: none; padding-bottom: 28px; }
+.wn-row { display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: 28px; align-items: center; padding-bottom: 28px; }
+.wn-thumb { aspect-ratio: 252 / 138; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center; background: #0f1012 radial-gradient(#2a2c31 1px, transparent 1.2px) 0 0 / 18px 18px; }
+.wn-media { display: block; width: 100%; height: 100%; object-fit: cover; }
+.wn-line { font-size: 21px; line-height: 1.35; color: var(--ink); overflow-wrap: anywhere; }
+.wn-line code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .92em; }
+.wn-where { margin-top: 8px; color: var(--muted); font-size: 15px; }
+
+@media (max-width: 760px) {
+  .wn { padding-top: 96px; }
+  .wn-title, .wn-sub, #notes > .wn-state { margin-left: 0; }
+  .wn-rel { grid-template-columns: minmax(0, 1fr); }
+  .wn-ver { text-align: left; display: flex; gap: 12px; align-items: baseline; padding-bottom: 14px; }
+  .wn-rail { display: none; }
+  .wn-row { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .wn-line { font-size: 18px; }
+}

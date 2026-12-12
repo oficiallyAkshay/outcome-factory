@@ -1,6 +1,7 @@
 # Pages workflow template. Lives in the package's own repo only, as .github/workflows/pages.yml.
-# Deploys the homepage of the static folder site/ to GitHub Pages: by hand, on a merge that changes site/, and after each numbers run,
-# so the footer bar shows fresh numbers. The numbers file is copied from its store branch into site/numbers.json.
+# Deploys the homepage and What's new of the static folder site/ to GitHub Pages: by hand, on a merge that changes site/,
+# after each numbers run, so the footer bar shows fresh numbers, and after each release, so What's new lists its notes.
+# The numbers file is copied from its store branch into site/numbers.json; the latest release's notes feed into site/notes.json.
 # Every step after the checkout is skipped unless site/index.html exists
 # (hashFiles needs the checkout and is not available in a job-level if, so the guard sits on each step).
 # Read-only token apart from the two permissions Pages needs; no secret, no publish.
@@ -15,7 +16,7 @@ on:
     branches: [main]
     paths: ['site/**']
   workflow_run:
-    workflows: [footfall]
+    workflows: [footfall, release]
     types: [completed]
 
 permissions:
@@ -50,15 +51,22 @@ jobs:
           git fetch --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" badges:refs/remotes/numbers/badges 2>/dev/null \
             && [ $(( $(date +%s) - $(git log -1 --format=%ct numbers/badges) )) -gt 604800 ] \
             && rm -f site/numbers.json && echo "Clonometer ledger is older than 7 days: numbers left out" || true
+      - name: Put the notes feed beside the What's new page
+        if: hashFiles('site/index.html') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern notes.json --dir site --clobber \
+            || echo "No notes feed yet: What's new says it could not load the notes"
       - name: Publish the homepage and what it loads
         if: hashFiles('site/index.html') != ''
-        # Only the homepage is public. Design labs and earlier homepages stay in site/ but are left out.
+        # Only the homepage and What's new are public. Design labs and earlier homepages stay in site/ but are left out.
         # A file the homepage starts to load goes on this list; tests/pages-publish.test.mjs checks the list.
         run: |
           mkdir _site
           cd site
           cp --parents \
-            index.html style.css app3.css appui.css appui.js scenes.js story3.js \
+            index.html whats-new.html whats-new.css whats-new.js style.css app3.css appui.css appui.js scenes.js story3.js \
             scenes/asking.css scenes/closer.css scenes/feat.css scenes/foot3.css scenes/kinds3.css scenes/nochat.css \
             scenes/polish3.css scenes/story3.css scenes/streams.css scenes/tools3.css scenes/v3.css scenes/verdict.css \
             scenes/workgraph.css \
@@ -69,6 +77,7 @@ jobs:
             assets/logos/*.svg assets/inter/* \
             ../_site/
           if [ -f numbers.json ]; then cp numbers.json ../_site/; fi
+          if [ -f notes.json ]; then cp notes.json ../_site/; fi
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         if: hashFiles('site/index.html') != ''
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
