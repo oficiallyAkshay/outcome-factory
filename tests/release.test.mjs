@@ -62,6 +62,19 @@ test('an app pull request marked feature, merged after the newest engine tag, ra
   assert.equal(nextVersion(['v0.4.0'], ['fix', ...appKinds(refs.slice(2), since)]), '0.4.1');
 });
 
+test('the pull request of the released commit never counts again, though GitHub stamps its merge a second late', async () => {
+  const { mergedKinds, released } = await import('../scripts/next-version.mjs');
+  // v0.9.0 is commit d17f at 23:53:25; its pull request #185 says merged at 23:53:26. v0.10.0 counted it and raised the minor.
+  const pulls = [
+    { number: 194, merged_at: '2026-12-12T00:02:49Z', updated_at: '2026-12-12T00:02:50Z', merge_commit_sha: 'f019', body: 'Kind: fix' },
+    { number: 185, merged_at: '2026-12-11T23:53:26Z', updated_at: '2026-12-11T23:53:27Z', merge_commit_sha: 'd17f', body: 'Kind: feature' },
+    { number: 193, merged_at: '2026-12-11T12:22:49Z', updated_at: '2026-12-11T12:22:50Z', merge_commit_sha: '6fdd', body: 'Kind: fix' }];
+  const gh = a => a[1].includes('/commits/') ? 'd17f 2026-12-11T23:53:25Z\n' : JSON.stringify(pulls);
+  const { sha, since } = released('o/r', '0.9.0', gh);
+  assert.deepEqual({ sha, since }, { sha: 'd17f', since: '2026-12-11T23:53:25Z' });
+  assert.deepEqual(mergedKinds('o/r', since, gh, sha), ['fix']);
+});
+
 test('the release workflow cuts a release on every engine merge and carries the Mac app from its own release', () => {
   const wf = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
   for (const p of ['src/**', 'bin/**', 'adapters/**', 'template/**', 'schemas/**', 'package.json']) assert.ok(wf.includes(`'${p}'`), `release.yml does not watch ${p}`);
