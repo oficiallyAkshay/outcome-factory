@@ -13,7 +13,7 @@
 import { fileChild, screenChildren } from './child.mjs';
 import { isGate } from './router.mjs';
 import { doneWhenDetail, stampKeys } from './stage.mjs';
-import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable } from './filing.mjs';
+import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf } from './filing.mjs';
 
 export const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
 const text = x => String(x ?? '').trim();
@@ -91,10 +91,15 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
         if (!db.entries(parentId, 'made').some(e => e.key === headKey)) db.addEntry({ ticket: parentId, kind: 'made', key: headKey, body: { id: head } });
       }
     }
+    // after (top head only): the open tickets the new outcome waits on, named by the filer from `queue` and `open`. They become its
+    // blockers, and an outcome filed at the top of a work stream is placed right behind the last of them (owner, 2026-12-12: a fix
+    // outcome landed at the top of the tree with nothing before it). An id that is closed, unknown, a gate, or the source's own
+    // line of ancestors (which waits on this work) is dropped.
+    const after = top && !head ? afterOf(n.after) : [];
     if (!head) {
       const repos = [...new Set(planLeaves(n).map(c => c.repo).filter(Boolean))];
       head = await fileChild(db, adapters, parentId, { key: headKey, title: text(n.title), body: headBody(n.goal ?? n.why, lines), job: adapters.tracker?.parentJob ?? 'review',
-        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, start: true, ...(top && beside ? { under } : {}) });
+        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, ...(after.length ? { blockers: after } : {}), start: true, ...(top && beside ? { under } : {}) });
     }
     all.push(head);
     // The head's own Done-when lines are the ones a child can serve; a reused head may hold the same line at another number.
@@ -121,7 +126,17 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     return { head, children: out };
   }
 
+  function afterOf(ids) {
+    const no = new Set(skip);
+    return [...new Set((Array.isArray(ids) ? ids : []).map(text).filter(Boolean))].filter(id => { const t = db.ticket(id); return t && !no.has(id) && !isGate(t) && !['done', 'stopped'].includes(t.stage) && !['done', 'cancelled', 'closed'].includes(t.intent); });
+  }
   const done = await fileHead(tree, parent, line, true);
+  // A new outcome at the top of a work stream sits behind the last outcome it waits on.
+  const waits = !reusedTop && under === null ? afterOf(plan.after) : [];
+  if (waits.length) {
+    const order = Math.max(...waits.map(id => db.outcome(rootOf(db, id))?.order ?? -Infinity));
+    if (Number.isFinite(order) && db.outcome(done.head)) db.placeOutcome(done.head, { order });
+  }
   if (need && source && !db.entries(source, 'need').some(e => e.key === `need:${key}`))
     db.addEntry({ ticket: source, kind: 'need', key: `need:${key}`, body: { kind: 'new-outcome', title: readable(plan.title), why: text(plan.goal ?? plan.why), source, answer: answer == null ? null : text(answer), outcome: done.head, plan } });
   return { ...done, reused: reusedTop, all, refused };

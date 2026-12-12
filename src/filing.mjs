@@ -261,13 +261,22 @@ export function openTickets(db, ticket, limit = 80) {
     .slice(0, limit).map(t => ({ id: t.id, title: t.title ?? t.id, repo: t.repo ?? null, head: db.children(t.id).some(c => !isGate(c)), brief: goalOf(t.body).slice(0, 240) }));
 }
 
+// The open top outcomes of this ticket's work stream in board order (the graph's order): what a new outcome may wait on (`after`).
+export function queueOf(db, ticket, limit = 40) {
+  const lane = db.ticket(rootOf(db, ticket.id))?.lane ?? ticket.lane ?? null;
+  const order = new Map(db.outcomes().map(o => [o.id, o.order]));
+  return db.tickets().filter(t => !t.parent && !isGate(t) && open(t) && (t.lane ?? null) === lane && db.children(t.id).some(c => !isGate(c)))
+    .sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity))
+    .slice(0, limit).map(t => ({ id: t.id, title: t.title ?? t.id, repo: t.repo ?? null, order: order.get(t.id) ?? null, brief: goalOf(t.body).slice(0, 240), lines: db.lines(t.id).map(l => l.text.slice(0, 160)) }));
+}
+
 // What the review's agent sees (the `outcome.filing` step's output): everything it needs to decide a shape, nothing it must guess.
 export function filingContext(db, rules, ticket, { parentJob = 'review' } = {}) {
   const picks = pendingPicks(db, ticket.id);
   const kinds = ['review', ...(picks.length ? ['audit-pick'] : [])];
   const fs = picks.flatMap(p => p.findings);
   const hint = { title: [ticket.title, ...fs.map(f => f.title)].join(' '), goal: [goalOf(ticket.body), ...fs.map(f => f.body)].join(' '), lines: db.lines(ticket.id).map(l => l.text), repo: ticket.repo };
-  return { open: openTickets(db, ticket), preferences: preferencesFor(rules, db, ticket, kinds).map(({ rule, source, shape }) => ({ rule, ...(source ? { source } : {}), ...(shape ? { shape } : {}) })),
+  return { open: openTickets(db, ticket), queue: queueOf(db, ticket), preferences: preferencesFor(rules, db, ticket, kinds).map(({ rule, source, shape }) => ({ rule, ...(source ? { source } : {}), ...(shape ? { shape } : {}) })),
     repos: rules?.repos ?? [], candidates: candidatesFor(db, ticket.id, hint, { parentJob }), picks };
 }
 
