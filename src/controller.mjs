@@ -480,7 +480,7 @@ export function createController(db, cfg) {
       if (owed) await bound(owed);
     } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
     // The owner's answers on watch findings file their fix tickets before the picks (src/watch.mjs).
-    try { await bound(answerFindings(db, adapters)); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
+    try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
     const picks = schedule(db, layoutOf(lanes, slots, pools), { busy: load?.busy || !!room || outage });
     for (const { ticket, lane } of picks) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;

@@ -3,13 +3,13 @@
 // that a pool runs, which runs in that pool. Inside a lane, free slots go by outcome order; one outcome waits on
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
 import { modeOf } from './lanes.mjs';
-import { watchHold, holdsWork, fixHold } from './watch.mjs';
+import { watchHold, holdsWork, fixHold, fixOutcomes } from './watch.mjs';
 import { signOf } from './sign.mjs';
 
 export { signOf };
 
 // ctx (optional, from plan): byId, every ticket by id; asked, the ids with an open question; billed, the repositories with
-// an open billing alarm; watched, the lines of each outcome with a line at wait. Saves a query per ticket.
+// an open billing alarm; watched, the lines of each outcome with a line at wait; fixes, the outcomes a watch files its findings under. Saves a query per ticket.
 const heldBy = t => ((t.intent ?? 'open') !== 'open' ? `held: its intent is ${t.intent}` : null);
 
 // The start path asks only the intent half (holdReason); a waiting run asks both before it resumes, and so does the stop of a run.
@@ -87,8 +87,8 @@ export function holdReason(db, t, ctx) {
   // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
   if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
   // A fix outcome stays open while the watcher that files into it watches (src/watch.mjs): its review never closes it then.
-  const fixes = !kids.some(k => openKid(k, asked)) && t.job ? fixHold(db, t.id) : null;
-  if (fixes) return fixes;
+  const fixes = !kids.some(k => openKid(k, asked)) && t.job && (ctx?.fixes ? ctx.fixes.has(t.id) : true) ? fixHold(db, t.id) : null;
+  if (fixes) return { code: 'fixes', ...fixes };
   // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then.
   const watch = watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
   return watch && { code: 'watch', ...watch };
@@ -283,7 +283,7 @@ function planState(db, L, { fresh = false } = {}) {
   const inc = new Set(fresh ? [...working, ...db.runsIn('interrupted', 'waiting').filter(r => r.state === 'interrupted' || !db.waitingStep(r.id))].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
-  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), signs: new Map() };
+  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db), signs: new Map() };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.kids = new Map();

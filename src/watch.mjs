@@ -104,15 +104,17 @@ const FIX_OF = 'fixof:', ASKED = 'findingq:';
 export function nameFixOutcome(db, watcher, outcome) {
   db.addEntry({ ticket: watcher, kind: 'watchfix', key: `${FIX_OF}${outcome}:${watcher}`, body: { text: `The findings of this watch are filed under ${outcome}.`, outcome } });
 }
+// Every outcome some watch named as its fix outcome: one read, so the planner checks fixHold only for those.
+export const fixOutcomes = db => new Set(db.keyed(FIX_OF).map(e => e.body.outcome));
 export const fixOutcomeOf = (db, watcher) => db.entries(watcher, 'watchfix').filter(e => e.key.startsWith(FIX_OF)).at(-1)?.body.outcome ?? null;
 const live = t => !!t && !['closed', 'cancelled'].includes(t.intent) && !['done', 'stopped'].includes(t.stage);
 // A watcher watches while it is open and a line of it is at wait.
 const watching = (db, id) => live(db.ticket(id)) && db.lines(id).some(l => l.state === 'wait');
 
-// The router's hold of a fix outcome whose watcher still watches, or null.
+// The router's hold of a fix outcome whose watcher still watches, or null (the router gives it the code fixes).
 export function fixHold(db, id) {
   const by = db.keyed(`${FIX_OF}${id}:`).map(e => e.ticket).find(w => fixOutcomeOf(db, w) === id && watching(db, w));
-  return by ? { code: 'fixes', text: `Stays open while ${by} watches: it files its findings here` } : null;
+  return by ? { text: `Stays open while ${by} watches: it files its findings here` } : null;
 }
 
 // Ask the owner about each due finding. A finding stays new, and is asked at a later look, while no open fix outcome is known.
@@ -137,13 +139,22 @@ export async function askFindings(db, watcher, due, adapters, rules) {
 }
 
 // The owner's answers on the finding questions, read each tick: Fix it (or his own words) files the fix ticket, Skip keeps the
-// measure of the skip; either way the question ticket closes.
-export async function answerFindings(db, adapters) {
+// measure of the skip; either way the question ticket closes. With no answer to file it returns null and the tick does not wait.
+export function answerFindings(db, adapters) {
+  const owed = [];
   for (const e of db.keyed(ASKED)) {
+    const { ask } = e.body;
+    if (db.entrySeq(`findingdone:${ask}`)) continue;
+    const q = db.entries(ask, 'question').at(-1), r = q && ruling(db, ask, q, [FIX_IT]);
+    if (r) owed.push([e, r]);
+  }
+  return owed.length ? fileAnswers(db, adapters, owed) : null;
+}
+
+async function fileAnswers(db, adapters, owed) {
+  for (const [e, r] of owed) {
     const { fingerprint: fp, ask, outcome } = e.body, done = `findingdone:${ask}`;
     if (db.entrySeq(done)) continue;
-    const q = db.entries(ask, 'question').at(-1), r = q && ruling(db, ask, q, [FIX_IT]);
-    if (!r) continue;
     const f = db.findings(e.ticket).find(x => x.fingerprint === fp);
     if (r.choice === SKIP) setFinding(db, e.ticket, fp, { state: 'skipped' });
     else {
