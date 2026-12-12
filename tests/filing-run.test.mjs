@@ -52,11 +52,10 @@ test('an outcome with one answered audit and one audit still waiting files the a
   assert.ok(await until(() => db.entries('A1', 'need').length === 1), 'the picks are filed while A2 still waits');
   await c.settle();
   assert.ok(db.openQuestion('A2'), 'the sibling audit still waits for its answer');
-  const head = db.tickets().find(t => /^Fix the findings of /.test(t.title ?? ''));
-  assert.ok(head, 'filed as the fixing outcome');
-  assert.equal(head.parent, 'TOP', 'inside the holding outcome, on its fix line');
-  assert.deepEqual(db.children(head.id).map(t => bare(t.title)), ['Close the key leak and the open port']);
-  assert.deepEqual(db.entries(db.children(head.id)[0].id, 'covers')[0].body.keys, ['a-leak', 'b-port'], 'the ticket records the picks it covers');
+  assert.ok(!db.tickets().some(t => /^Fix the findings of /.test(t.title ?? '')), 'no root fixing outcome');
+  const fix = db.children('TOP').filter(t => db.entries(t.id, 'covers').length);
+  assert.deepEqual(fix.map(t => [bare(t.title), t.line]), [['Close the key leak and the open port', 1]], 'a ticket under the holding outcome, on the line the pick serves');
+  assert.deepEqual(db.entries(fix[0].id, 'covers')[0].body.keys, ['a-leak', 'b-port'], 'the ticket records the picks it covers');
   assert.equal(db.entries('A1', 'need').length, 1, 'the pick is marked filed');
   assert.notEqual(db.ticket('TOP').stage, 'done', 'the outcome is not closed');
   assert.deepEqual(seen, [{ ticket: 'TOP', only: true, picks: 1 }], 'one filing-only run, no line judging');

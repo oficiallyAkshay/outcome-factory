@@ -1,5 +1,5 @@
 // An approved audit pick is filed completely: the finding's sentence as title, a Done-when section, the head outcome as parent
-// with the line it serves, the repository label (or a question when the repository is unknown), no blockers, Backlog, once.
+// with the line it serves, the repository label (or a question when the repository is unknown), To Do, once.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -29,17 +29,16 @@ function setup({ findings = FINDINGS, headBody = HEAD_BODY, rules = {}, repo = '
   // The owner's picks wait for the conductor's outcome review; one that gives no plan files them by the engine's fallback.
   const go = async () => { const r = await runJob(db, { run: 'OF-2#1', runbook: RB, ticket: db.ticket('OF-2'), adapters, code, rules }); await settle(db, adapters, rules, 'OF-1'); return r; };
   const pick = async text => { await go(); answer(db, 'OF-2', { round: db.openQuestion('OF-2').round, text }); return go(); };
-  // The fix outcome sits inside the conductor, on its fix line (here a top-level ticket): "Fix the findings of ..." > "Fix <Repo> findings" > the fix tickets.
+  // The fix tickets sit under the conductor, on the line the pick serves (owner, 2026-12-12); never a root outcome beside it.
   const heads = () => db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? ''));
-  const repos = () => heads().flatMap(h => db.children(h.id));
-  return { db, go, pick, heads, repos, filed: () => repos().flatMap(h => db.children(h.id)) };
+  return { db, go, pick, heads, filed: () => db.children('OF-1').filter(t => db.entries(t.id, 'covers').length) };
 }
 
 test('a filed pick is titled with the finding sentence, and the key is only the idempotency key', async () => {
-  const { db, pick, filed, repos } = setup();
+  const { db, pick, filed } = setup();
   assert.equal((await pick('leakgate-ci-x')).state, 'done');
   assert.deepEqual(filed().map(t => bare(t.title)), ['The leak check does not run in CI']);
-  assert.ok(db.entries(repos()[0].id, 'made').some(e => e.key === 'pick:OF-2:1:repo-ensemble:leakgate-ci-x'));
+  assert.ok(db.entries('OF-1', 'made').some(e => /^pick:.*:leakgate-ci-x$/.test(e.key)));
 });
 
 test('a filed pick body holds a Done-when section from the finding, else the fallback line', async () => {
@@ -51,25 +50,17 @@ test('a filed pick body holds a Done-when section from the finding, else the fal
   assert.deepEqual(doneWhenDetail(by['The repository has no SECURITY.md'].body).map(l => l.text), ['The problem described above no longer occurs, and a check proves it']);
 });
 
-test('picks are filed as a fixing outcome inside the conductor, one repository outcome under it, each ticket serving a line of that', async () => {
-  const { pick, filed, heads, repos } = setup();
+test('picks are filed as tickets under the conductor, each on the line its finding names, else the audit\'s line; no root outcome', async () => {
+  const { pick, filed, heads } = setup();
   await pick('leakgate-ci-x; no-security-policy');
-  assert.equal(heads().length, 1, 'one top outcome, not loose siblings');
-  const [h] = heads();
-  assert.ok(h.parent, 'inside the conductor');
-  assert.equal(h.job, 'review', 'the head runs the outcome review');
-  assert.equal(h.intent, 'open', 'the head is To Do too');
-  assert.ok(h.line, 'it serves the conductor\'s fix line');
-  assert.deepEqual(repos().map(r => [bare(r.title), r.parent, r.repo]), [['Fix Ensemble findings', h.id, 'ensemble']]);
-  const [r] = repos();
-  assert.deepEqual(doneWhenDetail(r.body).map(l => bare(l.text)), ['Every picked finding in Ensemble is fixed']);
-  assert.deepEqual(filed().map(t => [bare(t.title), t.parent, t.line]), [['The leak check does not run in CI', r.id, 1], ['The repository has no SECURITY.md', r.id, 1]]);
+  assert.equal(heads().length, 0, 'no fixing outcome at the root');
+  assert.deepEqual(filed().map(t => [bare(t.title), t.parent, t.line]), [['The leak check does not run in CI', 'OF-1', 2], ['The repository has no SECURITY.md', 'OF-1', 2]]);
 });
 
-test('the fixing outcome serves the conductor\'s fix line, whatever line the finding names', async () => {
-  const { pick, heads } = setup({ findings: [{ ...FINDINGS[0], line: 9 }], headBody: 'Head.\n\n## Done when\n- One only\n' });
+test('a line the conductor does not have is not served: the audit\'s own line is', async () => {
+  const { pick, filed } = setup({ findings: [{ ...FINDINGS[0], line: 9 }], headBody: 'Head.\n\n## Done when\n- One only\n' });
   await pick('leakgate-ci-x');
-  assert.equal(heads()[0].line, 2, 'a fix line is added after the one line');
+  assert.equal(filed()[0].line, 1);
 });
 
 test('the repository label of a finding is filed when the repository is in the config', async () => {
@@ -102,23 +93,23 @@ test('an answer that names no known repository asks again', async () => {
   assert.equal(filed().length, 0);
 });
 
-test('several picks of one repository get no blockers', async () => {
+test('several picks of one repository that change different files do not wait on one another', async () => {
   const { pick, filed } = setup({ findings: [FINDINGS[0], FINDINGS[1], { key: 'third-one', title: 'A third finding', problem: 'Third.' }] });
   await pick('leakgate-ci-x; no-security-policy; third-one');
   assert.equal(filed().length, 3);
-  assert.ok(filed().every(t => t.blockers.length === 0 && t.repo === 'ensemble'));
+  const ids = new Set(filed().map(t => t.id));
+  assert.ok(filed().every(t => !t.blockers.some(b => ids.has(b)) && t.repo === 'ensemble'));
 });
 
 test('filed picks are To Do tickets (the owner\'s pick is his approval) with the default job, recorded as made, and a repeat files nothing', async () => {
-  const { db, go, pick, filed, heads, repos } = setup();
+  const { db, go, pick, filed, heads } = setup();
   await pick('leakgate-ci-x; no-security-policy');
   assert.ok(filed().every(t => t.intent === 'open' && t.job === 'build'));
-  assert.equal(db.entries('OF-1', 'made').length, 1, 'the top outcome is recorded on the conductor');
-  assert.equal(db.entries(repos()[0].id, 'made').length, 2, 'each pick is recorded on its repository outcome');
+  assert.equal(db.entries('OF-1', 'made').length, 2, 'each pick is recorded on the conductor');
   await go();
   assert.equal(filed().length, 2);
-  assert.equal(heads().length, 1);
-  assert.equal(db.entries('OF-1', 'made').length, 1);
+  assert.equal(heads().length, 0);
+  assert.equal(db.entries('OF-1', 'made').length, 2);
 });
 
 test('findingsOf and pickQuestion carry the optional done list and line', () => {
