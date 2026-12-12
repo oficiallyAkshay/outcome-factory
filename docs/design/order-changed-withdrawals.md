@@ -57,3 +57,19 @@ The test `a review in redo, own runs and a retry waking with every slot full wit
 The done-when of three hours of normal use with every withdrawal mapped to a change of order or slots can be read only after this change
 is live. Read it from the database the same way: `SELECT ended, ticket FROM runs WHERE end_reason='withdrawn'`, each against the
 outcome order and slot changes in the minutes before it.
+
+## Second review: two runs in a one-slot lane (2026-12-12, 02:43 to 03:10 ET)
+
+After the fix above, the audits lane (1 slot) still ran two or three reviews at once and withdrew most of them. The database shows
+the same sequence each time: a review's agent step ends, its apply step judges its Done-when line at wait (a watched outcome), and
+about 0.5 s later another review starts in the same slot; the review then files its child outcome and ends as withdrawn.
+
+1. **The withdraw plan withdrew a review in its apply step.** Judging the line at wait makes the outcome held by its watch. The
+   withdraw plan asks whether a running ticket would be ready now, so it withdrew the review, whose agent work was done.
+2. **A withdrawn run held no slot while its job ended.** The run is `cancelling` until its job sees the stop and ends (2 s for an
+   apply step that files to the tracker). The start plan counted only `running` runs, so it gave the slot to the next review at once.
+   That review was withdrawn in turn when the child outcome's head, filed before its tickets, briefly outranked it.
+
+The fix: a run whose agent work is over (every agent step of its runbook done) is never withdrawn, and a `cancelling` run holds its
+slot in the start plan until its job has ended. The test `a one-slot lane where a running review files a child outcome across an
+engine restart runs one run at a time and withdraws none` replays it.
