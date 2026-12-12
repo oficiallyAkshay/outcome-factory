@@ -1,7 +1,8 @@
 // The outbound screen (rule 5): before the engine pushes or writes anything public, it reads what would leave.
 // A pure module: text and paths in, stops out. A diff stops on a protected path (a rename, a mode change, a binary
-// or a symlink counts, by its old and new path), too many removed lines, a host the base never named, an added
-// credential, or a private word; a public text stops on a private word. A stop is approved once for its exact
+// or a symlink counts, by its old and new path), too many removed lines, an added credential, or a private word;
+// a new web address alone never stops (owner, 2026-12-12: a deny list, not an allow list): a private address goes in the
+// private word list; a public text stops on a private word. A stop is approved once for its exact
 // lines (a hash), so a new diff needs a new approval. When unsure (an unreadable word list, a diff that cannot be
 // read) it refuses. A word list that is not set at all is the owner's choice of none, and the other rules run.
 import { readFileSync } from 'node:fs';
@@ -27,12 +28,6 @@ export const refusal = reason => Object.assign(new Error(`outbound screen refuse
 // Not path.matchesGlob: it does not match a dotfile with *, so a protected `*` would let .env through.
 const GLOB_PART = { '?': '[^/]', '*': '[^/]*', '**/': '(.*/)?' };
 const glob = g => new RegExp(`^${g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\/?|\*|\?/g, m => GLOB_PART[m] ?? '.*')}$`);
-const HOST = /(?:(?:\b(?:https?|wss?|ftp|sftp|ssh|git):\/\/|(?<![\w:/.])\/\/)(?:[^/\s@?#\\]*@)?|\b[\w.-]+@(?=[^\s@]+:))([\p{L}\p{N}.-]+\.\p{L}{2,}|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\])/giu;
-// An XML namespace or document type is an identifier, not an address anything is sent to; the bytes of a binary file are none either.
-const IDENTIFIERS = /(?:\bxmlns(?::[\w.-]+)?\s*=\s*|createElementNS\(\s*)(\\?["'])[^"'\\]*\1|<!DOCTYPE[^>]*>/gi;
-const BINARY_PATH = /\.(?:png|jpe?g|gif|webp|avif|heic|bmp|ico|icns|tiff?|psd|pdf|woff2?|ttf|otf|eot|mp[34]|mov|webm|wav|ogg|zip|gz|tgz|bz2|xz|7z|jar|wasm|glb|bin)$/i;
-const binary = l => BINARY_PATH.test(l.path) || /[\0\uFFFD]/.test(l.text);
-const hostsOf = text => [...text.replace(IDENTIFIERS, ' ').matchAll(HOST)].map(m => m[1].toLowerCase());
 
 // lines: { path, sign, text } for each added (+) or removed (-) line. paths: every file the diff names, by its old and
 // new path (a rename, a mode change, a binary and a symlink show no + or - line, so the lines alone never see them).
@@ -67,8 +62,8 @@ function changes(diff) {
   return { lines, paths: [...paths] };
 }
 
-// Returns [{ rule, lines }]. known(host) answers whether the base already names a host.
-export async function screenDiff(diff, { protected: protect = [], maxDeletions = MAX_DELETIONS, hosts = [], words = [] } = {}, known = async () => false) {
+// Returns [{ rule, lines }].
+export async function screenDiff(diff, { protected: protect = [], maxDeletions = MAX_DELETIONS, words = [] } = {}) {
   const { lines, paths } = changes(diff), stops = [];
   const add = (rule, hit) => hit.length && stops.push({ rule, lines: hit });
   const globs = protect.map(glob), guarded = p => globs.some(g => g.test(p));
@@ -76,11 +71,6 @@ export async function screenDiff(diff, { protected: protect = [], maxDeletions =
   add('protected', [...lines.filter(l => guarded(l.path)), ...paths.filter(p => guarded(p) && !lines.some(l => l.path === p)).map(p => ({ path: p, sign: '', text: '(changed)' }))]);
   const removed = lines.filter(l => l.sign === '-');
   if (removed.length - (lines.length - removed.length) > maxDeletions) add('deletions', removed);
-  const old = new Set([...hosts.map(h => h.toLowerCase()), ...removed.flatMap(l => hostsOf(l.text))]);
-  const fresh = [];
-  const written = lines.filter(l => l.sign === '+' && !binary(l)); // secrets and private words are still read in every line
-  for (const h of new Set(written.flatMap(l => hostsOf(l.text)))) if (!old.has(h) && !(await known(h))) fresh.push(h);
-  add('new-host', written.filter(l => hostsOf(l.text).some(h => fresh.includes(h))));
   add('secret', lines.filter(l => l.sign === '+' && KEY_SHAPES.some(p => p.test(l.text))));
   const hit = s => words.some(w => w.test(s));
   add('private-words', [...lines.filter(l => l.sign !== '-' && hit(l.text)).map(l => ({ ...l, found: found(words, l.text) })), ...paths.filter(hit).map(p => ({ path: p, sign: 'path', text: p, found: found(words, p) }))]);

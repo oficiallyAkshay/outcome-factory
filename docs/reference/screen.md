@@ -6,7 +6,7 @@ outcome-factory screen history <repo> [--config <file>]
 
 `screen history` is for before a repository goes public. It names each commit whose message, added lines or file names hold a private word (never the word), then prints the count, or `history clean`. It exits 1 on a hit, and refuses when the config sets no word list (`screen.wordsFile`).
 
-The screen also reads what an agent run pushes by itself. A run may push its own ticket branch and `review/<ticket>` branches its ticket names, never the default branch. A pre-push hook, set only in the environment of that agent session, runs the screen; a stop refuses the push and prints the reason. A new web address is not read in XML namespaces, document types or the bytes of binary files.
+The screen also reads what an agent run pushes by itself. A run may push its own ticket branch and `review/<ticket>` branches its ticket names, never the default branch. A pre-push hook, set only in the environment of that agent session, runs the screen; a stop refuses the push and prints the reason. A web address stops a push only when it holds a word from the private word list (`screen.wordsFile`): the list is a deny list, so put private addresses there. Any other address, new or old, passes.
 
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
