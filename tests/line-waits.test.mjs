@@ -94,3 +94,15 @@ test('a line whose ticket is left out for an open owner pick waits on the owner'
   assert.equal(out.verdict, 'more');
   assert.deepEqual(db.lines('G').map(l => l.waits), [null, 'owner', null]);
 });
+
+// Eight outcomes asked the owner "Review this outcome again?" in 48 hours; each review said more because a line waited on work
+// outside the outcome, and each answer was Review again (2026-12-12). The review is sent back once first.
+test('a review that says more with no ticket and every line met is sent back once, then asks the owner', async () => {
+  const met = line => ({ line, result: 'met', value: 'yes', evidence: 'merged' });
+  const { db, c } = world((db, { ticket }) => (ticket.id === 'G' ? { status: 'done', result: 'line 3 waits on another outcome', verdict: 'more', lines: [met(1), met(2), met(3)] } : hold));
+  await c.tick(); await c.settle();
+  await c.tick(); await c.settle();
+  assert.match(db.entries('G', 'instruction').map(e => e.body.text ?? '').join('\n'), /every line you judged is met/);
+  const asked = db.entries('G', 'question').map(q => q.body.text);
+  assert.deepEqual(asked, ['Review this outcome again?'], 'asked once, after the send-back');
+});
