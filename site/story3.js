@@ -352,9 +352,12 @@ function story3() {
   const EXT = { climb: 'game', app: 'app', growth: 'growth' };
   Object.entries(STORIES).forEach(([k, v]) => { v.ikey = k; v.id = EXT[k]; });
   // The story in play. Everything below reads these, and loadStory() swaps them.
+  const FAST = new Set(['tick', 'plan', 'grow', 'select', 'dock', 'close']);
   let S = climb, GOAL, PARTS, STAGES, P, IDEAS, OUTS, E, TOTAL, evHours, GROUPS, LEARN, USES, LBY, SIDS;
   function bind(k) {
     S = STORIES[k];
+    // Pace: work with no words to read (ticks, plans, growth) runs twice as fast; thinking and questions keep their time.
+    if (!S.paced) { S.paced = true; S.E.forEach((x) => { if (FAST.has(x.e[0])) x.w *= 0.5; }); S.TOTAL = S.E.reduce((a, x) => a + x.w, 0); }
     ({ GOAL, PARTS, STAGES, P, IDEAS, OUTS, E, TOTAL, evHours, GROUPS, LEARN, USES } = S);
     LBY = Object.fromEntries(LEARN.map((l) => [l.id, l]));
     SIDS = {};
@@ -928,7 +931,7 @@ function story3() {
   }
 
   // The guided run: it plays by itself and stops wherever only you can act.
-  // Gates: Start, every answer, adding work, and sending it in. Nothing moves on until you click.
+  // Gates: Start and every answer. Nothing moves on until you click.
   let GATES = [], PICKS = {};
   function buildGates() {
     GATES = [{ p: PRESS, kind: 'start' }];
@@ -936,9 +939,7 @@ function story3() {
     E.forEach(({ w, e }) => {
       const at = TYPE_END + (1 - TYPE_END) * (acc / TOTAL);
       if (e[0] === 'answer') GATES.push({ p: at, kind: 'answer', id: e[1] });
-      if (e[0] === 'add') GATES.push({ p: at, kind: 'add' });
-      if (e[0] === 'typed') GATES.push({ p: at, kind: 'idea' });
-      if (e[0] === 'think' && S.add && e[1] === S.add) GATES.push({ p: at, kind: 'submit' });
+      // Added work plays by itself: the visitor watches it land in the graph and clicks only to answer.
       acc += w;
     });
     PICKS = S.picks;
@@ -955,16 +956,10 @@ function story3() {
     if (!waiting) return null;
     if (waiting.kind === 'start') return start;
     if (waiting.kind === 'answer') return askQ ? askQ.q.el.querySelector('.qopts') : null;
-    if (waiting.kind === 'add') return addBtn;
-    if (waiting.kind === 'submit') return qn.querySelector('.qadd');
-    if (waiting.kind === 'idea') return qn.querySelector('.ideas');
     return null;
   }
   const COACH = {
     start: 'Press Start to hand it the goal',
-    add: 'Remembered something? Add it any time',
-    submit: 'Send it. It finds the right place',
-    idea: 'Pick an idea to add',
   };
   let pulsing = null;
   function placeCoach() {
@@ -1006,18 +1001,6 @@ function story3() {
   function kick() { if (!rafId) rafId = requestAnimationFrame(frame); }
 
   start.addEventListener('click', () => { if (gi === 0 && play >= TYPED) { play = PRESS; waiting = GATES[0]; release(); } });
-  addBtn.addEventListener('click', () => { if (waiting && waiting.kind === 'add') release(); });
-  qn.addEventListener('click', (e) => {
-    if (!waiting) return;
-    if (waiting.kind === 'submit' && e.target.closest('.qadd')) { release(); return; }
-    const ib = e.target.closest('.idea');
-    if (waiting.kind === 'idea' && ib) {
-      applyIdea(ib.dataset.k);
-      qn.querySelector('.typed').textContent = IDEAS[idea].text;
-      qn.querySelectorAll('.idea').forEach((b) => b.classList.toggle('pick', b === ib));
-      release();
-    }
-  });
   // Answering: click an option on the question card.
   cv.world.addEventListener('click', (e) => {
     if (waiting && waiting.kind === 'answer' && askQ) {
