@@ -48,11 +48,13 @@ function labels(db, adapters, todo) {
   }
 }
 
-// The repositories a ticket's title and text name, each as a whole name (api, not web-api), in the order of the list.
+// The repositories a ticket's title and text name, each as a whole name (api, not web-api), the one named first in the text first:
+// a "Repository:" line at the top beats a name the text mentions in passing further down.
 const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const namedRepos = (t, repos) => {
   const text = `${t.title ?? ''}\n${t.body ?? ''}`;
-  return repos.filter(r => new RegExp(`(^|[^\\w.-])${escape(r)}(?![\\w-])`, 'i').test(text));
+  const at = r => text.search(new RegExp(`(^|[^\\w.-])${escape(r)}(?![\\w-])`, 'i'));
+  return repos.filter(r => at(r) >= 0).sort((a, b) => at(a) - at(b));
 };
 
 // An open "which repository" question on a ticket that now has a repository closes with a note: its cause is gone.
