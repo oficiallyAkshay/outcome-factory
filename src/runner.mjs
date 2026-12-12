@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { keep, pictured, unpictured, stitched, ASK_AGAIN, ASK_SPLIT } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings } from './picks.mjs';
-import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, wordsOf, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
+import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, ASK_TITLE, wordsOf, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument } from './documents.mjs';
@@ -20,7 +20,8 @@ const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream
 // The question a pick makes when its repository is not in the config.
 const repoQuestion = ({ title, repo, known = [] }, again = false) => ({
   quoted: true,
-  text: `${again ? 'Your answer did not name a repository in the list. ' : ''}File under which repository? The finding "${title}" names ${repo}, and the config does not list it. Pick one.`,
+  text: 'File under which repository?',
+  body: `${again ? 'Your answer did not name a repository in the list. ' : ''}The finding "${title}" names ${repo}, and the config does not list it. Pick one.`,
   choices: known.map(label => ({ label, description: `The finding is filed as work in ${label}.` })), class: 'other', suggestion: known[0], evidence: [`${title}: names repository ${repo}`],
 });
 
@@ -131,7 +132,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // its finding entry is the hold.
         if (kindOf(e) === 'billing') {
           if (!billingHold(db, ticket.repo)) {
-            const round = await raise(db, ticket.id, { quoted: true, text: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: [{ label: 'Billing fixed', description: 'Work starts again there. Until then, none starts.' }], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
+            const round = await raise(db, ticket.id, { quoted: true, text: 'Is the billing of the code host fixed?', body: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${String(e.message ?? e)}. No new work starts there until the billing is fixed. Answer once it is.`, choices: [{ label: 'Billing fixed', description: 'Work starts again there. Until then, none starts.' }], class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: String(e.message ?? e) }, adapters, rules);
             db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${billingKey(ticket.repo)}${db.keyed(billingKey(ticket.repo)).length + 1}`, body: { repo: ticket.repo ?? null, round, error: String(e.message ?? e) } });
           }
           return failStep(db, run, sid, e, rules.classes);
@@ -452,6 +453,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const text = [loose.length && askAgain(q.text, loose), bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(shown.map(({ label, description }) => ({ label, description }))).slice(0, 8000)}`].filter(Boolean).join(' ');
             if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-pictures:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, body: { text } })) continue;
           }
+          // A question is a short whole title and a body: a title that is too long or is no question goes back once; then it is split.
+          const long = step.kind === 'agent' ? titleFaults(q.text) : [];
+          if (long.length && db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `ask-title:${run}:${sid}`, body: { text: `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}` } })) continue;
           const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments }, adapters, rules);
           db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e) });
           return { state: 'waiting', step: sid, asked: round };

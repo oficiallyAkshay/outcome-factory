@@ -3,7 +3,7 @@
 // or the run itself broke (a crash, a timeout, an unreadable reply, short faults used up). Outages and rate limits never reach
 // here: they keep waiting (src/runner.mjs, holdTransient). The same break on several tickets makes one question; the other
 // runs wait on it and take its answer.
-import { ask, post, choiceOf, takeLabels, wordsOf } from './questions.mjs';
+import { ask, titleBody, post, choiceOf, takeLabels, wordsOf } from './questions.mjs';
 
 export const TRY = 'Try again', DROP = 'Drop it';
 
@@ -13,7 +13,7 @@ export const faultOf = error => String(error ?? '').toLowerCase().replace(/\b[a-
 export function failureQuestion({ error, failed }) {
   if (failed) return {
     quoted: true,
-    text: `The agent could not finish this: ${failed.reason || error}`,
+    ...titleBody(`The agent could not finish this: ${failed.reason || error}`, 'The agent could not finish this step. Try again, or drop it?'),
     choices: [
       { label: TRY, description: 'The agent runs this step again. A note you add here goes to it.' },
       { label: DROP, description: 'Work on this ticket stops, and the ticket is marked Canceled.' },
@@ -23,7 +23,7 @@ export function failureQuestion({ error, failed }) {
   };
   return {
     quoted: true,
-    text: `This keeps breaking: ${String(error).slice(0, 500)}`,
+    ...titleBody(`This keeps breaking: ${String(error).slice(0, 500)}`, 'This step keeps breaking. Try again, or drop it?'),
     choices: [
       { label: TRY, description: 'The step runs again from the start, with its retries counted again. A note you add here goes to the agent.' },
       { label: DROP, description: 'Work on this ticket stops, and the ticket is marked Canceled.' },

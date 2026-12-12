@@ -82,7 +82,7 @@ test('a blocked agent that bundles twice fails the step: the owner never gets th
   assert.equal(seen.length, 2);
   const qs = db.entries('L-1', 'question');
   assert.equal(qs.length, 1);
-  assert.match(qs[0].body.text, /refused twice/);
+  assert.match(qs[0].body.body, /refused twice/);
   assert.deepEqual(qs[0].body.choices.map(c => c.label), ['Try again', 'Drop it']);
   assert.notEqual(db.ticket('L-1').stage, 'stopped');
 });

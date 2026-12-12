@@ -33,12 +33,13 @@ async function build(replies) {
   return { db, seen };
 }
 
-test('a paragraph from a blocked agent becomes a short title, with the rest as evidence', async () => {
-  const { db } = await build([asks({ result: LONG, attachments: [], choices: ['Push', 'Hold'] })]);
+test('a paragraph from a blocked agent is sent back once, then becomes a short title, with the rest as its body', async () => {
+  const { db, seen } = await build([asks({ result: LONG, attachments: [], choices: ['Push', 'Hold'] })]);
   const q = db.openQuestion('L-1').body;
   assert.equal(q.text, 'Do you want the pictures of both changes kept on the earlier ticket?');
-  assert.match(q.evidence[0], /^This run may not push\. .*two widths\.$/);
-  assert.equal(q.evidence[1], 'two commits');
+  assert.equal(seen.length, 2, 'the long title went back to the agent once');
+  assert.match(q.body, /^This run may not push\. .*two widths\.$/);
+  assert.equal(q.evidence, 'two commits');
   answer(db, 'L-1', { round: 1, choice: 'Push' });
   assert.match(db.entries('L-1', 'instruction').at(-1).body.text, /two widths/, 'the agent reads its whole question with the answer');
 });

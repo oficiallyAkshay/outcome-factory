@@ -36,8 +36,8 @@ test('outbound-screen-protected-path-stops-the-push', async () => {
   const hub = hubWith(diffOf('deploy/keys.conf', ['+a = 1']));
   const e = await stopOf(push(hub, { protected: ['deploy/**'] }));
   assert.equal(e.blocked, true);
-  assert.match(e.question.text, /protected/);
-  assert.match(e.question.text, /deploy\/keys\.conf \+a = 1/);
+  assert.match(e.question.body, /protected/);
+  assert.match(e.question.body, /deploy\/keys\.conf \+a = 1/);
   assert.deepEqual(e.question.choices.map(c => c.label), ['Approve', 'Remove the lines', 'Refuse']);
   assert.deepEqual(hub.pushed, []);
   // The generic default protects nothing.
@@ -48,8 +48,8 @@ test('outbound-screen-protected-path-stops-the-push', async () => {
 test('outbound-screen-deletion-cap-stops-the-push', async () => {
   const removed = Array.from({ length: 151 }, (_, i) => `-line ${i}`);
   const e = await stopOf(push(hubWith(diffOf('a.js', removed))));
-  assert.match(e.question.text, /deletions \(151 lines\)/);
-  assert.match(e.question.text, /151 removed lines/);
+  assert.match(e.question.body, /deletions \(151 lines\)/);
+  assert.match(e.question.body, /151 removed lines/);
   // At the cap, or under a raised cap, it goes.
   const ok = hubWith(diffOf('a.js', removed.slice(1)));
   await push(ok);
@@ -70,8 +70,8 @@ test('outbound-screen-an-added-credential-stops-the-push-and-is-never-quoted', a
   for (const line of [`+token = "${token}"`, `+${pem}`]) {
     const hub = hubWith(diffOf('src/a.js', [line]));
     const e = await stopOf(push(hub));
-    assert.match(e.question.text, /secret \(1 line\)/);
-    assert.doesNotMatch(e.question.text, /ghp_|PRIVATE/);
+    assert.match(e.question.body, /secret \(1 line\)/);
+    assert.doesNotMatch(e.question.body, /ghp_|PRIVATE/);
     assert.deepEqual(hub.pushed, []);
   }
   // A credential that a diff removes, or text that only looks near one, is no stop.
@@ -85,10 +85,10 @@ test('outbound-screen-private-word-in-diff-file-name-or-branch-stops-the-push', 
   for (const [diff, branch] of [[diffOf('a.md', ['+about Secret Project']), 'of/T-1'], [diffOf('notes/acme-12.md', ['+plain']), 'of/T-1'], [diffOf('a.md', ['+plain']), 'of/ACME-7']]) {
     const hub = hubWith(diff);
     const e = await stopOf(push(hub, { wordsFile: words }, { branch }));
-    assert.match(e.question.text, /private-words/);
+    assert.match(e.question.body, /private-words/);
     // The question names the word it found (owner, 2026-12-09: "it should show the word"), and only the word, not its line.
-    assert.match(e.question.text, /"(secret project|acme-\d+)"/i);
-    assert.doesNotMatch(e.question.text, /about Secret Project|plain/);
+    assert.match(e.question.body, /"(secret project|acme-\d+)"/i);
+    assert.doesNotMatch(e.question.body, /about Secret Project|plain/);
     assert.deepEqual(hub.pushed, []);
   }
   // A removed line with the word is not a leak.
@@ -322,7 +322,7 @@ test('outbound-screen-the-git-adapter-diff-carries-a-pure-rename-into-a-protecte
   const adapters = screened({ github: { ...hub, push: async a => pushed.push(a.branch) } }, { screen: { protected: ['.github/**'] }, db });
   const e = await stopOf(adapters.github.push({ branch: 'of/T-1', ticket: 'T-1' }));
   assert.equal(e.blocked, true);
-  assert.match(e.question.text, /protected/);
+  assert.match(e.question.body, /protected/);
   assert.deepEqual(pushed, []);
   rmSync(root, { recursive: true, force: true });
 });
