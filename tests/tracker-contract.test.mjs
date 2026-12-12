@@ -81,9 +81,9 @@ function fakeLinear() {
 const ADAPTERS = [
   {
     name: 'linear', file: 'adapters/tracker/linear.mjs', tracker: true,
-    make({ now } = {}) {
+    make({ now, states } = {}) {
       const api = fakeLinear(), db = open(), clock = { t: 1_000 };
-      const adapter = linear({ apiKey: 'test-key', team: 'T', fetchImpl: api.fetchImpl, now: now ?? (() => clock.t), pushFrom: 'start' });
+      const adapter = linear({ apiKey: 'test-key', team: 'T', fetchImpl: api.fetchImpl, now: now ?? (() => clock.t), pushFrom: 'start', ...(states ? { states } : {}) });
       const issue = id => api.find(id);
       return { adapter, db, api, clock,
         parent: async () => (await adapter.create({ title: 'Parent: a goal', teamFrom: 'T', key: 'seed:parent' })).id,
@@ -247,6 +247,24 @@ for (const A of ADAPTERS) {
     assert.deepEqual([h.api.find(g.id).state.name, h.api.find(c.id).state.name], ['Done', 'Todo']);
     assert.deepEqual([readsOf(h, g.id).at(-1).payload.intent, readsOf(h, c.id).at(-1).payload.intent], ['closed', 'open']);
     assert.deepEqual(h.db.kvKeys(OWED_INTENT), [], 'each owed status is written once');
+  }, { trackerOnly: true });
+
+  // The owner answered "Do them now" for parked tickets, but the board maps ready to no status and they sit in Backlog: the owed
+  // open intent was dropped with nothing written, so they stayed parked and their outcome waited with free slots (2026-12-12).
+  it('an owed open intent moves a parked Backlog ticket to Todo even when the config writes no status for ready', async () => {
+    const h = A.make({ states: { in: { Todo: 'ready' }, out: { ready: null } } }), parent = await h.parent();
+    const p = await h.adapter.create({ title: 'Parked', parent, key: 'k:p' });
+    h.api.setStatus(p.id, 'Backlog');
+    h.db.upsertTicket({ id: p.id, source: A.name, parent, job: 'build', intent: 'held' });
+    h.db.setIntent(p.id, 'open', A.name);
+    await h.adapter.push(h.db);
+    assert.equal(h.api.find(p.id).state.name, 'Todo');
+    assert.equal(readsOf(h, p.id).at(-1).payload.intent, 'open');
+    assert.deepEqual(h.db.kvKeys(OWED_INTENT), [], 'written once, then no longer owed');
+    h.db.addEntry({ ticket: p.id, kind: 'stage', body: { stage: 'ready' } });
+    h.api.setStatus(p.id, 'In Progress');
+    await h.adapter.push(h.db);
+    assert.equal(h.api.find(p.id).state.name, 'In Progress', 'a stage push still writes nothing for ready');
   }, { trackerOnly: true });
 
   it('a done ticket taken back for picks reopens in the tracker first; an owed write that fails stays owed with an alarm', async () => {

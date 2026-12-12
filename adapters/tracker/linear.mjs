@@ -242,7 +242,7 @@ export function linear({
     async read(id) { const i = (await gql(`query($id:String!){issue(id:$id){${FIELDS} attachments(first:50){nodes{url createdAt}}}}`, { id }))?.issue; lastState.set(id, i?.state ?? null); return i ? api.toTicket(i) : null; },
     // The stop comment goes through `this`, so a wrapper on comment (the outbound screen) sees it.
     push(db) {
-      return pushStages({ db, name: 'linear', out: map.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, read: api.read, comment: (...a) => this.comment(...a),
+      return pushStages({ db, name: 'linear', out: map.out, intentOut: DEFAULT_STATES.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, read: api.read, comment: (...a) => this.comment(...a),
         statusOf: async id => (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name, inBacklog: async id => { if (!lastState.has(id)) await api.read(id); return isBacklog(lastState.get(id)); } });
     },
   };

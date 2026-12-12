@@ -18,7 +18,8 @@ export function screenChildren(db, screen, parent, specs) {
 export function repoFrom(t, parent, beside, repos = null) {
   const known = r => (r && (!repos || repos.includes(r)) ? r : null);
   const one = list => { const s = new Set(list.map(k => known(k.repo)).filter(Boolean)); return s.size === 1 ? [...s][0] : null; };
-  const said = String(t.body ?? '').match(/^[\s>*_-]*repository[*_]*:[*_]*\s*`?([\w.-]+)`?[\s.]*$/im)?.[1];
+  // The "Repository:" line names it first; what follows the name on that line (a folder, a file list) does not hide it.
+  const said = String(t.body ?? '').match(/^[\s>*_-]*repository[*_]*:[*_]*\s*`?([\w.-]+)`?(?![\w.-])/im)?.[1]?.replace(/\.+$/, '');
   const work = beside.filter(k => k.kind !== 'gate');
   return known(said) ?? known(parent?.repo) ?? (t.line != null ? one(work.filter(k => k.line === t.line)) : null) ?? one(work);
 }
