@@ -13,7 +13,7 @@ import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, sign
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings } from './watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { takeNote, repost, answer, settleClosedAsks } from './questions.mjs';
+import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
 import { waitsOnJoin, askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
@@ -22,6 +22,16 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport } from './report.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT } from './error-kind.mjs';
+
+// The four answers to a status question, and the meaning each saves for the status (adapters/tracker/core.mjs statusMap).
+export const STATUS_ASKED = 'status:asked:';
+const STATUS_MEANING = { open: 'open', held: 'held', done: 'closed', dropped: 'cancelled' };
+const STATUS_CHOICES = [
+  { label: 'open', description: 'Its tickets are built.' },
+  { label: 'held', description: 'Its tickets wait and are not built. Nothing is asked again.' },
+  { label: 'done', description: 'Its tickets count as finished and are not built.' },
+  { label: 'dropped', description: 'Its tickets count as cancelled and are not built.' },
+];
 
 const CLAUDE_CREDIT_ALARM = 'Your Anthropic credit balance is empty. Add credit, or sign in with your Claude plan.';
 const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and press Sign in to Claude, or run: outcome-factory claude login';
@@ -87,15 +97,15 @@ export function createController(db, cfg) {
       if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t, { job: adapters.tracker?.parentJob });
       else db.upsertTicket(t);
       if (refused) db.addEntry({ ticket: p.id, kind: 'finding', body: { error: refused }, key: `refused:${p.id}:${refused}` });
-      // A tracker status nothing maps holds the ticket; the owner is asked once per status (the first ticket seen in it carries the finding).
-      if (unmapped) db.addEntry({ ticket: p.id, kind: 'finding', body: { error: `${ev.source}: the status "${unmapped}" is not mapped, so its tickets are held and never built. Map it in tracker.states.in to open, held, closed or cancelled.` }, key: `unmapped:${ev.source}:${unmapped}` });
+      if (unmapped) askStatus(p.id, ev.source, unmapped);
       // A stopped ticket the tracker moves to a state mapped to 'ready' starts again; an "In Progress" echo does not.
       if (stage === 'ready' && before === 'stopped') db.reopen(p.id, ev.source);
     }
     if (ev.type === 'cancel') { try { cancelRun(db, p.run); } catch (e) { if (!e.apiError) throw e; } }
     if (ev.type === 'report') { const r = wantReport(db, ev.ticket); if (r.error) throw new Error(r.error); }
     if (ev.type === 'restart') db.reopen(ev.ticket, adapters.tracker?.name); // a tracker ticket's reopen is a status the push writes
-    if (ev.type === 'answer' && !answer(db, ev.ticket, p)) db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });
+    if (ev.type === 'answer' && answer(db, ev.ticket, p)) mapAnswered(ev.ticket, p.round);
+    else if (ev.type === 'answer') db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });
     if (ev.type === 'goal') addGoal(db, p, { id: ev.ticket, job: adapters.tracker?.parentJob });
     // A note is read by the agent only on a ticket the engine works (an open question or a run of its own), and never when the
     // tracker sent it: a tracker comment answers and instructs nothing (owner, 2026-12-10), so one stored before is kept as it is. A read costs an agent call.
@@ -107,6 +117,25 @@ export function createController(db, cfg) {
     return ev.type === 'note' && ev.ticket
       ? takeNote(db, ev.ticket, { id: ev.key, text: p.text, source: ev.source, thread: p.thread ?? null }, { interpret: adapters.agent?.interpret, reply: adapters })
       : null;
+  }
+
+  // A tracker status nothing maps holds its tickets. The owner is asked once for each status, in the app, what it means; the
+  // question goes on the first ticket in that status with no other question open, and every later ticket in it waits on that
+  // same question. The answer is saved as a status override, the one Settings > Statuses writes (`cfg.mapStatus`). A question
+  // that closed with no answer (its ticket left the status and closed) is asked again on the next ticket seen in the status.
+  function askStatus(ticket, source, name) {
+    const key = `${STATUS_ASKED}${source}:${name}`;
+    const at = db.kv(key);
+    if (at && db.entries(at, 'question').some(q => q.body?.status?.name === name && (db.openQuestion(at)?.round === q.round || db.entries(at, 'answer').some(a => a.round === q.round)))) return;
+    const round = ask(db, ticket, { text: `What does the status "${name}" mean?`, choices: STATUS_CHOICES, status: { source, name }, suggestion: 'held',
+      evidence: `${ticket} is in the status "${name}", which no setting maps, so the engine holds every ticket in it and builds none.` });
+    if (db.entries(ticket, 'question').find(q => q.round === round)?.body?.status?.name === name) db.kv(key, ticket);
+  }
+  function mapAnswered(ticket, round) {
+    const { status } = db.entries(ticket, 'question').find(q => q.round === round)?.body ?? {};
+    const meaning = STATUS_MEANING[db.entries(ticket, 'answer').find(a => a.round === round)?.body?.choice];
+    if (!status || !meaning) return;
+    try { cfg.mapStatus?.(status.name, meaning); } catch (e) { log(`the status "${status.name}" is not saved: ${e.message}`); }
   }
 
   function launch(runId) {
