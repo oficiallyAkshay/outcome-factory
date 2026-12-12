@@ -295,4 +295,6 @@ test('the release after v0.32.1 applies each rewrite to a note already rewritten
   }
   for (const [version, title] of [['0.17.0', 'See live impact numbers'], ['0.23.0', 'Use 1Password items in steps'], ['0.24.0', 'Set slots per work stream']])
     assert.ok(!r.feed.entries.some(e => e.version === version && e.title === title), `${version} ${title} is dropped`);
+  // Every note the feed keeps walks the user to its control: none is left with no picture or no steps (0.9.0's stop sign was).
+  for (const e of r.feed.entries) assert.ok(e.picture && e.steps?.length, `${e.version} ${e.title} has a picture and steps`);
 });
