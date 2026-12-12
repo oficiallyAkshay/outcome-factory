@@ -910,8 +910,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return Number(st(`SELECT value FROM meta WHERE key='change'`).get().value);
     },
     waitingStep(run) {
-      const h = st(`SELECT output, at FROM steps WHERE run=? AND state='waiting'`).get(run);
-      return h && { output: h.output ? JSON.parse(h.output) : null, at: h.at };
+      const h = st(`SELECT id, output, at FROM steps WHERE run=? AND state='waiting'`).get(run);
+      return h && { id: h.id, output: h.output ? JSON.parse(h.output) : null, at: h.at };
     },
     accountUsage: (account, since) => st('SELECT COALESCE(SUM(amount),0) s FROM account_usage WHERE account=? AND at>?').get(account, since).s,
     addAccountUsage: (key, account, amount, at) => st('INSERT OR IGNORE INTO account_usage (key,account,amount,at) VALUES (?,?,?,?)').run(key, account, amount, at),

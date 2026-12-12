@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns } from './router.mjs';
+import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork } from './router.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings } from './watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -419,7 +419,6 @@ export function createController(db, cfg) {
     }
     // A waiting run resumes only when what it waits for came: its retry time, an answer, or an event its wait names on its
     // ticket since it last checked; otherwise it is checked again after `recheck`.
-    let wanted; // the tickets a fresh plan picks, read once and only when a run with no wait left needs it
     const moves = mover();
     const waits = db.runsIn('waiting').map(r => db.waitingStep(r.id)?.output);
     // A lost Claude login is no outage that clears itself: it is said at once, in words a person can act on. The agent's typed
@@ -443,23 +442,12 @@ export function createController(db, cfg) {
       if (holdsWork(db, r.ticket) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       if (held?.output?.kind === 'transient') outage = true;
-      // No step left to wait on (a redo after failed checks): the run goes back to agent work, which needs a slot.
-      // It resumes only when the planner would pick its ticket, so withdraw() never cancels it on the next tick.
-      // An outcome's own run (its review, or the filing of its picks) is never planned while its children are open, and a
-      // sent-back one waited for ever: it goes on at once.
-      const own = r.job === FILING_JOB || r.job === REPORT_JOB || db.children(r.ticket).length > 0;
-      if (!held && !own && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) {
-        // A wait for a slot, a blocker or a child ends by itself. A ticket with no job never does: say so.
-        const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
-        if (why?.code === 'nojob' || why?.code === 'gate') dead.set(r.id, [r.ticket, why.text]);
-        continue;
-      }
       const out = held?.output ?? {};
       // A run that waits on the same fault's question on another ticket goes on once that question is answered or closed.
       if (waitsOnJoin(db, out)) continue;
       const due = !!out.joins || !held || db.now() >= waitAt(held) || (!out.retryAt && (db.entries(r.ticket, 'answer').some(a => a.at >= held.at)
         || (out.wake && db.eventSeen(r.ticket, held.at, out.wake))));
-      if (!due) continue;
+      if (!due || !mayGo(r, held, dead)) continue;
       if (!db.moveRun(r.id, ['waiting'], 'running', { claimUntil: db.now() + ttl, owner, keepStage: true })) continue;
       launch(r.id); started++;
     }
@@ -549,6 +537,19 @@ export function createController(db, cfg) {
     return n;
   }
 
+  // May a waiting run go on now? One that goes back to work that holds a slot takes a free slot like a new start (fits), so its
+  // wake, retry or redo never withdraws a running build. An outcome's own run that the plan does not place (its open children hold
+  // it, or a filing or report run) holds no planned slot and goes on at once: a sent-back one waited for ever. dead: run id ->
+  // [ticket, why] for a run no plan will ever pick (a wait for a slot, a blocker or a child ends by itself; a ticket with no job never does).
+  function mayGo(r, held, dead) {
+    if (r.job === FILING_JOB || r.job === REPORT_JOB || !resumesIntoWork(db, r, held)) return true;
+    const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
+    if (!why) return fits(db, inMode('live'), r.ticket);
+    if (held || db.children(r.ticket).length > 0) return true;
+    if (why.code === 'nojob' || why.code === 'gate') dead?.set(r.id, [r.ticket, why.text]);
+    return false;
+  }
+
   function waitAt(held) { return !held ? db.now() : held.output?.retryAt ?? held.at + recheck; }
 
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.
@@ -581,13 +582,11 @@ export function createController(db, cfg) {
     // A watcher's look that counts as missed raises its alarm on this timer (src/watch.mjs), with no event to wake the loop.
     const missed = paused || idle ? null : missedDue(db, now, { ...DEFAULT_POLICY, ...policy });
     if (missed != null) at.push(missed);
-    let wanted;
     const moves = mover();
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
       if (holdsWork(db, r.ticket) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
-      if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) continue;
-      if (waitsOnJoin(db, held?.output)) continue;
+      if (waitsOnJoin(db, held?.output) || !mayGo(r, held)) continue;
       at.push(waitAt(held));
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;
