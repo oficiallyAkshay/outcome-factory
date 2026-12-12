@@ -383,7 +383,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // so the ticket starts again there from that repository's main. Nothing is asked (owner, 2026-12-12: wrong-repo stops are a class).
         if (e?.moved && step.kind === 'agent') {
           const known = rules.repos ?? [];
-          const to = known.find(r => r.toLowerCase() === String(e.moved.repo ?? '').toLowerCase());
+          const to = repoKey(e.moved.repo, known, rules.repoInfo);
           if (!to || to === ticket.repo) {
             const why = !to ? `"${e.moved.repo ?? ''}" is not a repository this engine runs` : `the ticket is already in ${to}`;
             if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `move-to:${run}:${sid}`, body: { text: `You ended with status moved, but ${why}. The repositories are: ${known.join(', ') || 'none'}. Give "repo" as one of them, or end with another status. Send the whole RESULT line again.` } })) continue;
@@ -649,4 +649,16 @@ export function cancelRun(db, id) {
   const now = db.run(id).state;
   if (['cancelling', 'cancelled'].includes(now)) return { ok: true, state: now };
   throw httpError(409, `run is ${now}`, { details: { state: now } });
+}
+
+// The engine's key for a repository an agent names: the key itself, or the repository's GitHub name (owner/name or name) or its
+// folder name, so an agent that writes "outcome-factory-web" for the key "outcome-factory-app" still moves the ticket (2026-12-12).
+export function repoKey(name, known, info = null) {
+  const want = String(name ?? '').trim().toLowerCase().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, '');
+  if (!want) return null;
+  const key = known.find(r => r.toLowerCase() === want);
+  if (key) return key;
+  const tail = s => String(s ?? '').toLowerCase().split('/').filter(Boolean).at(-1);
+  return known.find(k => { const r = info?.[k]; return r && [String(r.github ?? '').toLowerCase(), tail(r.github), tail(r.path)].includes(want); })
+    ?? known.find(k => { const r = info?.[k]; return r && tail(r.github) === tail(want); }) ?? null;
 }
