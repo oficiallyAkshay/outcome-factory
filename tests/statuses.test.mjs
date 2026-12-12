@@ -10,6 +10,7 @@ import { createApi } from '../src/api.mjs';
 import { restartKeys } from '../src/config.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { githubIssues } from '../adapters/tracker/github-issues.mjs';
+import { FAKE_EMAIL } from './fixtures/fake-jira.mjs';
 import { jira } from '../adapters/tracker/jira.mjs';
 
 // A Linear team with two started states and no "In Progress": the running write fits both, so it is an ask.
@@ -104,7 +105,7 @@ test('GitHub Issues names its five statuses with no ask; Jira asks when two canc
   assert.deepEqual(gh.asks, []);
   const statuses = [['To Do', 'new'], ['In Progress', 'indeterminate'], ['Done', 'done'], ["Won't do", 'done'], ['Duplicate', 'done']].map(([name, key]) => ({ name, statusCategory: { key } }));
   const fetchImpl = async url => new Response(JSON.stringify(/\/project\/P\/statuses$/.test(url) ? [{ name: 'Task', statuses }, { name: 'Bug', statuses: statuses.slice(0, 2) }] : {}), { status: 200, headers: new Headers() });
-  const j = await jira({ apiKey: 'k', email: 'a@example.com', site: 'x.atlassian.net', team: 'P', fetchImpl }).statuses();
+  const j = await jira({ apiKey: 'k', email: FAKE_EMAIL, site: 'x.atlassian.net', team: 'P', fetchImpl }).statuses();
   assert.deepEqual(j.statuses.map(s => [s.name, s.means]), [['To Do', 'open'], ['In Progress', 'open'], ['Done', 'closed'], ["Won't do", 'cancelled'], ['Duplicate', 'cancelled']]);
   assert.deepEqual(j.asks, [{ stage: 'stopped', status: 'Canceled', fits: ["Won't do", 'Duplicate'], picked: null }]);
 });
