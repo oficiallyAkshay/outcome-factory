@@ -240,11 +240,16 @@ export function checkingRuns(db) {
 
 const isAgentStep = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.kind === 'agent' && String(id).endsWith(`${rb.id}/${s.id}`));
 
-// Does a waiting run go back to agent work, which holds a slot, once it goes on? Only a redo (no step left to wait on) or a retry
-// of an agent step. A wait step (a check, merge or pull-request wait, or its transient retry) only re-checks and goes on at its due
-// time, slot or no slot: gating it on a free slot left its retry with no timer while the slots were full.
+const isWorkStep = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.kind !== 'wait' && String(id).endsWith(`${rb.id}/${s.id}`));
+
+// Does a waiting run go back to work that holds a slot once it goes on? The same rule as checkingRuns: a redo (no step left
+// to wait on), a retry of an agent step, or a retry of another work step before the pull request. A wait step (a check, merge
+// or pull-request wait, or its transient retry), or a step of a runbook the run did not keep, only re-checks and goes on at its
+// due time, slot or no slot: gating it on a free slot left its retry with no timer while the slots were full.
 export function resumesIntoWork(db, r, held = db.waitingStep(r.id)) {
-  return !held || isAgentStep(db.runbookOf(r.id), held.id);
+  if (!held) return true;
+  const rb = db.runbookOf(r.id);
+  return isAgentStep(rb, held.id) || (db.pr(r.id) === null && isWorkStep(rb, held.id));
 }
 
 // A waiting run goes back to work that holds a slot only into a free slot, like a new start: the start plan, which counts every
