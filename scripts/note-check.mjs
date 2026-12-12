@@ -1,0 +1,285 @@
+#!/usr/bin/env node
+// The note check: a feature pull request's note, drawn on the What's new page beside the five benchmark notes
+// (docs/design/illustrations/notes.json) at 1440, 1000 and 700 px wide in headless Chrome, and held to the checks of the
+// release note guide (docs/design/illustrations.md):
+//   - the note has a title, a sentence, a picture and a walkthrough;
+//   - the picture is a drawn .svg: no raster image, no recording (nothing in it moves), no terminal (no monospace text, no prompt);
+//   - no outline, ring or lit box round a focus; one accent colour (the app's status green and red and the Outcome Factory
+//     mark do not count);
+//   - the drawing leaves room on the dot grid on every edge but at most one, where it may bleed off;
+//   - text in a drawing is at least 10 px on the smallest card;
+//   - every card in a row is the same height;
+//   - each walkthrough step's control exists in the app (docs/design/app-controls.html).
+// The page follows the guide's Page part: cards two across above 900 px and one across below, the picture area 16 by 9.6.
+// No owner looks at it: the gate check fails the pull request on any fault, and a note that passes merges.
+// Usage (the gate check): PR_BODY="<body>" HEAD_DIR=<the pull request's files> [CHROME=<path>] node scripts/note-check.mjs
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { delimiter, join, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { kindOf, noteOf, stepsOf, PICTURE } from './pr-kind.mjs';
+
+export const WIDTHS = [1440, 1000, 700];
+export const MIN_TEXT_PX = 10;
+export const ROOM = 16; // clear dot grid, in picture units (one dot cell of the 640 wide benchmark), on each edge that does not bleed
+const ROOT = new URL('..', import.meta.url);
+const read = p => readFileSync(new URL(p, ROOT), 'utf8');
+
+// The five benchmark notes, each with its picture's markup.
+export function benchmarks() {
+  return JSON.parse(read('docs/design/illustrations/notes.json'))
+    .map(n => ({ ...n, svg: read(`docs/design/illustrations/${n.picture}`), benchmark: true }));
+}
+
+// A picture's faults that its bytes show: not an svg at all (a raster or a recording under an .svg name), or an svg that
+// holds a raster, a recording or a script.
+export function sourceFaults(svg) {
+  const text = String(svg ?? '');
+  if (!/^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE[^>]*>\s*)?<svg[\s>]/i.test(text)) return ['the picture is no drawn svg (its file does not start with <svg)'];
+  const faults = [];
+  if (/<(image|feImage|foreignObject|video|img|canvas)\b/i.test(text) || /data:image\/(?!svg)/i.test(text) || /url\(\s*['"]?[^)'"]+\.(png|jpe?g|gif|webp|avif|bmp)\b/i.test(text))
+    faults.push('the picture holds a raster image or a screenshot: draw it as svg shapes');
+  if (/<(animate|animateTransform|animateMotion|set)\b/i.test(text) || /@keyframes|animation\s*:/i.test(text)) faults.push('the picture moves: a note shows a still drawing, never a recording');
+  return faults;
+}
+
+// The svg with its scripts and handlers taken out and its ids made unique to its card, so six pictures share one page.
+export function inlined(svg, key) {
+  return String(svg).replace(/<script[\s\S]*?<\/script>/gi, '').replace(/\son\w+\s*=\s*("[^"]*"|'[^']*')/gi, '')
+    .replace(/<\?xml[^>]*>|<!DOCTYPE[^>]*>/gi, '')
+    .replace(/\bid="([^"]+)"/g, `id="${key}-$1"`).replace(/url\(#([^)]+)\)/g, `url(#${key}-$1)`).replace(/href="#([^"]+)"/g, `href="#${key}-$1"`);
+}
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+// The What's new page with these notes, in order, two cards a row on a wide window.
+export function page(notes) {
+  const card = (n, i) => `<li class="wn-card" data-i="${i}"><div class="wn-stage">${n.svg ? inlined(n.svg, `n${i}`) : ''}</div>
+<div class="wn-txt"><h3>${esc(n.title)}</h3><p>${esc(n.sentence)}</p><div class="wn-foot"><span>0.0.0</span><button type="button">Show me</button></div></div></li>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>What's new</title><style>
+*{box-sizing:border-box} html,body{margin:0;background:#0f1011;color:#e6e6e6;font:14px/1.5 -apple-system,"Segoe UI",Inter,sans-serif}
+.wn-head{display:flex;gap:16px;align-items:baseline;padding:24px 24px 8px} .wn-head h1{margin:0;font-size:22px}
+.wn-body{padding:12px 24px 40px;max-width:1400px} .wn-body h2{margin:0 0 12px;font-size:15px}
+.wn-grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;align-items:stretch}
+@media (max-width:900px){.wn-grid{grid-template-columns:1fr}}
+.wn-card{display:flex;flex-direction:column;background:#141516;border:1px solid #23252a;border-radius:10px;overflow:hidden}
+.wn-stage{aspect-ratio:16/9.6;overflow:hidden;background:#0d1117 radial-gradient(#2a2c31 1px,transparent 1px) 0 0/16px 16px;border-bottom:1px solid #23252a}
+.wn-stage>svg{display:block;width:100%;height:100%}
+.wn-txt{display:flex;flex-direction:column;gap:6px;padding:16px;flex:1} .wn-txt h3{margin:0;font-size:17px} .wn-txt p{margin:0;color:#a4a9b2}
+.wn-foot{margin-top:auto;display:flex;justify-content:space-between;color:#8a8f98}
+</style></head><body><header class="wn-head"><a href="#">Back</a><h1>What's new</h1></header>
+<main class="wn-body"><section><h2>Dec 12 <span>0.0.0</span></h2><ul class="wn-grid">${notes.map(card).join('\n')}</ul></section></main>
+<div id="app-controls" hidden>${read('docs/design/app-controls.html')}</div></body></html>`;
+}
+
+// Runs in the page: the facts of each card at the current width. Colours are read as the browser computes them, so a
+// colour given as an attribute, a style or a stylesheet, by name, hex, rgb or hsl, reads the same.
+function measure() {
+  const rgba = s => { const m = /rgba?\(([^)]+)\)/.exec(s || ''); if (!m) return null; const [r, g, b, a = 1] = m[1].split(/[\s,/]+/).filter(Boolean).map(Number); return { r, g, b, a }; };
+  const hsl = ({ r, g, b }) => {
+    const x = [r, g, b].map(v => v / 255), max = Math.max(...x), min = Math.min(...x), l = (max + min) / 2, d = max - min;
+    const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+    let h = 0; if (d) h = max === x[0] ? ((x[1] - x[2]) / d) % 6 : max === x[1] ? (x[2] - x[0]) / d + 2 : (x[0] - x[1]) / d + 4;
+    return { h: (h * 60 + 360) % 360, s, l };
+  };
+  // The app's status green and red and the Outcome Factory mark: colours the guide lets a drawing use beside its one accent.
+  const KEPT = [[120, 183, 120], [224, 131, 95], [139, 139, 245]];
+  const kept = c => KEPT.some(k => Math.abs(k[0] - c.r) + Math.abs(k[1] - c.g) + Math.abs(k[2] - c.b) <= 12);
+  const chroma = c => { const { s, l } = hsl(c); return s >= 0.25 && l > 0.12 && l < 0.92; };
+  const lit = c => c && c.a > 0.2 && ((chroma(c) && !kept(c)) || hsl(c).l >= 0.6);
+  const SHAPES = 'rect,circle,ellipse,line,polyline,polygon,path,text,use,image';
+  const closed = el => /^(rect|circle|ellipse|polygon)$/.test(el.localName) || (el.localName === 'path' && /z\s*$/i.test(el.getAttribute('d') || ''));
+  const hidden = el => el.closest('defs,pattern,clipPath,mask,marker,symbol') || getComputedStyle(el).display === 'none' || getComputedStyle(el).visibility === 'hidden';
+  const out = [];
+  for (const card of document.querySelectorAll('.wn-card')) {
+    const c = card.getBoundingClientRect(), svg = card.querySelector('.wn-stage > svg');
+    const f = { i: Number(card.dataset.i), top: Math.round(c.top), height: c.height, faults: [] };
+    out.push(f);
+    if (!svg) continue;
+    const box = svg.getBoundingClientRect(), vb = svg.viewBox.baseVal;
+    const W = vb && vb.width ? vb.width : box.width, H = vb && vb.height ? vb.height : box.height;
+    const k = Math.min(box.width / W, box.height / H), x0 = box.left + (box.width - W * k) / 2, y0 = box.top + (box.height - H * k) / 2;
+    const unit = r => ({ x0: (r.left - x0) / k, y0: (r.top - y0) / k, x1: (r.right - x0) / k, y1: (r.bottom - y0) / k });
+    const drawn = [...svg.querySelectorAll(SHAPES)].filter(el => !hidden(el)).map(el => ({ el, u: unit(el.getBoundingClientRect()) }))
+      .filter(({ u }) => u.x1 - u.x0 > 0 || u.y1 - u.y0 > 0);
+    // Text size on this card.
+    let small = Infinity;
+    for (const t of svg.querySelectorAll('text,tspan,textPath')) {
+      if (hidden(t) || ![...t.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
+      const m = t.getScreenCTM(); if (!m) continue;
+      small = Math.min(small, parseFloat(getComputedStyle(t).fontSize) * Math.hypot(m.a, m.b));
+      const fam = getComputedStyle(t).fontFamily;
+      if (/mono|menlo|consolas|courier|monaco/i.test(fam) || /^\s*[$❯#>]\s/.test(t.textContent)) f.terminal = true;
+    }
+    f.textPx = small === Infinity ? null : Math.round(small * 100) / 100;
+    if (svg.querySelector('image,feImage,foreignObject,video,img,canvas')) f.raster = true;
+    // Colours, rings and lit boxes.
+    const accents = [];
+    const paints = [...svg.querySelectorAll(`${SHAPES},tspan,stop`)].filter(el => el.localName === 'stop' || !hidden(el));
+    for (const el of paints) {
+      const s = getComputedStyle(el);
+      for (const v of el.localName === 'stop' ? [s.stopColor] : [s.fill, s.stroke]) {
+        const col = rgba(v); if (!col || col.a === 0 || !chroma(col) || kept(col)) continue;
+        const { h } = hsl(col);
+        if (!accents.some(a => Math.min(Math.abs(a - h), 360 - Math.abs(a - h)) <= 24)) accents.push(h);
+      }
+      if (s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0) f.ring = true;
+    }
+    f.accents = accents.length;
+    for (const { el, u } of drawn) {
+      if (!closed(el) || u.x1 - u.x0 < 12 || u.y1 - u.y0 < 12) continue;
+      const s = getComputedStyle(el), op = parseFloat(s.opacity) * parseFloat(s.fillOpacity);
+      const fill = rgba(s.fill), stroke = rgba(s.stroke);
+      const encloses = drawn.some(o => o.el !== el && !el.contains(o.el) && !o.el.contains(el) && o.u.x0 >= u.x0 && o.u.y0 >= u.y0 && o.u.x1 <= u.x1 && o.u.y1 <= u.y1);
+      if (!encloses) continue;
+      const open = !fill || fill.a * op <= 0.25;
+      if (open && parseFloat(s.strokeWidth) > 0 && lit(stroke ? { ...stroke, a: stroke.a * parseFloat(s.strokeOpacity) } : null)) f.ring = true;
+      if (fill && chroma(fill) && !kept(fill) && fill.a * op < 0.6 && fill.a * op > 0) f.ring = true;
+    }
+    // Room on the dot grid: the drawing's bounds, less a background that fills the picture.
+    const parts = drawn.filter(({ u }) => !(u.x1 - u.x0 >= W * 0.9 && u.y1 - u.y0 >= H * 0.9)).map(d => d.u);
+    if (parts.length) {
+      const b = { x0: Math.min(...parts.map(p => p.x0)), y0: Math.min(...parts.map(p => p.y0)), x1: Math.max(...parts.map(p => p.x1)), y1: Math.max(...parts.map(p => p.y1)) };
+      f.room = { left: b.x0, top: b.y0, right: W - b.x1, bottom: H - b.y1 };
+    }
+  }
+  const ctl = document.getElementById('app-controls');
+  const steps = JSON.parse(document.body.dataset.steps || '[]');
+  return { cards: out, missing: steps.filter(t => { try { return !ctl.querySelector(t); } catch { return true; } }) };
+}
+
+// The faults of one card's facts at one width, as sentences.
+export function cardFaults(f, width) {
+  const at = `at ${width} px`, faults = [];
+  if (f.raster) faults.push('the picture holds a raster image or a screenshot: draw it as svg shapes');
+  if (f.terminal) faults.push('the picture shows a terminal or a command line (monospace text or a prompt)');
+  if (f.ring) faults.push('the picture has an outline, ring or lit box round its focus: draw the focus in the accent colour instead');
+  if (f.accents > 1) faults.push(`the picture uses ${f.accents} accent colours: keep one (amber), with the app's greys and status colours`);
+  if (f.textPx != null && f.textPx < MIN_TEXT_PX) faults.push(`text in the picture is ${f.textPx} px ${at}: it needs at least ${MIN_TEXT_PX} px on the smallest card`);
+  if (f.room) {
+    const edges = Object.entries(f.room), bled = edges.filter(([, v]) => v <= 0.5).map(([e]) => e);
+    if (bled.length > 1) faults.push(`the drawing bleeds off ${bled.length} edges (${bled.join(', ')}): it may bleed off one edge only`);
+    const tight = edges.filter(([, v]) => v > 0.5 && v < ROOM).map(([e, v]) => `${e} ${Math.round(v)}`);
+    if (tight.length) faults.push(`the drawing has no room on the dot grid (${tight.join(', ')}): leave at least ${ROOM} on each edge that does not bleed`);
+  } else if (f.textPx == null) faults.push('the picture draws nothing');
+  return faults;
+}
+
+// Finds Chrome: CHROME, the macOS app, or a Chrome or Chromium on the PATH.
+export function chromePath(env = process.env) {
+  if (env.CHROME) return env.CHROME;
+  const mac = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (existsSync(mac)) return mac;
+  for (const dir of String(env.PATH ?? '').split(delimiter)) for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'])
+    if (dir && existsSync(join(dir, name))) return join(dir, name);
+  return null;
+}
+
+// Headless Chrome driven over its debugging socket (Node's own WebSocket): load the page, then read measure() at each width.
+export async function render(html, steps, { chrome = chromePath(), widths = WIDTHS } = {}) {
+  if (!chrome) throw new Error('no Chrome found: set CHROME to its path');
+  const dir = mkdtempSync(join(tmpdir(), 'note-check-'));
+  const file = join(dir, 'page.html');
+  writeFileSync(file, html.replace('<body>', `<body data-steps="${esc(JSON.stringify(steps))}">`));
+  // Ubuntu 24.04 runners refuse Chrome's own sandbox; the page is a local file with the picture's scripts taken out.
+  const flags = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', '--remote-debugging-port=0',
+    `--user-data-dir=${join(dir, 'profile')}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), 'about:blank'];
+  const proc = spawn(chrome, flags, { stdio: ['ignore', 'ignore', 'pipe'] });
+  try {
+    const browser = await new Promise((ok, fail) => {
+      let err = '';
+      const t = setTimeout(() => fail(new Error(`Chrome did not start: ${err.slice(-300)}`)), 30000);
+      proc.stderr.on('data', d => { err += d; const m = /DevTools listening on (ws:\/\/\S+)/.exec(err); if (m) { clearTimeout(t); ok(m[1]); } });
+      proc.on('exit', c => { clearTimeout(t); fail(new Error(`Chrome exited ${c}: ${err.slice(-300)}`)); });
+    });
+    const port = new URL(browser).port;
+    let tab = null;
+    for (let i = 0; i < 50 && !tab; i++) {
+      tab = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(t => t.type === 'page');
+      if (!tab) await new Promise(r => setTimeout(r, 100));
+    }
+    const ws = new WebSocket(tab.webSocketDebuggerUrl);
+    await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = () => fail(new Error('could not reach Chrome')); });
+    let id = 0; const wait = new Map(), events = new Map();
+    ws.onmessage = e => {
+      const m = JSON.parse(e.data);
+      if (m.id && wait.has(m.id)) { const [ok, fail] = wait.get(m.id); wait.delete(m.id); m.error ? fail(new Error(m.error.message)) : ok(m.result); }
+      else if (m.method && events.has(m.method)) events.get(m.method)();
+    };
+    const send = (method, params = {}) => new Promise((ok, fail) => { const i = ++id; wait.set(i, [ok, fail]); ws.send(JSON.stringify({ id: i, method, params })); });
+    const once = name => new Promise(r => events.set(name, r));
+    await send('Page.enable');
+    const result = {};
+    for (const width of widths) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      const loaded = once('Page.loadEventFired');
+      await send('Page.navigate', { url: pathToFileURL(file).href });
+      await loaded;
+      const r = await send('Runtime.evaluate', { expression: `(${measure})()`, returnByValue: true, awaitPromise: true });
+      if (r.exceptionDetails) throw new Error(`the page check failed: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+      result[width] = r.result.value;
+    }
+    ws.close();
+    return result;
+  } finally {
+    // Chrome writes its profile until it has exited, so the folder goes after the exit.
+    if (proc.exitCode === null) await new Promise(r => { proc.once('exit', r); proc.kill(); setTimeout(r, 5000).unref(); });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* a temporary folder the system clears */ }
+  }
+}
+
+// Every fault of these notes on the page, as "<title>: <fault>" lines; an empty list passes. Each note is
+// { title, sentence, svg, steps }; the benchmark notes are drawn beside them and held to the same checks.
+export async function check(notes, opts = {}) {
+  const all = [...notes, ...(opts.benchmarks ?? benchmarks())];
+  const faults = new Set();
+  const say = (n, text) => faults.add(`${n.title || 'The note'}: ${text}`);
+  for (const n of all) {
+    if (!n.title) say(n, 'the note has no title');
+    if (!n.sentence) say(n, 'the note has no sentence');
+    if (!n.svg) say(n, 'the note has no picture');
+    if (!n.steps?.length) say(n, 'the note has no walkthrough steps');
+    for (const f of n.svg ? sourceFaults(n.svg) : []) say(n, f);
+  }
+  const targets = [...new Set(all.flatMap(n => (n.steps ?? []).map(s => s.target)))];
+  const seen = await render(page(all), targets, opts);
+  for (const [width, { cards, missing }] of Object.entries(seen)) {
+    for (const f of cards) for (const text of cardFaults(f, width)) say(all[f.i], text);
+    const rows = Map.groupBy(cards, c => c.top);
+    for (const row of rows.values()) if (Math.max(...row.map(c => c.height)) - Math.min(...row.map(c => c.height)) > 1)
+      faults.add(`At ${width} px the cards in a row differ in height (${row.map(c => Math.round(c.height)).join(' and ')} px): every card in a row is the same height`);
+    for (const n of all) for (const s of n.steps ?? []) if (missing.includes(s.target)) say(n, `the step "${s.text}" marks "${s.target}", which is no control of the app (docs/design/app-controls.html)`);
+  }
+  return [...faults];
+}
+
+// A pull request's note as the check reads it: the picture read from the pull request's files (a path inside headDir)
+// or from its link. Null when the pull request carries no note to draw (a fix, or a feature only a developer feels).
+export async function noteFromBody(body, headDir) {
+  if (kindOf(body) !== 'feature') return null;
+  const n = noteOf(body);
+  if (n.none && !n.note && !n.title) return null;
+  let svg = null;
+  if (n.picture && PICTURE.test(n.picture)) {
+    if (/^https:\/\//.test(n.picture)) {
+      const r = await fetch(n.picture);
+      if (r.ok) svg = (await r.text()).slice(0, 2_000_000);
+    } else {
+      const root = realpathSync(headDir), p = resolve(root, n.picture);
+      if (p.startsWith(root + sep) && existsSync(p)) svg = readFileSync(realpathSync(p)).toString('utf8');
+    }
+  }
+  return { title: n.title, sentence: n.note, svg, steps: n.steps ? stepsOf(n.steps) ?? [] : [] };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const note = await noteFromBody(process.env.PR_BODY, process.env.HEAD_DIR ?? '.');
+  if (!note) { console.log('no note to check: a fix, or a feature only a developer feels'); process.exit(0); }
+  const faults = await check([note]);
+  if (faults.length) {
+    console.error(`The note fails the release note guide's checks (docs/design/illustrations.md), drawn at ${WIDTHS.join(', ')} px:\n${faults.map(f => `- ${f}`).join('\n')}`);
+    process.exit(1);
+  }
+  console.log(`the note passes the guide's checks at ${WIDTHS.join(', ')} px`);
+}

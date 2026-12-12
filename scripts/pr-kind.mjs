@@ -5,14 +5,11 @@
 // A feature also carries its note, in lines of the same body so the release finds it by pull request:
 //   Title: <2 to 6 words on what the user can now do>
 //   Note: <one sentence on what the user can now do>
-//   Motion: <a .gif, .mp4, .webm or .mov of it working: a path committed in the pull request, or a link>
-// or, when the motion could not be made,
-//   Still: <a .png, .jpg, .jpeg or .webp of it: a path or a link>
-//   Motion failed: <the reason>
-// or, in place of either, the drawn picture and the walkthrough the notes feed carries (docs/design/illustrations.md):
-//   Picture: <a drawn .svg, no motion: a path committed under .github/notes/ or a link>
+//   Picture: <a drawn .svg of it, no motion: a path committed under .github/notes/ or a link>
 //   Steps: <the walkthrough as one JSON list of {"target", "text", "until"?}: the control a step marks, what the step
 //          says, and the action that moves it on>
+// (docs/design/illustrations.md). No motion or still is asked for. The note check (scripts/note-check.mjs) then draws the
+// note on the What's new page and holds it to the guide's checks.
 // The gate check fails a feature without them, or with a title or note that breaks the checked rules of
 // docs/plain-writing.md (scripts/plain-note.mjs), such as a title the notes feed already holds. A feature only a developer
 // feels gives no note: one line "No note: <why>" in place of all of them (it stays in docs/changelog.md). A fix needs nothing.
@@ -22,7 +19,6 @@ import { pathToFileURL } from 'node:url';
 import { noteFaults, titleFaults } from './plain-note.mjs';
 
 export const KINDS = ['feature', 'fix'];
-export const MOTION = /\.(gif|mp4|webm|mov)$/i;
 export const STILL = /\.(png|jpe?g|webp)$/i;
 export const PICTURE = /\.svg$/i;
 
@@ -60,14 +56,9 @@ export function noteGap(body, { taken = [] } = {}) {
   if (!n.note) return 'This pull request is marked feature but has no note: add one line "Title: <2 to 6 words>" and one line "Note: <one sentence on what the user can now do>", or "No note: <why>" for a change only a developer feels.';
   const faults = [...titleFaults(n.title, taken), ...noteFaults(n.note)];
   if (faults.length) return `The note breaks the plain-writing guide (docs/plain-writing.md). ${faults.join(' ')}`;
-  if (n.picture || n.steps) {
-    if (!n.picture || !PICTURE.test(n.picture)) return 'This feature\'s picture is no drawn .svg: add "Picture: <a .svg, committed under .github/notes/ or a link>" beside its "Steps:" (docs/design/illustrations.md).';
-    if (!n.steps || !stepsOf(n.steps)) return 'This feature\'s walkthrough is no list of steps: add one line "Steps: [{"target": "<the control>", "text": "<what the step says>", "until": "<the action that moves it on, optional>"}]" beside its "Picture:".';
-    return null;
-  }
-  if (n.motion && MOTION.test(n.motion)) return null;
-  if (n.still && STILL.test(n.still) && n.reason) return null;
-  return 'This pull request is marked feature but has no motion: add "Motion: <a .gif, .mp4, .webm or .mov of the change working, committed under .github/notes/ or a link>", or, when the motion failed, "Still: <a .png, .jpg or .webp>" and "Motion failed: <the reason>", or a drawn "Picture: <a .svg>" with its walkthrough "Steps: [...]".';
+  if (!n.picture || !PICTURE.test(n.picture)) return 'This feature\'s note has no drawn picture: add "Picture: <a .svg, committed under .github/notes/ or a link>" (docs/design/illustrations.md). No motion or still is needed.';
+  if (!n.steps || !stepsOf(n.steps)) return 'This feature\'s note has no walkthrough: add one line "Steps: [{"target": "<the control>", "text": "<what the step says>", "until": "<the action that moves it on, optional>"}]" beside its "Picture:".';
+  return null;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

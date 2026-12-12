@@ -10,12 +10,7 @@ Kind: fix
 comment marks:
 Title: <2 to 6 words on what the user can now do>
 Note: <one plain sentence on what the user can now do: docs/plain-writing.md and docs/design/illustrations.md>
-Motion: <a .gif, .mp4, .webm or .mov of it working, committed under .github/notes/ or a link>
-or, when the motion failed:
-Still: <a .png, .jpg or .webp of it>
-Motion failed: <the reason>
-or, in place of either, the drawn picture and walkthrough the notes feed carries (docs/design/illustrations.md):
-Picture: <a drawn .svg of it, no motion, committed under .github/notes/ or a link>
+Picture: <a drawn .svg of it, committed under .github/notes/ or a link: docs/design/illustrations.md>
 Steps: [{"target": "<the control>", "text": "<what the step says>", "until": "<the action that moves it on, optional>"}]
 or, for a change only a developer feels (it stays in docs/changelog.md):
 No note: <why>

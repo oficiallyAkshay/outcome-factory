@@ -1,0 +1,16 @@
+<!-- The app's controls a walkthrough step may mark, as the app draws them (outcome-factory-web: web/card/view.js,
+     web/views/outcome.js, web/views/report.js, web/views/setup.js, web/views/graph-chrome.js), each in the states a step
+     can wait for. The note check (scripts/note-check.mjs) looks up each step's target in this markup: a target that marks
+     nothing here fails the check. A step that marks a control not listed yet adds that control's markup here, as the app
+     draws it, in the same pull request. -->
+<div class="oc" data-oc="OUT-1"><div class="oc-card"><div class="oc-hd"><div class="oc-id"></div><div class="oc-tt"></div></div></div></div>
+<div class="oc signed" data-oc="OUT-2"><div class="oc-card"></div></div>
+<div class="oc done"><div class="oc-card"></div></div>
+<aside class="gside pane rep"><div class="gside-tools"><button type="button" class="btn sm ghost gside-x" data-act="gside:close" aria-label="Close"></button></div>
+  <nav><a href="#" data-act="gtab:overview" aria-current="page">Overview</a><a href="#" data-act="gtab:needs">Needs you</a><a href="#" data-act="gtab:tickets">Tickets</a><a href="#" data-act="gtab:activity">Activity</a><a href="#" data-act="gtab:chat">Chat</a><a href="#" data-act="gtab:chat" aria-current="page">Chat</a></nav>
+</aside>
+<button type="button" class="tbtn gsign" data-act="gsign" aria-pressed="false">Stop sign</button>
+<button type="button" class="tbtn gsign on" data-act="gsign" aria-pressed="true">Stop sign</button>
+<div class="st-navs"><a href="#/setup" class="st-nav on" data-act="setup:general" aria-current="page">General</a><a href="#/setup" class="st-nav" data-act="setup:capacity">Capacity</a><a href="#/setup" class="st-nav" data-act="setup:streams">Work streams</a><a href="#/setup" class="st-nav" data-act="setup:statuses">Statuses</a><a href="#/setup" class="st-nav on" data-act="setup:statuses" aria-current="page">Statuses</a><a href="#/setup" class="st-nav" data-act="setup:tools">Tools</a></div>
+<div class="st-card"></div>
+<div class="st-card st-factory"></div>
