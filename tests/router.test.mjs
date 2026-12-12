@@ -298,7 +298,8 @@ test('a ticket with an open run is never started twice', () => {
     db.startRun({ id: 'r#1', ticket: 'r', job: 'build', ttl: 1000 });
     db.moveRun('r#1', ['running'], state);
     if (state === 'running') db.setStep('r#1', 'build/merged', 'waiting'); // a wait re-check: no slot, and still not started again
-    assert.deepEqual(plan(db, ALL(2)).map(p => p.ticket.id), ['x'], state);
+    // A stopped run (cancelling) holds its slot until its job has ended, so x waits too; r is never started again in any state.
+    assert.deepEqual(plan(db, ALL(2)).map(p => p.ticket.id), state === 'cancelling' ? [] : ['x'], state);
   }
 });
 
