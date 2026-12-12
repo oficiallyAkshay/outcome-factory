@@ -66,13 +66,23 @@ export function keyLines(db, { parentJob = REVIEW_JOB } = {}) {
 }
 
 // The titles and texts the engine changed, sent to the tracker. A ticket the tracker does not own (the app's) needs no send.
-// A send that fails is an alarm and is tried again on the next tick.
+// A send that fails is an alarm and is tried again on the next tick. A tracker that can read is read first: a title or text
+// changed there since the engine's copy (an edit between two ticks) is pulled and not written over; the next keyLines keys it.
 export async function sendKeys(db, tracker) {
   for (const name of db.kvKeys('send:')) {
     const [, what, id] = name.match(/^send:(title|body):(.+)$/) ?? [];
     const t = id ? db.ticket(id) : null, fn = tracker?.[what === 'title' ? 'setTitle' : 'updateBody'];
     if (t && fn && t.source === tracker.name) {
-      try { await fn.call(tracker, id, what === 'title' ? t.title : t.body); }
+      try {
+        if (tracker.read) {
+          const now = await tracker.read(id), was = (() => { try { return JSON.parse(db.kv(name)).was; } catch { return undefined; } })();
+          if (!now || (now[what] ?? null) !== was) {
+            if (now && now[what] !== undefined) db.upsertTicket({ id, source: t.source, [what]: now[what] });
+            db.kvDelete(name); db.clearAlarm(`keys:${id}`); continue;
+          }
+        }
+        await fn.call(tracker, id, t[what]);
+      }
       catch (e) { db.alarm({ key: `keys:${id}`, ticket: id, text: `could not write the line keys of ${id}: ${e.message ?? e}` }); continue; }
       db.clearAlarm(`keys:${id}`);
     }

@@ -76,6 +76,15 @@ test('a ticket filed under an outcome with no repo takes its Repository line, it
   assert.equal(s2[1].repo, 'web');
 });
 
+// The ticket that asked which repository it was for named it on its "Repository:" line, followed by its folder (2026-12-12).
+test('a Repository line followed by a folder or file list still names the repository', async () => {
+  for (const line of ['Repository: web, site/ (site/index.html, site/scenes/*).', 'Repository: `web` (the site folder)', 'Repository: web.']) {
+    const { db, tracker, seen } = world(null);
+    await fileChild(db, { tracker }, 'G', { key: 'a', title: 'First', body: `Do it.\n${line}`, line: 1 });
+    assert.equal(seen[0].repo, 'web', line);
+  }
+});
+
 test('Linear setRepo makes a missing repo: label and puts it in place of another repo: label', async () => {
   const calls = [];
   const fetchImpl = async (url, init) => {

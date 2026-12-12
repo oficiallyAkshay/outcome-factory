@@ -83,7 +83,7 @@ export function linear({
 
   const api = {
     include: ids => scope.include(ids),
-    name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
+    name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob, repoFallback: id => teamRepos[teamOfId(id)] ?? null,
     toTicket(i) {
       const blocks = i.inverseRelations.nodes.filter(r => r.type === 'blocks'), blockers = blocks.map(r => r.issue.identifier), closedBlockers = blocks.filter(r => ['completed', 'canceled'].includes(r.issue.state?.type)).map(r => r.issue.identifier); // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)
       const gone = !!(i.archivedAt || i.removed);
@@ -242,7 +242,7 @@ export function linear({
     async read(id) { const i = (await gql(`query($id:String!){issue(id:$id){${FIELDS} attachments(first:50){nodes{url createdAt}}}}`, { id }))?.issue; lastState.set(id, i?.state ?? null); return i ? api.toTicket(i) : null; },
     // The stop comment goes through `this`, so a wrapper on comment (the outbound screen) sees it.
     push(db) {
-      return pushStages({ db, name: 'linear', out: map.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, read: api.read, comment: (...a) => this.comment(...a),
+      return pushStages({ db, name: 'linear', out: map.out, intentOut: DEFAULT_STATES.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, read: api.read, comment: (...a) => this.comment(...a),
         statusOf: async id => (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name, inBacklog: async id => { if (!lastState.has(id)) await api.read(id); return isBacklog(lastState.get(id)); } });
     },
   };

@@ -4,13 +4,16 @@ A tracker holds what a ticket **is**: its title, text, parent, blockers and orde
 what a ticket **does**: its stage, lane, runs, questions and answers. A tracker adapter carries
 the first into the engine as events, and carries the engine's stage changes, questions and answers back out
 as comments. It never reads a comment: a question is answered in the app or in chat, never on the tracker. It never rewrites a ticket's title or text, except to tick a met Done-when line's checkbox and to write
-line keys: a key at the end of each Done-when line of an outcome, and the key of the line a child serves in its title.
+line keys: a key at the end of each Done-when line of an outcome, and the key of the line a child serves in its title. Before it writes a key it reads the ticket (`read`): a title or text changed in the tracker since the engine's copy is
+kept and pulled, never written over.
 
 `local.mjs` is the default: with no tracker set (or `"kind": "local"`), tickets live in the engine's own
 database, `create` files `<parent>-<n>` under the parent, and `comment` keeps the text as a finding entry.
 A person adds a goal with `outcome-factory goal` or `POST /api/goals`.
 
-`linear.mjs` is the first outside adapter. A GitHub Issues or Jira adapter follows the same shape.
+`linear.mjs` is the first outside adapter. `github-issues.mjs` (alpha) reads one GitHub repository's issues: only an open issue
+labeled `ready` starts, parents are sub-issues and blockers are issue dependencies; its setup page is
+[docs/github-issues.md](../../docs/github-issues.md). A Jira adapter follows the same shape.
 
 `core.mjs` is the shared tracker core: what every outside tracker does the same way, written once. An adapter keeps
 only what is its tracker's own.
@@ -49,7 +52,7 @@ only what is its tracker's own.
    passes the same cases: exact fields, the size limit, and the same behaviour tests. The local board skips the
    tracker-only cases (pull, read position, rate limit, push).
 6. Keep the adapter at most 250 lines (`MAX_ADAPTER_LINES`; the contract test checks it). Code past that is
-   tracker-neutral: move it into `core.mjs`. Linear fits in about 240.
+   tracker-neutral: move it into `core.mjs`. Linear fits in about 240, GitHub Issues in about 180.
 7. Wire the kind in `src/engine.mjs` and the config schema (`schemas/config.json`, `tracker.kind`).
 
 ## The interface

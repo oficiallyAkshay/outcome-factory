@@ -110,7 +110,7 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   const tracker = cfg?.adapters.tracker;
   if (!tracker || tracker.kind === 'local') line('tracker key', true, 'local board: tickets live in the work database');
   else {
-    const name = `${tracker.kind.toUpperCase()}_API_KEY`;
+    const name = tracker.kind === 'github-issues' ? 'GITHUB_TOKEN' : `${tracker.kind.toUpperCase()}_API_KEY`;
     let key = tracker.apiKey;
     key ||= env[name];
     line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `export ${name}`);

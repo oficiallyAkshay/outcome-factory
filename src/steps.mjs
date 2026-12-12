@@ -7,7 +7,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
-import { screenChildren, fileChild } from './child.mjs';
+import { screenChildren, fileChild, repoFrom } from './child.mjs';
 import { fileTree } from './outcome-file.mjs';
 import { withKey } from './stage.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers } from './filing.mjs';
@@ -418,6 +418,16 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     return { verdict: 'more', made: [], keepOpen: true };
   }
   const kept = r.tickets.filter(t => !waitsOnPick(t));
+  // Every work ticket it files must have a repository the engine can name (owner, 2026-12-11): an outcome over several repositories
+  // has none to lend, and a ticket filed with none never starts and comes back to the owner as a question. So the review names it.
+  if (rules.repos?.length) {
+    const outcomeJob = adapters.tracker?.parentJob ?? 'review', lent = adapters.tracker?.repoFallback?.(ticket.id) ?? null;
+    const kids = db.children(ticket.id);
+    const bare = kept.map((t, i) => [t, i + 1]).filter(([t]) => t.kind !== 'gate' && (t.job ?? adapters.tracker?.defaultJob ?? 'build') !== outcomeJob
+      && !(rules.repos.includes(t.repo) || repoFrom({ body: t.body, line: t.line }, ticket, kids, rules.repos) || lent));
+    if (bare.length) throw reask(`${bare.length} new ticket${bare.length > 1 ? 's name' : ' names'} no repository`,
+      `This outcome has no repository of its own, so each ticket you file needs "repo". Ticket${bare.length > 1 ? 's' : ''} ${bare.map(([, n]) => n).join(', ')} ${bare.length > 1 ? 'have' : 'has'} none. Give each one "repo", one of: ${rules.repos.join(', ')}. Split a ticket that needs two.`);
+  }
   screenChildren(db, rules.screen, ticket.id, kept);
   const ids = [], at = new Map();
   for (const [i, t] of r.tickets.entries()) {

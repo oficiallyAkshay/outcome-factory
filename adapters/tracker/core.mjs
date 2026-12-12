@@ -49,8 +49,9 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', skipTitles =
 // One HTTP door to the tracker with its rate limit. A rate limit never sleeps the caller (the loop or a job): the call
 // fails at once with the retry time, kept here, and every call before that time fails the same way without going out.
 // When the budget is nearly gone the retry time is the reset; on a rate-limit answer it is the reset, else `waitMs`.
+// `resetScale` turns the reset header into milliseconds (GitHub sends seconds).
 export function limitedClient({ name, url, headers = {}, fetchImpl = fetch, now = Date.now, minRemaining = 5, waitMs = 60_000, timeoutMs = 30_000,
-  remainingHeader, resetHeader, isLimited = r => r.status === 429, errorsOf = () => null }) {
+  remainingHeader, resetHeader, resetScale = 1, isLimited = r => r.status === 429, errorsOf = () => null }) {
   const limit = { remaining: null, reset: null, retryAt: null };
   const limited = () => Object.assign(new Error(`${name}: rate limit, retry at ${new Date(limit.retryAt).toISOString()}`), { retryAt: limit.retryAt });
   return async function request(body) {
@@ -61,7 +62,7 @@ export function limitedClient({ name, url, headers = {}, fetchImpl = fetch, now 
     if (r.headers?.get) {
       const rem = r.headers.get(remainingHeader), reset = r.headers.get(resetHeader);
       if (rem !== null) limit.remaining = Number(rem);
-      if (reset !== null) limit.reset = Number(reset);
+      if (reset !== null) limit.reset = Number(reset) * resetScale;
     }
     const j = await r.json().catch(() => ({}));
     if (isLimited(r, j)) { limit.remaining = 0; limit.retryAt = limit.reset > now() ? limit.reset : now() + waitMs; throw limited(); }
@@ -185,7 +186,10 @@ export const isBacklog = s => !/triage/i.test(s?.name ?? '') && (s?.type === 'ba
 // Last, the intents the engine owes the tracker (OWED_INTENT, src/stage.mjs) are written the same way.
 // Behind a stop sign no status changes: after that first read, a ticket in Backlog (`inBacklog(id)`) or held by a sign (src/sign.mjs)
 // gets nothing written, except Done after a merge; the write stays owed and is checked again on each push.
-export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comment, statusOf, read = null, inBacklog = null, scopeOf = () => '' }) {
+// An owed intent is the owner's own answer (parked tickets he said to do now, a done ticket taken back): it is written even to a
+// ticket in Backlog, since lifting the park is the point, and with `intentOut` (the adapter's default statuses) when the config
+// maps that stage to null. One it still has no status for stays owed with an alarm; it is never dropped in silence.
+export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'now', moveTo, comment, statusOf, read = null, inBacklog = null, scopeOf = () => '' }) {
   const stored = db.kv(`${name}:pushed`) ?? undefined;
   const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : db.entrySeq());
   const keep = n => db.kv(`${name}:pushed`, n);
@@ -201,14 +205,14 @@ export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comm
   const held = id => reads.get(id) ?? db.ticket(id)?.intent;
   const owe = id => { if (db.kv(`${owed}${id}`) === null) db.kv(`${owed}${id}`, 1); };
   // Returns false when the write waits behind a stop sign (it stays owed).
-  const move = async (id, status) => {
+  const move = async (id, status, owned = false) => {
     const now = read ? await read(id) : null;
     if (now && held(id) && now.intent !== held(id)) {
       apply(id, now);
       db.addEntry({ ticket: id, kind: 'note', key: `kept:${id}:${status}:${Date.now()}:${n}`, body: { text: `The owner moved this ticket in the tracker since the last read. That status is kept: "${status}" is not written.` } });
       return true;
     }
-    if (statusKey(status) !== statusKey(out.done) && ((db.ticket(id) && signOf(db.ticket(id), x => db.ticket(x), x => db.children(x))) || await inBacklog?.(id))) { owe(id); return false; }
+    if (statusKey(status) !== statusKey(out.done) && ((db.ticket(id) && signOf(db.ticket(id), x => db.ticket(x), x => db.children(x))) || (!owned && await inBacklog?.(id)))) { if (!owned) owe(id); return false; }
     if (!await moveTo(id, status)) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${scopeOf(id)}:${status}`, body: { error: `${name}: team ${scopeOf(id)} has no workflow state "${status}": map it in states.out` } });
     else if (read) apply(id, await read(id));
     return true;
@@ -244,8 +248,11 @@ export async function pushStages({ db, name, out, pushFrom = 'now', moveTo, comm
     const id = k.slice(OWED_INTENT.length), want = db.kv(k), t = db.ticket(id);
     if (t && t.source !== name) continue;
     try {
-      const status = out[STAGE_OF_INTENT[want]];
-      if (t && status && held(id) !== want && !await move(id, status)) continue; // owed until the sign is off
+      const status = out[STAGE_OF_INTENT[want]] ?? intentOut[STAGE_OF_INTENT[want]];
+      if (t && held(id) !== want) {
+        if (!status) throw new Error('no tracker status is mapped for it');
+        if (!await move(id, status, true)) continue; // owed until the sign is off
+      }
       db.kvDelete(k); db.clearAlarm(`owed:${id}`);
     } catch (err) { db.alarm({ key: `owed:${id}`, ticket: id, text: `${name}: could not write the ${want} status: ${err.message ?? err}` }); }
   }

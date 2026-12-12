@@ -1,0 +1,50 @@
+# GitHub Issues as the board
+
+The engine can use one GitHub repository's issues as its tickets. The adapter is in alpha.
+
+## Set it up
+
+1. Make a token that can read and write issues of the repository: a fine-grained token with **Issues: read and
+   write** on that repository. The engine reads it from `GITHUB_TOKEN`, or from `apiKey` in the config.
+2. Put the tracker in the config:
+
+   ```json
+   "adapters": {
+     "tracker": { "kind": "github-issues", "repo": "owner/name", "team": "GH" }
+   }
+   ```
+
+   `repo` is the repository that holds the issues. `team` is the ticket id prefix: issue 12 is ticket `GH-12`
+   (default `GH`). `readyLabel` names the start label (default `ready`). `teamRepos` (`{ "GH": "app" }`) names the
+   repository a ticket with no `repo:` label is built in.
+3. Run `outcome-factory doctor`. The `tracker key` line says whether the token is found.
+
+## How issues map to tickets
+
+| On GitHub | In the engine |
+| --- | --- |
+| Open, labeled `ready` | Open: the engine starts it |
+| Open, no `ready` label | Held: never started. An outcome here holds every ticket under it |
+| Closed as completed | Done |
+| Closed as not planned, or as a duplicate | Cancelled |
+| Sub-issue | A ticket under its parent; a parent is an outcome, and the engine reviews it |
+| "Blocked by" link (issue dependency) | A blocker |
+| `job:<name>`, `repo:<name>`, `role:<name>` labels | The ticket's job, repository and roles |
+
+The engine closes an issue as completed when its work is done, and as not planned when it stops the work. To start
+a stopped issue again, reopen it with the `ready` label. A ticket the engine files gets the `ready` label, unless it
+files it parked. The engine makes a missing label in the repository.
+
+Questions, answers and stop reasons go to the issue as comments. The engine never reads a comment: answer a question
+in the app or in chat. Each comment starts with a hidden mark, so a repeated post edits the same comment.
+
+The engine reads the repository every 30 seconds by default (`pullEverySeconds` changes it), and reads all issues
+once every 15 minutes.
+
+## Not supported
+
+- Webhooks: the engine polls.
+- A parent issue or a blocker in another repository is not read.
+- The `outcomes` list of a scoped install: every issue in the repository is in scope.
+- Sort order: GitHub issues have none, so an older issue goes first.
+- A create whose answer is lost on the network can file the issue twice: GitHub takes no client id for a new issue.
