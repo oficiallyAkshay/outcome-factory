@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384" width="640" height="384" role="img" aria-label="A Mac notification from Outcome Factory that asks to send one fault report, with Send">
+<title>A Mac notification from Outcome Factory that asks to send one fault report, with Send</title>
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(255,255,255,.08)"/></pattern>
+<filter id="lift" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity=".5"/></filter></defs>
+<rect width="640" height="384" fill="#0D1117"/><rect width="640" height="384" fill="url(#dots)"/>
+<g font-family="Inter, -apple-system, Segoe UI, sans-serif">
+<rect x="104.5" y="124.5" width="432" height="104" rx="18" fill="#1f2024" stroke="#34343A" filter="url(#lift)"/><g transform="translate(124 150) scale(0.75)"><g fill="none" stroke="#8b8bf5" stroke-linecap="round"><path d="M8.07 21.84 A26 26 0 1 1 8.07 42.16" stroke-width="5"/><path d="M14.62 25.67 A18.5 18.5 0 1 1 14.62 38.33" stroke-width="4.5"/><path d="M21.00 28.64 A11.5 11.5 0 1 1 21.00 35.36" stroke-width="4"/></g><circle fill="#8b8bf5" cx="32" cy="32" r="5"/></g><text x="188" y="166" font-size="15" font-weight="600" fill="#F7F8F8">Outcome Factory</text><text x="188" y="192" font-size="15" font-weight="400" fill="#A4A9B2">Send a report so it gets fixed?</text><line x1="440" x2="440" y1="125" y2="228" stroke="#34343A"/><line x1="441" x2="536" y1="176" y2="176" stroke="#34343A"/><text x="488" y="157" font-size="15" font-weight="600" fill="#E0A458" text-anchor="middle">Send</text><text x="488" y="209" font-size="15" font-weight="400" fill="#A4A9B2" text-anchor="middle">Close</text>
+</g>
+</svg>

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384" width="640" height="384" role="img" aria-label="A frame back on the graph with its cards after Cmd+Z">
+<title>A frame back on the graph with its cards after Cmd+Z</title>
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(255,255,255,.08)"/></pattern>
+<filter id="lift" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity=".5"/></filter></defs>
+<rect width="640" height="384" fill="#0D1117"/><rect width="640" height="384" fill="url(#dots)"/>
+<g font-family="Inter, -apple-system, Segoe UI, sans-serif">
+<rect x="56.5" y="52.5" width="380" height="236" rx="12" fill="#121417" stroke="#2c2e33"/><rect x="78" y="74" width="70" height="10" rx="5" fill="#454850"/><rect x="80.5" y="104.5" width="150" height="70" rx="8" fill="#18191b" stroke="#34343A"/>
+<rect x="92" y="116" width="34" height="6" rx="3" fill="#2a2c31"/><rect x="92" y="128" width="100" height="9" rx="4.5" fill="#454850"/>
+<rect x="92" y="149" width="60" height="6" rx="3" fill="#2a2c31"/><rect x="160" y="146" width="12" height="12" rx="3" fill="#78B778"/><path transform="translate(160 146)" d="M2.5 6.2l2.2 2.2 4.8-4.9" fill="none" stroke="#0f1011" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><rect x="176" y="146" width="12" height="12" rx="3" fill="#2a2c31"/>
+<rect x="92" y="163" width="50" height="6" rx="3" fill="#2a2c31"/><rect x="160" y="160" width="12" height="12" rx="3" fill="#2a2c31"/><rect x="80.5" y="196.5" width="150" height="70" rx="8" fill="#18191b" stroke="#34343A"/>
+<rect x="92" y="208" width="34" height="6" rx="3" fill="#2a2c31"/><rect x="92" y="220" width="100" height="9" rx="4.5" fill="#454850"/>
+<rect x="92" y="241" width="60" height="6" rx="3" fill="#2a2c31"/><rect x="160" y="238" width="12" height="12" rx="3" fill="#78B778"/><path transform="translate(160 238)" d="M2.5 6.2l2.2 2.2 4.8-4.9" fill="none" stroke="#0f1011" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><rect x="176" y="238" width="12" height="12" rx="3" fill="#2a2c31"/>
+<rect x="92" y="255" width="50" height="6" rx="3" fill="#2a2c31"/><rect x="160" y="252" width="12" height="12" rx="3" fill="#2a2c31"/><rect x="262.5" y="150.5" width="150" height="70" rx="8" fill="#18191b" stroke="#34343A"/>
+<rect x="274" y="162" width="34" height="6" rx="3" fill="#2a2c31"/><rect x="274" y="174" width="100" height="9" rx="4.5" fill="#454850"/>
+<rect x="274" y="195" width="60" height="6" rx="3" fill="#2a2c31"/><rect x="342" y="192" width="12" height="12" rx="3" fill="#78B778"/><path transform="translate(342 192)" d="M2.5 6.2l2.2 2.2 4.8-4.9" fill="none" stroke="#0f1011" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><rect x="358" y="192" width="12" height="12" rx="3" fill="#2a2c31"/>
+<rect x="274" y="209" width="50" height="6" rx="3" fill="#2a2c31"/><rect x="342" y="206" width="12" height="12" rx="3" fill="#2a2c31"/><rect x="460.5" y="236.5" width="56" height="56" rx="10" fill="#1d1f23" stroke="#34343A" filter="url(#lift)"/><text x="488" y="274" font-size="24" font-weight="400" fill="#E0A458" text-anchor="middle">⌘</text><rect x="528.5" y="236.5" width="56" height="56" rx="10" fill="#1d1f23" stroke="#34343A" filter="url(#lift)"/><text x="556" y="273" font-size="22" font-weight="600" fill="#E0A458" text-anchor="middle">Z</text>
+</g>
+</svg>

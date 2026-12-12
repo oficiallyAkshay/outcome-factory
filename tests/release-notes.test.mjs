@@ -249,6 +249,26 @@ for (const version of ['0.32.0', '0.31.1'])
       assert.deepEqual(asset, { path: `docs/design/illustrations/${file}`, name: `note-${e.version}-${file}` });
       assert.ok(existsSync(new URL(`../${asset.path}`, import.meta.url)), asset.path);
     }
-    assert.deepEqual(r.assets.length, 5);
+    assert.equal(r.assets.filter(a => bench.some(b => a.path === `docs/design/illustrations/${b.picture}`)).length, 5);
     assert.deepEqual(new Set(drawn.map(e => e.picture.split('/').pop().replace(/^note-[\d.]+-/, ''))), new Set(bench.map(n => n.picture)));
   });
+
+// Every note the guide keeps from 0.12.0 on, carried or a new app note (144 and 151), carries a drawn picture and a
+// walkthrough: the release uploads each picture as its own asset. A note the guide forbids is dropped, never drawn.
+test('the 0.32.0 release gives every kept note from 0.12.0 on, app notes 144 and 151 included, a drawn SVG picture and steps', () => {
+  const notes = [frames, whatsNew, undo], message = sha => notes.find(n => n.sha === sha).message;
+  const r = buildRelease({ repo: 'o/r', version: '0.32.0', date: '2026-12-12', feed: published31, exists: existsSync,
+    appPulls: appNotes(notes, '2026-12-12T18:15:38Z', message) });
+  assert.deepEqual(validate('notes', r.feed), []);
+  const kept = r.feed.entries.filter(e => atLeast(e.version, '0.12.0'));
+  assert.ok(kept.length >= 13, `${kept.length} kept notes`);
+  for (const e of kept) {
+    assert.match(e.picture ?? '', /^https:\/\/github\.com\/o\/r\/releases\/download\/v0\.32\.0\/note-[\d.]+-[\w-]+\.svg$/, `${e.version} ${e.title} has a drawn picture`);
+    assert.ok(e.steps?.length, `${e.version} ${e.title} has walkthrough steps`);
+    const asset = r.assets.find(a => e.picture.endsWith(`/${a.name}`));
+    assert.ok(asset && existsSync(new URL(`../${asset.path}`, import.meta.url)), `${e.title}: its picture ${asset?.path} is committed`);
+  }
+  assert.equal(new Set(kept.map(e => e.picture.replace(/.*\/note-[\d.]+-/, ''))).size, kept.length, 'each note has its own picture');
+  for (const title of ['See live impact numbers', 'Use 1Password items in steps', 'Set slots per work stream'])
+    assert.ok(!kept.some(e => e.title === title), `${title} is cut: a repeat, or a change only a developer feels`);
+});
