@@ -3,6 +3,7 @@
   "host": "https://us.posthog.com",
   "days": 7,
   "lookMinutes": 240,
+  "repos": { "engine": "outcome-factory-engine", "app": "outcome-factory-app", "appPlaces": ["mac/", "web/"], "summary": "Where a fix goes, by its code place: a cause file under an app place is the app's; with no cause file, the side that sent or caused it." },
   "fields": { "key": "read key", "project": "project id" },
   "detectOnly": [
     { "file": "src/faults.mjs", "summary": "the fault code itself: the loop, stuck, idle and slow detectors" },

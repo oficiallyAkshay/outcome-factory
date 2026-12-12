@@ -49,7 +49,8 @@ export function shapeFaults(r, count = Infinity) {
   return out;
 }
 
-// The findings of a look (`seen`: { fingerprint, measure, title, detail, state }, where state is the version or state it was seen on).
+// The findings of a look (`seen`: { fingerprint, measure, title, detail, state, impact? }, where state is the version or state it was
+// seen on and impact the real { installs, events } so far).
 // Each is kept per outcome by its fingerprint, the stable id a look gives the same finding each time (the model is the hidden marker
 // of Ensemble's usage triage). Its state: new (not asked yet), asked, fixing (its fix ticket is open), fixed, skipped or dropped.
 export const FINDING_STATES = ['new', 'asked', 'fixing', 'fixed', 'skipped', 'dropped'];
@@ -65,7 +66,7 @@ export function containsFix(state, fixedIn) {
 }
 
 // Keep a look's findings and return the fingerprints due a question: a new one, a fixed one seen on a state that holds the fix,
-// a skipped one at twice its measure at the skip. One asked, fixing or dropped is never due, however many looks see it.
+// a skipped one at twice its measure at the skip, or, when it has an impact, at twice its installs or twice its events at the skip. One asked, fixing or dropped is never due, however many looks see it.
 // Each fixed one seen on a state that holds its fix is also pushed to `reverts` ({ fingerprint, fix, fixedIn, state }): its fix did not work.
 export function recordFindings(db, outcome, seen, { contains = containsFix, reverts = [] } = {}) {
   return db.tx(() => {
@@ -75,15 +76,22 @@ export function recordFindings(db, outcome, seen, { contains = containsFix, reve
       // A look may judge itself whether its state holds the fix (`holdsFix`, from the fix's commit it was given); else the states compare.
       const holds = was?.state === 'fixed' && (typeof f.holdsFix === 'boolean' ? f.holdsFix : contains(f.state, was.fixedIn));
       if (holds && was.fix) reverts.push({ fingerprint: f.fingerprint, fix: was.fix, fixedIn: was.fixedIn, state: f.state ?? null });
-      const back = was && (holds || (was.state === 'skipped' && f.measure >= 2 * was.skipMeasure));
+      const impact = impactOf(f.impact), back = was && (holds || (was.state === 'skipped' && grew(f.measure, impact, was)));
       const state = !was || back ? 'new' : was.state;
-      const kept = back || !was ? {} : { skipMeasure: was.skipMeasure, fix: was.fix, fixedIn: was.fixedIn };
-      db.putFinding(outcome, { fingerprint: f.fingerprint, title: f.title ?? was?.title, detail: f.detail ?? was?.detail, measure: f.measure, seen: f.state ?? null, state, ...kept, looks: (was?.looks ?? 0) + 1 });
+      const kept = back || !was ? {} : { skipMeasure: was.skipMeasure, skipImpact: was.skipImpact, fix: was.fix, fixedIn: was.fixedIn };
+      db.putFinding(outcome, { fingerprint: f.fingerprint, title: f.title ?? was?.title, detail: f.detail ?? was?.detail, measure: f.measure, seen: f.state ?? null, state, ...kept, looks: (was?.looks ?? 0) + 1, impact: impact ?? was?.impact ?? null });
       if (state === 'new') due.push(f.fingerprint);
     }
     return due;
   });
 }
+
+const impactOf = i => (Number.isFinite(i?.installs) && Number.isFinite(i?.events) ? { installs: i.installs, events: i.events } : null);
+const twice = (now, at) => now >= 2 * at && now > at;
+// A skipped finding comes back at twice its installs or its events at the skip; one skipped with no impact, at twice its measure.
+const grew = (measure, impact, was) => (was.skipImpact && impact
+  ? twice(impact.installs, was.skipImpact.installs) || twice(impact.events, was.skipImpact.events)
+  : measure >= 2 * was.skipMeasure);
 
 // The question for these fingerprints went to the owner.
 export function askedFindings(db, outcome, fingerprints) {
@@ -98,7 +106,7 @@ export function setFinding(db, outcome, fingerprint, { state, fix = null, fixedI
   db.tx(() => {
     const f = db.findings(outcome).find(x => x.fingerprint === fingerprint);
     if (!f) throw new Error(`${outcome} has no finding ${fingerprint}`);
-    db.putFinding(outcome, { ...f, state, skipMeasure: state === 'skipped' ? f.measure : f.skipMeasure, fix: fix ?? f.fix, fixedIn: state === 'fixed' ? fixedIn : f.fixedIn });
+    db.putFinding(outcome, { ...f, state, skipMeasure: state === 'skipped' ? f.measure : f.skipMeasure, skipImpact: state === 'skipped' ? f.impact : f.skipImpact, fix: fix ?? f.fix, fixedIn: state === 'fixed' ? fixedIn : f.fixedIn });
   });
 }
 
@@ -138,7 +146,7 @@ export async function askFindings(db, watcher, due, adapters, rules, why = new M
     await raise(db, id, { ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), quoted: true, class: 'other', suggestion: FIX_IT,
       evidence: [`${watcher} saw ${fp} on ${f.looks} look${f.looks > 1 ? 's' : ''}, measure ${f.measure}`],
       choices: [{ label: FIX_IT, description: `One fix ticket is filed under ${into}. ${watcher} keeps watching.` },
-        { label: SKIP, description: 'No ticket. You are asked again only when the measure doubles.' }] }, adapters, rules);
+        { label: SKIP, description: f.impact ? `No ticket. You are asked again only when the installs (${f.impact.installs}) or the events (${f.impact.events}) double.` : 'No ticket. You are asked again only when the measure doubles.' }] }, adapters, rules);
     db.addEntry({ ticket: watcher, kind: 'watchfix', key: `${ASKED}${watcher}:${id}`, body: { text: `Asked the owner about ${fp} on ${id}.`, fingerprint: fp, ask: id, outcome: into } });
     asked.push(fp);
   }
