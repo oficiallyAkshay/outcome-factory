@@ -4,10 +4,12 @@
 import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
+import { fileChild } from './child.mjs';
 
 const DAY = 86_400_000;
 export const RESULTS = ['met', 'wait', 'not met'];
 export const WATCH_MORE = 'Watch 30 more days', WATCH_STOP = 'Stop watching', WATCH_KEEP = 'Keep watching';
+export const FIX_IT = 'Fix it', SKIP = 'Skip';
 export const lookKey = (outcome, run = '') => `look:${outcome}:${run}`;
 
 // A line's date (ms): see due.mjs; the days past storing default to the policy's watchDays.
@@ -40,6 +42,7 @@ export function shapeFaults(r, count = Infinity) {
     if (typeof f?.fingerprint !== 'string' || !f.fingerprint.trim()) out.push(`finding ${i + 1} has no "fingerprint": the same short id on each look that sees it`);
     if (!Number.isFinite(f?.measure)) out.push(`finding ${i + 1} has a "measure" that is not a number: give how large it is now, as a number`);
   }
+  if (r.fixOutcome !== undefined && (typeof r.fixOutcome !== 'string' || !r.fixOutcome.trim())) out.push('"fixOutcome" is not the id of an outcome');
   return out;
 }
 
@@ -90,6 +93,91 @@ export function setFinding(db, outcome, fingerprint, { state, fix = null, fixedI
     if (!f) throw new Error(`${outcome} has no finding ${fingerprint}`);
     db.putFinding(outcome, { ...f, state, skipMeasure: state === 'skipped' ? f.measure : f.skipMeasure, fix: fix ?? f.fix, fixedIn: state === 'fixed' ? fixedIn : f.fixedIn });
   });
+}
+
+// ---- Watch and file --------------------------------------------------------------------------------------------------------
+// A watcher names its fix outcome (`fixOutcome` of a look; the last one named holds). Each finding due a question gets one question
+// ticket (a gate, so it never runs) under the fix outcome, asking Fix it or Skip: a ticket holds one open question, and the watcher
+// must keep its next look. Fix it files one fix ticket under the fix outcome, linked to the finding by its fingerprint; the watcher
+// is never its parent or its blocker. The fix outcome stays open while its watcher watches; Stop watching closes the open questions.
+const FIX_OF = 'fixof:', ASKED = 'findingq:';
+export function nameFixOutcome(db, watcher, outcome) {
+  db.addEntry({ ticket: watcher, kind: 'watchfix', key: `${FIX_OF}${outcome}:${watcher}`, body: { text: `The findings of this watch are filed under ${outcome}.`, outcome } });
+}
+// Every outcome some watch named as its fix outcome: one read, so the planner checks fixHold only for those.
+export const fixOutcomes = db => new Set(db.keyed(FIX_OF).map(e => e.body.outcome));
+export const fixOutcomeOf = (db, watcher) => db.entries(watcher, 'watchfix').filter(e => e.key.startsWith(FIX_OF)).at(-1)?.body.outcome ?? null;
+const live = t => !!t && !['closed', 'cancelled'].includes(t.intent) && !['done', 'stopped'].includes(t.stage);
+// A watcher watches while it is open and a line of it is at wait.
+const watching = (db, id) => live(db.ticket(id)) && db.lines(id).some(l => l.state === 'wait');
+
+// The router's hold of a fix outcome whose watcher still watches, or null (the router gives it the code fixes).
+export function fixHold(db, id) {
+  const by = db.keyed(`${FIX_OF}${id}:`).map(e => e.ticket).find(w => fixOutcomeOf(db, w) === id && watching(db, w));
+  return by ? { text: `Stays open while ${by} watches: it files its findings here` } : null;
+}
+
+// Ask the owner about each due finding. A finding stays new, and is asked at a later look, while no open fix outcome is known.
+export async function askFindings(db, watcher, due, adapters, rules) {
+  const into = fixOutcomeOf(db, watcher);
+  if (!due.length || !live(db.ticket(into))) return [];
+  const asked = [];
+  for (const fp of due) {
+    const f = db.findings(watcher).find(x => x.fingerprint === fp);
+    const name = f.title ?? fp;
+    const body = [`The watch of ${watcher} found this${f.seen ? ` on ${f.seen}` : ''}.`, f.detail, `Measure now: ${f.measure}.`, `Finding: ${fp}`].filter(Boolean).join('\n');
+    const id = await fileChild(db, adapters, into, { title: `Fix or skip: ${name}`.slice(0, 200), body, kind: 'gate', key: `finding:${watcher}:${fp}:${f.looks}` });
+    await raise(db, id, { ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), quoted: true, class: 'other', suggestion: FIX_IT,
+      evidence: [`${watcher} saw ${fp} on ${f.looks} look${f.looks > 1 ? 's' : ''}, measure ${f.measure}`],
+      choices: [{ label: FIX_IT, description: `One fix ticket is filed under ${into}. ${watcher} keeps watching.` },
+        { label: SKIP, description: 'No ticket. You are asked again only when the measure doubles.' }] }, adapters, rules);
+    db.addEntry({ ticket: watcher, kind: 'watchfix', key: `${ASKED}${watcher}:${id}`, body: { text: `Asked the owner about ${fp} on ${id}.`, fingerprint: fp, ask: id, outcome: into } });
+    asked.push(fp);
+  }
+  askedFindings(db, watcher, asked);
+  return asked;
+}
+
+// The owner's answers on the finding questions, read each tick: Fix it (or his own words) files the fix ticket, Skip keeps the
+// measure of the skip; either way the question ticket closes. With no answer to file it returns null and the tick does not wait.
+export function answerFindings(db, adapters) {
+  const owed = [];
+  for (const e of db.keyed(ASKED)) {
+    const { ask } = e.body;
+    if (db.entrySeq(`findingdone:${ask}`)) continue;
+    const q = db.entries(ask, 'question').at(-1), r = q && ruling(db, ask, q, [FIX_IT]);
+    if (r) owed.push([e, r]);
+  }
+  return owed.length ? fileAnswers(db, adapters, owed) : null;
+}
+
+async function fileAnswers(db, adapters, owed) {
+  for (const [e, r] of owed) {
+    const { fingerprint: fp, ask, outcome } = e.body, done = `findingdone:${ask}`;
+    if (db.entrySeq(done)) continue;
+    const f = db.findings(e.ticket).find(x => x.fingerprint === fp);
+    if (r.choice === SKIP) setFinding(db, e.ticket, fp, { state: 'skipped' });
+    else {
+      const body = [f.detail, `Measure when asked: ${f.measure}.`, r.words ? `The owner wrote: ${r.words}` : null, `Found by the watch of ${e.ticket}.`, `Finding: ${fp}`].filter(Boolean).join('\n');
+      const fix = await fileChild(db, adapters, outcome, { title: `Fix: ${f.title ?? fp}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', start: true, key: `fix:${ask}` });
+      setFinding(db, e.ticket, fp, { state: 'fixing', fix });
+    }
+    db.tx(() => { db.setIntent(ask, 'closed', adapters.tracker?.name); db.addEntry({ ticket: e.ticket, kind: 'note', key: done, body: { text: `The owner answered ${r.choice ?? 'in words'} on ${fp}.` } }); });
+  }
+}
+
+// Stop watching: every finding question still open closes with no answer needed, and its finding is dropped. Fix tickets go on.
+function closeFindingQuestions(db, watcher, tracker) {
+  for (const e of db.keyed(`${ASKED}${watcher}:`)) {
+    const { fingerprint: fp, ask } = e.body, done = `findingdone:${ask}`;
+    if (db.entrySeq(done)) continue;
+    const q = db.openQuestion(ask);
+    if (q) db.addEntry({ ticket: ask, kind: 'note', round: q.round, key: `settled:${ask}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the owner stopped watching ${watcher}.` } });
+    if (db.findings(watcher).find(x => x.fingerprint === fp)?.state === 'asked') setFinding(db, watcher, fp, { state: 'dropped' });
+    db.setIntent(ask, 'cancelled', tracker);
+    db.addEntry({ ticket: watcher, kind: 'note', key: done, body: { text: `Stopped watching: the question on ${fp} is closed.` } });
+    db.refreshStage(ask);
+  }
 }
 
 // The rows judgeLines writes. A wait's next look is clamped to the floor and the ceiling and never set past the line's date; a line
@@ -144,7 +232,7 @@ export function watchDue(db, now = db.now()) {
 
 // The owner's answer to the last-look question, written once, before the next review reads the lines: "Watch 30 more days" moves
 // the date of the lines it named; "Stop watching" sets them not met, with no date, so they cannot wait again.
-export function applyWatchAnswer(db, id, policy = DEFAULT_POLICY) {
+export function applyWatchAnswer(db, id, policy = DEFAULT_POLICY, tracker = null) {
   const q = db.entries(id, 'question').filter(e => e.body?.watch).at(-1);
   const key = q && `watched:${id}:${q.round}`;
   const r = q && ruling(db, id, q, [WATCH_MORE]);
@@ -152,7 +240,7 @@ export function applyWatchAnswer(db, id, policy = DEFAULT_POLICY) {
   const lines = q.body.watch;
   db.tx(() => {
     if (r.go) db.watchLines(id, lines, { due: db.now() + policy.watchDays * DAY });
-    else if (r.choice === WATCH_STOP) db.watchLines(id, lines, { stop: true });
+    else if (r.choice === WATCH_STOP) { db.watchLines(id, lines, { stop: true }); closeFindingQuestions(db, id, tracker); }
     db.addEntry({ ticket: id, kind: 'note', key, body: { text: `The owner answered ${r.choice ?? 'in words'} for line${lines.length > 1 ? 's' : ''} ${lines.join(', ')}.` } });
   });
   return r.choice;

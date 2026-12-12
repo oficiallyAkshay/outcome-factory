@@ -10,7 +10,7 @@ import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork } from './router.mjs';
-import { watchDue, holdsWork, missedLooks, missedDue } from './watch.mjs';
+import { watchDue, holdsWork, missedLooks, missedDue, answerFindings } from './watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, settleClosedAsks } from './questions.mjs';
@@ -467,6 +467,8 @@ export function createController(db, cfg) {
       const owed = unstick(db, layoutOf(lanes, slots, pools), adapters, rules);
       if (owed) await bound(owed);
     } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
+    // The owner's answers on watch findings file their fix tickets before the picks (src/watch.mjs).
+    try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
     const picks = schedule(db, layoutOf(lanes, slots, pools), { busy: load?.busy || !!room || outage });
     for (const { ticket, lane } of picks) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;

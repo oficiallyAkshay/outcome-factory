@@ -15,7 +15,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
-import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -109,7 +109,7 @@ export function builtins(adapters, rules = {}) {
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
     'outcome.children': ({ db, ticket }) => {
       // The owner's answer at a watched line's date is written first, so this review reads the lines as he left them.
-      applyWatchAnswer(db, ticket.id, rules.policy ?? DEFAULT_POLICY);
+      applyWatchAnswer(db, ticket.id, rules.policy ?? DEFAULT_POLICY, adapters.tracker?.name);
       const alarmed = t => { const a = db.alarms(t.id); return a.length ? { ...t, alarms: a } : t; };
       const own = db.alarms(ticket.id);
       let room = REPORT_ROOM;
@@ -276,14 +276,18 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   const onPick = new Set((r.tickets ?? []).filter(waitsOnPick).flatMap(t => [t.line].flat()));
   if (onPick.size && r.lines) r = { ...r, lines: r.lines.map(l => (onPick.has(l?.line) && l.waits === undefined ? { ...l, waits: 'owner' } : l)) };
   if (!only) {
+    let due = [];
     db.tx(() => {
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy)) : db.lines(ticket.id);
-      if (Array.isArray(r.seen) && r.seen.length) recordFindings(db, ticket.id, r.seen);
+      if (r.fixOutcome) nameFixOutcome(db, ticket.id, r.fixOutcome.trim());
+      if (Array.isArray(r.seen) && r.seen.length) due = recordFindings(db, ticket.id, r.seen);
       if (part) judged = judged.filter(l => part.has(l.line));
       const open = judged.filter(l => l.state !== 'met' && l.state !== 'wait').map(l => l.line);
       if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
     });
     await tickMet(db, ticket, adapters);
+    // Each finding due a question is asked on its own question ticket under the fix outcome (src/watch.mjs), never on this outcome.
+    await askFindings(db, ticket.id, due, adapters, rules);
   }
   // The line states decide between met, more and wait: a line not met files work, and only for lines not at wait; ask and files stay.
   const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.map(l => l.line));
