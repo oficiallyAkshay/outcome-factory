@@ -146,8 +146,28 @@ test('the built feed holds each feature once and no note about What\'s new, the 
   assert.ok(next.entries.some(e => e.version === '0.18.0' && /Chat tab/.test(e.sentence)), 'a repeat merges into its oldest entry');
 });
 
-test('every rewrite matches an entry of the published feed, so none is a dead key', () => {
-  const lines = published.entries.map(e => `${e.version} ${e.line}`);
-  for (const r of REWRITES) assert.ok(lines.includes(`${r.version} ${r.line}`), `${r.version} "${r.line}"`);
+// The release after v0.31.0: a copy of its published feed, whose 0.31.0 entry has no title, and the app note recorded
+// after it with no title (app pull request 144). Release 0.32.0 stopped on both ('title: missing').
+const published31 = JSON.parse(read('tests/fixtures/notes-v0.31.0.json'));
+const frames = { ref: 'refs/app-notes/20261212T181642Z-144', sha: 'c16e', message: 'Note: You can put a named frame around cards on a work stream graph, then move it with its cards, resize it, drop cards in or out, and remove it.\nMotion: https://example.com/frames.webm\n' };
+const after31 = rewrites => buildRelease({ repo: 'o/r', version: '0.32.0', date: '2026-12-12', feed: published31, rewrites,
+  appPulls: appNotes([frames], '2026-12-12T18:15:38Z', () => frames.message) }).feed;
+
+test('the release after v0.31.0 gives its untitled 0.31.0 entry and new app note a title, and stops without the rewrites', () => {
+  const feed = after31(REWRITES);
+  assert.deepEqual(validate('notes', feed), []);
+  assert.deepEqual(feed.entries.slice(0, 2).map(e => [e.version, e.title]), [['0.32.0', 'Frame cards on the graph'], ['0.31.0', 'Add a note to a card']]);
+  for (const e of feed.entries.filter(e => atLeast(e.version, '0.12.0'))) {
+    assert.deepEqual(titleFaults(e.title), [], `${e.version} title "${e.title}"`);
+    assert.deepEqual(noteFaults(e.sentence), [], `${e.version} sentence "${e.sentence}"`);
+  }
+  const without = REWRITES.filter(r => r.app === undefined && r.version !== '0.31.0');
+  assert.deepEqual(validate('notes', after31(without)).map(e => `${e.path}: ${e.message}`), ['$.entries[0].title: missing', '$.entries[1].title: missing']);
+});
+
+test('every rewrite matches an entry of a published feed or a recorded app note, so none is a dead key', () => {
+  const lines = [...published.entries.map(e => `${e.version} ${e.line}`), ...published31.entries.map(e => `${e.version} ${e.sentence}`),
+    `app 144 ${frames.message.split('\n')[0].slice('Note: '.length)}`];
+  for (const r of REWRITES) assert.ok(lines.includes(`${r.app === undefined ? r.version : `app ${r.app}`} ${r.line}`), `${r.version ?? r.app} "${r.line}"`);
   assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.29.6', date: '2026-12-13', feed: next }).feed, next, 'a feed already rewritten is carried as it is');
 });
