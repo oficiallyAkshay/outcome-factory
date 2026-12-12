@@ -2,6 +2,7 @@
 
 ## Next
 
+- A RESULT object that the agent broke over several lines, or with a raw line break inside a string, is read whole. Before, a long done report written that way failed and asked you "This keeps breaking".
 - A line review keeps a ticket it files for another line of the outcome, instead of sending the review back to drop it. Only a line the outcome does not have is sent back, and the message lists the outcome's lines.
 - A review that says "more" with no ticket while every line it judged is met is sent back once, saying that a line waiting on work outside the outcome is a wait. Only a second such answer asks you "Review this outcome again?".
 - The report prompt spells out the fields of each list in a done report (pull requests, releases, files, settings, repositories, timeline and the tabs). Before, about one report in each outcome was refused once for plain strings or wrong fields.

@@ -489,3 +489,12 @@ test('a branch that holds only old copies of the base\'s own commits starts agai
   assert.equal(readFileSync(join(p7, 'own.txt'), 'utf8'), 'mine\n');
   await wt.close('T-7#1-1');
 });
+
+// Two done reports asked the owner "This keeps breaking: RESULT line ... is not valid JSON" because the object ran over several lines (2026-12-11).
+test('a RESULT object broken over several lines, or with a raw line break in a string, is read whole', () => {
+  const pretty = 'work done\nRESULT: {"status":"done",\n  "result":"ok",\n  "report":{"outcome":"G"}}\n';
+  assert.equal(parseResult(pretty).result, 'ok');
+  const raw = 'RESULT: {"status":"done","result":"first line\nsecond line"}';
+  assert.match(parseResult(raw).result, /first line\nsecond line/);
+  assert.throws(() => parseResult('RESULT: {"status":"done","result":'), /not valid JSON/);
+});
