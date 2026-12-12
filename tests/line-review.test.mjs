@@ -155,3 +155,22 @@ test('a review that says more with no ticket while its line waits holds the line
   assert.equal(db.entries('G', 'question').length, 0);
   assert.deepEqual(db.lines('G').map(l => l.state), ['wait', 'open']);
 });
+
+// OSS-2261 was sent back 6 times in 12 hours for a ticket on a line its line review did not judge (2026-12-12).
+test('a line review keeps a ticket filed for another line of the outcome, and sends back only a line the outcome lacks', async () => {
+  let round = 0;
+  const { db, c } = world(() => (++round === 1
+    ? { status: 'done', result: 'line 1 holds; line 2 needs a fix', verdict: 'more', lines: [{ line: 1, result: 'met', value: 'yes', evidence: 'merged' }],
+      tickets: [{ title: 'Fix the second thing', body: 'Done when\n- it holds', line: 2 }] }
+    : { status: 'done', result: 'x', verdict: 'met', lines: [{ line: 1, result: 'met', value: 'yes', evidence: 'merged' }] }));
+  await c.tick(); await c.settle();
+  assert.equal(db.entries('G', 'instruction').filter(e => /Send the whole RESULT line again/.test(e.body.text ?? '')).length, 0, 'not sent back');
+  assert.ok(db.children('G').some(k => k.title.startsWith('Fix the second thing') && [k.line].flat().includes(2)), 'the ticket is filed on line 2');
+});
+
+test('a line review ticket on a line the outcome does not have is sent back', async () => {
+  const { db, c } = world(() => ({ status: 'done', result: 'x', verdict: 'more', lines: [{ line: 1, result: 'met', value: 'yes', evidence: 'merged' }],
+    tickets: [{ title: 'Fix a third thing', body: 'Done when\n- it holds', line: 7 }] }));
+  await c.tick(); await c.settle();
+  assert.match(db.entries('G', 'instruction').map(e => e.body.text ?? '').join('\n'), /Done-when lines: 1, 2/);
+});
