@@ -121,11 +121,11 @@ function parkedRule(db, L, B, idx, adapters, rules, todo) {
   const stuck = new Map();
   for (const { id } of db.outcomes()) {
     const x = idx.byId.get(id);
-    if (!open(x) || x.intent === 'held' || x.paused || !idx.kids.has(id)) continue;
+    if (!open(x) || x.intent === 'held' || B.signed(x) || !idx.kids.has(id)) continue; // behind a stop sign nothing is asked
     const lane = [...L.lanes, ...L.pools].find(l => l.id === B.route(x));
     if (!lane || modeOf(lane) !== 'live') continue;
     const leaves = [...leavesOf(id, idx, memo)].sort();
-    if (leaves.every(l => l !== id && idx.byId.get(l).intent === 'held' && !idx.byId.get(l).paused && under(l, id, idx))) stuck.set(id, leaves);
+    if (leaves.every(l => l !== id && idx.byId.get(l).intent === 'held' && !idx.byId.get(l).signed && under(l, id, idx))) stuck.set(id, leaves);
   }
   for (const [id, leaves] of stuck) {
     if ([...stuck.keys()].some(o => o !== id && under(id, o, idx))) continue;

@@ -2,11 +2,13 @@ name: release
 # Every merge to main that changes the engine is released: tag v<version> and a GitHub release that installed engines
 # pick up on their own. The version is set here, from the kind of each pull request merged since the newest release tag
 # (scripts/next-version.mjs): any feature, in this repository or the app's (the app's workflow records each merged pull
-# request's kind here as a ref under refs/app-kinds/), raises the minor; otherwise the patch goes up. Publishing to npm stays a hand step.
+# request's kind here as a ref under refs/app-kinds/), raises the minor; otherwise the patch goes up. The notes of the features
+# merged since that tag go at the top of the release, and the notes feed (notes.json, newest first) is carried to the new
+# release with them on top (scripts/release-notes.mjs). Publishing to npm stays a hand step.
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'bin/**', 'adapters/**', 'template/**', 'schemas/**', 'package.json', 'scripts/next-version.mjs', 'scripts/pr-kind.mjs', '.github/workflows/release.yml']
+    paths: ['src/**', 'bin/**', 'adapters/**', 'template/**', 'schemas/**', 'package.json', 'scripts/next-version.mjs', 'scripts/pr-kind.mjs', 'scripts/release-notes.mjs', '.github/workflows/release.yml']
   workflow_dispatch:
 concurrency: { group: release, cancel-in-progress: false }
 permissions:
@@ -35,13 +37,14 @@ jobs:
           npm test
           printf '{"repo":"%s"}\n' "$GITHUB_REPOSITORY" > release.json # tells the installed engine where its updates come from
           npm pack
+          node scripts/release-notes.mjs --repo "$GITHUB_REPOSITORY" --version "$ver" "${tagv[@]}" # release-notes.md, notes.json, notes-assets/
           # The Mac app has its own release (tag "app"). App builds that read releases/latest/download/... still find it,
           # and so does the README download link: carry the files over.
           shopt -s nullglob; mkdir -p mac
           gh release download app --pattern 'OutcomeFactory.*' --dir mac 2>/dev/null || {
             prev="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
             if [ -n "$prev" ]; then gh release download "$prev" --pattern 'OutcomeFactory.*' --dir mac || true; fi; }
-          gh release create "$v" ./*.tgz mac/* --target "$GITHUB_SHA" --title "$v" --generate-notes --latest
+          gh release create "$v" ./*.tgz mac/* notes.json notes-assets/* --target "$GITHUB_SHA" --title "$v" --notes-file release-notes.md --generate-notes --latest # the notes first, the generated list below
           # The app workflow may have put a newer app on "app" while this ran (it uploads to the latest release it sees, which
           # was the one before this): carry the newer files over, so releases/latest/download never serves an older app.
           app="$(gh release view app --json assets -q '.assets[] | select(.name=="OutcomeFactory.dmg") | .digest' 2>/dev/null || true)"

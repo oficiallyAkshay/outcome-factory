@@ -37,6 +37,8 @@ only what is its tracker's own.
      reads the ticket before and after, and stores the read as a ticket event: only a tracker read sets a ticket's
      intent. A status the owner set since the last read is kept. It also writes the intents the engine owes the tracker
      (a gate its outcome closed, a restart), queued by `db.setIntent(id, intent, trackerName)`.
+     Give it `inBacklog(id)` too (true when that read found the tracker's Backlog, `isBacklog`): over Backlog and behind a
+     stop sign (src/sign.mjs) it writes nothing but Done, and the write stays owed until the sign is off.
    - `outcomeScope`: the `outcomes` list of a scoped install. Give it `createdOf(id)` (an ISO time) and call `start(db, name, now)`
      at each pull: a top-level ticket made after the first pull is a new outcome and comes in with its tree, with no listing.
 3. Config: the user sets the key, the team and only status overrides (`states.in`, `states.out`); everything else has
@@ -102,6 +104,9 @@ outcome's review, and closes with its outcome. A parent ticket gets the review j
   config does not map: never built), `closed` (done) or `cancelled`. The engine derives the stage from
   the intent and its own runs; the tracker never makes a ticket `running` or `waiting`.
 - Send `stage: 'ready'` only for a state mapped to `ready`: it starts a stopped ticket again.
+- Send `signed: true` for an outcome (a parent) in the tracker's Backlog, and `signed: false` otherwise: it is a stop sign
+  (src/router.mjs `signOf`). Other held states are no sign. The push reads an item's state before each status write and
+  writes nothing over Backlog or over a ticket a sign holds, except Done.
 - `rank`: higher goes first. Convert the tracker's own order to this.
 
 ### Incremental pull

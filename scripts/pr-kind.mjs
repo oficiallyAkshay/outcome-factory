@@ -8,9 +8,11 @@
 // or, when the motion could not be made,
 //   Still: <a .png, .jpg, .jpeg or .webp of it: a path or a link>
 //   Motion failed: <the reason>
-// The gate check fails a feature without them. A fix needs nothing.
+// The gate check fails a feature without them, or with a note that breaks the checked rules of docs/plain-writing.md
+// (scripts/plain-note.mjs). A fix needs nothing.
 // Usage (the gate check): PR_BODY="<body>" node scripts/pr-kind.mjs
 import { pathToFileURL } from 'node:url';
+import { noteFaults } from './plain-note.mjs';
 
 export const KINDS = ['feature', 'fix'];
 export const MOTION = /\.(gif|mp4|webm|mov)$/i;
@@ -36,6 +38,8 @@ export function noteGap(body) {
   if (kindOf(body) !== 'feature') return null;
   const n = noteOf(body);
   if (!n.note) return 'This pull request is marked feature but has no note: add one line "Note: <the new power, in one line>".';
+  const faults = noteFaults(n.note);
+  if (faults.length) return `The note breaks the plain-writing guide (docs/plain-writing.md). ${faults.join(' ')}`;
   if (n.motion && MOTION.test(n.motion)) return null;
   if (n.still && STILL.test(n.still) && n.reason) return null;
   return 'This pull request is marked feature but has no motion: add "Motion: <a .gif, .mp4, .webm or .mov of the change working, committed under .github/notes/ or a link>", or, when the motion failed, "Still: <a .png, .jpg or .webp>" and "Motion failed: <the reason>".';

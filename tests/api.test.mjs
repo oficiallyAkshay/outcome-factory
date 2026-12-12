@@ -1131,20 +1131,23 @@ test('the update routes report, install and switch updates through the engine up
   bare.srv.close();
 });
 
-test('PUT /api/tickets/:id/pause pauses and starts a tracker ticket, and refuses a bad body or an unknown ticket', async () => {
-  const db = open();
-  db.upsertTicket({ id: 'P-1', source: 'linear', job: 'review' });
-  const { srv, base } = await serve(db);
+test('GET /api/notes serves the feed entries newer than since, newest first, and refuses a since that is no version', async () => {
+  const e = (version, line) => ({ version, date: '2026-12-10', line, audience: 'app', media: { kind: 'none' } });
+  let feed = { entries: [e('0.11.0', 'Newest'), e('0.10.0', 'Newer'), e('0.9.0', 'Seen')] };
+  const updates = { status: async () => ({}), run: async () => ({}), setAuto: () => true, notes: async () => { if (!feed) throw new Error('offline'); return feed; } };
+  const { srv, base } = await serve(open(), { updates });
   try {
-    const put = (id, b) => fetch(`${base}/api/tickets/${id}/pause`, { method: 'PUT', body: JSON.stringify(b) });
-    const r = await put('P-1', { paused: true });
-    assert.equal(r.status, 200);
-    assert.equal((await r.json()).paused, true);
-    assert.equal((await (await fetch(`${base}/api/tickets/P-1`)).json()).paused, true);
-    assert.equal((await (await put('P-1', { paused: false })).json()).paused, undefined);
-    assert.equal((await put('P-1', { paused: 'yes' })).status, 400);
-    assert.equal((await put('NOPE-1', { paused: true })).status, 404);
+    const get = async q => { const r = await fetch(`${base}/api/notes${q}`); return { status: r.status, body: await r.json() }; };
+    assert.deepEqual((await get('?since=0.9.0')).body.entries.map(x => x.line), ['Newest', 'Newer']);
+    assert.deepEqual((await get('')).body.entries.map(x => x.version), ['0.11.0', '0.10.0', '0.9.0']);
+    assert.deepEqual((await get('?since=0.11.0')).body, { entries: [] });
+    assert.equal((await get('?since=latest')).status, 400);
+    feed = null;
+    assert.equal((await get('?since=0.9.0')).status, 502);
   } finally { srv.close(); }
+  const bare = await serve(open());
+  assert.equal((await fetch(`${bare.base}/api/notes`)).status, 409);
+  bare.srv.close();
 });
 
 test('GET /api/tickets/:id/ci reads the pull request a ticket made and its checks; no pull request answers null; no GitHub is 501', async () => {

@@ -11,11 +11,12 @@ import { planGoal, REVIEW_JOB } from './outcomes.mjs';
 import { totals } from './totals.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
-import { VERSION } from './update.mjs';
+import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, setLaneMode } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
-import { rewriteQuestion } from './questions.mjs';
+import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
+import { tracked } from './stage.mjs';
 import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
@@ -31,7 +32,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.7';
+const API_VERSION = '0.9.8';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -196,10 +197,18 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // outcome head (a goal, or a parent with no parent) also carries its order, its position from 0 inside its lane.
   // The shared state of a batch is built once and passed to every row.
   const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }), now: nowOf(db, labelOf), filed: db.filedOutcomes() });
+  // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
+  // ticket under it, outside it) is open, so the sign is now what work waits on. A signed outcome with nothing before it holds work at once.
+  const under = id => { const all = [id]; for (let i = 0; i < all.length; i++) for (const k of db.children(all[i])) if (!all.includes(k.id)) all.push(k.id); return all; };
+  const holdsWork = (t, B) => {
+    if (!t.signed) return false;
+    const inside = new Set(under(t.id));
+    return ![...inside].some(id => (db.ticket(id)?.blockers ?? []).some(b => !inside.has(b) && db.ticket(b) && B.place.get(outcomeKey(db.ticket(b)))?.done === false));
+  };
   const placed = (tickets, { B, isHead, why, now, filed } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
-    const out = { ...t, roles: t.roles ?? [], line: t.line ?? null, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [] };
-    return p && isHead(t) ? { ...out, order: p.pos } : out;
+    const out = { ...t, roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [] };
+    return p && isHead(t) ? { ...out, order: p.pos, holdsWork: holdsWork(t, B) } : out;
   });
   const outcomeKeyOf = (id, ctx) => {
     if (ctx.B.place.has(id) && db.outcome(id)) return id;
@@ -213,6 +222,14 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     // Updates, for the app: is a newer engine out, install it now (even when auto is off), and the auto switch.
     { method: 'GET', path: '/api/update', handler: async ({ res }) => json(res, 200, await updater().status()) },
     { method: 'POST', path: '/api/update', handler: async ({ res }) => json(res, 200, await updater().run()) },
+    // What is new: the notes feed of the newest release (app and engine notes), only the entries newer than ?since=<version>, newest first.
+    { method: 'GET', path: '/api/notes', handler: async ({ url, res }) => {
+      const since = url.searchParams.get('since');
+      if (since !== null && !/^v?\d+\.\d+\.\d+$/.test(since)) throw httpError(400, 'since must be a version such as 1.4.0');
+      let feed;
+      try { feed = await updater().notes(); } catch (e) { if (e.apiError) throw e; throw httpError(502, `the notes feed could not be read: ${e.message ?? e}`); }
+      json(res, 200, { entries: notesSince(feed, since) });
+    } },
     { method: 'PUT', path: '/api/update/auto', handler: async ({ req, res }) => {
       const { auto } = await body(req);
       if (typeof auto !== 'boolean') throw httpError(400, 'auto must be true or false');
@@ -251,13 +268,27 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       db.wake();
       json(res, 200, placed([db.ticket(t.id)])[0]);
     } },
-    // Pause or start a ticket or an outcome: a paused one holds everything under it. Runs already going finish.
-    { method: 'PUT', path: '/api/tickets/:id/pause', handler: async ({ params, req, res }) => {
+    // Put a stop sign on an outcome or take it off. The sign is the outcome's Backlog state in its tracker: on moves it to Backlog;
+    // off moves it to In Progress when any ticket under it has a run or is Done, else to To Do. Nothing about the old state is
+    // stored. Its open question closes and its waiting run is withdrawn, as a move to Backlog by hand does.
+    { method: 'PUT', path: '/api/tickets/:id/sign', handler: async ({ params, req, res }) => {
       const b = await body(req);
-      if (typeof b.paused !== 'boolean') throw httpError(400, 'paused must be true or false');
-      if (!db.setPaused(params.id, b.paused)) throw httpError(404, 'no ticket');
+      if (typeof b.signed !== 'boolean') throw httpError(400, 'signed must be true or false');
+      const t = db.ticket(params.id);
+      if (!t) throw httpError(404, 'no ticket');
+      if (!headTest()(t) && !db.children(t.id).length) throw httpError(400, 'a stop sign goes on an outcome only', { code: 'not_outcome' });
+      const started = under(t.id).slice(1).some(id => db.ticket(id)?.stage === 'done' || db.runsOf(id).length > 0);
+      const [state, intent] = b.signed ? ['Backlog', 'held'] : [started ? 'In Progress' : 'Todo', 'open'];
+      if (tracker?.moveTo && tracked(t, tracker.name)) {
+        let took;
+        try { took = await tracker.moveTo(t.id, state); }
+        catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
+        if (!took) throw httpError(502, `the tracker has no ${state} state for ${t.id}`);
+      }
+      db.upsertTicket({ id: t.id, source: t.source, intent, signed: b.signed });
+      settleClosedAsk(db, t.id);
       db.wake();
-      json(res, 200, placed([db.ticket(params.id)])[0]);
+      json(res, 200, placed([db.ticket(t.id)])[0]);
     } },
     // Put blockers on a ticket or take them off, from the graph: { add: [ids], remove: [ids] }. The tracker that owns the ticket writes
     // the relation (a repeat changes nothing); a block that would make a cycle is refused.

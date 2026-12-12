@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+// The notes of a release, and the one notes feed the app and the website read. At release, the note of each feature pull
+// request merged since the newest release tag (scripts/pr-kind.mjs: Note, Motion, or Still and Motion failed), in this
+// repository and the app's, is stamped with the new version. The notes go at the top of the GitHub release, under their
+// version, above the generated list; the feed (schemas/notes.json, newest first) is a release asset, notes.json, so
+// releases/latest/download/notes.json always serves it. Each release carries the feed of the release before it over, with
+// its own notes on top; a patch release (no feature) adds nothing. A motion or still committed in a pull request is uploaded
+// as an asset of the release and the feed links that asset: the motion files live in releases, never in the feed's git.
+// Each entry's audience is "app" for an app pull request and "developer" for one here, unless the body has a line
+// "Audience: app" or "Audience: developer".
+// The app repository is private: on each merged feature its workflow records the note here as an annotated tag, the ref
+// refs/app-notes/<merged at>-<number> (merged at as 20261211T031254Z), whose message holds the same lines (a motion as a link).
+// Usage (the release workflow): node scripts/release-notes.mjs --repo <owner/name> --version <x.y.z> [tag ...]
+//   writes release-notes.md, notes.json and notes-assets/ (the files to upload) in the working folder.
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { kindOf, noteOf, MOTION, STILL } from './pr-kind.mjs';
+import { mergedPulls, newestTag } from './next-version.mjs';
+import { validate } from '../src/schema.mjs';
+
+export const FEED = 'notes.json';
+const LINK = /^https:\/\//;
+const audienceOf = body => /^[ \t]*Audience:[ \t]*(app|developer)[ \t]*\r?$/im.exec(String(body ?? ''))?.[1].toLowerCase() ?? null;
+
+// The feed entry of one merged pull request ({ number, merged_at, body }), or null when it is no feature or has no note.
+// from: 'engine' or 'app'. asset: { path, name } when a file committed here must be uploaded for the entry's link.
+export function noteEntry(pr, { version, date, from, download }) {
+  if (kindOf(pr.body) !== 'feature') return null;
+  const n = noteOf(pr.body);
+  if (!n.note) return null;
+  const pick = n.motion && MOTION.test(n.motion) ? ['motion', n.motion] : n.still && STILL.test(n.still) && n.reason ? ['still', n.still] : null;
+  let media = { kind: 'none' }, asset = null;
+  if (pick && LINK.test(pick[1])) media = { kind: pick[0], url: pick[1] };
+  else if (pick && from === 'engine') {
+    const name = `note-${pr.number}-${basename(pick[1]).replace(/[^\w.-]/g, '-')}`;
+    asset = { path: pick[1].replace(/^\.?\//, ''), name };
+    media = { kind: pick[0], url: `${download}/${name}` };
+  }
+  const entry = { version, date, line: n.note, audience: audienceOf(pr.body) ?? (from === 'app' ? 'app' : 'developer'), media };
+  return { entry, asset, merged: pr.merged_at };
+}
+
+// The release text and the new feed. pulls and appPulls: the pull requests merged since the newest tag. feed: the feed of
+// the release before (null for none). exists(path): whether a committed file is in this checkout.
+export function buildRelease({ repo, version, date, pulls = [], appPulls = [], feed = null, exists = () => true }) {
+  const before = { entries: feed?.entries ?? [] };
+  if (!/^\d+\.\d+\.0$/.test(version)) return { text: '', feed: before, assets: [] }; // a patch release: no feature, no note
+  const download = `https://github.com/${repo}/releases/download/v${version}`;
+  const made = [...pulls.map(p => noteEntry(p, { version, date, from: 'engine', download })),
+    ...appPulls.map(p => noteEntry(p, { version, date, from: 'app', download }))].filter(Boolean);
+  for (const m of made) if (m.asset && !exists(m.asset.path)) { m.asset = null; m.entry.media = { kind: 'none' }; }
+  made.sort((a, b) => String(b.merged).localeCompare(String(a.merged)));
+  const entries = made.map(m => m.entry);
+  const shown = e => `- **${e.audience === 'app' ? 'App' : 'Developer'}:** ${e.line}${e.media.kind === 'none' ? '' : ` [${e.media.kind === 'motion' ? 'Motion' : 'Picture'}](${e.media.url})`}`;
+  const text = entries.length ? `## What's new in v${version}\n\n${entries.map(shown).join('\n')}\n` : '';
+  return { text, feed: { entries: [...entries, ...before.entries] }, assets: made.map(m => m.asset).filter(Boolean) };
+}
+
+// The app's feature notes recorded after a time (ISO), as pull requests. refs: [{ ref, sha }]; message(sha): the tag's message.
+const isoOf = t => t.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z');
+export function appNotes(refs, since, message) {
+  const after = new Date(since).toISOString().replace(/\.\d+/, '');
+  const pulls = [];
+  for (const { ref, sha } of refs) {
+    const m = /^refs\/app-notes\/(\d{8}T\d{6}Z)-(\d+)$/.exec(String(ref).trim());
+    if (m && isoOf(m[1]) > after) pulls.push({ number: Number(m[2]), merged_at: isoOf(m[1]), body: `Kind: feature\n${message(sha)}` });
+  }
+  return pulls;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2), opt = name => { const i = args.indexOf(name); return i < 0 ? null : args.splice(i, 2)[1]; };
+  const repo = opt('--repo'), version = opt('--version');
+  if (!repo || !version) { console.error('usage: release-notes.mjs --repo <owner/name> --version <x.y.z> [tag ...]'); process.exit(2); }
+  const gh = a => execFileSync('gh', a, { encoding: 'utf8', maxBuffer: 64 << 20 });
+  const tag = newestTag(args);
+  let feed = null, pulls = [], appPulls = [];
+  if (tag) {
+    // The feed of the release before: a release with no feed asset (made before feeds) starts it; a failed read stops the release.
+    const assets = JSON.parse(gh(['release', 'view', `v${tag}`, '--repo', repo, '--json', 'assets'])).assets.map(a => a.name);
+    if (assets.includes(FEED)) {
+      const dir = mkdtempSync(join(tmpdir(), 'feed-'));
+      gh(['release', 'download', `v${tag}`, '--repo', repo, '--pattern', FEED, '--dir', dir]);
+      feed = JSON.parse(readFileSync(join(dir, FEED), 'utf8'));
+    }
+    const since = gh(['api', `repos/${repo}/commits/v${tag}`, '--jq', '.commit.committer.date']).trim();
+    pulls = mergedPulls(repo, since, gh);
+    const refs = gh(['api', '--paginate', `repos/${repo}/git/matching-refs/app-notes/`, '--jq', '.[] | select(.object.type == "tag") | [.ref, .object.sha] | @tsv'])
+      .split('\n').filter(Boolean).map(l => { const [ref, sha] = l.split('\t'); return { ref, sha }; });
+    appPulls = appNotes(refs, since, sha => gh(['api', `repos/${repo}/git/tags/${sha}`, '--jq', '.message']));
+  }
+  const date = new Date().toISOString().slice(0, 10);
+  const r = buildRelease({ repo, version, date, pulls, appPulls, feed, exists: existsSync });
+  const errors = validate('notes', r.feed);
+  if (errors.length) { console.error(`the notes feed does not fit schemas/notes.json:\n${errors.map(e => `  ${e.path}: ${e.message}`).join('\n')}`); process.exit(1); }
+  writeFileSync('release-notes.md', r.text);
+  writeFileSync(FEED, `${JSON.stringify(r.feed, null, 1)}\n`);
+  mkdirSync('notes-assets', { recursive: true });
+  for (const a of r.assets) copyFileSync(a.path, join('notes-assets', a.name));
+  console.error(`notes for v${version}: ${r.feed.entries.length - (feed?.entries?.length ?? 0)} new, ${r.feed.entries.length} in the feed`);
+}
