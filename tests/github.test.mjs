@@ -569,3 +569,15 @@ test('a merge waits until every check of the head has reported and passed, from 
     ['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/release.yml\n'], ['show abc:', 'on:\n  push:\n    branches: [main]\n']]);
   assert.equal(await none.g.armMerge(3), 'armed');
 });
+
+test('a merged pull request is held by its merge commit and the oldest version tag that holds it', async () => {
+  const status = { v1: 'behind', 'v1.10.0': 'ahead', 'v1.9.0': 'identical', 'v1.8.0': 'behind' };
+  const tags = ['v1.9.0', 'app', 'v1.10.0', 'v1.8.0'].map(name => ({ name }));
+  const compare = line => JSON.stringify({ status: status[line.split('...').at(-1)] });
+  const { g, calls } = gh([['mergeCommit', { mergeCommit: { oid: 'c0ffee' } }], ['/tags?', tags], ['/compare/', compare]]);
+  assert.deepEqual(await g.mergedIn(12), { commit: 'c0ffee', version: '1.9.0' });
+  assert.deepEqual(calls.filter(c => c.includes('/compare/')).map(c => c.split('...').at(-1)), ['v1.10.0', 'v1.9.0', 'v1.8.0'], 'newest first, until a tag does not hold it');
+  assert.deepEqual(await gh([['mergeCommit', { mergeCommit: { oid: 'c0ffee' } }], ['/tags?', new Error('HTTP 500')]]).g.mergedIn(12), { commit: 'c0ffee', version: null }, 'a release read that fails keeps the commit');
+  assert.equal(await gh([['mergeCommit', { mergeCommit: null }]]).g.mergedIn(12), null);
+  assert.equal(await gh([['/tags?', [{ name: 'v2.0.0' }]], ['/compare/', { status: 'behind' }]]).g.releaseOf('c0ffee'), null);
+});

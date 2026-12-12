@@ -92,6 +92,20 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       if (/\bpull_request/.test(String(await git('show', `${sha}:${f}`)))) return true;
     return false;
   };
+  // The oldest version tag (v1.2.3) whose commit holds `sha`, without its v; null when none does. The newest 50 tags are read,
+  // newest first, until one does not hold it.
+  const releaseOf = async sha => {
+    const num = t => t.replace(/^v/, '').split('.').map(Number);
+    const newer = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (y[i] ?? 0) - (x[i] ?? 0); return 0; };
+    const tags = ((await json('api', `${api}/tags?per_page=50`)) ?? []).map(t => t.name).filter(n => /^v?\d+(\.\d+)+$/.test(n)).sort(newer);
+    let found = null;
+    for (const tag of tags) {
+      const c = await json('api', `${api}/compare/${sha}...${tag}`);
+      if (!['ahead', 'identical'].includes(c?.status)) break;
+      found = tag;
+    }
+    return found && found.replace(/^v/, '');
+  };
   let methods;
   const allowed = async () => methods ??= await json('api', api).then(r => {
     const ok = METHODS.filter(m => r?.[m === 'merge' ? 'allow_merge_commit' : `allow_${m}_merge`] !== false);
@@ -192,6 +206,16 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return json('pr', 'view', String(number), '--json', 'url,state,mergeStateStatus,statusCheckRollup'); },
+    // The state that holds a merged pull request: its merge commit, and the oldest released version that holds it (null when no
+    // release holds it yet, or the release read fails). Null when the pull request has no merge commit.
+    async mergedIn(number) {
+      const commit = (await json('pr', 'view', String(number), '--json', 'mergeCommit'))?.mergeCommit?.oid;
+      if (!commit) return null;
+      let version = null;
+      try { version = await releaseOf(commit); } catch { /* no version yet: the merge commit stands, and a later look asks again */ }
+      return { commit, version };
+    },
+    releaseOf,
     async deleteBranch(branch) {
       try { await gh('api', '-X', 'DELETE', `${api}/git/refs/heads/${branch}`); }
       catch (e) { if (!/reference does not exist|HTTP 422|HTTP 404/i.test(String(e.message))) throw e; }
