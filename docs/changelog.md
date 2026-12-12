@@ -2,6 +2,10 @@
 
 ## Next
 
+- A line review keeps a ticket it files for another line of the outcome, instead of sending the review back to drop it. Only a line the outcome does not have is sent back, and the message lists the outcome's lines.
+- A review that says "more" with no ticket while every line it judged is met is sent back once, saying that a line waiting on work outside the outcome is a wait. Only a second such answer asks you "Review this outcome again?".
+- The report prompt spells out the fields of each list in a done report (pull requests, releases, files, settings, repositories, timeline and the tabs). Before, about one report in each outcome was refused once for plain strings or wrong fields.
+
 - The pages of one ticket list, and the polls of several app windows, share one read of the board while nothing in the database has changed (at most 2 s). Before, each page read every ticket again for the board and for the reasons, which kept the engine busy on a full board.
 - The engine no longer stalls under page reads. The ticket list explained each ticket on its own: it read that ticket's children again and walked the stop-sign links from scratch, so one list of about 1,300 tickets did thousands of database reads. With the app and preview pages polling, the engine stayed busy enough that its tick never finished, so it read no tracker changes and started no work. One list now reads the board once and shares it across every ticket.
 - API 0.9.11 (was 0.9.10). A work stream's slots can be set from the app: `POST /api/lanes/:id` takes `{ "slots": n }` (0 to 1000) as well as `mode`, writes the lane's config key, and the scheduler and the graph header's slot count use the new number on the next tick, with no restart. It works on lanes by outcomes too, which `PUT /api/lanes` refuses. `GET /api/lanes` adds `total` (the slots the scheduler uses now) and `cap` (the machine total, the top of a lane's slots field). Slots that add up to more than the machine total are not refused: higher-ranked work goes first. A lane at 0 slots starts nothing until it has a slot again.
