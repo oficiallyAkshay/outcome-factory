@@ -163,3 +163,46 @@ test('the config carries the report job, with the engine\'s own runbook when the
     assert.ok(existsSync(step.index), 'the report runbook is committed');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('report missing lists the closed outcomes with no report since a date in the named boards, and report backfill asks for each once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-backfill-'));
+  try {
+    const config = join(dir, 'outcome-factory.json');
+    writeFileSync(config, JSON.stringify({ db: 'work.db', lanes: [{ id: 'main', catchAll: true, slots: 1 }], adapters: { tracker: { kind: 'local' } } }));
+    let clock = new Date(2026, 10, 30, 12).getTime(); // Nov 30, before the cut
+    const db = open(join(dir, 'work.db'), { now: () => clock });
+    const close = (id, team, intent) => { db.upsertTicket({ id, source: 'linear', team, job: 'review', intent: 'open' }); db.upsertTicket({ id, source: 'linear', team, job: 'review', intent }); };
+    close('OSS-1', 'OSS', 'closed'); // closed before Dec 1: out
+    clock = new Date(2026, 11, 2, 9).getTime();
+    close('OSS-2', 'OSS', 'closed');
+    close('OSS-3', 'OSS', 'cancelled');
+    close('OSS-4', 'OSS', 'closed');
+    close('AST-1', 'AST', 'closed'); // another board: out
+    db.upsertTicket({ id: 'OSS-5', source: 'linear', team: 'OSS', job: 'review', intent: 'open' }); // still open: out
+    db.saveReport(full('OSS-4')); // has its report: out
+    // The shape check stands in front of every save: a report missing a field is refused and nothing is stored.
+    const noWhy = short('OSS-3'); delete noWhy.why;
+    assert.throws(() => db.saveReport(noWhy), e => e.errors?.some(x => /why/.test(x.path ?? x)));
+    assert.equal(db.report('OSS-3'), null);
+    db.close();
+    const env = { ...process.env, HOME: join(dir, 'home'), OF_HOME: join(dir, 'home') };
+    const of = (...a) => execFileSync(process.execPath, [new URL('../bin/of.mjs', import.meta.url).pathname, ...a, '--config', config], { env, encoding: 'utf8', stdio: 'pipe' });
+    const list = JSON.parse(of('report', 'missing', '--since', '2026-12-01', '--team', 'OSS', '--json'));
+    assert.deepEqual(list.missing.map(m => [m.id, m.kind, m.queued]), [['OSS-2', 'full', false], ['OSS-3', 'short', false]]);
+    assert.match(of('report', 'backfill', '--since', '2026-12-01', '--team', 'OSS'), /2 outcomes closed since 2026-12-01 in OSS with no report; 2 asked for now/);
+    // Safe to run again: the second run asks for nothing new, and the check shows both as queued.
+    assert.match(of('report', 'backfill', '--since', '2026-12-01', '--team', 'OSS'), /; 0 asked for now/);
+    assert.match(of('report', 'missing', '--since', '2026-12-01', '--team', 'OSS'), /OSS-2\tfull\tclosed\t\S+\tqueued\nOSS-3\tshort\tcancelled\t\S+\tqueued\n2 outcomes/);
+    const after = open(join(dir, 'work.db'));
+    assert.deepEqual(after.pendingEvents().map(e => [e.type, e.ticket]), [['report', 'OSS-2'], ['report', 'OSS-3']]);
+    // Once both are saved, the check lists none, and a backfill writes no second row.
+    after.saveReport(full('OSS-2')); after.saveReport(short('OSS-3'));
+    after.close();
+    assert.match(of('report', 'backfill', '--since', '2026-12-01', '--team', 'OSS'), /^0 outcomes closed since 2026-12-01 in OSS with no report; 0 asked for now/);
+    const last = open(join(dir, 'work.db'));
+    assert.equal(last.raw.prepare('SELECT count(*) n FROM reports').get().n, 3);
+    assert.equal(last.pendingEvents().length, 2);
+    last.close();
+    assert.throws(() => of('report', 'missing', '--since', 'soon'), e => /--since soon: give a date/.test(e.stderr));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -2,7 +2,8 @@
 // starts a run of the job `report` on it: a code step reads the outcome's board data, an agent writes the report and picks the
 // impact measures, and a code step checks the report and saves it (db.saveReport). A report in a bad shape goes back to the agent
 // once; a second bad one raises an alarm and nothing is saved. A report run never changes the outcome's stage (src/stage.mjs).
-// `outcome-factory report <id>` runs it again for one closed outcome (the backfill uses it).
+// `outcome-factory report <id>` runs it again for one closed outcome. `report missing` lists the closed outcomes with no saved
+// report, and `report backfill` asks for each one of them that is not already asked for.
 import { settled, isGate } from './router.mjs';
 
 export const REPORT_JOB = 'report';
@@ -45,6 +46,21 @@ export function reportsDue(db, { parentJob = 'review' } = {}) {
     if (close && close.at >= since && db.kv(`${SEEN}${t.id}`) !== close.key) due.add(t.id);
   }
   return [...due];
+}
+
+// The backfill's check: each outcome that closed at or after `since` (ms) and has no saved report, oldest close first. `teams`
+// narrows it to those boards (a tracker team, or the source of an outcome the engine made). `queued` says a report is already
+// asked for or being written, so a second backfill asks for none of them again.
+export function reportsMissing(db, { since = 0, teams = null, parentJob = 'review' } = {}) {
+  const writing = new Set(db.openRuns().filter(r => r.job === REPORT_JOB).map(r => r.ticket));
+  const asked = new Set(db.pendingEvents().filter(e => e.type === 'report').map(e => e.ticket));
+  return db.tickets()
+    .filter(t => t.job === parentJob && !isGate(t) && settled(t) && (!teams || teams.includes(t.team ?? t.source)) && !db.report(t.id))
+    .map(t => ({ t, close: lastClose(db, t.id) }))
+    .filter(({ close }) => close && close.at >= since)
+    .sort((a, b) => a.close.at - b.close.at)
+    .map(({ t, close }) => ({ id: t.id, kind: kindOf(t), stage: t.stage, intent: t.intent, closed: iso(close.at),
+      queued: writing.has(t.id) || asked.has(t.id) || db.kv(`${WANT}${t.id}`) !== null }));
 }
 
 // A report run started for this outcome: this close is taken, and an ask by id is spent.
