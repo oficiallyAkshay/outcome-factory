@@ -13,7 +13,9 @@ A person adds a goal with `outcome-factory goal` or `POST /api/goals`.
 
 `linear.mjs` is the first outside adapter. `github-issues.mjs` (alpha) reads one GitHub repository's issues: only an open issue
 labeled `ready` starts, parents are sub-issues and blockers are issue dependencies; its setup page is
-[docs/github-issues.md](../../docs/github-issues.md). A Jira adapter follows the same shape.
+[docs/github-issues.md](../../docs/github-issues.md). `jira.mjs` (alpha) reads one Jira Cloud project: statuses map by their
+category, parents are the `parent` field and blockers are "Blocks" links; its setup page, with what is untested, is
+[docs/jira.md](../../docs/jira.md).
 
 `core.mjs` is the shared tracker core: what every outside tracker does the same way, written once. An adapter keeps
 only what is its tracker's own.
@@ -52,7 +54,7 @@ only what is its tracker's own.
    passes the same cases: exact fields, the size limit, and the same behaviour tests. The local board skips the
    tracker-only cases (pull, read position, rate limit, push).
 6. Keep the adapter at most 250 lines (`MAX_ADAPTER_LINES`; the contract test checks it). Code past that is
-   tracker-neutral: move it into `core.mjs`. Linear fits in about 240, GitHub Issues in about 180.
+   tracker-neutral: move it into `core.mjs`. Linear fits in about 240, GitHub Issues and Jira in about 180.
 7. Wire the kind in `src/engine.mjs` and the config schema (`schemas/config.json`, `tracker.kind`).
 
 ## The interface

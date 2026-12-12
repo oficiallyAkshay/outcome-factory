@@ -112,18 +112,21 @@ says `kind: "gate"`.
 
 | Field | Meaning |
 | --- | --- |
-| `tracker.kind` | The board. `local` (the default, also when `tracker` is left out): tickets live in the work database. Or `linear`, or `github-issues` (alpha: one repository's issues; see `docs/github-issues.md` in the engine). |
+| `tracker.kind` | The board. `local` (the default, also when `tracker` is left out): tickets live in the work database. Or `linear`, or `github-issues` (alpha: one repository's issues; see `docs/github-issues.md` in the engine), or `jira` (alpha: one Jira Cloud project; see `docs/jira.md`). |
+| `tracker.site` | Jira only: the site, such as `your-site.atlassian.net`. |
+| `tracker.email` | Jira only: the email of the account the API token belongs to. Or set `JIRA_EMAIL`. |
+| `tracker.issueType`, `tracker.subtaskType` | Jira only: the issue type of a new ticket (`Task`) and of a new ticket under a task (`Subtask`). |
 | `tracker.repo` | GitHub Issues only: `owner/name` of the repository whose issues are the tickets. |
 | `tracker.readyLabel` | GitHub Issues only: the label that starts an open issue. `ready` by default. |
-| `tracker.team` | Linear: the team key, or a list of keys. One install then reads every listed team. GitHub Issues: the ticket id prefix (`GH` by default: issue 12 is `GH-12`). |
-| `tracker.teamRepos` | Linear and GitHub Issues: `{ "<team key>": "<repo name>" }`, the repository a build ticket with no `repo:` label lands in. An outcome never takes it. |
+| `tracker.team` | Linear: the team key, or a list of keys. One install then reads every listed team. GitHub Issues: the ticket id prefix (`GH` by default: issue 12 is `GH-12`). Jira: the project key. |
+| `tracker.teamRepos` | Linear, GitHub Issues and Jira: `{ "<team key>": "<repo name>" }`, the repository a build ticket with no `repo:` label lands in. An outcome never takes it. |
 | `tracker.skipTitles` | Linear only: title patterns (regular expressions) never built. A skipped child still holds its outcome's review; a closing ticket is a gate instead. |
 | `tracker.gateTitles` | Title patterns (regular expressions) that make a child a gate: it never runs and never holds its outcome's review, and it closes with the outcome. None by default. |
 | `tracker.gateLabels` | Linear only: labels that make a child a gate. A gate the review files gets the first one. None by default. |
 | `tracker.commenters` | Ignored. An older config may still hold it: the engine never reads tracker comments, so no comment answers a question or instructs a run. |
 | `tracker.parentJob` | Linear only: the job a parent ticket runs. `review` by default, so every outcome is reviewed. |
 | `tracker.outcomes` | Linear only: the outcome ids this install works. When set, only those outcomes, every top-level ticket made in the teams after the first pull with this list, Urgent tickets, and their child tickets are read. A new outcome needs no listing: it comes in on the next pull. An older outcome not listed stays out. |
-| `tracker.apiKey` | Leave it out. The key comes from `LINEAR_API_KEY` (Linear) or `GITHUB_TOKEN` (GitHub Issues) in the environment. |
+| `tracker.apiKey` | Leave it out. The key comes from `LINEAR_API_KEY` (Linear) or `GITHUB_TOKEN` (GitHub Issues) or `JIRA_API_KEY` (Jira) in the environment. |
 | `github.repo` | `owner/name` of the repository the pull requests go to. |
 | `github.requiredCheck` | The one check that decides a merge, such as `gate`. Other checks on the pull request are not read, and no merge is made or armed while its newest run on the base branch failed. Empty: every check counts. |
 | `github.deploy` | The deploy environment to wait for after a merge, such as `production` (also a key of each `repos` entry). The `deployed` step of the build runbook then holds the run until every deployment of the merged commit in that environment reports success, and fails it when one fails or errors. Empty: no wait. |
