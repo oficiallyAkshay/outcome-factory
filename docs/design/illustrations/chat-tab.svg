@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384" width="640" height="384" role="img" aria-label="Chat tab: ask about an outcome and it files a ticket">
+<title>Chat tab: ask about an outcome and it files a ticket</title>
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(255,255,255,.08)"/></pattern>
+<filter id="lift" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity=".5"/></filter></defs>
+<rect width="640" height="384" fill="#0D1117"/><rect width="640" height="384" fill="url(#dots)"/>
+<g font-family="Inter, -apple-system, Segoe UI, sans-serif">
+<g transform="translate(76 104) scale(1.22)" filter="url(#lift)">
+<path d="M0 260 V10 a10 10 0 0 1 10 -10 H390 a10 10 0 0 1 10 10 V260" fill="#141516" stroke="#34343A"/>
+<rect x="0.5" y="10" width="399" height="250" fill="#141516"/>
+</g>
+<g transform="translate(76 104) scale(1.22)">
+<rect x="16" y="14" width="30" height="5" rx="2.5" fill="#2a2c31"/><rect x="16" y="26" width="190" height="10" rx="5" fill="#454850"/><text x="16" y="58" font-size="11.5" font-weight="400" fill="#A4A9B2">Overview</text><text x="80" y="58" font-size="11.5" font-weight="400" fill="#A4A9B2">Tickets</text><text x="136" y="58" font-size="11.5" font-weight="400" fill="#A4A9B2">Activity</text><text x="196" y="58" font-size="11.5" font-weight="400" fill="#F7F8F8">Chat</text><rect x="196" y="63" width="28" height="2" rx="1" fill="#E0A458"/><line x1="16" x2="384" y1="69" y2="69" stroke="#23252A"/>
+<rect x="207" y="84" width="177" height="27" rx="10" fill="#26282d"/><rect x="370" y="98" width="14" height="13" rx="3" fill="#26282d"/>
+<text x="218" y="101.5" font-size="12" font-weight="400" fill="#F7F8F8">What is left before launch?</text>
+<rect x="16" y="123" width="220" height="7" rx="3.5" fill="#33363c"/>
+<rect x="16" y="136" width="160" height="7" rx="3.5" fill="#33363c"/>
+<rect x="16.5" y="155.5" width="218" height="29" rx="7" fill="rgba(120,183,120,.06)" stroke="rgba(120,183,120,.35)"/>
+<circle cx="34" cy="170" r="7.5" fill="#78B778"/>
+<path transform="translate(29.5 165.5) scale(0.75)" d="M2.5 6.2l2.2 2.2 4.8-4.9" fill="none" stroke="#0f1011" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="50" y="174" font-size="11.5" font-weight="400" fill="#78B778">Filed a ticket</text>
+<rect x="134" y="166.5" width="90" height="7" rx="3.5" fill="#33363c"/>
+<rect x="16.5" y="198.5" width="367" height="32" rx="8" fill="none" stroke="#34343A"/>
+<text x="28" y="219" font-size="11.5" font-weight="400" fill="#8A8F98">Ask about this outcome</text>
+</g>
+</g>
+</svg>
