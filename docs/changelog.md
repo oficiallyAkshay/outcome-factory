@@ -2,6 +2,7 @@
 
 ## Next
 
+- An outcome with no child tickets gets its done report. One built by its own build run, or cancelled before any job ran, closed with no report run, and `outcome-factory report missing` and `report backfill` left it out: both looked only at tickets of the review job. An outcome is now also any ticket with no parent, never a child ticket or a gate. Seen on three OSS outcomes closed on 2026-12-11 and 2026-12-12. The short report of a cancelled outcome that the engine sends back once is now written again: its run waited for the second try, and the engine cancelled it as a run left waiting on a stopped ticket.
 - A RESULT object that the agent broke over several lines, or with a raw line break inside a string, is read whole. Before, a long done report written that way failed and asked you "This keeps breaking".
 - A line review keeps a ticket it files for another line of the outcome, instead of sending the review back to drop it. Only a line the outcome does not have is sent back, and the message lists the outcome's lines.
 - A review that says "more" with no ticket while every line it judged is met is sent back once, saying that a line waiting on work outside the outcome is a wait. Only a second such answer asks you "Review this outcome again?".
