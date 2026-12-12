@@ -43,8 +43,8 @@ test('an outcome others wait on, with only parked tickets left, is asked about o
   const db = parked();
   await unstick(db, L, {}, rules);
   assert.deepEqual(db.openQuestionIds(), ['O']);
-  assert.match(db.openQuestion('O').body.text, /O-1: O-1/);
-  assert.match(db.openQuestion('O').body.text, /2 tickets wait behind it|1 ticket waits behind it/);
+  assert.match(db.openQuestion('O').body.body, /O-1: O-1/);
+  assert.match(db.openQuestion('O').body.body, /2 tickets wait behind it|1 ticket waits behind it/);
   answer(db, 'O', { round: 1, choice: 'Leave them parked' });
   await unstick(db, L, {}, rules);
   await unstick(db, L, {}, rules);
@@ -86,7 +86,8 @@ test('an outcome nothing waits on, with only parked tickets left, is asked about
   await unstick(db, L, {}, rules);
   await unstick(db, L, {}, rules);
   assert.deepEqual(db.openQuestionIds(), ['P']);
-  assert.match(db.openQuestion('P').body.text, /Only parked tickets are left in "P", so it cannot finish\.\n- P-1: P-1\n- P-2: P-2/);
+  assert.equal(db.openQuestion('P').body.text, 'Start the parked tickets of "P"?');
+  assert.match(db.openQuestion('P').body.body, /Only parked tickets are left in "P", so it cannot finish\.\n- P-1: P-1\n- P-2: P-2/);
   answer(db, 'P', { round: 1, choice: 'Leave them parked' });
   await unstick(db, L, {}, rules);
   await unstick(db, L, {}, rules);
@@ -100,7 +101,7 @@ test('an outcome inside an outcome asks one question, on the outer one', async (
   const db = board(['P', null, { job: 'review', repo: 'web' }], ['S', 'P', { job: 'review', repo: 'web' }], ['S-1', 'S', { repo: 'web', intent: 'held' }], ['P-1', 'P', { repo: 'web', intent: 'held' }]);
   await unstick(db, L, {}, rules);
   assert.deepEqual(db.openQuestionIds(), ['P']);
-  assert.match(db.openQuestion('P').body.text, /P-1: P-1\n- S-1: S-1/);
+  assert.match(db.openQuestion('P').body.body, /P-1: P-1\n- S-1: S-1/);
 });
 
 test('an outcome with work that waits on something other than a parked ticket asks nothing', async () => {
@@ -229,7 +230,7 @@ test('the question suggests the repository the ticket text names, and each choic
   assert.match(q.evidence, /text names api/);
   assert.match(q.choices.find(c => c.label === 'api').description, /repo:api label/);
   assert.match(q.choices.find(c => c.label === 'Drop it').description, /cancelled/);
-  assert.match(q.text, /label .* closes this question/);
+  assert.match(q.body, /label .* closes this question/);
 });
 
 // A homepage ticket named its repository at the top and mentioned another product's footer further down; the question suggested

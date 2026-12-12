@@ -225,6 +225,13 @@ ones; a changed line asks again. `Refuse` ends the step as `refused` with the re
 unreadable refuses) and `status` (a commit status context, such as `public-scan`, that the screen posts as `success` on the pushed head once it passed, for a repository rule that requires it; not set posts none) and `tracker` (false: the tracker is private, so its comments are not screened for private words). `outcome-factory screen history <repo>` names each commit of a repository whose message,
 added lines or file names hold a private word, before the repository goes public.
 
+A question has `text` and `body`. `text` is the title: one whole question of at most 120 characters, on one line,
+never cut and never ending in "...". `body` is the detail in plain words: what is asked, why, and what each answer
+changes; it is absent when the title says it all. Show the title, then the body under it. An agent question whose title is
+too long or is no question is sent back to the agent once; after that the engine splits it at a sentence (the first whole
+question is the title, the rest goes to the body). Older questions may hold their detail in `evidence` and have no `body`.
+`PUT /api/questions/:ticket` takes `body` as well, and splits a long `text` the same way.
+
 `class` is the owner's class of the question: `money`, `client data`, `brand`, `security`, `release` or `other` (a
 config may give its own list; any other value is `other`). `suggestion` is the recommendation and `evidence` a line
 or a list of lines that back it. A question without both is refused, so a bare ask never reaches the owner; older

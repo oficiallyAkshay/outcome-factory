@@ -107,7 +107,8 @@ test('an answer that names no finding asks again and files nothing', async () =>
   assert.equal((await filed()).length, 0);
   const again = db.openQuestion('OSS-2');
   assert.ok(again && again.round > first, 'a new round is open');
-  assert.match(again.body.text, /did not match/);
+  assert.match(again.body.body, /did not match/);
+  assert.ok(!again.body.text.endsWith('...'), 'the title is whole');
   answer(db, 'OSS-2', { round: again.round, text: 'stale-pull-request' });
   assert.equal((await go()).state, 'done');
   const titles = (await filed()).map(k => k.title);

@@ -230,7 +230,9 @@ test('at the review round cap the outcome asks its owner instead of writing more
   assert.equal(tracker.made.length, 2);
   assert.equal(reviews, 3);
   assert.equal(db.ticket('G').stage, 'waiting');
-  assert.match(db.entries('G', 'question').at(-1).body.text, /2 review rounds/);
+  const capQ = db.entries('G', 'question').at(-1).body;
+  assert.match(`${capQ.text}\n${capQ.body ?? ''}`, /2 review rounds/);
+  assert.ok(capQ.text.endsWith('?') && !capQ.text.endsWith('...'), 'the title is one whole question');
 });
 
 test('the review round cap is 3 by default', async () => {

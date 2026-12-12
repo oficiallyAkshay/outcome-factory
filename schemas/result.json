@@ -9,6 +9,7 @@
  "multi":{"type":"boolean"},
  "change":{"type":"string","maxLength":500},
  "suggestion":{"type":["string","null"]},
+ "body":{"type":"string"},
  "tried":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
  "command":{"type":"string","maxLength":8000},
  "commands":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":8000}},
