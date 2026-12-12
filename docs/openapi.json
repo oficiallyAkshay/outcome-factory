@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.8",
+    "version": "0.9.9",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -1013,6 +1013,21 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/reports/{outcome}": {
+      "get": {
+        "summary": "An outcome's done report (schemas/report.json), with each impact measure read live from its source (npm, GitHub, the run log) on every call. No cache outlives the request.",
+        "parameters": [
+          { "name": "outcome", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "The report. Each impact measure has read (when its value was read) and stale. A measure whose source failed keeps its saved value and read, with stale true and error; it never fails the report.",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["outcome", "kind", "at"], "properties": {
+              "impact": { "type": "array", "items": { "type": "object", "required": ["label", "value", "unit", "source", "stale"], "properties": {
+                "value": { "type": ["number", "string"] }, "read": { "type": "string" }, "stale": { "type": "boolean" }, "error": { "type": "string" } } } } } } } } },
+          "404": { "description": "No report for this outcome.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

@@ -150,6 +150,17 @@ An event whose handling fails is tried again after 5 s, 30 s, 2 min and 10 min. 
 not tried again. The engine records that once, as a `finding` entry on the event's ticket (`event <type> failed: <error>`; a failed note is
 kept as a note with its text), so a dead event is visible on its ticket.
 
+## Reports
+
+`GET /api/reports/:outcome` returns the outcome's done report (`schemas/report.json`) with each impact measure read
+again from its source on every call: `npm` (metric `downloads`, the default, over `from`..`to` or the last week; or
+`version`), `github` (ref `owner/name`; metric `stars`, the default, `forks`, `releases` or `mergedPullRequests` over
+`from`..`to`, through `gh api`) and `runlog` (ref a ticket id, its runs and those of every ticket under it, or `*` for
+all; metric `runs`, the default, `done`, `failed` or `minutes`). Each measure carries `read`, the time its value was read,
+and `stale`. A source that fails or gives no answer in 15 seconds, and a kind with no reader (`tracker`, `engine`,
+`url`), keeps the saved value and its saved `read`, with `stale: true` and the `error`; the other measures still load.
+Nothing read is saved: no cache outlives the request. No report: `404`.
+
 ## Notes
 
 ```
