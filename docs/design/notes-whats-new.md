@@ -45,6 +45,32 @@ he can multi-select. The 13 screens are in [notes-whats-new/](notes-whats-new/):
 The screens the owner selects are recorded below. No app or website screen is
 built before that.
 
-### Selected
+### Selected (2026-12-11)
 
-(waiting for the owner's selection)
+The owner selected 10 of the 13 screens. Only these are built.
+
+| # | Screen | Picture |
+|---|---|---|
+| 1 | Notes for app users | [01](notes-whats-new/png/01-notes-app.png) |
+| 2 | Notes for developers | [02](notes-whats-new/png/02-notes-dev.png) |
+| 3 | Small card at the corner when the app opens | [03](notes-whats-new/png/03-open-toast.png) |
+| 7 | What's new, App tab | [07](notes-whats-new/png/07-tab-app.png) |
+| 8 | What's new, Developers tab | [08](notes-whats-new/png/08-tab-dev.png) |
+| 9 | One note opened large | [09](notes-whats-new/png/09-note-open.png) |
+| 10 | Show me: a guide on the real control | [10](notes-whats-new/png/10-show-me.png) |
+| 11 | Website: timeline | [11](notes-whats-new/png/11-web-timeline.png) |
+| 12 | Website: filter, Developers | [12](notes-whats-new/png/12-web-filter.png) |
+| 13 | Website: one note's own page | [13](notes-whats-new/png/13-web-note.png) |
+
+Not selected, so not built:
+
+- 4 · Window of new cards when the app opens. The corner card (3) is the
+  only thing shown when the app opens.
+- 5 · Mac notification with a picture. No system notification is sent for
+  a new release.
+- 6 · What's new button with a preview. The way in is the corner card (3)
+  and the What's new page itself, with no preview on its button.
+
+What this means for the flow: the app opens, the corner card (3) shows the
+newest notes, and from it the user opens the What's new page (7, 8) or one
+note (9); "Show me" (10) then guides them to the real control.
