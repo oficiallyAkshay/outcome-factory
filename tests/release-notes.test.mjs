@@ -181,9 +181,17 @@ test('the v0.32.0 release from the v0.31.0 feed and app notes 144 and 147 fits t
   assert.deepEqual(feed.entries.filter(e => e.version === '0.32.0').map(e => e.title), ['Frame cards on the graph']);
 });
 
+// App #151 recorded its note with no title, and every release after it failed the feed check (2026-12-12): its rewrite titles it.
+const undo = { ref: 'refs/app-notes/20261212T184500Z-151', sha: '51aa', message: "Note: Press Cmd+Z on a work stream's graph to undo frame, note, size and card changes, one step at a time, with a removed frame coming back with its cards.\n" };
+test('an untitled app note gets its title from its rewrite, so the release feed fits its schema', () => {
+  const [pull] = appNotes([undo], '2026-12-12T18:00:00Z', () => undo.message);
+  const r = buildRelease({ repo: 'o/r', version: '0.32.0', date: '2026-12-12', appPulls: [pull], feed: { entries: [] } });
+  assert.equal(r.feed.entries[0].title, 'Undo graph changes');
+});
+
 test('every rewrite matches an entry of a published feed or a recorded app note, so none is a dead key', () => {
   const lines = [...published.entries.map(e => `${e.version} ${e.line}`), ...published31.entries.map(e => `${e.version} ${e.sentence}`),
-    ...[[144, frames], [147, whatsNew]].map(([n, a]) => `app ${n} ${a.message.split('\n')[0].slice('Note: '.length)}`)];
+    ...[[144, frames], [147, whatsNew], [151, undo]].map(([n, a]) => `app ${n} ${a.message.split('\n')[0].slice('Note: '.length)}`)];
   for (const r of REWRITES) assert.ok(lines.includes(`${r.app === undefined ? r.version : `app ${r.app}`} ${r.line}`), `${r.version ?? r.app} "${r.line}"`);
   assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.29.6', date: '2026-12-13', feed: next }).feed, next, 'a feed already rewritten is carried as it is');
 });

@@ -58,5 +58,7 @@
   {"version": "0.9.0", "line": "Put a stop sign on an outcome, and nothing runs at it or after it until you take the sign off.",
    "title": "Stop work at an outcome"},
   {"version": "0.7.0", "line": "Read what is new since a version: GET /api/notes returns the app and engine notes after it, newest first.",
-   "drop": "about the notes feed, and only a developer feels it"}
+   "drop": "about the notes feed, and only a developer feels it"},
+  {"app": 151, "line": "Press Cmd+Z on a work stream's graph to undo frame, note, size and card changes, one step at a time, with a removed frame coming back with its cards.",
+   "title": "Undo graph changes"}
  ]}

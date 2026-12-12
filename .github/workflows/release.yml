@@ -8,7 +8,7 @@ name: release
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'bin/**', 'adapters/**', 'template/**', 'schemas/**', 'package.json', 'scripts/next-version.mjs', 'scripts/pr-kind.mjs', 'scripts/release-notes.mjs', '.github/workflows/release.yml']
+    paths: ['src/**', 'bin/**', 'adapters/**', 'template/**', 'schemas/**', 'package.json', 'scripts/next-version.mjs', 'scripts/pr-kind.mjs', 'scripts/release-notes.mjs', 'scripts/note-rewrites.json', '.github/workflows/release.yml']
   workflow_dispatch:
 concurrency: { group: release, cancel-in-progress: false }
 permissions:
