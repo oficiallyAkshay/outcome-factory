@@ -99,7 +99,7 @@ const apply = (adapters = {}) => builtins(adapters).code['outcome.apply'];
 test('the review records a verdict for each line with its value, evidence and run', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
-  const review = { verdict: 'more', tickets: [{ title: 'Find more people' }],
+  const review = { verdict: 'more', tickets: [{ title: 'Find more people', line: 2 }],
     lines: [{ line: 1, met: true, value: 'loads in 1s', evidence: 'opened the page' }, { line: 2, met: false, value: '3' }, { line: 3, met: true }] };
   await apply({ tracker: local({ db }) })({ db, run: 'r1', ticket: db.ticket('G'), outputs: { review }, step: {} });
   assert.deepEqual(db.lines('G').map(l => [l.state, l.value, l.evidence, l.run]),
@@ -124,7 +124,7 @@ test('a met line is ticked on the tracker once, and no other text changes', asyn
   const tick = tracker.tick;
   tracker.tick = async (...a) => { ticks.push(a); return tick(...a); };
   db.upsertTicket({ id: 'G', source: 'local', job: 'review', body: BODY });
-  const review = { verdict: 'more', tickets: [{ title: 'More' }], lines: [{ line: 1, met: true }, { line: 2, met: false }, { line: 3, met: true }] };
+  const review = { verdict: 'more', tickets: [{ title: 'More', line: 2 }], lines: [{ line: 1, met: true }, { line: 2, met: false }, { line: 3, met: true }] };
   const ctx = { db, run: 'r1', ticket: db.ticket('G'), outputs: { review }, step: {} };
   await apply({ tracker })(ctx);
   await apply({ tracker })(ctx); // a retry of the same run ticks nothing twice
