@@ -984,6 +984,13 @@ function story3() {
   function kick() { if (!rafId) rafId = requestAnimationFrame(frame); }
 
   start.addEventListener('click', () => { if (gi === 0 && play >= TYPED) { play = PRESS; waiting = GATES[0]; release(); } });
+  // Enter presses Start, as its ↩ says, wherever focus is.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing || e.repeat || !waiting || waiting.kind !== 'start' || start.disabled) return;
+    const a = document.activeElement;
+    if (a && a !== start && a.matches('input, textarea, select, [contenteditable]')) return;
+    e.preventDefault(); start.click();
+  });
   // Answering: click an option on the question card.
   cv.world.addEventListener('click', (e) => {
     if (waiting && waiting.kind === 'answer' && askQ) {

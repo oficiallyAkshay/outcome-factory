@@ -120,6 +120,9 @@
 .v3demo .story .pcard .pgo { align-self: flex-start; margin-top: auto; }
 @media (max-width: 720px) { .v3demo .story .pcards { grid-template-columns: 1fr; } }
 .v3demo .story .stage .composer { z-index: 9; left: calc(50% - 180px); width: min(720px, calc(100% - 460px)); }
+/* Start takes clicks: the app reset (.appui.appui :where(...)) would otherwise revert it to the composer's pointer-events: none. */
+.v3demo .story .stage .composer button { pointer-events: auto; cursor: pointer; }
+.v3demo .story .stage .composer button:disabled { cursor: default; }
 
 /* Idle: toolbar controls and the panel's own words become grey blocks too; only the title bar stays real. */
 .v3demo .story .stage.idle .gbar { background: transparent; border-color: rgba(255,255,255,.07); }
