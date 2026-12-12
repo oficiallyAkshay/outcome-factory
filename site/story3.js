@@ -389,7 +389,7 @@ function story3() {
   const cField = el('p', 'cfield');
   cField.append(cText, caret);
   const cBar = el('div', 'cbar');
-  const start = el('span', 'cstart', 'Start  ⏎');
+  const start = el('button', 'cstart', 'Start  ⏎'); start.type = 'button';
   const hint = el('span', 'chint');
   cBar.append(hint, start);
   hint.textContent = 'Write the outcome, not the steps.';
@@ -483,11 +483,11 @@ function story3() {
     field.append(el('span', 'typed', IDEAS[idea].text), el('span', 'caret'));
     const ideas = el('div', 'ideas');
     ideas.append(el('span', 'ilbl2', 'Ideas for this goal'));
-    Object.entries(IDEAS).forEach(([k, v]) => { const b = el('span', `idea${k === idea ? ' pick' : ''}`, v.text); b.dataset.k = k; ideas.append(b); });
+    Object.entries(IDEAS).forEach(([k, v]) => { const b = el('button', `idea${k === idea ? ' pick' : ''}`, v.text); b.type = 'button'; b.dataset.k = k; ideas.append(b); });
     const r1 = el('div', 'prm placed');
     r1.append(el('span', 'k', 'Goes after'), el('span', 'v', '03 Playtest · 04 Store page'));
     const sub = el('div', 'qsubmit');
-    sub.append(el('span', 'qadd', 'Add to the goal'));
+    { const qb = el('button', 'qadd', 'Add to the goal'); qb.type = 'button'; sub.append(qb); }
     qbody.append(field, ideas, r1, sub);
   }
 
@@ -969,7 +969,11 @@ function story3() {
   let pulsing = null;
   function placeCoach() {
     const t = target();
-    if (pulsing !== t) { if (pulsing) pulsing.classList.remove('pulse'); if (t) t.classList.add('pulse'); pulsing = t; }
+    if (pulsing !== t) {
+      if (pulsing) pulsing.classList.remove('pulse'); if (t) t.classList.add('pulse'); pulsing = t;
+      // The step the visitor must take is always on screen, and a keyboard visitor lands on it.
+      if (t) { const r = t.getBoundingClientRect(); if (r.top < 70 || r.bottom > innerHeight - 8) t.scrollIntoView({ block: 'center', behavior: reduced.matches ? 'auto' : 'smooth' }); if (stage.contains(document.activeElement)) (t.matches('button') ? t : t.querySelector('button'))?.focus({ preventScroll: true }); }
+    }
     coach.classList.toggle('on', !!t);
     if (!t) return;
     const d = waiting.kind === 'answer' ? P[waiting.id] : null;
@@ -1022,6 +1026,9 @@ function story3() {
   cv.world.addEventListener('click', (e) => {
     if (waiting && waiting.kind === 'answer' && askQ) {
       const op = e.target.closest('.qopts .op');
+      // Send answer sends the option that is picked (the suggested one until the visitor picks another).
+      const send = e.target.closest('.qadd');
+      if (send && askQ.q.el.contains(send)) { const on = askQ.q.el.querySelector('.qopts .op.pick'); const all = [...askQ.q.el.querySelectorAll('.qopts .op')]; if (on) P[waiting.id].pick = all.indexOf(on); setTimeout(release, 160); return; }
       if (op && askQ.q.el.contains(op)) {
         const all = [...askQ.q.el.querySelectorAll('.qopts .op')], i = all.indexOf(op);
         if (i >= 0) { P[waiting.id].pick = i; setTimeout(release, 160); }
