@@ -12,7 +12,7 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { builtins } from '../src/steps.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { REPORT_RUNBOOK, REPORT_JOB, wantReport } from '../src/report.mjs';
+import { REPORT_RUNBOOK, REPORT_JOB, wantReport, reportsMissing } from '../src/report.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -99,6 +99,18 @@ test('a report in a bad shape is sent back once, and the corrected one is saved'
   const back = db.entries('G', 'instruction').find(e => e.key.startsWith('redo:'));
   assert.match(back.body.text, /\$\.lines\[0\]\.evidence: missing/);
   assert.equal(db.alarms('G').length, 0);
+});
+
+test('a cancelled outcome whose report is sent back once still gets the corrected report saved', async () => {
+  // Live, the report run of a cancelled outcome waited after the first refusal and the sweep of stopped tickets cancelled it.
+  const bad = id => { const r = short(id); delete r.why; return r; };
+  const { db, c, calls } = world([bad, short]);
+  await c.tick();
+  db.upsertTicket({ id: 'X', source: 's', title: 'Drop it', body: BODY, job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'X', source: 's', intent: 'cancelled' });
+  assert.ok(await drive(c, db, () => db.report('X')), 'the corrected short report is saved');
+  assert.equal(calls(), 2);
+  assert.equal(db.runsOf('X').filter(x => x.job === REPORT_JOB && x.state === 'cancelled').length, 0);
 });
 
 test('a report that is bad twice raises an alarm and is never saved', async () => {
@@ -206,6 +218,35 @@ test('report missing lists the closed outcomes with no report since a date in th
     last.close();
     assert.throws(() => of('report', 'missing', '--since', 'soon'), e => /--since soon: give a date/.test(e.stderr));
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an outcome with no child tickets gets its report when it closes through its own build run, and when it is cancelled', async () => {
+  // Live, an outcome built by its own build run (job build, no children) and two cancelled before any job got no report run.
+  const { db, c, seen } = world([full, short]);
+  await c.tick();
+  db.upsertTicket({ id: 'S', source: 's', title: 'Ship it', body: BODY, job: 'build', intent: 'open' });
+  assert.ok(await drive(c, db, () => db.ticket('S').stage === 'done'), 'the build run closes the outcome');
+  assert.ok(await drive(c, db, () => db.report('S')), 'the outcome built by its own run gets a report');
+  assert.equal(db.report('S').kind, 'full');
+  assert.deepEqual(seen[0].children, []);
+  db.upsertTicket({ id: 'X', source: 's', title: 'Drop it', body: BODY, intent: 'open' });
+  db.upsertTicket({ id: 'X', source: 's', intent: 'cancelled' });
+  assert.ok(await drive(c, db, () => db.report('X')), 'the cancelled outcome with no job gets a report');
+  assert.equal(db.report('X').kind, 'short');
+  db.upsertTicket({ id: 'K', source: 's', parent: 'S2', title: 'A child', job: 'build', intent: 'closed' });
+  await c.tick(); await c.settle();
+  assert.equal(db.runsOf('K').filter(x => x.job === REPORT_JOB).length, 0, 'a child ticket is no outcome and gets no report');
+});
+
+test('report missing lists a closed outcome with no child tickets, and leaves out a child ticket', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'OSS-10', source: 'linear', team: 'OSS', job: 'build', intent: 'open' });
+  db.upsertTicket({ id: 'OSS-10', source: 'linear', team: 'OSS', job: 'build', intent: 'closed' });
+  db.upsertTicket({ id: 'OSS-11', source: 'linear', team: 'OSS', intent: 'open' });
+  db.upsertTicket({ id: 'OSS-11', source: 'linear', team: 'OSS', intent: 'cancelled' });
+  db.upsertTicket({ id: 'OSS-12', source: 'linear', team: 'OSS', parent: 'OSS-10', job: 'build', intent: 'open' });
+  db.upsertTicket({ id: 'OSS-12', source: 'linear', team: 'OSS', parent: 'OSS-10', job: 'build', intent: 'closed' });
+  assert.deepEqual(reportsMissing(db).map(m => [m.id, m.kind]), [['OSS-10', 'full'], ['OSS-11', 'short']]);
 });
 
 test('report runs that wait on the owner do not stop the other reports', async () => {
