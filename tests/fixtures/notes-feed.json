@@ -1,6 +1,6 @@
 {"entries":[
- {"version":"0.4.0","date":"2026-12-10","title":"Try a failed run again","line":"A failed run asks you first: try again with a note, or drop it.","media":{"kind":"motion","url":"https://example.com/notes/retry.mp4"}},
- {"version":"0.4.0","date":"2026-12-10","title":"See your totals","line":"`GET /api/stats` gives totals: tickets, outcomes, runs and alarms.","media":{"kind":"still","url":"https://example.com/notes/stats.png"}},
- {"version":"0.3.0","date":"2026-11-20","title":"Work waits its turn","line":"Work starts only when everything before it is done.","media":{"kind":"motion","url":"https://example.com/notes/graph.gif"}},
- {"version":"0.10.0","date":"2027-02-01","title":"Compare screens in a choice","line":"A choice in a question shows one picture for each screen <b>.","media":{"kind":"motion","url":"https://example.com/notes/choice.webm"}}
+ {"version":"0.4.0","date":"2026-12-10","title":"Try a failed run again","sentence":"A failed run asks you first: try again with a note, or drop it.","picture":"https://example.com/notes/retry.svg","steps":[{"target":"[data-run-state=failed]","text":"Open a failed run.","until":"click"},{"target":"button.try-again","text":"Pick Try again and add a note."}]},
+ {"version":"0.4.0","date":"2026-12-10","title":"See your totals","sentence":"`GET /api/stats` gives totals: tickets, outcomes, runs and alarms.","picture":"https://example.com/notes/stats.png"},
+ {"version":"0.3.0","date":"2026-11-20","title":"Work waits its turn","sentence":"Work starts only when everything before it is done.","picture":"https://example.com/notes/graph.svg","steps":[{"target":"#graph","text":"Each card waits for the cards before it."}]},
+ {"version":"0.10.0","date":"2027-02-01","title":"Compare screens in a choice","sentence":"A choice in a question shows one picture for each screen <b>.","picture":"https://example.com/notes/choice.svg"}
 ]}

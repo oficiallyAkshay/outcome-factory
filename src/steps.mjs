@@ -99,7 +99,8 @@ export function builtins(adapters, rules = {}) {
       const kind = Object.values(outputs).findLast(v => v?.prKind)?.prKind;
       // A feature's note, in lines the gate check (scripts/pr-kind.mjs) and the release read by pull request.
       const out = Object.values(outputs).findLast(v => v?.prKind) ?? {};
-      const note = kind === 'feature' ? [['Title', out.title], ['Note', out.note], ['Motion', out.motion], ['Still', out.still], ['Motion failed', out.motionFailed], ['No note', out.noNote]]
+      const note = kind === 'feature' ? [['Title', out.title], ['Note', out.note], ['Motion', out.motion], ['Still', out.still], ['Motion failed', out.motionFailed], ['Picture', out.picture],
+        ['Steps', out.steps && JSON.stringify(out.steps)], ['No note', out.noNote]]
         .filter(([, v]) => v).map(([k, v]) => `${k}: ${String(v).replace(/\s+/g, ' ').trim()}`) : [];
       if (note.length) pr.body += `\n\n${note.join('\n')}`;
       if (kind) pr.body += `\n\nKind: ${kind}`;

@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // The notes of a release, and the one notes feed the app and the website read. At release, the note of each feature pull
-// request merged since the newest release tag (scripts/pr-kind.mjs: Note, Motion, or Still and Motion failed), in this
+// request merged since the newest release tag (scripts/pr-kind.mjs: Title, Note, Picture and Steps), in this
 // repository and the app's, is stamped with the new version. The notes go at the top of the GitHub release, under their
 // version, above the generated list; the feed (schemas/notes.json, newest first) is a release asset, notes.json, so
 // releases/latest/download/notes.json always serves it. Each release carries the feed of the release before it over, with
-// its own notes on top; a patch release (no feature) adds nothing. A motion or still committed in a pull request is uploaded
-// as an asset of the release and the feed links that asset: the motion files live in releases, never in the feed's git.
-// Each entry is the note's title and its sentence (line), with no audience: a change only a developer feels has no note
-// ("No note:") and stays in docs/changelog.md. An entry of an older feed loses the audience it was saved with.
+// its own notes on top; a patch release (no feature) adds nothing. A picture committed in a pull request is uploaded as an
+// asset of the release and the feed links that asset: the picture files live in releases, never in the feed's git.
+// Each entry is { version, date, title, sentence, picture, steps }, with no audience: a change only a developer feels has no
+// note ("No note:") and stays in docs/changelog.md. The picture is the drawn .svg (or, on a note whose motion failed, its
+// still); a motion is no picture, as a picture never moves. The steps are the in-app walkthrough. An entry of an older feed
+// is carried in today's shape (currentNote in src/update.mjs).
 // The app repository is private: on each merged feature its workflow records the note here as an annotated tag, the ref
 // refs/app-notes/<merged at>-<number> (merged at as 20261211T031254Z), whose message holds the same lines (a motion as a link).
 // Usage (the release workflow): node scripts/release-notes.mjs --repo <owner/name> --version <x.y.z> [tag ...]
@@ -17,7 +19,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFi
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { kindOf, noteOf, MOTION, STILL } from './pr-kind.mjs';
+import { kindOf, noteOf, stepsOf, PICTURE, STILL } from './pr-kind.mjs';
+import { currentNote } from '../src/update.mjs';
 import { mergedPulls, newestTag, released } from './next-version.mjs';
 import { validate } from '../src/schema.mjs';
 
@@ -25,20 +28,22 @@ export const FEED = 'notes.json';
 const LINK = /^https:\/\//;
 
 // The feed entry of one merged pull request ({ number, merged_at, body }), or null when it is no feature or has no note.
-// from: 'engine' or 'app'. asset: { path, name } when a file committed here must be uploaded for the entry's link.
+// from: 'engine' or 'app' (an app note's picture is a link: its files are not here). asset: { path, name } when a file
+// committed here must be uploaded for the entry's link.
 export function noteEntry(pr, { version, date, from, download }) {
   if (kindOf(pr.body) !== 'feature') return null;
   const n = noteOf(pr.body);
   if (!n.note) return null;
-  const pick = n.motion && MOTION.test(n.motion) ? ['motion', n.motion] : n.still && STILL.test(n.still) && n.reason ? ['still', n.still] : null;
-  let media = { kind: 'none' }, asset = null;
-  if (pick && LINK.test(pick[1])) media = { kind: pick[0], url: pick[1] };
+  const steps = n.steps ? stepsOf(n.steps) : null;
+  const pick = n.picture && PICTURE.test(n.picture) ? n.picture : n.still && STILL.test(n.still) && n.reason ? n.still : null;
+  let picture = null, asset = null;
+  if (pick && LINK.test(pick)) picture = pick;
   else if (pick && from === 'engine') {
-    const name = `note-${pr.number}-${basename(pick[1]).replace(/[^\w.-]/g, '-')}`;
-    asset = { path: pick[1].replace(/^\.?\//, ''), name };
-    media = { kind: pick[0], url: `${download}/${name}` };
+    const name = `note-${pr.number}-${basename(pick).replace(/[^\w.-]/g, '-')}`;
+    asset = { path: pick.replace(/^\.?\//, ''), name };
+    picture = `${download}/${name}`;
   }
-  const entry = { version, date, ...(n.title ? { title: n.title } : {}), line: n.note, media };
+  const entry = { version, date, ...(n.title && { title: n.title }), sentence: n.note, ...(picture && { picture }), ...(steps && { steps }) };
   return { entry, asset, merged: pr.merged_at };
 }
 
@@ -46,19 +51,18 @@ export function noteEntry(pr, { version, date, from, download }) {
 // the release before (null for none). exists(path): whether a committed file is in this checkout.
 // A title or line the feed already holds keeps only its oldest entry, the release that shipped it (v0.8.0 and v0.10.0
 // repeated one).
-const same = (a, b) => a.line === b.line || (a.title && b.title && a.title.toLowerCase() === b.title.toLowerCase());
+const same = (a, b) => a.sentence === b.sentence || (a.title && b.title && a.title.toLowerCase() === b.title.toLowerCase());
 const once = entries => entries.filter((e, i) => !entries.slice(i + 1).some(o => same(o, e)));
-const bare = ({ audience, ...e }) => e;
 export function buildRelease({ repo, version, date, pulls = [], appPulls = [], feed = null, exists = () => true }) {
-  const before = { entries: once((feed?.entries ?? []).map(bare)) };
+  const before = { entries: once((feed?.entries ?? []).map(currentNote)) };
   if (!/^\d+\.\d+\.0$/.test(version)) return { text: '', feed: before, assets: [] }; // a patch release: no feature, no note
   const download = `https://github.com/${repo}/releases/download/v${version}`;
   const made = [...pulls.map(p => noteEntry(p, { version, date, from: 'engine', download })),
     ...appPulls.map(p => noteEntry(p, { version, date, from: 'app', download }))].filter(Boolean);
-  for (const m of made) if (m.asset && !exists(m.asset.path)) { m.asset = null; m.entry.media = { kind: 'none' }; }
+  for (const m of made) if (m.asset && !exists(m.asset.path)) { m.asset = null; delete m.entry.picture; }
   made.sort((a, b) => String(b.merged).localeCompare(String(a.merged)));
   const entries = made.map(m => m.entry);
-  const shown = e => `- ${e.title ? `**${e.title}.** ` : ''}${e.line}${e.media.kind === 'none' ? '' : ` [${e.media.kind === 'motion' ? 'Motion' : 'Picture'}](${e.media.url})`}`;
+  const shown = e => `- ${e.title ? `**${e.title}.** ` : ''}${e.sentence}${e.picture ? ` [Picture](${e.picture})` : ''}`;
   const text = entries.length ? `## What's new in v${version}\n\n${entries.map(shown).join('\n')}\n` : '';
   return { text, feed: { entries: once([...entries, ...before.entries]) }, assets: made.map(m => m.asset).filter(Boolean) };
 }

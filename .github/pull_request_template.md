@@ -14,6 +14,9 @@ Motion: <a .gif, .mp4, .webm or .mov of it working, committed under .github/note
 or, when the motion failed:
 Still: <a .png, .jpg or .webp of it>
 Motion failed: <the reason>
+or, in place of either, the drawn picture and walkthrough the notes feed carries (docs/design/illustrations.md):
+Picture: <a drawn .svg of it, no motion, committed under .github/notes/ or a link>
+Steps: [{"target": "<the control>", "text": "<what the step says>", "until": "<the action that moves it on, optional>"}]
 or, for a change only a developer feels (it stays in docs/changelog.md):
 No note: <why>
 -->

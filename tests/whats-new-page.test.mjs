@@ -1,5 +1,5 @@
 // The website's What's new page (site/whats-new.js) built from a fixture feed: every note, newest version first, each with
-// its motion, and with reduced motion on each motion shown as a still (no video plays, a GIF is marked to freeze).
+// the title, sentence and picture the feed carries, so the app and the website show the same note.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -22,30 +22,25 @@ test('the page lists every note, newest version first, by number and not by text
   assert.match(rows(html)[2], /<code>GET \/api\/stats<\/code>/);
 });
 
-test('each note has its motion, or its still', () => {
+test('each note shows the title, sentence and picture of its feed entry, and the site holds no notes of its own', () => {
   const r = rows(render(feed));
   assert.equal(r.length, feed.entries.length);
-  assert.match(r[0], /<video class="wn-media" data-kind="motion" src="https:\/\/example\.com\/notes\/choice\.webm" muted loop playsinline autoplay/);
-  assert.match(r[1], /<video [^>]*data-kind="motion" src="https:\/\/example\.com\/notes\/retry\.mp4"[^>]*autoplay/);
-  assert.match(r[2], /<img class="wn-media" data-kind="still" src="https:\/\/example\.com\/notes\/stats\.png"/);
-  assert.match(r[3], /<img class="wn-media" data-kind="motion" src="https:\/\/example\.com\/notes\/graph\.gif"/);
-  for (const row of r) assert.doesNotMatch(row, /data-still/);
-});
-
-test('with reduced motion on, every note shows a still: no video plays and each GIF is marked to freeze', () => {
-  const r = rows(render(feed, { reduced: true }));
-  assert.equal(r.length, feed.entries.length);
-  for (const row of r) {
-    assert.doesNotMatch(row, /autoplay/);
-    assert.match(row, /data-kind="still"|data-still/);
+  for (const [i, e] of ordered(feed).entries()) {
+    assert.ok(r[i].includes(`<h3 class="wn-name">${e.title.replace('<', '&lt;').replace('>', '&gt;')}</h3>`), e.title);
+    assert.ok(r[i].includes(`<img class="wn-media" src="${e.picture}"`), e.picture);
   }
-  assert.match(r[0], /<video [^>]*data-still src="https:\/\/example\.com\/notes\/choice\.webm#t=0\.1"[^>]*preload="metadata"/);
-  assert.match(r[3], /<img [^>]*data-kind="motion" data-still src="https:\/\/example\.com\/notes\/graph\.gif"/);
+  assert.match(r[0], /<p class="wn-line">A choice in a question shows one picture for each screen &lt;b&gt;\.<\/p>/);
+  // No picture moves: no video, no motion mark, no freeze for reduced motion.
+  for (const row of r) assert.doesNotMatch(row, /<video|data-kind|data-still|autoplay/);
+  const code = readFileSync(new URL('../site/whats-new.js', import.meta.url), 'utf8');
+  for (const e of feed.entries) assert.ok(!code.includes(e.title) && !code.includes(e.sentence), 'no note is written in the site code');
+  assert.doesNotMatch(code, /\b(sentence|title|picture)\s*:\s*['"`]/, 'no table of notes in the site code');
 });
 
 test('note text is escaped, a note with no media gets no picture, and an empty feed says so', () => {
   assert.match(render(feed), /for each screen &lt;b&gt;\./);
-  const none = render({ entries: [{ version: '0.5.0', date: '2026-12-12', line: 'x', media: { kind: 'none' } }] });
+  assert.doesNotMatch(render({ entries: [{ version: '0.5.0', date: '2026-12-12', sentence: 'x', picture: 'javascript:alert(1)' }] }), /<img/, 'only an https picture is shown');
+  const none = render({ entries: [{ version: '0.5.0', date: '2026-12-12', sentence: 'x' }] });
   assert.match(none, /<div class="wn-thumb wn-none"><\/div>/);
   assert.match(render({ entries: [] }), /No notes yet\./);
 });
@@ -53,8 +48,8 @@ test('note text is escaped, a note with no media gets no picture, and an empty f
 test('each note shows its title and sentence, with no App or Developers split and no Added tag', () => {
   const html = render(feed);
   assert.match(rows(html)[1], /<h3 class="wn-name">Try a failed run again<\/h3><p class="wn-line">A failed run asks you first/);
-  assert.match(render({ entries: [{ version: '0.5.0', date: '2026-12-12', title: 'A <b> title', line: 'x', media: { kind: 'none' } }] }), /<h3 class="wn-name">A &lt;b&gt; title<\/h3>/);
-  assert.doesNotMatch(render({ entries: [{ version: '0.5.0', date: '2026-12-12', line: 'x', media: { kind: 'none' } }] }), /wn-name/, 'an older note with no title shows its sentence only');
+  assert.match(render({ entries: [{ version: '0.5.0', date: '2026-12-12', title: 'A <b> title', sentence: 'x' }] }), /<h3 class="wn-name">A &lt;b&gt; title<\/h3>/);
+  assert.doesNotMatch(render({ entries: [{ version: '0.5.0', date: '2026-12-12', sentence: 'x' }] }), /wn-name/, 'an older note with no title shows its sentence only');
   // The page reads the same with an older feed that still carries an audience.
   const older = render({ entries: feed.entries.map((e, i) => ({ ...e, audience: i % 2 ? 'developer' : 'app' })) });
   const page = [readFileSync(new URL('../site/whats-new.js', import.meta.url), 'utf8'), readFileSync(new URL('../site/whats-new.html', import.meta.url), 'utf8'),

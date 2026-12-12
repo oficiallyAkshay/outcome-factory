@@ -174,14 +174,19 @@ test('while npm installs, the serving process keeps running its timers', async (
   assert.ok(ticks >= 10, `the timer fired ${ticks} times while npm ran`);
 });
 
-test('the notes feed is read from the newest release, stripped of the old audience, checked against its schema, and cut to the versions after since, newest first', async () => {
+test('the notes feed is read from the newest release, in today\'s shape (no audience, line as sentence, still as picture), checked against its schema, and cut to the versions after since, newest first', async () => {
   const e = (version, line, audience = 'app') => ({ version, date: '2026-12-10', line, audience, media: { kind: 'none' } });
   const feed = { entries: [e('0.10.0', 'Export a board as CSV'), e('0.10.0', 'Serve notes', 'developer'), e('0.9.0', 'Pick a lane'), e('0.2.0', 'Old')] };
   let asked = null;
   const got = await notesFeed({ repo: 'o/r', fetchImpl: async url => (asked = url, { ok: true, status: 200, json: async () => feed }) });
   assert.equal(asked, 'https://github.com/o/r/releases/latest/download/notes.json');
   assert.ok(got.entries.every(x => !('audience' in x)), 'a feed released before titles loses its audience, so no App or Developer split is served');
-  assert.deepEqual(notesSince(got, '0.9.0').map(x => x.line), ['Export a board as CSV', 'Serve notes'], 'only newer versions, in feed order');
+  assert.deepEqual(notesSince(got, '0.9.0').map(x => x.sentence), ['Export a board as CSV', 'Serve notes'], 'only newer versions, in feed order');
+  assert.ok(got.entries.every(x => !('line' in x) && !('media' in x)), 'an older entry is served as a sentence');
+  const old = (kind, url) => ({ version: '0.3.0', date: '2026-12-01', title: 'T', line: 'L', media: { kind, url } });
+  const now = await notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ entries: [old('still', 'https://x/a.png'), old('motion', 'https://x/a.gif')] }) }) });
+  assert.deepEqual(now.entries, [{ version: '0.3.0', date: '2026-12-01', title: 'T', sentence: 'L', picture: 'https://x/a.png' },
+    { version: '0.3.0', date: '2026-12-01', title: 'T', sentence: 'L' }], 'a still is a picture; a motion is none');
   assert.deepEqual(notesSince(got, 'v0.1.0').map(x => x.version), ['0.10.0', '0.10.0', '0.9.0', '0.2.0'], '0.10 is newer than 0.9');
   assert.equal(notesSince(got).length, 4);
   assert.deepEqual(notesSince({ entries: [e('0.2.0', 'b'), e('0.3.0', 'c')] }, null).map(x => x.version), ['0.3.0', '0.2.0'], 'newest first');
@@ -190,4 +195,5 @@ test('the notes feed is read from the newest release, stripped of the old audien
   assert.equal(await notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: false, status: 404 }) }), null, 'no release or no feed');
   await assert.rejects(notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: false, status: 500 }) }), /500/);
   await assert.rejects(notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ entries: [{ line: 'x' }] }) }) }), /schema/);
+  await assert.rejects(notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ entries: [{ version: '0.3.0', date: '2026-12-01', sentence: 'x', steps: [{ text: 'no target' }] }] }) }) }), /schema/);
 });
