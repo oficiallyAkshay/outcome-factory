@@ -2,7 +2,7 @@
  "$defs":{
   "question":{"$ref":"question"},
   "answer":{"type":"object","additionalProperties":false,"properties":{"choice":{"type":["string","null"]},"text":{"type":["string","null"]},"note":{"type":"string"}}},
-  "instruction":{"type":"object","additionalProperties":false,"properties":{"text":{"type":"string"},"note":{"type":"string"},"head":{"type":"string"},"given":{"type":"string"},"run":{"type":"string"},"step":{"type":"string"}}},
+  "instruction":{"type":"object","additionalProperties":false,"properties":{"text":{"type":"string"},"note":{"type":"string"},"head":{"type":"string"},"fault":{"type":"string"},"given":{"type":"string"},"run":{"type":"string"},"step":{"type":"string"}}},
   "reply":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string"},"to":{"type":"string"},"where":{"type":"string"},"thread":{"type":["string","null"]}}},
   "note":{"type":"object","additionalProperties":false,"properties":{"text":{"type":["string","null"]},"read":{},"posted":{"type":"string"},"unpushed":{"type":"string"},"error":{"type":"string"}}},
   "finding":{"type":"object","properties":{"error":{"type":"string"},"text":{"type":"string"},"by":{"type":"string"},"kind":{"type":"string"},"class":{"type":"string"},"repo":{"type":["string","null"]}}},
