@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys } from '../src/config.mjs';
+import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus } from '../src/config.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { schedule } from '../src/router.mjs';
@@ -65,6 +65,7 @@ async function bootOne(cfg) {
     onGate: () => b?.gate?.(), // the pause or a guard reason changed: the API tells its stream
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
     heatFile: () => (b.cfg.guard?.verdict === undefined ? join(homedir(), '.virama', 'verdict') : b.cfg.guard.verdict), // Virama's verdict; null turns the heat cap off
+    mapStatus: (name, meaning) => adapters.tracker?.setStates?.(saveStatus(o.config, name, meaning)), // a status question's answer, saved as Settings > Statuses saves it
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
   b = { cfg, pinned: cfg, booted: cfg, code, waits, db, adapters, rules, ctl, proc, hooks, hooked: !!hooks, repos, setRepos };

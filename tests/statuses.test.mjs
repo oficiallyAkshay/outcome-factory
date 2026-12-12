@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
-import { restartKeys } from '../src/config.mjs';
+import { restartKeys, saveStatus } from '../src/config.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { githubIssues } from '../adapters/tracker/github-issues.mjs';
 import { FAKE_EMAIL } from './fixtures/fake-jira.mjs';
@@ -108,4 +108,12 @@ test('GitHub Issues names its five statuses with no ask; Jira asks when two canc
   const j = await jira({ apiKey: 'k', email: FAKE_EMAIL, site: 'x.atlassian.net', team: 'P', fetchImpl }).statuses();
   assert.deepEqual(j.statuses.map(s => [s.name, s.means]), [['To Do', 'open'], ['In Progress', 'open'], ['Done', 'closed'], ["Won't do", 'cancelled'], ['Duplicate', 'cancelled']]);
   assert.deepEqual(j.asks, [{ stage: 'stopped', status: 'Canceled', fits: ["Won't do", 'Duplicate'], picked: null }]);
+});
+
+test("a status question's answer adds one in override and keeps the overrides already saved", () => {
+  const f = configWith({ kind: 'linear', team: 'T', states: { in: { Todo: 'ready' }, out: { ready: null } } });
+  assert.deepEqual(saveStatus(f, 'Needs Owner', 'cancelled'), { in: { Todo: 'ready', 'Needs Owner': 'cancelled' }, out: { ready: null } });
+  assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')).adapters.tracker.states.in, { Todo: 'ready', 'Needs Owner': 'cancelled' });
+  const g = configWith({ kind: 'linear', team: 'T' });
+  assert.deepEqual(saveStatus(g, 'Parked', 'held'), { in: { Parked: 'held' } });
 });
