@@ -1,5 +1,6 @@
 // The done report job (src/report.mjs): an outcome that closes as met gets a full report with impact, a cancelled one a short
 // report with none, a report in a bad shape is never saved, and one outcome's report can be written again by id.
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
@@ -144,7 +145,7 @@ test('outcome-factory report <id> queues the report of a closed outcome and refu
     db.upsertTicket({ id: 'O', source: 's', job: 'review', intent: 'open' });
     db.close();
     const env = { ...process.env, HOME: join(dir, 'home'), OF_HOME: join(dir, 'home') };
-    const of = (...a) => execFileSync(process.execPath, [new URL('../bin/of.mjs', import.meta.url).pathname, ...a, '--config', config], { env, encoding: 'utf8', stdio: 'pipe' });
+    const of = (...a) => execFileSync(process.execPath, [fileURLToPath(new URL('../bin/of.mjs', import.meta.url)), ...a, '--config', config], { env, encoding: 'utf8', stdio: 'pipe' });
     assert.match(of('report', 'G'), /the report of G is queued/);
     assert.throws(() => of('report', 'O'), e => /O is ready: only a closed outcome gets a report/.test(e.stderr));
     const after = open(join(dir, 'work.db'));

@@ -18,8 +18,22 @@ export function parseResult(text) {
   const body = line.replace(/^\s*RESULT:\s*/, '').trim();
   if (!body.startsWith('{')) return { status: 'done', result: body };
   let r;
-  try { r = JSON.parse(body); } catch { throw new Error(`RESULT line starts with { but is not valid JSON: ${body.slice(0, 200)}`); }
+  try { r = JSON.parse(firstObject(body)); } catch (e) { throw new Error(`RESULT line starts with { but is not valid JSON (${e.message}): ${body.slice(0, 200)}`); }
   const kept = Object.fromEntries(Object.entries(r).filter(([k]) => k in SCHEMAS.result.properties));
   assertValid('result', kept);
   return { ...kept, result: kept.result ?? '' };
+}
+
+// The first whole JSON object of a line. A long RESULT line often ends with one closing bracket too many (two done reports
+// did on 2026-12-12): the object before it is whole, so it counts. Anything else after the object is still an error.
+function firstObject(body) {
+  let depth = 0, str = false, esc = false;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (str) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') str = false; continue; }
+    if (c === '"') str = true;
+    else if (c === '{' || c === '[') depth++;
+    else if ((c === '}' || c === ']') && --depth === 0) return /^[\s}\]]*$/.test(body.slice(i + 1)) ? body.slice(0, i + 1) : body;
+  }
+  return body;
 }
