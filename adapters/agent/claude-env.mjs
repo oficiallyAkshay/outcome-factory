@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { exec } from '../exec.mjs';
 import { cswapAccounts } from '../accounts/cswap.mjs';
 import { KEY_VARS, PRESETS, isClaudeVar, childEnv } from './presets.mjs';
+import { holdToken, TOKEN_VAR } from '../../src/secrets.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, LIMIT_TEXT } from '../../src/error-kind.mjs';
 
 export { KEY_VARS };
@@ -138,9 +139,11 @@ export async function sideKeys({ env, run = exec, path = 'claude', now = Date.no
 //   c. The Keychain: the Mac app stores a pasted key there. It is the user's explicit choice and stays in env.
 //   d. The shell's setup token (CLAUDE_CODE_OAUTH_TOKEN) is a login of its own and comes always; ANTHROPIC_AUTH_TOKEN when a
 //      gateway is set. The shell's ANTHROPIC_API_KEY never enters env: it waits in a side table (sideKeys).
+//   e. The shell's 1Password service account token is held aside for vault reads (src/secrets.mjs holdToken), never in env.
 export async function prepareClaudeEnv({ env = process.env, run = exec, home = homedir(), platform, isTTY = process.stdout.isTTY, exists = existsSync, readdir = readdirSync, os = process.platform } = {}) {
   const imported = [], held = [];
   rememberKeys(); // this start's truth: keys of an earlier start are gone
+  holdToken(null);
   const take = (from, names) => { for (const k of names) if (!env[k] && from[k]) { env[k] = from[k]; imported.push(k); } };
   let shell = null, shellRead = false;
   if (!isTTY || !onPath(env, 'claude', exists)) {
@@ -163,6 +166,7 @@ export async function prepareClaudeEnv({ env = process.env, run = exec, home = h
   if (shell) {
     take(shell, ['CLAUDE_CODE_OAUTH_TOKEN']);
     if (env.ANTHROPIC_BASE_URL) take(shell, ['ANTHROPIC_AUTH_TOKEN']);
+    holdToken(shell[TOKEN_VAR]); // the 1Password service account token a code step's vault read needs (src/secrets.mjs)
     if (shell.ANTHROPIC_API_KEY && !env.ANTHROPIC_API_KEY) { rememberKeys({ ANTHROPIC_API_KEY: shell.ANTHROPIC_API_KEY }); held.push('ANTHROPIC_API_KEY'); }
   }
   return { path: found?.path ?? null, source: found?.source ?? null, shellRead, imported, held };
