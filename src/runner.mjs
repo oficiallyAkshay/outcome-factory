@@ -363,6 +363,21 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       } catch (e) {
         if (isLocalFault(e)) throw e;
         noteProof(db, ticket, `${run}:${step.id}`, e?.proof);
+        // The agent ends behind other tickets: they become its blockers, in the tracker and on the board, and the run is withdrawn,
+        // so the ticket reads ready, held by them, and its next run carries on from this branch. Nothing is asked.
+        if (e?.waiting && step.kind === 'agent') {
+          const on = [...new Set(e.waiting.on.filter(b => typeof b === 'string' && b.trim() && b !== ticket.id).map(b => b.trim()))];
+          if (!on.length) {
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `wait-on:${run}:${sid}`, body: { text: 'You ended with status waiting and named no ticket to wait for. Give "waitsOn": the ids of the tickets this one waits for, or end with another status. Send the whole RESULT line again.' } })) continue;
+            return failStep(db, run, sid, Object.assign(new Error('the agent waits and names no ticket to wait for'), { kind: 'fatal' }), rules.classes);
+          }
+          for (const b of on) await adapters?.tracker?.block?.(b, ticket.id);
+          const cur = db.ticket(ticket.id);
+          db.upsertTicket({ id: ticket.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...on])] });
+          db.addEntry({ ticket: ticket.id, kind: 'note', key: `waits:${run}:${sid}`, body: { text: `Waits for ${on.join(', ')}${e.waiting.reason ? `: ${String(e.waiting.reason).slice(0, 500)}` : ''}` } });
+          db.setStep(run, sid, 'done', { waitsOn: on });
+          return { state: 'withdrawn', step: sid, on };
+        }
         if (e?.blocked && e.question?.text) {
           const { files = [], attachments: kept = [], lost = [], ...q } = e.question;
           // A report is kept with its title. One that is named and cannot be kept goes back to the agent: a question without it is no review.
@@ -581,7 +596,11 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     finishRun(db, runId, 'done');
   }
   else if (res.state === 'waiting') finishRun(db, runId, 'waiting');
-  else if (res.state === 'interrupted') {
+  else if (res.state === 'withdrawn') {
+    // It waits on its new blockers: ended as a withdrawal, which is no stop (src/stage.mjs), so the ticket is ready behind them.
+    db.moveRun(runId, ['running'], 'cancelled', { reason: 'withdrawn' });
+    res = { ...res, state: 'cancelled' };
+  } else if (res.state === 'interrupted') {
     db.moveRun(runId, ['running'], 'interrupted');
   } else if (res.dropped) { db.addEntry({ ticket: ticket.id, kind: 'finding', body: { kind: 'fatal', class: 'other', ...res } }); finishRun(db, runId, 'failed'); }
   else { db.moveRun(runId, ['running'], 'interrupted'); res = { ...res, state: 'interrupted' }; } // a failure not dropped never ends the run: it resumes and asks
