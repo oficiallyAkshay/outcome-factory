@@ -1,5 +1,7 @@
 {"about": "Rewrites of notes the feed carries over from older releases, applied by scripts/release-notes.mjs at release. Each is keyed by the entry's old line (its sentence once read in today's shape) and its version, or, for a new app note recorded with no title, its app pull request number (app). A rewrite with title and sentence replaces them, and one with picture (a committed .svg, uploaded as a release asset) and steps gives the entry its drawing and walkthrough; one with drop takes the entry out of the feed and says why. Written to docs/design/illustrations.md.",
  "rewrites": [
+  {"app": 151, "line": "Press Cmd+Z on a work stream's graph to undo frame, note, size and card changes, one step at a time, with a removed frame coming back with its cards.",
+   "title": "Undo changes on the graph", "sentence": "Press Cmd+Z on a work stream graph to undo each frame, note, size or card change, and a removed frame returns with its cards."},
   {"app": 147, "line": "After an update, What's new shows each new feature as a large card with its picture, grouped by the day it shipped, and Show me walks you to it in the app.",
    "drop": "about What's new itself"},
   {"app": 144, "line": "You can put a named frame around cards on a work stream graph, then move it with its cards, resize it, drop cards in or out, and remove it.",

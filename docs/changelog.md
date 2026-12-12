@@ -2,6 +2,7 @@
 
 ## Next
 
+- An untitled app note no longer stops a release. A new app note with no title and no rewrite in `scripts/note-rewrites.json` is left out of the notes feed, and the release prints a warning that names its app pull request. Each entry the feed carries over must still have a title. The app's note on undo (app pull request 151), recorded with no title, gets its title and sentence from a rewrite, so the release publishes again.
 - The five benchmark notes of 0.12 to 0.20 (done report, Chat tab, statuses, Jira, GitHub issues) get their drawn picture and walkthrough steps in the notes feed. A rewrite in `scripts/note-rewrites.json` can now set `picture` (a committed .svg) and `steps`. The next release, a patch release too, uploads each such picture as a release asset (`note-<version>-<file>.svg`) and the feed links it.
 - The release publishes the notes feed again. It stopped at 0.32.0 on the app's new note about What's new, recorded with no title. The guide forbids a note about What's new itself, so `scripts/note-rewrites.json` drops it by its app pull request number.
 - The outcome review files its own "Make this true" ticket for a Done-when line at most once. When that ticket has closed and the line is still not met, the engine files no second one and notes why; the next review names the work or what the line waits on. One outcome had filed the same ticket three times in 20 minutes.
