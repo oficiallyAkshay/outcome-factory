@@ -22,6 +22,7 @@ import { install, doctor, format, bootFailed, bootWorked, engineFaults } from '.
 import { update, updateHours, notesFeed, VERSION } from '../src/update.mjs';
 import { running, lock, claim, release, newToken, isStopping, markStopping } from '../src/claim.mjs';
 import { learn } from '../src/lessons.mjs';
+import { reportsMissing } from '../src/report.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { settleStrays } from '../src/strays.mjs';
@@ -34,7 +35,7 @@ const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ allowPositionals: true, options: {
   config: { type: 'string', default: 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, scope: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, scope: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 
 // The one start guard for a controller (serve and tick): a probe of the claim, then the O_EXCL lock, which also catches an engine that is
@@ -79,8 +80,32 @@ async function toEngine(path, body) {
   return answer;
 }
 
+// `report missing` lists each outcome closed since --since (a date is midnight here; default: all) in the --team boards (default:
+// all) that has no saved report; `report backfill` asks for each one not already asked for, so a second run asks for none.
+async function reportBackfill(ask) {
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(o.since ?? '') ? o.since.split('-').map(Number) : null;
+  const since = !o.since ? 0 : day ? new Date(day[0], day[1] - 1, day[2]).getTime() : Date.parse(o.since);
+  if (Number.isNaN(since)) { console.error(`--since ${o.since}: give a date such as 2026-12-01`); process.exit(1); }
+  const cfg = loadConfig(o.config), teams = o.team ? o.team.split(',').map(x => x.trim()).filter(Boolean) : null;
+  const db = open(cfg.db);
+  let missing;
+  try { missing = reportsMissing(db, { since, teams }); } finally { db.close(); }
+  let asked = 0;
+  if (ask) for (const m of missing.filter(x => !x.queued)) {
+    try { if (!(await toEngine(`/api/tickets/${encodeURIComponent(m.id)}/report`))) {
+      const w = open(cfg.db);
+      try { w.addEvent({ key: `report:${m.id}:${w.now()}`, source: 'cli', type: 'report', ticket: m.id }); } finally { w.close(); }
+    } } catch (e) { console.error(`${m.id}: ${e.message}`); process.exit(1); }
+    m.queued = true; asked++;
+  }
+  const scope = `closed${o.since ? ` since ${o.since}` : ''}${teams ? ` in ${teams.join(', ')}` : ''}`;
+  if (o.json) return console.log(JSON.stringify({ since: o.since ?? null, teams, missing, asked }, null, 2));
+  for (const m of missing) console.log(`${m.id}\t${m.kind}\t${m.intent}\t${m.closed}${m.queued ? '\tqueued' : ''}`);
+  console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${ask ? `; ${asked} asked for now` : ''}`);
+}
+
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -355,7 +380,8 @@ const commands = {
   },
   // The done report of one closed outcome, written again by the report job (the backfill runs it for each outcome id).
   async report([id]) {
-    if (!id) return console.log('usage: report <id>');
+    if (!id) return console.log('usage: report <id> | report missing|backfill [--since YYYY-MM-DD] [--team T,...] [--json]');
+    if (id === 'missing' || id === 'backfill') return reportBackfill(id === 'backfill');
     try { if (await toEngine(`/api/tickets/${encodeURIComponent(id)}/report`)) return console.log(`the report of ${id} is queued`); } catch (e) { console.error(e.message); process.exit(1); }
     const db = open(loadConfig(o.config).db);
     try {
