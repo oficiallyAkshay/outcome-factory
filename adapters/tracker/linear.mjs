@@ -89,12 +89,12 @@ export function linear({
       const gone = !!(i.archivedAt || i.removed);
       const stage = gone ? 'stopped' : map.stageOf(i.state);
       const repoLabels = (i.labels?.nodes ?? []).map(l => l.name).filter(n => n.startsWith('repo:')).map(n => n.slice(5));
-      const refused = repoLabels.length > 1 ? `two repo labels: ${repoLabels.join(', ')}` : null;
       const gate = !i.children?.nodes?.length && !!i.parent && rules.isGate(i.title, labelsOf(i));
       // An outcome head the board wrote as "Parent: ..." with Done-when lines and no child yet has no ticket to build: it runs the outcome review at once,
       // which files its tickets (not only after children finish). A title pattern that skips such tickets does not skip it.
       const bareHead = !i.children?.nodes?.length && !gate && /^\s*parent:/i.test(i.title ?? '') && /^\s*(#+\s*)?done when\b/im.test(i.description ?? ''); // An outcome's repository is its own repo: label only, never the team default: with none it goes to the catch-all lane (src/router.mjs).
-      const repo = refused ? undefined : repoLabels[0] ?? (i.children?.nodes?.length || bareHead ? undefined : teamRepos[teamOfId(i.identifier)]);
+      const refused = repoLabels.length > 1 && !(i.children?.nodes?.length || bareHead) ? `two repo labels: ${repoLabels.join(', ')}` : null; // An outcome may name several repositories (src/router.mjs places it by them); a ticket to build names one.
+      const repo = repoLabels.length > 1 ? undefined : repoLabels[0] ?? (i.children?.nodes?.length || bareHead ? undefined : teamRepos[teamOfId(i.identifier)]);
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}), ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */, parent: i.parent?.identifier ?? null, blockers, closedBlockers, labels: labelsOf(i), ...(i.attachments ? { roles: rolesOf(i.attachments.nodes) } : {}) /* a read with no links (a webhook) leaves the stored roles */, rank: -i.sortOrder, priority: i.priority ?? 0,
         outcome: outcomeFor(i), job: i.children?.nodes?.length || bareHead ? parentJob /* a parent is an outcome: it is reviewed, never built */ : gate || refused || rules.skipped(i.title) || (repos && repo && !repos.includes(repo)) ? null /* a missing repo is not an unknown one: src/unstick.mjs finds it or asks */ : rules.jobOf(labelsOf(i)),
         signed: !gone && isBacklog(i.state) && !!(i.children?.nodes?.length || bareHead) /* a sign is on an outcome only; every read sets it, so a move out of Backlog lifts it */,

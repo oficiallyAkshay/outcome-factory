@@ -91,7 +91,10 @@ async function probe(dir, version, { timeout = 30_000 } = {}) {
       if (!url) return `serve did not answer: ${why(out)}`;
       const got = await fetch(`${url}/api/version`, { signal: AbortSignal.timeout(5000) }).then(r => r.json()).catch(e => ({ error: e.message }));
       return got.version === version ? null : `/api/version answered ${JSON.stringify(got)}`;
-    } finally { child.kill('SIGKILL'); }
+    } finally {
+      // Wait for the exit, not only send the kill: a stop drains this probe, and an engine that exits before its child is reaped leaves it in the process table.
+      if (child.exitCode === null && child.signalCode === null) { const gone = new Promise(ok => child.once('exit', ok)); child.kill('SIGKILL'); await gone; }
+    }
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 

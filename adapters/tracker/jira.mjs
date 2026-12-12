@@ -75,12 +75,12 @@ export function jira({
       const parent = f.parent?.key ?? null, kids = (f.issuetype?.hierarchyLevel ?? 0) > 0 || (f.subtasks?.length ?? 0) > 0; // an epic, or a task with sub-tasks
       const stage = map.stageOf(state);
       const repoLabels = labels.filter(n => n.startsWith('repo:')).map(n => n.slice(5));
-      const refused = repoLabels.length > 1 ? `two repo labels: ${repoLabels.join(', ')}` : null;
       const gate = !kids && !!parent && rules.isGate(f.summary, labels);
       const body = adfText(f.description);
       const bareHead = !kids && !gate && /^\s*parent:/i.test(f.summary ?? '') && /^\s*(#+\s*)?done when\b/im.test(body ?? '');
       const head = kids || bareHead;
-      const tRepo = refused ? undefined : repoLabels[0] ?? (head ? undefined : teamRepos[team]);
+      const refused = repoLabels.length > 1 && !head ? `two repo labels: ${repoLabels.join(', ')}` : null; // an outcome may name several
+      const tRepo = repoLabels.length > 1 ? undefined : repoLabels[0] ?? (head ? undefined : teamRepos[team]);
       return { id, title: f.summary, ...(f.updated ? { seen: iso(f.updated) } : {}), team, ...(tRepo ? { repo: tRepo } : {}), ...(body != null ? { body: body.slice(0, 100_000) } : {}),
         parent, blockers, closedBlockers, labels, roles: labels.filter(l => l.startsWith('role:')).map(l => l.slice(5)), rank: -Number(id.split('-').at(-1)), priority: 0,
         outcome: parent ?? id, job: head ? parentJob : gate || refused || rules.skipped(f.summary) || (repos && tRepo && !repos.includes(tRepo)) ? null : rules.jobOf(labels),
