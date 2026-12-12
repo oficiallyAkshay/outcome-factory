@@ -3,7 +3,7 @@
 // The interface every tracker adapter follows is in README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, ROLE_HOST } from '../../src/roles.mjs';
-import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, writeOnce, outcomeScope, pullChanged, wholeEvery, pushStages, isBacklog } from './core.mjs';
+import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, writeOnce, outcomeScope, pullChanged, wholeEvery, pushStages, isBacklog, fitsOf, statusView } from './core.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -17,10 +17,10 @@ export const MARKER = '[outcome-factory]';
 const DEFAULT_STATES = { in: { Triage: 'held', Backlog: 'held', Duplicate: 'stopped',
   unstarted: 'open', started: 'open', completed: 'done', canceled: 'stopped', duplicate: 'stopped', backlog: 'held', triage: 'held' },
   out: { ready: 'Todo', running: 'In Progress', done: 'Done', stopped: 'Canceled' } };
-// A write by a name the team lacks picks a state of the same Linear type, first in the team's order, never one whose
-// name holds a ticket (Triage, blocked, review, waiting, hold): a ticket filed there would sit for ever.
+// A write by a name the team lacks fits each state of the same Linear type whose name holds no ticket (never Triage, blocked,
+// review, waiting, hold: a ticket filed there would sit for ever). One fit is taken; two or more are an ask: nothing is written.
 const TYPE_OF = { todo: 'unstarted', inprogress: 'started', done: 'completed', canceled: 'canceled', cancelled: 'canceled', backlog: 'backlog' };
-const UNSAFE = /triage|block|review|wait|hold|pause/i;
+const alike = (status, s) => s.type === TYPE_OF[statusKey(status)] && !/triage|block|review|wait|hold|pause/i.test(s.name);
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
@@ -74,15 +74,15 @@ export function linear({
     if (!id) throw new Error(`linear: no team ${key}`);
     return id;
   }
+  const statesOf = async key => (teamStates[key] ??= (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type position}}}`, { team: key })).workflowStates.nodes.sort((a, b) => (a.position ?? 0) - (b.position ?? 0)));
   async function stateId(name, key = teams[0]) {
-    const all = teamStates[key] ??= (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type position}}}`, { team: key })).workflowStates.nodes;
-    const type = TYPE_OF[statusKey(name)];
-    return (all.find(s => s.name === name) ?? all.find(s => statusKey(s.name) === statusKey(name))
-      ?? (type && all.filter(s => s.type === type && !UNSAFE.test(s.name)).sort((a, b) => (a.position ?? 0) - (b.position ?? 0))[0]))?.id;
+    const all = await statesOf(key), f = fitsOf(all, name, alike);
+    return f.length === 1 ? all.find(s => s.name === f[0]).id : undefined;
   }
 
   const api = {
     include: ids => scope.include(ids),
+    async statuses() { for (const k of teams) delete teamStates[k]; return statusView(map, (await Promise.all(teams.map(async k => (await statesOf(k)).map(s => ({ ...s, team: k }))))).flat(), alike); }, setStates: s => map.set(s), // Settings > Statuses, read now; saved overrides apply at once
     name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob, repoFallback: id => teamRepos[teamOfId(id)] ?? null,
     toTicket(i) {
       const blocks = i.inverseRelations.nodes.filter(r => r.type === 'blocks'), blockers = blocks.map(r => r.issue.identifier), closedBlockers = blocks.filter(r => ['completed', 'canceled'].includes(r.issue.state?.type)).map(r => r.issue.identifier); // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)
@@ -169,7 +169,7 @@ export function linear({
       const backlogId = backlog ? await stateId('Backlog', team) : null;
       if (backlog && !backlogId) throw Object.assign(new Error(`linear: team ${team} has no Backlog state to file ${title} in`), { kind: 'fatal' });
       // start: approved work (the owner's pick), filed in To Do so it starts; a team with no such state refuses.
-      const startId = start && !backlog ? await stateId('Todo', team) : null;
+      const startId = start && !backlog ? await stateId(map.out.ready ?? 'Todo', team) : null;
       if (start && !backlog && !startId) throw Object.assign(new Error(`linear: team ${team} has no To Do state to file ${title} in`), { kind: 'fatal' });
       const input = { teamId, title, ...(backlogId || startId ? { stateId: backlogId ?? startId } : {}), ...(labelIds ? { labelIds } : {}), ...(body ? { description: body } : {}), ...(parent ? { parentId: await uuid(parent) } : {}) };
       const id = idOf(key);
@@ -242,7 +242,7 @@ export function linear({
     async read(id) { const i = (await gql(`query($id:String!){issue(id:$id){${FIELDS} attachments(first:50){nodes{url createdAt}}}}`, { id }))?.issue; lastState.set(id, i?.state ?? null); return i ? api.toTicket(i) : null; },
     // The stop comment goes through `this`, so a wrapper on comment (the outbound screen) sees it.
     push(db) {
-      return pushStages({ db, name: 'linear', out: map.out, intentOut: DEFAULT_STATES.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, read: api.read, comment: (...a) => this.comment(...a),
+      return pushStages({ db, name: 'linear', out: map.out, intentOut: DEFAULT_STATES.out, pushFrom, scopeOf: teamOfId, moveTo: api.moveTo, read: api.read, comment: (...a) => this.comment(...a), fits: async (id, st) => fitsOf(await statesOf(teamOfId(id)), st, alike),
         statusOf: async id => (await gql(`query($id:String!){issue(id:$id){state{name}}}`, { id })).issue?.state?.name, inBacklog: async id => { if (!lastState.has(id)) await api.read(id); return isBacklog(lastState.get(id)); } });
     },
   };

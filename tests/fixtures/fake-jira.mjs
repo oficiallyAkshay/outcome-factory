@@ -50,6 +50,7 @@ export function fakeJira({ project = 'PROJ', first = 'To Do' } = {}) {
       const k = links.findIndex(l => l.id === m[1]), l = links.splice(k, 1)[0];
       touch(find(l.from)); touch(find(l.to)); return {};
     }
+    if (method === 'GET' && path === `/project/${project}/statuses`) return [{ name: 'Task', statuses: Object.keys(STATUSES).map(status) }]; // Settings > Statuses
     if (!(m = /^\/issue\/([A-Z]+-\d+)(\/.*)?$/.exec(path))) throw new Error(`the fake has no answer for ${method} ${path}`);
     const i = find(m[1]), rest = m[2] ?? '';
     if (!i) return missing;

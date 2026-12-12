@@ -164,6 +164,25 @@ export function saveLanes(file, body) {
   return layoutOf(raw.lanes, 0, raw.pools);
 }
 
+// PUT /api/statuses: the tracker's status overrides (adapters.tracker.states) replaced by the body, which holds only what
+// differs from the adapter's defaults. `in`: a status name to a meaning; `out`: a write to a status name, or null for none.
+const WRITE_STAGES = ['ready', 'running', 'waiting', 'done', 'stopped'];
+export function saveStates(file, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'body must be an object');
+  const other = Object.keys(body).filter(k => !['in', 'out'].includes(k));
+  if (other.length) throw httpError(400, `unknown key: ${other.join(', ')}`);
+  const badOut = Object.entries(body.out ?? {}).filter(([k, v]) => !WRITE_STAGES.includes(k) || !(v === null || (typeof v === 'string' && v.trim())));
+  if (badOut.length) throw httpError(400, `out takes ${WRITE_STAGES.join(', ')}, each a status name or null: ${badOut.map(([k]) => k).join(', ')}`);
+  const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
+  const t = raw.adapters?.tracker;
+  if (!t || t.kind === 'local') throw httpError(409, 'the config names no outside tracker');
+  const states = Object.fromEntries(['in', 'out'].filter(k => Object.keys(body[k] ?? {}).length).map(k => [k, body[k]]));
+  if (Object.keys(states).length) t.states = states; else delete t.states;
+  try { assertValid('config', raw); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
+  writeConfig(file, raw);
+  return states;
+}
+
 export function restartKeys(before, after, levels = ['job', 'boot']) {
   const props = SCHEMAS.config.properties;
   const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -176,11 +195,14 @@ export function restartKeys(before, after, levels = ['job', 'boot']) {
 // A part the schema marks live inside a restart key (adapters.repos) is left out of the compare when both sides hold it: the
 // engine applies it at once (liveParts). Added or removed whole, it still needs a restart.
 const liveParts = schema => Object.keys(schema.properties ?? {}).filter(p => schema.properties[p]['x-reload'] === 'live');
-function restOf(schema, v, a, b) {
-  const parts = liveParts(schema).filter(p => a?.[p] !== undefined && b?.[p] !== undefined);
-  if (!parts.length || !v || typeof v !== 'object') return v;
+// One level deeper, a live part is left out added or removed too (adapters.tracker.states: the status overrides, which the
+// tracker takes at once, PUT /api/statuses).
+function restOf(schema, v, a, b, deep = false) {
+  if (!v || typeof v !== 'object') return v;
+  const parts = liveParts(schema).filter(p => deep || (a?.[p] !== undefined && b?.[p] !== undefined));
   const out = { ...v };
   for (const p of parts) delete out[p];
+  for (const [p, sub] of Object.entries(schema.properties ?? {})) if (out[p] && typeof out[p] === 'object' && liveParts(sub).length) out[p] = restOf(sub, out[p], a?.[p], b?.[p], true);
   return out;
 }
 
