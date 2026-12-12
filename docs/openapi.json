@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.12",
+    "version": "0.9.13",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -19,6 +19,20 @@
       }
     },
     "schemas": {
+      "Layout": {
+        "type": "object",
+        "description": "A work stream graph's display layout. Each map is keyed by item id.",
+        "properties": {
+          "stream": { "type": "string" },
+          "cards": { "type": "object", "description": "Keyed by outcome id.", "additionalProperties": { "type": "object", "additionalProperties": false, "required": ["x", "y", "w", "h"],
+            "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 } } } },
+          "frames": { "type": "object", "additionalProperties": { "type": "object", "additionalProperties": false, "required": ["title", "x", "y", "w", "h", "members"],
+            "properties": { "title": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 },
+              "members": { "type": "array", "items": { "type": "string" }, "description": "The outcome ids of the cards in the frame." } } } },
+          "notes": { "type": "object", "description": "Keyed by the outcome id of the card the note is on.", "additionalProperties": { "type": "object", "additionalProperties": false, "required": ["text", "w", "h"],
+            "properties": { "text": { "type": "string", "maxLength": 80 }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 } } } }
+        }
+      },
       "Error": {
         "type": "object",
         "required": [
@@ -31,7 +45,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, no_outcome, no_line, no_blocker, not_outcome (a stop sign on a ticket that is not an outcome), cycle, busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, no_outcome, no_line, no_blocker, not_outcome (a stop sign on a ticket that is not an outcome), cycle, layout_refused (a layout write that breaks a frame rule; details holds problems and the stored layout), busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them."
@@ -2639,6 +2653,57 @@
           "501": { "description": "No agent configured.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "504": { "description": "The agent did not answer before the deadline." },
           "429": { "description": "Too many model or process calls are running." }
+        }
+      }
+    },
+    "/api/streams/{id}/layout": {
+      "get": {
+        "summary": "A work stream graph's display layout: card positions and sizes, frames and card notes. Only the app reads it; the planner, router and tracker sync never do, and it is never written to the tracker.",
+        "security": [{ "bearer": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The work stream (lane) id." }],
+        "responses": {
+          "200": { "description": "The layout.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Layout" } } } },
+          "404": { "description": "No work stream with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/streams/{id}/layout/{kind}/{item}": {
+      "put": {
+        "summary": "Write one card, frame or note of the layout. The last write of an item wins; writes to other items are kept.",
+        "security": [{ "bearer": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The work stream (lane) id." },
+          { "name": "kind", "in": "path", "required": true, "schema": { "type": "string", "enum": ["cards", "frames", "notes"] } },
+          { "name": "item", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The item id: an outcome id for a card or a note, any id for a frame." }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "oneOf": [
+            { "$ref": "#/components/schemas/Layout/properties/cards/additionalProperties" },
+            { "$ref": "#/components/schemas/Layout/properties/frames/additionalProperties" },
+            { "$ref": "#/components/schemas/Layout/properties/notes/additionalProperties" }
+          ] } } }
+        },
+        "responses": {
+          "200": { "description": "The work stream's whole layout after the write.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Layout" } } } },
+          "400": { "description": "An unknown kind, or an item with a field missing, of the wrong type or unknown.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No work stream with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The write breaks a frame rule (layout_refused): frames overlap, a card is in two frames, a frame is smaller than its cards, or a note is over 80 characters. Nothing is written; details.problems lists each break ({ rule, item, message }) and details.layout is the stored layout, which the client loads in place of its own.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "delete": {
+        "summary": "Take one card, frame or note out of the layout.",
+        "security": [{ "bearer": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The work stream (lane) id." },
+          { "name": "kind", "in": "path", "required": true, "schema": { "type": "string", "enum": ["cards", "frames", "notes"] } },
+          { "name": "item", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The item id: an outcome id for a card or a note, any id for a frame." }
+        ],
+        "responses": {
+          "200": { "description": "The work stream's whole layout after the write.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Layout" } } } },
+          "400": { "description": "An unknown kind.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No work stream with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The write breaks a frame rule (layout_refused): frames overlap, a card is in two frames, a frame is smaller than its cards, or a note is over 80 characters. Nothing is written; details.problems lists each break ({ rule, item, message }) and details.layout is the stored layout, which the client loads in place of its own.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
