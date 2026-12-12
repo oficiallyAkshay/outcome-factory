@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { open } from '../src/db.mjs';
 import { ALLOWLIST, buildEvent } from '../src/telemetry.mjs';
 import { pullAndTick } from '../src/intake.mjs';
-import { THRESHOLDS, ROOT, codePlace, createFaults, crashMarker } from '../src/faults.mjs';
+import { THRESHOLDS, ROOT, codePlace, createFaults, crashMarker, plantedKinds, plantFaults } from '../src/faults.mjs';
 
 const ID = '3f1c2a9e-6b7d-4c1e-9a2f-0e8d7c6b5a41';
 const MESSAGE = 'token leaked at /Users/someone/private notes';
@@ -158,4 +158,39 @@ test('a tracker pull that fails the connect limit in a row is one connect report
   }
   await new Promise(ok => setImmediate(ok));
   assert.deepEqual(events().map(x => [x.properties.kind, x.properties.connector, x.properties.file, x.properties.line]), [['connect', 'linear', 'adapters/tracker/linear.mjs', 77]]);
+});
+
+test('a release-config engine ignores the fault plant setting; a test build reads it', () => {
+  const release = mkdtempSync(join(tmpdir(), 'of-release-'));
+  writeFileSync(join(release, 'release.json'), JSON.stringify({ repo: 'someone/outcome-factory' }));
+  const dev = mkdtempSync(join(tmpdir(), 'of-dev-'));
+  for (const v of ['all', KINDS.join(','), 'crash'])
+    assert.deepEqual(plantedKinds({ env: { OF_PLANT_FAULTS: v }, root: release }), [], `release build, setting ${v}`);
+  assert.deepEqual(plantedKinds({ env: { OF_PLANT_FAULTS: 'all' }, root: dev }).sort(), [...KINDS].sort());
+  assert.deepEqual(plantedKinds({ env: { OF_PLANT_FAULTS: ' slow, nonsense ,crash' }, root: dev }), ['crash', 'slow']);
+  assert.deepEqual(plantedKinds({ env: {}, root: dev }), [], 'no setting: nothing planted');
+});
+
+test('the fault plant fires every engine kind, each event with is_test true, and never hides a real fault', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'of-plant-'));
+  const consentFile = join(home, 'consent.json');
+  writeFileSync(consentFile, JSON.stringify({ usage: true, install_id: ID }));
+  const bodies = [];
+  const fetch = async (url, init) => { bodies.push(JSON.parse(init.body)); return { ok: true, status: 200 }; };
+  const sendOpts = { consentFile, key: 'phc_test', fetch, isTest: false };
+  const kinds = plantedKinds({ env: { OF_PLANT_FAULTS: 'all' }, root: home });
+  const out = await plantFaults(kinds, { home, sendOpts, appVersion: '1.4.0' });
+  assert.deepEqual(Object.keys(out).sort(), [...KINDS].sort());
+  for (const k of KINDS) assert.equal(out[k]?.sent, 1, k);
+  const events = bodies.map(b => b.batch[0]);
+  assert.deepEqual(events.map(x => x.properties.kind).sort(), [...KINDS].sort());
+  for (const ev of events) {
+    assert.equal(ev.event, 'engine_fault');
+    assert.equal(ev.properties.is_test, true, ev.properties.kind);
+  }
+  assert.equal(existsSync(crashMarker(home)), false, 'the planted crash marker is sent and gone');
+  // A real fault in the same launch is its own report, sent as a real one.
+  const real = createFaults({ home, sendOpts });
+  assert.equal((await real.uncaught(new Error('real'))).sent, 1);
+  assert.equal(bodies.at(-1).batch[0].properties.is_test, false);
 });

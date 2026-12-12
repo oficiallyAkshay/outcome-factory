@@ -26,7 +26,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { settleStrays } from '../src/strays.mjs';
-import { createFaults } from '../src/faults.mjs';
+import { createFaults, plantedKinds, plantFaults } from '../src/faults.mjs';
 import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
@@ -222,6 +222,8 @@ const commands = {
     try { b = await boot(); } catch (e) { faults.crashed(e); throw e; }
     b.faults = faults;
     faults.lastCrash();
+    const planted = plantedKinds(); // test builds only: OF_PLANT_FAULTS fires each named fault kind once, as a test report
+    if (planted.length) plantFaults(planted, { log: m => console.error(m) }).then(() => console.log(`planted faults: ${planted.join(', ')}`), e => console.error(`planted faults: ${e.message}`));
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
