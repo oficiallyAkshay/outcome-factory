@@ -12,7 +12,7 @@ import { totals } from './totals.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
 import { VERSION, notesSince } from './update.mjs';
-import { settings, saveSettings, saveLanes, setLaneMode } from './config.mjs';
+import { settings, saveSettings, saveLanes, setLaneMode, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
@@ -169,6 +169,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
   const fail = (res, e, headers = {}) => json(res, e.status, { error: e.message, code: e.code, ...(e.details === undefined ? {} : { details: e.details }) }, headers);
+  const statusesNow = async () => {
+    if (!tracker?.statuses) throw httpError(501, 'this tracker has no statuses to map');
+    try { return { tracker: tracker.name, ...await tracker.statuses() }; }
+    catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
+  };
   const body = async req => {
     const raw = await readRaw(req);
     if (!raw) return {};
@@ -425,6 +430,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!['running', 'waiting', 'interrupted', 'cancelling', 'cancelled'].includes(run.state)) throw httpError(409, `run is ${run.state}`, { details: { state: run.state } });
       db.addEvent({ key: `cancel:${run.id}`, source: 'ui', type: 'cancel', ticket: run.ticket, payload: { run: run.id } });
       json(res, 200, record(run.id));
+    } },
+    // Settings > Statuses: each status of the connected tracker with what it means, the status each write moves a ticket to,
+    // the saved overrides (`own`), and an ask for each write that two or more statuses fit (none picked: the push writes nothing
+    // there until one is). PUT saves only the overrides and the tracker uses them at once, with no restart.
+    { method: 'GET', path: '/api/statuses', handler: async ({ res }) => json(res, 200, await statusesNow()) },
+    { method: 'PUT', path: '/api/statuses', handler: async ({ req, res }) => {
+      if (!tracker?.statuses) throw httpError(501, 'this tracker has no statuses to map');
+      if (!configFile) throw httpError(409, 'no config file');
+      tracker.setStates(saveStates(configFile, await body(req)));
+      watcher.config();
+      json(res, 200, await statusesNow());
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {

@@ -488,6 +488,188 @@
           }
         }
       },
+      "Statuses": {
+        "type": "object",
+        "required": [
+          "tracker",
+          "statuses",
+          "writes",
+          "asks"
+        ],
+        "properties": {
+          "tracker": {
+            "type": "string"
+          },
+          "statuses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "means",
+                "default",
+                "own"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "team": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "means": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "open",
+                    "held",
+                    "closed",
+                    "cancelled",
+                    null
+                  ]
+                },
+                "default": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "open",
+                    "held",
+                    "closed",
+                    "cancelled",
+                    null
+                  ]
+                },
+                "own": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "writes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "stage",
+                "status",
+                "default",
+                "own",
+                "fits"
+              ],
+              "properties": {
+                "stage": {
+                  "enum": [
+                    "ready",
+                    "running",
+                    "waiting",
+                    "done",
+                    "stopped"
+                  ]
+                },
+                "status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "default": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "own": {
+                  "type": "boolean"
+                },
+                "fits": {
+                  "type": "object",
+                  "description": "By team: the statuses a write to status lands on.",
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "asks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "stage",
+                "status",
+                "fits",
+                "picked"
+              ],
+              "properties": {
+                "stage": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "fits": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "picked": {
+                  "type": "null"
+                }
+              }
+            }
+          }
+        }
+      },
+      "StatusesInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "in": {
+            "type": "object",
+            "additionalProperties": {
+              "enum": [
+                "open",
+                "held",
+                "closed",
+                "cancelled",
+                "new",
+                "ready",
+                "running",
+                "waiting",
+                "done",
+                "stopped"
+              ]
+            }
+          },
+          "out": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      },
       "Lanes": {
         "type": "object",
         "required": [
@@ -2118,6 +2300,133 @@
           },
           "409": {
             "description": "The run has already ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/statuses": {
+      "get": {
+        "summary": "Each status of the connected tracker with its meaning (open, held, closed, cancelled, or null when nothing maps it) now and by default, the status each write moves a ticket to, the saved overrides (own), and an ask for each write that two or more statuses fit in a team, with none picked. While an ask is open the engine moves no ticket to that write's status.",
+        "responses": {
+          "200": {
+            "description": "The statuses, the writes and the open asks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Statuses"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The tracker has no statuses to map (the local board).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The tracker did not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Save only the overrides: in maps a status name to a meaning, out maps a write (ready, running, waiting, done, stopped) to a status name or null. The body replaces adapters.tracker.states in the config file, and the tracker uses it at once with no restart. An empty body takes every override away.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatusesInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The statuses with the saved overrides.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Statuses"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown key, a meaning that is not known, or a write that is not one of the five.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No config file, or the config names no outside tracker.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The tracker has no statuses to map (the local board).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The tracker did not answer.",
             "content": {
               "application/json": {
                 "schema": {

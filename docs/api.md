@@ -181,6 +181,21 @@ The app keeps the version it last showed and sends it as `since`, so it shows wh
 the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
 or no feed answers an empty list; a `since` that is not a version is `400`, a failed read `502`, an engine with no updater `409`.
 
+## Statuses
+
+`GET /api/statuses` answers what the Settings > Statuses screen shows: `{ tracker, statuses, writes, asks }`. Each entry of
+`statuses` is one status of the connected tracker (Linear, GitHub Issues, Jira), read now: `{ name, type, team, means, default, own }`,
+`means` being what it means to the engine now (`open`, `held`, `closed`, `cancelled`, or `null` when nothing maps it, which holds the
+ticket), `default` what the adapter's defaults and the tracker's categories make it, and `own` true when a saved override names it.
+Each entry of `writes` is one of the five writes (`ready`, `running`, `waiting`, `done`, `stopped`): `{ stage, status, default, own, fits }`,
+`status` being the status the engine moves a ticket to (`null`: none), and `fits` the statuses that status lands on in each team. A
+write that two or more statuses fit in a team is an ask, `{ stage, status, fits, picked: null }`: the engine never guesses. While it is
+open no ticket is moved there; the write stays owed, one note on the ticket says why, and it lands once a status is picked.
+`PUT /api/statuses` with `{ "in": { "<status>": "<meaning>" }, "out": { "<write>": "<status>" | null } }` saves only the overrides:
+the body replaces `adapters.tracker.states` in the config file, and the tracker uses it at once, with no restart. An empty body takes
+every override away. 400 for an unknown key or write, 409 with no config file or no outside tracker, 501 on the local board (no statuses),
+502 when the tracker does not answer.
+
 ## Graph writes
 
 - `PUT /api/tickets/:id/sign` with `{ "signed": true }` or `{ "signed": false }` puts a stop sign on an outcome or takes it off. The sign is the outcome's Backlog state in its tracker: on moves the outcome to Backlog; off moves it to In Progress when any ticket under it has a run or is Done, else to To Do. Nothing about the old state is stored. The outcome's open question closes and its waiting run is withdrawn, as a move to Backlog by hand does. A move out of Backlog by hand lifts the sign the same way. A signed outcome holds itself, every ticket under it and every card reached after it along the links, a Done one included (`explain` says `held: the stop sign on <id>`): nothing starts, a running run stops and keeps its commits (one whose pull request waits to merge still merges), no note is read and no question is posted or reposted there, and the tracker push writes no status over Backlog or a held ticket except Done (the write is owed until the sign is off). Other held states (Triage, any unmapped state) are no sign. Every ticket carries `signed`; an outcome head also carries `holdsWork`, true when it is signed and no card that links into it is open. 400 when `signed` is not true or false, or with code `not_outcome` when the ticket is not an outcome; 404 when the ticket is unknown; 502 when the tracker refuses the move.
