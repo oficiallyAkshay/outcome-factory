@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.10",
+    "version": "0.9.11",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -685,6 +685,8 @@
               "team"
             ]
           },
+          "total": { "type": "integer", "minimum": 0, "description": "The slots the scheduler uses now: the machine total, or the sum of the slots when that is lower." },
+          "cap": { "type": "integer", "minimum": 0, "description": "The machine total: the most slots one lane can use. With lanes by outcomes it is the config's slots; else the sum of the slots." },
           "lanes": {
             "type": "array",
             "items": {
@@ -2587,16 +2589,16 @@
     },
     "/api/lanes/{id}": {
       "post": {
-        "summary": "Set one lane's or pool's mode in the config file. Body: { mode }.",
+        "summary": "Set one lane's or pool's mode, slots or both in the config file. Body: { mode?, slots? }, at least one. The scheduler uses the new slots on its next tick, with no restart. A sum of slots above the machine total is not refused: higher-ranked work goes first.",
         "security": [{ "bearer": [] }],
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "required": ["mode"], "properties": { "mode": { "$ref": "#/components/schemas/Mode" } } } } }
+          "content": { "application/json": { "schema": { "type": "object", "minProperties": 1, "properties": { "mode": { "$ref": "#/components/schemas/Mode" }, "slots": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "How many runs the lane or pool may hold at once. 0: its work waits until it has a slot again." } } } } }
         },
         "responses": {
-          "200": { "description": "The lanes and pools, with the new mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lanes" } } } },
-          "400": { "description": "Not a mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "200": { "description": "The lanes and pools, with the new mode or slots.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lanes" } } } },
+          "400": { "description": "No mode and no slots, not a mode, or slots that are not a whole number from 0 to 1000.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No lane or pool with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "409": { "description": "The engine runs with no config file.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }

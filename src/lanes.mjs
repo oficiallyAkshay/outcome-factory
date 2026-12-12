@@ -42,6 +42,7 @@ export function layoutOf(lanes = [], slots = 2, pools = []) {
   const key = lanes.find(l => !l.catchAll)?.key ?? 'repo';
   const sum = [...lanes, ...pools].reduce((n, x) => n + x.slots, 0);
   // Lanes by outcomes share the machine total (slots).
-  const total = lanes.some(l => !l.catchAll && l.outcomes?.length) && slots > 0 ? Math.min(slots, sum) : sum;
-  return { key, lanes, pools, total };
+  // cap: the machine total a lane may take at most, before the sum lowers it (the Settings field's top).
+  const cap = lanes.some(l => !l.catchAll && l.outcomes?.length) && slots > 0 ? slots : sum;
+  return { key, lanes, pools, total: Math.min(cap, sum), cap };
 }
