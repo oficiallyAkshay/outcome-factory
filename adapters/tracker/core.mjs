@@ -18,16 +18,48 @@ export const stableId = key => { const h = createHash('sha256').update(key).dige
 // "Todo" and "To Do" are one status. A status nothing maps is held and named by `unmapped`, so the engine asks about it once.
 // `out` maps an engine stage to a tracker status name; null writes nothing.
 export const statusKey = name => String(name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+// `set(overrides)` swaps the overrides in place (PUT /api/statuses): every reader of the map sees them at once, with no restart.
 export function statusMap(defaults, overrides = {}) {
-  const map = { in: { ...defaults.in, ...overrides.in }, out: { ...defaults.out, ...overrides.out } };
   // Backlog is parked, not stopped: nobody started the ticket, so no config may map it to a stop (a stopped ticket reads as
   // failed or cancelled and can be refiled). A mapping to an open or ready intent stays; a stop or cancel becomes held.
-  const layers = [overrides.in ?? {}, defaults.in].map(m => new Map(Object.entries(m).map(([k, v]) => [statusKey(k), /^backlog$/i.test(k) && ['stopped', 'cancelled'].includes(v) ? 'held' : v])));
-  const look = s => { for (const m of layers) { const v = m.get(statusKey(s?.name)) ?? m.get(statusKey(s?.type)); if (v !== undefined) return v; } };
-  const stageOf = s => look(s);
-  const intentOf = stage => (!stage || stage === 'new' ? 'held' : intentOfStage(stage));
-  const unmapped = s => (s && look(s) === undefined ? String(s.name ?? s.type ?? '') || null : null);
-  return { ...map, stageOf, intentOf, unmapped };
+  const layer = m => new Map(Object.entries(m ?? {}).map(([k, v]) => [statusKey(k), /^backlog$/i.test(k) && ['stopped', 'cancelled'].includes(v) ? 'held' : v]));
+  const lookIn = layers => s => { for (const m of layers) { const v = m.get(statusKey(s?.name)) ?? m.get(statusKey(s?.type)); if (v !== undefined) return v; } };
+  const map = { defaults, lookDefault: lookIn([layer(defaults.in)]) };
+  let look;
+  map.set = (o = {}) => {
+    Object.assign(map, { own: { in: { ...o.in }, out: { ...o.out } }, in: { ...defaults.in, ...o.in }, out: { ...defaults.out, ...o.out } });
+    look = lookIn([layer(o.in), layer(defaults.in)]);
+  };
+  map.set(overrides);
+  map.stageOf = s => look(s);
+  map.intentOf = stage => (!stage || stage === 'new' ? 'held' : intentOfStage(stage));
+  map.unmapped = s => (s && look(s) === undefined ? String(s.name ?? s.type ?? '') || null : null);
+  return map;
+}
+
+// The tracker statuses a write to `status` lands on: the one of that name, else each that `alike(status, s)` takes (Linear: a
+// status of the same type). Two or more is an open ask: the engine never guesses, and writes nothing there until one is picked.
+export const fitsOf = (all, status, alike = () => false) => {
+  if (status == null) return [];
+  const same = all.find(s => statusKey(s.name) === statusKey(status));
+  return same ? [same.name] : [...new Set(all.filter(s => alike(status, s)).map(s => s.name))];
+};
+
+// GET /api/statuses: each tracker status (`all`: { name, type, team }) with its meaning (open, held, closed, cancelled, or null
+// when nothing maps it) now and by default, and each write with its status now and by default, the statuses it fits in each
+// team, and an ask for each write that fits two or more statuses in a team, with none picked.
+export const WRITES = ['ready', 'running', 'waiting', 'done', 'stopped'];
+export function statusView(map, all, alike) {
+  const means = (s, v) => (s.type === 'canceled' ? 'cancelled' : v === undefined ? null : map.intentOf(v)); // a cancelled type is closed for good
+  const has = (m, k) => Object.keys(m ?? {}).some(x => statusKey(x) === statusKey(k));
+  const teams = [...new Set(all.map(s => s.team ?? ''))];
+  const statuses = all.map(s => ({ name: s.name, type: s.type ?? null, team: s.team ?? null, means: means(s, map.stageOf(s)), default: means(s, map.lookDefault(s)), own: has(map.own.in, s.name) }));
+  const writes = WRITES.map(stage => {
+    const status = map.out[stage] ?? null;
+    return { stage, status, default: map.defaults.out[stage] ?? null, own: Object.hasOwn(map.own.out, stage), fits: Object.fromEntries(teams.map(t => [t, fitsOf(all.filter(s => (s.team ?? '') === t), status, alike)])) };
+  });
+  const asks = writes.flatMap(w => { const fits = [...new Set(Object.values(w.fits).filter(f => f.length > 1).flat())]; return fits.length ? [{ stage: w.stage, status: w.status, fits, picked: null }] : []; });
+  return { statuses, writes, asks };
 }
 
 // Job, gate and skip rules from labels and titles, the same for every tracker.
@@ -191,7 +223,9 @@ export const isBacklog = s => !/triage/i.test(s?.name ?? '') && (s?.type === 'ba
 // An owed intent is the owner's own answer (parked tickets he said to do now, a done ticket taken back): it is written even to a
 // ticket in Backlog, since lifting the park is the point, and with `intentOut` (the adapter's default statuses) when the config
 // maps that stage to null. One it still has no status for stays owed with an alarm; it is never dropped in silence.
-export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'now', moveTo, comment, statusOf, read = null, inBacklog = null, scopeOf = () => '' }) {
+// `fits(id, status)`: the tracker statuses a write lands on for that ticket (fitsOf). Two or more is an open ask on the Statuses
+// screen: nothing is written, one finding says so, and the write stays owed until the owner picks one.
+export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'now', moveTo, comment, statusOf, read = null, inBacklog = null, scopeOf = () => '', fits = null }) {
   const stored = db.kv(`${name}:pushed`) ?? undefined;
   const pushed = stored !== undefined ? Number(stored) : (pushFrom === 'start' ? 0 : db.entrySeq());
   const keep = n => db.kv(`${name}:pushed`, n);
@@ -206,8 +240,16 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
   };
   const held = id => reads.get(id) ?? db.ticket(id)?.intent;
   const owe = id => { if (db.kv(`${owed}${id}`) === null) db.kv(`${owed}${id}`, 1); };
-  // Returns false when the write waits behind a stop sign (it stays owed).
+  // An open ask on the status (it fits two or more): the write waits, owed, and one note says why.
+  const asked = async (id, status) => {
+    const f = await fits?.(id, status) ?? [];
+    if (f.length < 2) return false;
+    db.addEntry({ ticket: id, kind: 'note', key: `ask:${scopeOf(id)}:${status}`, body: { text: `"${status}" fits ${f.join(', ')} in ${scopeOf(id)}. Pick one under Settings > Statuses: until then no ticket is moved there.` } });
+    return true;
+  };
+  // Returns false when the write waits behind a stop sign or an open ask (it stays owed).
   const move = async (id, status, owned = false) => {
+    if (await asked(id, status)) { if (!owned) owe(id); return false; }
     const now = read ? await read(id) : null;
     if (now && held(id) && now.intent !== held(id)) {
       apply(id, now);
@@ -242,7 +284,7 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
     const id = k.slice(owed.length);
     try {
       const want = out[db.entries(id, 'stage').at(-1)?.body?.stage];
-      if (want && statusKey(await statusOf(id)) !== statusKey(want) && !await move(id, want)) continue; // still behind a sign
+      if (want && (await asked(id, want) || (statusKey(await statusOf(id)) !== statusKey(want) && !await move(id, want)))) continue; // still behind a sign or an ask
       db.kvDelete(k);
     } catch { /* still owed: the next push checks again */ }
   }

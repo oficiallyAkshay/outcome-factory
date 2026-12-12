@@ -37,6 +37,8 @@ only what is its tracker's own.
      `unmapped(status)` names a status nothing maps; send it as the ticket's `unmapped` field and the engine asks about it once.
    - `ticketRules`: the job, gate and skip rules from labels and titles.
    - `writeOnce(write, exists)` and `stableId(key)`: write, then read back, so a retried write is made once.
+   - `statusView(map, statuses, alike)` and `fitsOf`: Settings > Statuses. `alike(status, s)` says when a write by a name the
+     tracker lacks lands on `s`; a write that two or more statuses fit is an ask, and `pushStages` (given `fits`) writes nothing there.
    - `pushStages`: the push of stage changes, with the per-entry retries and the level check (it compares the
      status now with the one the stage maps to). Give it `moveTo`, `comment`, `statusOf` and `read`. Every status write
      reads the ticket before and after, and stores the read as a ticket event: only a tracker read sets a ticket's
@@ -86,6 +88,8 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `moveTo(ticketId, status)` | no | Moves the ticket to a tracker status; `false` when the tracker has none of that name. |
 | `read(ticketId)` | no | Reads one ticket now, as `toTicket` maps it; `null` when there is none. The push reads a ticket before and after each status write. |
 | `include(outcomeIds)` | no | Adds outcomes to a scoped install's `outcomes` at once, with no restart. |
+| `statuses()` | no | Every status of the tracker, read now, as `statusView` in `core.mjs` builds it: `{ statuses, writes, asks }` for `GET /api/statuses`. |
+| `setStates(states)` | no | Takes new status overrides (`{ in, out }`) at once, with no restart: `PUT /api/statuses` and a config reload call it. |
 | `forDb(db)` | no | The same adapter over another database handle (the local board, for a job's fenced handle). |
 
 `tests/tracker-contract.test.mjs` refuses any other member.
@@ -176,8 +180,9 @@ By type, `unstarted` and `started` are open, `completed` is done, `canceled` and
 `backlog` and `triage` are held. `states.out` defaults to `ready -> Todo`, `running -> In Progress`, `done -> Done`
 and `stopped -> Canceled`. The engine needs no state of its own: a wait on the owner is an open question, and a
 wait on another ticket is a blocked-by link (you may still map `waiting` to a state such as `In Review`). A default
-name the team does not use ("Todo" on a team with "To Do") matches by name first, then picks the team's first state
-of that type (unstarted, started, completed, canceled, backlog) whose name never holds a ticket: never Triage, and
-never a state named blocked, review, waiting or hold. With no match the engine records one finding for the team
+name the team does not use ("Todo" on a team with "To Do") matches by name first, then fits each state of that type
+(unstarted, started, completed, canceled, backlog) whose name never holds a ticket: never Triage, and never a state named
+blocked, review, waiting or hold. One fit is taken. Two or more are an ask on Settings > Statuses (`GET /api/statuses`):
+the engine never guesses, and moves no ticket there until one is picked. With no match the engine records one finding for the team
 and state and sends no move; filing approved work then fails rather than land in a state that holds it. A stopped issue sits in Canceled, so moving it back to an open state restarts it.
 The first full pull skips canceled issues; later pulls carry them so a cancel reaches the engine.

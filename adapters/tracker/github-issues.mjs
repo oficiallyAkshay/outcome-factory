@@ -5,7 +5,7 @@
 // same way is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { withAsked } from '../../src/roles.mjs';
-import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, pullChanged, wholeEvery, pushStages, isBacklog } from './core.mjs';
+import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, pullChanged, wholeEvery, pushStages, isBacklog, statusView } from './core.mjs';
 
 const API = 'https://api.github.com/graphql';
 export const MARKER = '[outcome-factory]';
@@ -171,6 +171,9 @@ export function githubIssues({
     },
     // One issue read now, as a pull reads it: a status write reads its ticket before and after (core.mjs). Null when there is none.
     async read(id) { const i = await issue(id); lastState.set(id, i ? stateOf(i) : null); return i ? api.toTicket(i) : null; },
+    // Settings > Statuses: the five statuses the adapter names. Each write fits one by its name, so no write asks.
+    async statuses() { return statusView(map, [['Ready', 'ready'], ['Open', 'backlog'], ['Closed', 'completed'], ['Not planned', 'canceled'], ['Duplicate', 'canceled']].map(([name, type]) => ({ name, type, team })), () => false); },
+    setStates: s => map.set(s),
     push(db) {
       return pushStages({ db, name: 'github-issues', out: map.out, intentOut: DEFAULT_STATES.out, pushFrom, scopeOf: () => repo, moveTo: api.moveTo, read: api.read, comment: (...a) => this.comment(...a),
         statusOf: async id => { const i = await issue(id); return i ? stateOf(i).name : null; },
