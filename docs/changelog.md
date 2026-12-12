@@ -2,6 +2,7 @@
 
 ## Next
 
+- A factory always has a work stream. A config with no `lanes`, or an empty list, loads with one catch-all work stream `main` of 2 slots, so a new outcome runs at once. `of init` writes it from the template, and `of install` gets it when the cloned config has none. A config that has a work stream gets no default beside it. Turning the default work stream off, or changing its slots, writes it to the config file.
 - An outcome review no longer loops on "1 new ticket names no repository". When the review leaves a line not met with no ticket, the engine writes that line's ticket in the repository the line's own tickets used last, and never sends the review back for a ticket only the engine wrote: with no repository to take, the repository question asks once. A review that files nothing no longer gets a second ticket for a line whose ticket is still open. Seen on an outcome whose done lines waited on a proof from another line (2026-12-12).
 - The "Which repository" question offers the repositories of the outcome's work stream when nothing in or beside the ticket names one, instead of Drop it alone.
 - `node scripts/check-filing.mjs --board` checks every open outcome that has tickets, and every open work ticket outside one, for a repo label, one line and a Done when list.

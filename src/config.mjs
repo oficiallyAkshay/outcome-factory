@@ -3,7 +3,7 @@ import { join, dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { assertValid, SCHEMAS } from './schema.mjs';
-import { layoutOf, checkLanes, KEYS, MODES } from './lanes.mjs';
+import { layoutOf, checkLanes, withLanes, KEYS, MODES } from './lanes.mjs';
 import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
@@ -64,7 +64,7 @@ export function loadConfig(file, { job = false } = {}) {
     const file = wf.files?.length ? [{ id: 'file', kind: 'code', run: 'workflow.file', with: { workflow: wf.id } }] : [];
     runbooks[wf.id] = { id: wf.id, steps: [...file, ...wf.runbooks.map((r, i) => ({ id: `${i + 1}-${r}`, kind: 'workflow', workflow: r }))] };
   }
-  const layout = layoutOf(cfg.lanes ?? [], cfg.slots ?? DEFAULTS.slots, cfg.pools ?? []);
+  const layout = layoutOf(withLanes(cfg.lanes), cfg.slots ?? DEFAULTS.slots, cfg.pools ?? []);
   return {
     ...cfg, text, base, runbooks, workflows,
     db: join(base, cfg.db ?? 'state/work.db'),
@@ -143,7 +143,8 @@ export function setLaneMode(file, id, mode) {
   if (!MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(', ')}`);
   const path = resolve(file);
   const raw = JSON.parse(readFileSync(path, 'utf8'));
-  const lane = [...(raw.lanes ?? []), ...(raw.pools ?? [])].find(l => l.id === id);
+  raw.lanes = withLanes(raw.lanes); // the default workstream is written on its first change
+  const lane = [...raw.lanes, ...(raw.pools ?? [])].find(l => l.id === id);
   if (!lane) throw new Error(`no lane or pool ${id}`);
   lane.mode = mode;
   writeConfig(path, raw);
@@ -155,11 +156,12 @@ export function setLaneSlots(file, id, slots) {
   if (!Number.isInteger(slots) || slots < 0 || slots > 1000) throw httpError(400, 'slots must be a whole number, 0 to 1000');
   const path = resolve(file);
   const raw = JSON.parse(readFileSync(path, 'utf8'));
-  const lane = [...(raw.lanes ?? []), ...(raw.pools ?? [])].find(l => l.id === id);
+  raw.lanes = withLanes(raw.lanes); // the default workstream is written on its first change
+  const lane = [...raw.lanes, ...(raw.pools ?? [])].find(l => l.id === id);
   if (!lane) throw httpError(404, `no lane or pool ${id}`);
   lane.slots = slots;
   writeConfig(path, raw);
-  return layoutOf(raw.lanes ?? [], raw.slots ?? DEFAULTS.slots, raw.pools ?? []);
+  return layoutOf(raw.lanes, raw.slots ?? DEFAULTS.slots, raw.pools ?? []);
 }
 
 export function saveLanes(file, body) {
