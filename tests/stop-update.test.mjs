@@ -32,10 +32,11 @@ globalThis.fetch = async (u, o) => { u = String(u);
   if (u.startsWith('https://api.github.com/')) return new Response(JSON.stringify({ tag_name: 'v99.0.0', assets: [{ name: 'outcome-factory-99.0.0.tgz', browser_download_url: 'https://dl.test/x.tgz' }] }));
   if (u.startsWith('https://dl.test/')) return new Response(readFileSync(process.env.OF_TEST_TGZ));
   return real(u, o); };
-if (process.env.OF_TEST_TIMER) { // the timer's first update check is due 60 s after the start: one second on, the clock jumps past it and the 30 s tick runs at once
-  const now = Date.now, t0 = now(), setIv = globalThis.setInterval;
-  Date.now = () => now() + (now() - t0 > 1000 ? 61_000 : 0);
-  globalThis.setInterval = (f, ms, ...a) => setIv(f, ms === 30_000 ? 200 : ms, ...a);
+if (process.env.OF_TEST_TIMER) { // the timer's first update check is due 60 s after the timer starts: one second after the 30 s tick is set, the clock jumps past it and the tick runs at once
+  // (counted from the tick, not the process start: a boot slower than a second would otherwise start the timer on the jumped clock, and the check would never fall due)
+  const now = Date.now, setIv = globalThis.setInterval; let t0 = null;
+  Date.now = () => now() + (t0 !== null && now() - t0 > 1000 ? 61_000 : 0);
+  globalThis.setInterval = (f, ms, ...a) => { if (ms === 30_000) t0 ??= now(); return setIv(f, ms === 30_000 ? 200 : ms, ...a); };
 }`);
   const env = { ...process.env, OF_HOME: home, OF_PORT: '0', OF_TOKEN: 't', OF_ENGINE_HOME: join(dir, 'eh'), OF_RELEASE_REPO: 'o/r', OF_TEST_TGZ: join(dir, 'rel.tgz'), OF_TEST_PID: pidFile, ...(timer && { OF_TEST_TIMER: '1' }) };
   delete env.OF_SUPERVISED; delete env.OF_REPLACES_PID;

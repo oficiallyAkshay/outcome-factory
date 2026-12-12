@@ -12,7 +12,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // The keywords the walker implements, and the annotations it ignores on purpose.
 const KEYWORDS = new Set(['type', 'enum', 'const', 'required', 'properties', 'additionalProperties', 'items', 'minItems', 'maxItems',
   'minimum', 'maximum', 'exclusiveMinimum', 'minLength', 'maxLength', 'pattern', 'oneOf', 'anyOf', '$ref', '$defs']);
-const ANNOTATIONS = new Set(['$id', 'version', 'default', 'x-reload']);
+const ANNOTATIONS = new Set(['$id', 'version', 'default', 'x-reload', 'description']);
 const errs = (id, v) => validate(id, v);
 const has = (list, path, word) => list.some(e => e.path === path && e.message.includes(word));
 
