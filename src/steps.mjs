@@ -378,9 +378,13 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (r.verdict === 'wait') return watchLook(db, run, ticket, judged, now, adapters, rules);
   if (r.verdict !== 'more') throw reask('the review gave no verdict: met, more, ask, files or wait', 'Your RESULT had no verdict. End with a verdict of met, more, ask, files or wait.');
   // A review that wants more work and names no ticket does not fail: each line it found not met becomes one ticket, from the review's
-  // own value and evidence for it, and serves that line. With every line met and no ticket named, only the owner can say what is missing.
+  // own value and evidence for it, and serves that line. Its lines decide when none is not met: a line at wait is a wait, and a line
+  // review whose lines are all met ticks them (its "more" was about other lines, whose open tickets are not its work). Only a whole
+  // review with every line met and no ticket named leaves the owner to say what is missing.
   if (!r.tickets?.length) {
     const unmet = judged.filter(l => l.state !== 'met' && l.state !== 'wait');
+    if (!unmet.length && judged.some(l => l.state === 'wait')) return watchLook(db, run, ticket, judged, now, adapters, rules);
+    if (!unmet.length && part) return { verdict: 'lines', lines: [...part], keepOpen: true };
     if (!unmet.length) {
       await raise(db, ticket.id, { quoted: true, text: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
         choices: [{ label: 'Review again', description: 'One more review run. No ticket is filed until it names one.' }], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);

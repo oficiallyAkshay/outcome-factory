@@ -136,3 +136,22 @@ test('an outcome with one line gets one review, not a line review and then the s
   db.upsertTicket({ id: 'C', source: 's', parent: 'G', intent: 'open' }); // tied to no line
   assert.equal(holdReason(db, db.ticket('G'))?.code, 'kids', 'the open ticket holds the one review');
 });
+
+test('a line review that says more about other lines, with its own line met and no ticket, ticks its line and asks nothing', async () => {
+  const { db, c, ticks } = world(() => ({ status: 'done', result: 'line 1 met; line 2 waits on its open ticket', verdict: 'more',
+    lines: [{ line: 1, result: 'met', value: 'yes', evidence: 'merged' }, { line: 2, result: 'not met', value: 'no', evidence: 'B is open' }] }));
+  await c.tick(); await c.settle();
+  assert.equal(db.entries('G', 'question').length, 0, 'no question for the owner');
+  assert.deepEqual(db.lines('G').map(l => l.state), ['met', 'open']);
+  assert.deepEqual(ticks, [1]);
+  assert.equal(db.children('G').length, 2, 'no ticket filed');
+  assert.notEqual(db.ticket('G').stage, 'done');
+});
+
+test('a review that says more with no ticket while its line waits holds the line at wait and asks nothing', async () => {
+  const { db, c } = world(() => ({ status: 'done', result: 'line 1 waits', verdict: 'more',
+    lines: [{ line: 1, result: 'wait', value: '3', method: 'count', evidence: 'growing', next: 60 }] }));
+  await c.tick(); await c.settle();
+  assert.equal(db.entries('G', 'question').length, 0);
+  assert.deepEqual(db.lines('G').map(l => l.state), ['wait', 'open']);
+});
