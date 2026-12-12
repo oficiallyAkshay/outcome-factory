@@ -31,7 +31,61 @@ export function shapeFaults(r) {
     if (l.wakeOn !== undefined && !wakeOk(l.wakeOn)) out.push(`${at} has a "wakeOn" that is not {"events":["<event type>"],"ticket":"<id>"} (ticket optional)`);
   }
   if (r.verdict === 'wait' && !(r.lines ?? []).some(l => l?.result === 'wait')) out.push('the verdict is wait, but no line has "result": "wait"');
+  if (r.seen !== undefined && !Array.isArray(r.seen)) out.push('"seen" is not a list of findings');
+  for (const [i, f] of (Array.isArray(r.seen) ? r.seen : []).entries()) {
+    if (typeof f?.fingerprint !== 'string' || !f.fingerprint.trim()) out.push(`finding ${i + 1} has no "fingerprint": the same short id on each look that sees it`);
+    if (!Number.isFinite(f?.measure)) out.push(`finding ${i + 1} has a "measure" that is not a number: give how large it is now, as a number`);
+  }
   return out;
+}
+
+// The findings of a look (`seen`: { fingerprint, measure, title, detail, state }, where state is the version or state it was seen on).
+// Each is kept per outcome by its fingerprint, the stable id a look gives the same finding each time (the model is the hidden marker
+// of Ensemble's usage triage). Its state: new (not asked yet), asked, fixing (its fix ticket is open), fixed, skipped or dropped.
+export const FINDING_STATES = ['new', 'asked', 'fixing', 'fixed', 'skipped', 'dropped'];
+const version = s => (typeof s === 'string' && /^v?\d+(\.\d+)*$/.test(s.trim()) ? s.trim().replace(/^v/, '').split('.').map(Number) : null);
+
+// Whether a state holds the fix shipped in `fixedIn`: two versions compare by number (1.10 holds 1.9), any other name only by being the same.
+export function containsFix(state, fixedIn) {
+  if (state == null || fixedIn == null) return false;
+  const a = version(state), b = version(fixedIn);
+  if (!a || !b) return String(state) === String(fixedIn);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  return true;
+}
+
+// Keep a look's findings and return the fingerprints due a question: a new one, a fixed one seen on a state that holds the fix,
+// a skipped one at twice its measure at the skip. One asked, fixing or dropped is never due, however many looks see it.
+export function recordFindings(db, outcome, seen, { contains = containsFix } = {}) {
+  return db.tx(() => {
+    const old = new Map(db.findings(outcome).map(f => [f.fingerprint, f])), due = [];
+    for (const f of seen) {
+      const was = old.get(f.fingerprint);
+      const back = was && ((was.state === 'fixed' && contains(f.state, was.fixedIn)) || (was.state === 'skipped' && f.measure >= 2 * was.skipMeasure));
+      const state = !was || back ? 'new' : was.state;
+      const kept = back || !was ? {} : { skipMeasure: was.skipMeasure, fix: was.fix, fixedIn: was.fixedIn };
+      db.putFinding(outcome, { fingerprint: f.fingerprint, title: f.title ?? was?.title, detail: f.detail ?? was?.detail, measure: f.measure, seen: f.state ?? null, state, ...kept, looks: (was?.looks ?? 0) + 1 });
+      if (state === 'new') due.push(f.fingerprint);
+    }
+    return due;
+  });
+}
+
+// The question for these fingerprints went to the owner.
+export function askedFindings(db, outcome, fingerprints) {
+  db.tx(() => { for (const fp of fingerprints) setFinding(db, outcome, fp, { state: 'asked' }); });
+}
+
+// A finding's next state: a skip keeps the measure of the moment, fixing names its fix ticket, fixed names the version or state
+// that holds the fix.
+export function setFinding(db, outcome, fingerprint, { state, fix = null, fixedIn = null }) {
+  if (!FINDING_STATES.includes(state)) throw new Error(`a finding's state is one of ${FINDING_STATES.slice(0, -1).join(', ')} or dropped, not ${JSON.stringify(state)}`);
+  if (state === 'fixing' && !fix) throw new Error('a finding at fixing names its fix ticket');
+  db.tx(() => {
+    const f = db.findings(outcome).find(x => x.fingerprint === fingerprint);
+    if (!f) throw new Error(`${outcome} has no finding ${fingerprint}`);
+    db.putFinding(outcome, { ...f, state, skipMeasure: state === 'skipped' ? f.measure : f.skipMeasure, fix: fix ?? f.fix, fixedIn: state === 'fixed' ? fixedIn : f.fixedIn });
+  });
 }
 
 // The rows judgeLines writes. A wait's next look is clamped to the floor and the ceiling and never set past the line's date; a line

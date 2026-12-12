@@ -15,7 +15,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
-import { shapeFaults, judgedRows, applyWatchAnswer, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -273,6 +273,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (!only) {
     db.tx(() => {
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy)) : db.lines(ticket.id);
+      if (Array.isArray(r.seen) && r.seen.length) recordFindings(db, ticket.id, r.seen);
       if (part) judged = judged.filter(l => part.has(l.line));
       const open = judged.filter(l => l.state !== 'met' && l.state !== 'wait').map(l => l.line);
       if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
