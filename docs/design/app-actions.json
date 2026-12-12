@@ -6,6 +6,10 @@
     { "name": "pick Stop sign", "control": ".tbtn.gsign", "shows": ".tbtn.gsign.on" },
     { "name": "open a tab of an outcome's pane", "control": ".gside nav a[data-act^=\"gtab:\"]", "shows": ".gside nav a[aria-current=\"page\"]" },
     { "name": "close an outcome's pane", "control": ".gside-x" },
-    { "name": "open a Settings page, such as Statuses", "control": ".st-nav", "shows": ".st-nav.on" }
+    { "name": "open a Settings page, such as Statuses", "control": ".st-nav", "shows": ".st-nav.on" },
+    { "name": "turn on Move cards on a graph", "control": ".tbtn.garr-m", "shows": ".tbtn.garr-m.on" },
+    { "name": "frame the selected cards", "control": ".tbtn[data-act=\"gframe:new\"]", "shows": ".gfr" },
+    { "name": "add a note under a card", "control": ".gnote.add", "shows": ".gnote.edit" },
+    { "name": "see the exact data of your last share", "control": ".us-exact", "shows": ".us-raw" }
   ]
 }

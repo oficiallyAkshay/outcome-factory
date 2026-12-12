@@ -8,6 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { benchmarks, chromePath, check, page, render, sourceFaults, WIDTHS } from '../scripts/note-check.mjs';
+import { REWRITES } from '../scripts/release-notes.mjs';
 
 // CI runners carry Chrome; a machine without it skips the page checks, never in CI.
 const skip = !chromePath() && !process.env.CI ? 'no Chrome on this machine' : false;
@@ -44,6 +45,16 @@ test('the five benchmark notes pass every check at 1440, 1000 and 700 px', { ski
   const seen = await render(page(benchmarks()), []);
   assert.deepEqual(Object.keys(seen).map(Number).sort(), [...WIDTHS].sort());
   for (const w of WIDTHS) for (const c of seen[w].cards) assert.ok(c.textPx >= 10 && c.room, `${w}: card ${c.i} measured`);
+});
+
+// Every note the release feed carries with a drawn picture (scripts/note-rewrites.json): the picture and its walkthrough are
+// held to the same checks as a pull request's note, drawn beside the benchmark notes.
+test('every drawn rewrite in scripts/note-rewrites.json passes every check at 1440, 1000 and 700 px', { skip }, async () => {
+  const drawn = REWRITES.filter(r => r.picture).map(r => ({ title: r.title, sentence: r.sentence, steps: r.steps,
+    svg: readFileSync(new URL(`../${r.picture}`, import.meta.url), 'utf8') }));
+  assert.ok(drawn.length >= 15, `${drawn.length} drawn rewrites`);
+  assert.equal(new Set(REWRITES.filter(r => r.picture).map(r => r.picture)).size, drawn.length, 'each drawn note has its own picture');
+  assert.deepEqual(await check(drawn, { benchmarks: [] }), []);
 });
 
 test('a clean note passes, so each failure below is for its own reason', { skip }, () => {

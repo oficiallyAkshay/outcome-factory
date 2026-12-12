@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384" width="640" height="384" role="img" aria-label="An outcome card on the graph with a short note under it">
+<title>An outcome card on the graph with a short note under it</title>
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(255,255,255,.08)"/></pattern>
+<filter id="lift" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity=".5"/></filter></defs>
+<rect width="640" height="384" fill="#0D1117"/><rect width="640" height="384" fill="url(#dots)"/>
+<g font-family="Inter, -apple-system, Segoe UI, sans-serif">
+<path d="M250 150 C 290 150, 290 150, 330 150" fill="none" stroke="#34363c" stroke-width="1.4"/><rect x="100.5" y="116.5" width="150" height="70" rx="8" fill="#18191b" stroke="#34343A"/>
+<rect x="112" y="128" width="34" height="6" rx="3" fill="#2a2c31"/><rect x="112" y="140" width="100" height="9" rx="4.5" fill="#454850"/>
+<rect x="112" y="161" width="60" height="6" rx="3" fill="#2a2c31"/><rect x="180" y="158" width="12" height="12" rx="3" fill="#78B778"/><path transform="translate(180 158)" d="M2.5 6.2l2.2 2.2 4.8-4.9" fill="none" stroke="#0f1011" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><rect x="196" y="158" width="12" height="12" rx="3" fill="#2a2c31"/>
+<rect x="112" y="175" width="50" height="6" rx="3" fill="#2a2c31"/><rect x="180" y="172" width="12" height="12" rx="3" fill="#2a2c31"/><rect x="330.5" y="116.5" width="210" height="70" rx="8" fill="#18191b" stroke="#34343A" filter="url(#lift)"/>
+<rect x="342" y="128" width="34" height="6" rx="3" fill="#2a2c31"/><rect x="342" y="140" width="160" height="9" rx="4.5" fill="#454850"/>
+<rect x="342" y="161" width="120" height="6" rx="3" fill="#2a2c31"/><rect x="470" y="158" width="12" height="12" rx="3" fill="#78B778"/><path transform="translate(470 158)" d="M2.5 6.2l2.2 2.2 4.8-4.9" fill="none" stroke="#0f1011" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><rect x="486" y="158" width="12" height="12" rx="3" fill="#2a2c31"/>
+<rect x="342" y="175" width="110" height="6" rx="3" fill="#2a2c31"/><rect x="470" y="172" width="12" height="12" rx="3" fill="#2a2c31"/><text x="330" y="222" font-size="16" font-weight="500" fill="#E0A458">Waits for the launch date</text><rect x="100.5" y="232.5" width="150" height="70" rx="8" fill="#18191b" stroke="#34343A"/>
+<rect x="112" y="244" width="34" height="6" rx="3" fill="#2a2c31"/><rect x="112" y="256" width="100" height="9" rx="4.5" fill="#454850"/>
+<rect x="112" y="277" width="60" height="6" rx="3" fill="#2a2c31"/><rect x="180" y="274" width="12" height="12" rx="3" fill="#78B778"/><path transform="translate(180 274)" d="M2.5 6.2l2.2 2.2 4.8-4.9" fill="none" stroke="#0f1011" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><rect x="196" y="274" width="12" height="12" rx="3" fill="#2a2c31"/>
+<rect x="112" y="291" width="50" height="6" rx="3" fill="#2a2c31"/><rect x="180" y="288" width="12" height="12" rx="3" fill="#2a2c31"/>
+</g>
+</svg>

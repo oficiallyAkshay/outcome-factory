@@ -1,17 +1,27 @@
 <!-- The app's controls a walkthrough step may mark, as the app draws them (outcome-factory-web: web/card/view.js,
-     web/views/outcome.js, web/views/report.js, web/views/setup.js, web/views/graph-chrome.js), each in the states a step
+     web/views/outcome.js, web/views/report.js, web/views/setup.js, web/views/graph-chrome.js, web/graph/render.js, web/index.html), each in the states a step
      can wait for. The note check (scripts/note-check.mjs) looks up each step's target in this markup: a target that marks
      nothing here fails the check. A step that marks a control not listed yet adds that control's markup here, as the app
      draws it, in the same pull request. The actions a step's until may wait for, and their controls and parts, are in
      app-actions.json beside this file. -->
-<div class="oc" data-oc="OUT-1"><div class="oc-card"><div class="oc-hd"><div class="oc-id"></div><div class="oc-tt"></div></div></div></div>
+<div class="oc" data-oc="OUT-1"><div class="oc-card"><div class="oc-hd"><div class="oc-id"></div><div class="oc-tt"></div></div><div class="oc-rows"><div class="oc-row"><span class="lb"></span></div><div class="oc-row wait" data-why tabindex="0"><span class="lb"></span></div></div></div></div>
+<button type="button" class="gnote add" data-act="cnote" data-id="OUT-1">Add a note</button>
+<div class="gnote edit ts-s"><textarea class="gnote-in" data-note="OUT-1" maxlength="80" rows="2" placeholder="A short note"></textarea></div>
+<div class="gfr" data-frame="F-1"><div class="gfr-head"></div></div>
 <div class="oc signed" data-oc="OUT-2"><div class="oc-card"></div></div>
 <div class="oc done"><div class="oc-card"></div></div>
 <aside class="gside pane rep"><div class="gside-tools"><button type="button" class="btn sm ghost gside-x" data-act="gside:close" aria-label="Close"></button></div>
   <nav><a href="#" data-act="gtab:overview" aria-current="page">Overview</a><a href="#" data-act="gtab:needs">Needs you</a><a href="#" data-act="gtab:tickets">Tickets</a><a href="#" data-act="gtab:activity">Activity</a><a href="#" data-act="gtab:chat">Chat</a><a href="#" data-act="gtab:chat" aria-current="page">Chat</a></nav>
 </aside>
+<button type="button" class="tbtn" data-act="gframe:new">Frame</button>
+<button type="button" class="tbtn garr-m" aria-pressed="false" data-act="garr:on">Move cards</button>
+<button type="button" class="tbtn garr-m pri on" aria-pressed="true" data-act="garr:off">Save layout</button>
+<span class="tb-slots" id="slots" title="2 of 4 slots: Mac is hot">Slots 2 of 4: Mac is hot</span>
 <button type="button" class="tbtn gsign" data-act="gsign" aria-pressed="false">Stop sign</button>
 <button type="button" class="tbtn gsign on" data-act="gsign" aria-pressed="true">Stop sign</button>
-<div class="st-navs"><a href="#/setup" class="st-nav on" data-act="setup:general" aria-current="page">General</a><a href="#/setup" class="st-nav" data-act="setup:capacity">Capacity</a><a href="#/setup" class="st-nav" data-act="setup:streams">Work streams</a><a href="#/setup" class="st-nav" data-act="setup:statuses">Statuses</a><a href="#/setup" class="st-nav on" data-act="setup:statuses" aria-current="page">Statuses</a><a href="#/setup" class="st-nav" data-act="setup:tools">Tools</a></div>
+<div class="st-navs"><a href="#/setup" class="st-nav on" data-act="setup:general" aria-current="page">General</a><a href="#/setup" class="st-nav" data-act="setup:capacity">Capacity</a><a href="#/setup" class="st-nav" data-act="setup:streams">Work streams</a><a href="#/setup" class="st-nav" data-act="setup:statuses">Statuses</a><a href="#/setup" class="st-nav on" data-act="setup:statuses" aria-current="page">Statuses</a><a href="#/setup" class="st-nav" data-act="setup:tools">Tools</a><a href="#/setup" class="st-nav" data-act="setup:privacy">Updates and privacy</a><a href="#/setup" class="st-nav on" data-act="setup:privacy" aria-current="page">Updates and privacy</a></div>
 <div class="st-card"></div>
 <div class="st-card st-factory"></div>
+<div class="st-card"><button type="button" class="btn sm" data-act="app:op:checkUpdates">Check now</button><button type="button" class="st-sw" role="switch" aria-checked="false" aria-label="Help improve Outcome Factory" data-act="app:set:metrics"><i></i></button>
+  <div class="us-last"><button type="button" class="us-exact" data-act="app:exact" aria-expanded="false">See the exact data</button></div>
+  <div class="us-last"><button type="button" class="us-exact" data-act="app:exact" aria-expanded="true">Hide the exact data</button><div class="us-raw"><pre class="us-bytes"></pre></div></div></div>

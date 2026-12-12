@@ -52,6 +52,25 @@ The five pictures of the benchmark, one file each in [illustrations/](illustrati
 ![Jira](illustrations/jira.svg)
 ![GitHub](illustrations/github.svg)
 
+### The kept notes of 0.21 to 0.31 and the app
+
+Each kept note after the benchmark has its own picture, drawn to the same rules. Its rewrite in `scripts/note-rewrites.json` names the picture and the walkthrough steps.
+
+| Note | Picture | Kind | What it shows |
+| -- | -- | -- | -- |
+| 0.21 Move and reorder cards | [Move cards](illustrations/move-cards.svg) | Pane skeleton | The graph with Move cards in amber and one card lifted as it is dragged |
+| 0.22 Follow an update in one window | [Update window](illustrations/update-window.svg) | Pane skeleton | The update window: the mark, the version, and the download bar in amber |
+| 0.24 See why a line waits | [Line waits](illustrations/line-waits.svg) | Pane skeleton | An outcome card with a muted Done when line, and its hover that says what it waits on |
+| 0.24 Send a fault report | [Fault report](illustrations/fault-report.svg) | Pane skeleton | The Mac notification that asks to send one report, with Send in amber |
+| 0.25 See what usage sharing sends | [Usage sharing](illustrations/usage-sharing.svg) | Pane skeleton | Settings, Updates and privacy: the kinds of data shared, your last share, See the exact data |
+| 0.27 See when heat slows work | [Heat](illustrations/heat.svg) | Pane skeleton | The app bar: Slots 2 of 4, then Mac is hot in amber |
+| 0.29 Select several graph cards | [Select cards](illustrations/select-cards.svg) | Pane skeleton | The graph with three selected cards and their lines in amber |
+| 0.31 Add a note to a card | [Card note](illustrations/card-note.svg) | Pane skeleton | An outcome card with its short note under it in amber |
+| App: Frame cards on the graph | [Frames](illustrations/frames.svg) | Pane skeleton | A named frame round three cards, its name in amber |
+| App: Undo changes on the graph | [Undo](illustrations/undo.svg) | Pane skeleton | A frame back on the graph with its cards, and the Cmd and Z keys |
+
+Cut instead of drawn: the 0.17 live impact note repeats the done report note (merged into it), and the 0.23 1Password note and the 0.24 work stream slots note are felt only by a developer (the app has no control for them).
+
 ## Page
 
 * Notes grouped under the day they shipped and the versions in it ("Dec 12 · 0.12.0 to 0.20.0").
