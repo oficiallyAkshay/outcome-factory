@@ -1,0 +1,11 @@
+{
+  "about": "The actions the app's walkthrough reports (outcome-factory-web: web/ctl/whatsnew.js), so a step that asks the user to do something moves on by itself. A step's until is \"click\" when it moves on as its control (target) is clicked: the target must mark a control listed here. Any other until is a part that shows: it must mark a part listed here under shows. asks: the first words of a step's text that ask the user for one of these actions; such a step needs an until. The note check (scripts/note-check.mjs) reads this file and matches the selectors in docs/design/app-controls.html. A new action the app reports is added here, with its control and part in app-controls.html, in the same pull request.",
+  "asks": ["open", "click", "pick", "press", "select", "tap"],
+  "actions": [
+    { "name": "open an outcome", "control": ".oc-card", "shows": ".gside" },
+    { "name": "pick Stop sign", "control": ".tbtn.gsign", "shows": ".tbtn.gsign.on" },
+    { "name": "open a tab of an outcome's pane", "control": ".gside nav a[data-act^=\"gtab:\"]", "shows": ".gside nav a[aria-current=\"page\"]" },
+    { "name": "close an outcome's pane", "control": ".gside-x" },
+    { "name": "open a Settings page, such as Statuses", "control": ".st-nav", "shows": ".st-nav.on" }
+  ]
+}

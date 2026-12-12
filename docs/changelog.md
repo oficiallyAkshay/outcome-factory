@@ -2,6 +2,7 @@
 
 ## Next
 
+- The gate's note check refuses a walkthrough step that asks the user to do something (it starts with Open, Click, Pick, Press, Select or Tap) but has no `until`, and a step whose `until` names no action the app reports. The actions (open an outcome, pick Stop sign, open a tab of an outcome's pane, open a Settings page such as Statuses) are listed in `docs/design/app-actions.json`, each with its control and the part that shows after it. The fault names the step and what to add.
 - The five benchmark notes of 0.12 to 0.20 (done report, Chat tab, statuses, Jira, GitHub issues) get their drawn picture and walkthrough steps in the notes feed. A rewrite in `scripts/note-rewrites.json` can now set `picture` (a committed .svg) and `steps`. The next release, a patch release too, uploads each such picture as a release asset (`note-<version>-<file>.svg`) and the feed links it.
 - The release publishes the notes feed again. It stopped at 0.32.0 on the app's new note about What's new, recorded with no title. The guide forbids a note about What's new itself, so `scripts/note-rewrites.json` drops it by its app pull request number.
 - The outcome review files its own "Make this true" ticket for a Done-when line at most once. When that ticket has closed and the line is still not met, the engine files no second one and notes why; the next review names the work or what the line waits on. One outcome had filed the same ticket three times in 20 minutes.

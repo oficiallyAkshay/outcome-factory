@@ -76,6 +76,6 @@ The gate's `note` job (`scripts/note-check.mjs`) draws the pull request's note o
 * text in a drawing is at least 10 px at the smallest card;
 * every card in a row is the same height;
 * each walkthrough step's control exists: its target marks a control in [app-controls.html](app-controls.html), the app's controls as the app draws them. A step that marks a new control adds that control there;
-* each step with an action moves on when the action is done (judged in the app, not by the gate).
+* each step that asks the user to do something (its text starts with Open, Click, Pick, Press, Select or Tap) has an `until` that names an action the app reports: `"click"` on a control the app reports a click on, or a part that shows once the action is done. The list of actions is kept in [app-actions.json](app-actions.json), from the app's walkthrough; a step for a new action adds it there.
 
 Back to the [plain-writing guide](../plain-writing.md)
