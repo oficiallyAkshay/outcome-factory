@@ -186,7 +186,9 @@ test('every rewrite matches an entry of a published feed or a recorded app note,
   const lines = [...published.entries.map(e => `${e.version} ${e.line}`), ...published31.entries.map(e => `${e.version} ${e.sentence}`),
     ...[[144, frames], [147, whatsNew], [151, undo]].map(([n, a]) => `app ${n} ${a.message.split('\n')[0].slice('Note: '.length)}`)];
   for (const r of REWRITES) assert.ok(lines.includes(`${r.app === undefined ? r.version : `app ${r.app}`} ${r.line}`), `${r.version ?? r.app} "${r.line}"`);
-  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.29.6', date: '2026-12-13', feed: next }).feed, next, 'a feed already rewritten is carried as it is');
+  const again = buildRelease({ repo: 'o/r', version: '0.29.6', date: '2026-12-13', feed: next }).feed;
+  assert.deepEqual(JSON.parse(JSON.stringify(again).replaceAll('/download/v0.29.6/', '/download/v0.29.5/')), next,
+    'a feed already rewritten is carried as it is, each rewrite picture linked again as an asset of the new release');
 });
 
 // The app note recorded after the What's new note (app pull request 151), with only a Note line: every release after
@@ -271,4 +273,26 @@ test('the 0.32.0 release gives every kept note from 0.12.0 on, app notes 144 and
   assert.equal(new Set(kept.map(e => e.picture.replace(/.*\/note-[\d.]+-/, ''))).size, kept.length, 'each note has its own picture');
   for (const title of ['See live impact numbers', 'Use 1Password items in steps', 'Set slots per work stream'])
     assert.ok(!kept.some(e => e.title === title), `${title} is cut: a repeat, or a change only a developer feels`);
+});
+
+// The release after v0.32.1: its published feed already holds the rewritten title and sentence of each note, so a rewrite
+// keyed only by the old line never applied again, and pull request 287's pictures, steps and drops did not reach the feed.
+const published321 = JSON.parse(read('tests/fixtures/notes-v0.32.1.json'));
+
+test('the release after v0.32.1 applies each rewrite to a note already rewritten: its picture and steps go in, and its drop cuts it', () => {
+  const r = buildRelease({ repo: 'o/r', version: '0.32.2', date: '2026-12-13', feed: published321, exists: existsSync });
+  assert.deepEqual(validate('notes', r.feed), []);
+  const drawn = [['0.21.0', 'Move and reorder cards'], ['0.22.0', 'Follow an update in one window'], ['0.24.0', 'See why a line waits'],
+    ['0.24.0', 'Send a fault report'], ['0.25.0', 'See what usage sharing sends'], ['0.27.0', 'See when heat slows work'],
+    ['0.29.0', 'Select several graph cards'], ['0.31.0', 'Add a note to a card'], ['0.32.0', 'Undo changes on the graph'], ['0.32.0', 'Frame cards on the graph']];
+  for (const [version, title] of drawn) {
+    const e = r.feed.entries.find(n => n.version === version && n.title === title), w = REWRITES.find(n => n.title === title);
+    assert.ok(e, `${version} ${title} is in the feed`);
+    const file = w.picture.split('/').pop();
+    assert.equal(e.picture, `https://github.com/o/r/releases/download/v0.32.2/note-${version}-${file}`, `${title} links its uploaded picture`);
+    assert.deepEqual(e.steps, w.steps, `${title} walks its steps`);
+    assert.ok(r.assets.some(a => a.path === w.picture && e.picture.endsWith(`/${a.name}`)), `${title}: ${w.picture} is uploaded`);
+  }
+  for (const [version, title] of [['0.17.0', 'See live impact numbers'], ['0.23.0', 'Use 1Password items in steps'], ['0.24.0', 'Set slots per work stream']])
+    assert.ok(!r.feed.entries.some(e => e.version === version && e.title === title), `${version} ${title} is dropped`);
 });

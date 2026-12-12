@@ -1,0 +1,189 @@
+{
+ "entries": [
+  {
+   "version": "0.32.0",
+   "date": "2026-12-12",
+   "title": "Pick a text size",
+   "sentence": "Pick S, M, L or XL for a frame's name or a card's note, readable at every zoom, with long frame names wrapping instead of being cut.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-149-text-sizes.svg",
+   "steps": [
+    {
+     "target": ".gn.ocn .tsz",
+     "text": "Hover a card with a note and pick S, M, L or XL for its text."
+    },
+    {
+     "target": ".gfr-head .tsz",
+     "text": "Hover a frame's name to pick its size; a long name wraps to the frame's width."
+    }
+   ]
+  },
+  {
+   "version": "0.32.0",
+   "date": "2026-12-12",
+   "sentence": "Press Cmd+Z on a work stream graph to undo each frame, note, size or card change, and a removed frame returns with its cards.",
+   "title": "Undo changes on the graph"
+  },
+  {
+   "version": "0.32.0",
+   "date": "2026-12-12",
+   "sentence": "Put a named frame around cards on a work stream graph, then move, resize or remove it, and drop cards in or out.",
+   "title": "Frame cards on the graph"
+  },
+  {
+   "version": "0.31.0",
+   "date": "2026-12-12",
+   "sentence": "Put a short note of up to 80 characters under any outcome card on a work stream graph, and double-click it to edit.",
+   "title": "Add a note to a card"
+  },
+  {
+   "version": "0.29.0",
+   "date": "2026-12-12",
+   "sentence": "Cmd+drag (Ctrl+drag off a Mac) across the graph to select several cards, then drag one to move them all with their lines.",
+   "title": "Select several graph cards"
+  },
+  {
+   "version": "0.27.0",
+   "date": "2026-12-12",
+   "sentence": "When your Mac runs hot, the app says so and shows how many slots the factory holds back under your Settings total.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-136-fewer-when-hot.png",
+   "title": "See when heat slows work"
+  },
+  {
+   "version": "0.25.0",
+   "date": "2026-12-12",
+   "sentence": "Settings lists in plain words what usage sharing sends, and shows your last share exactly as it left your Mac.",
+   "title": "See what usage sharing sends"
+  },
+  {
+   "version": "0.24.0",
+   "date": "2026-12-12",
+   "sentence": "Set how many slots each work stream gets in Settings, and the engine uses the new number on its next tick, with no restart.",
+   "title": "Set slots per work stream"
+  },
+  {
+   "version": "0.24.0",
+   "date": "2026-12-12",
+   "sentence": "A Done when line that waits shows muted, and hovering on it tells you what it waits on: earlier lines by name, or your pick.",
+   "title": "See why a line waits"
+  },
+  {
+   "version": "0.24.0",
+   "date": "2026-12-12",
+   "sentence": "The Mac app tells you once when it reports a fault, and with sharing off you send that one report with one tap.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-119-fault-notice.png",
+   "title": "Send a fault report"
+  },
+  {
+   "version": "0.23.0",
+   "date": "2026-12-12",
+   "sentence": "An agent step reads only the 1Password items it names, with no prompt, and the engine hides every value it read in all output.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.23.0/note-230-run-secrets.png",
+   "title": "Use 1Password items in steps"
+  },
+  {
+   "version": "0.22.0",
+   "date": "2026-12-12",
+   "sentence": "An update opens one window that shows its version and what changed, then live download progress, then done.",
+   "title": "Follow an update in one window"
+  },
+  {
+   "version": "0.21.0",
+   "date": "2026-12-12",
+   "sentence": "Turn on Move cards, then drag a card to move it or along its column to reorder it, and Cmd+Z undoes each move.",
+   "title": "Move and reorder cards"
+  },
+  {
+   "version": "0.18.0",
+   "date": "2026-12-12",
+   "sentence": "A finished outcome's pane shows its done report: what it achieved, what it missed and its impact, or a short report when you stop it.",
+   "title": "Read an outcome's done report",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.32.0/note-0.18.0-done-report.svg",
+   "steps": [
+    {
+     "target": ".oc-card",
+     "text": "Click any outcome that is done.",
+     "until": "click"
+    },
+    {
+     "target": ".gside.rep",
+     "text": "What it achieved and missed come first, then its impact numbers."
+    }
+   ]
+  },
+  {
+   "version": "0.18.0",
+   "date": "2026-12-12",
+   "sentence": "Ask a question in an outcome's Chat tab, and an agent answers it and files a ticket or an outcome when you ask.",
+   "title": "Ask about any outcome",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.32.0/note-0.18.0-chat-tab.svg",
+   "steps": [
+    {
+     "target": ".oc-card",
+     "text": "Click any outcome card.",
+     "until": "click"
+    },
+    {
+     "target": "a[data-act=\"gtab:chat\"]",
+     "text": "Ask in your own words. Say \"file it\" to turn an answer into work.",
+     "until": "click"
+    }
+   ]
+  },
+  {
+   "version": "0.17.0",
+   "date": "2026-12-12",
+   "sentence": "Each impact number comes live from npm, GitHub and the run log, and a number the engine could not read shows as stale.",
+   "title": "See live impact numbers"
+  },
+  {
+   "version": "0.15.0",
+   "date": "2026-12-12",
+   "sentence": "In Settings > Statuses, see what each status means, set where each write goes, and pick one when two statuses fit.",
+   "title": "Map your tracker's statuses",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.32.0/note-0.15.0-statuses.svg",
+   "steps": [
+    {
+     "target": ".st-nav[data-act=\"setup:statuses\"]",
+     "text": "Every step lists the status it moves a ticket to.",
+     "until": "click"
+    },
+    {
+     "target": ".st-card",
+     "text": "Your pick takes effect at once."
+    }
+   ]
+  },
+  {
+   "version": "0.13.0",
+   "date": "2026-12-12",
+   "sentence": "Jira Cloud can be your board (alpha): the engine maps statuses by category, brings in parents and Blocks links, and moves issues along.",
+   "title": "Use Jira as your board",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.32.0/note-0.13.0-jira.svg",
+   "steps": [
+    {
+     "target": ".st-nav",
+     "text": "Choose Jira Cloud as the board and sign in."
+    }
+   ]
+  },
+  {
+   "version": "0.12.0",
+   "date": "2026-12-12",
+   "sentence": "Label a GitHub issue ready, and the engine builds it as a ticket and closes the issue when its work ends.",
+   "title": "Run GitHub issues as tickets",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.32.0/note-0.12.0-github.svg",
+   "steps": [
+    {
+     "target": ".st-nav",
+     "text": "Turn on GitHub issues for a repository, then label an issue ready."
+    }
+   ]
+  },
+  {
+   "version": "0.9.0",
+   "date": "2026-12-11",
+   "sentence": "Put a stop sign on an outcome, and nothing runs at it or after it until you take the sign off.",
+   "title": "Stop work at an outcome"
+  }
+ ]
+}
