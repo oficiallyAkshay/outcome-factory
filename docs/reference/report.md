@@ -2,11 +2,15 @@
 
 ```bash
 outcome-factory report <id> [--config <file>]
+outcome-factory report missing [--since <date>] [--team <T,...>] [--json]
+outcome-factory report backfill [--since <date>] [--team <T,...>] [--json]
 ```
 
 `report` writes the done report of one closed outcome again. The report job reads the outcome's board data, an agent writes the report in the shape of `schemas/report.json`, and the engine checks it and saves it in its database; the new report replaces the old one. An outcome that is done gets a full report with its impact; one that was cancelled or stopped gets a short report (why it stopped, what was done, what was left). The backfill runs it once for each outcome id.
 
 The engine runs the same job by itself each time an outcome closes. A report in a bad shape goes back to the agent once; a second bad one raises an alarm on the outcome, and nothing is saved.
+
+`report missing` is the backfill's check: it lists each outcome that closed at or after `--since` (a date is midnight on this machine; default: every close) in the `--team` boards (a tracker team, or the source of an outcome the engine made; default: all), that has no saved report. Each line gives the id, the report kind (full or short), how it closed, when, and `queued` when a report is already asked for or being written; the last line gives the count. `report backfill` takes the same list and asks for the report of each one that is not queued, so it is safe to run again: a second run asks for none, and a saved report is never written twice. An outcome that closed before the engine recorded its close has no close time and is not listed.
 
 It refuses a ticket that does not exist, and an outcome that is still open; both exit 1.
 

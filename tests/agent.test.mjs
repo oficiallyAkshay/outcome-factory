@@ -36,6 +36,14 @@ test('a RESULT line that starts with { but does not parse throws instead of coun
   assert.throws(() => parseResult('RESULT: {"status":"failed","result":"x'), /not valid JSON/);
 });
 
+test('a long RESULT line with one or two closing brackets too many reads the object before them', () => {
+  const line = '{"status":"done","result":"written","report":{"lines":[{"line":1}]}}';
+  assert.equal(parseResult(`RESULT: ${line}}`).status, 'done');
+  assert.equal(parseResult(`RESULT: ${line}]}`).result, 'written');
+  assert.throws(() => parseResult(`RESULT: ${line}}}}`), /not valid JSON/);
+  assert.throws(() => parseResult(`RESULT: ${line}} more`), /not valid JSON/);
+});
+
 test('the RESULT contract reads JSON, falls back to plain text, and needs the line', () => {
   assert.deepEqual(parseResult('x\nRESULT: {"status":"done","result":"b","branch":"b"}'), { status: 'done', result: 'b', branch: 'b' });
   assert.deepEqual(parseResult('work\nRESULT: branch-x\n'), { status: 'done', result: 'branch-x' });
