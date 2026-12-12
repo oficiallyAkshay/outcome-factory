@@ -204,7 +204,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   // The one ticket read shape (list, detail, replies, stream): lane is the computed lane, explain the waiting reason, and an
   // outcome head (a goal, or a parent with no parent) also carries its order, its position from 0 inside its lane.
   // The shared state of a batch is built once and passed to every row.
-  const placeCtx = () => ({ B: board(db, L), isHead: headTest(), why: explainer(db, L, { paused: isPaused() }), now: nowOf(db, labelOf), filed: db.filedOutcomes() });
+  // One read of every ticket serves the board and every reason. The pages of one list (and the polls of several windows) reuse it
+  // while nothing in the database has changed, for at most 2 s: rebuilding it per page kept the engine busy enough to starve its tick.
+  let placeMemo = null;
+  const placeCtx = () => {
+    const change = db.meta('change'), paused = isPaused(), at = Date.now();
+    if (placeMemo && placeMemo.change === change && placeMemo.paused === paused && at - placeMemo.at < 2000) return placeMemo.ctx;
+    const all = db.tickets();
+    const ctx = { B: board(db, L, all), isHead: headTest(), why: explainer(db, L, { paused, all }), now: nowOf(db, labelOf), filed: db.filedOutcomes() };
+    placeMemo = { change, paused, at, ctx };
+    return ctx;
+  };
   // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
   // ticket under it, outside it) is open, so the sign is now what work waits on. A signed outcome with nothing before it holds work at once.
   const under = id => { const all = [id]; for (let i = 0; i < all.length; i++) for (const k of db.children(all[i])) if (!all.includes(k.id)) all.push(k.id); return all; };
