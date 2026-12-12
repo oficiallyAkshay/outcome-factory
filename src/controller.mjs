@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf } from './router.mjs';
+import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns } from './router.mjs';
 import { watchDue } from './watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -249,7 +249,7 @@ export function createController(db, cfg) {
   // request (it merges), and an outcome's own run while only its open children hold it. A waiting run holds no slot.
   function withdraw() {
     const keep = new Set(ideal(db, inMode('live')).map(p => p.ticket.id));
-    const checking = db.checkingRuns();
+    const checking = checkingRuns(db);
     const moves = mover();
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);

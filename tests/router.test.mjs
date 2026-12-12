@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { plan, ideal, billingHold, board, outcomeKey } from '../src/router.mjs';
+import { plan, ideal, billingHold, board, outcomeKey, workingRuns } from '../src/router.mjs';
 import { layoutOf, checkLanes } from '../src/lanes.mjs';
 import { isReady, explain } from './fixtures/router-view.mjs';
 import { ask } from '../src/questions.mjs';
@@ -383,4 +383,24 @@ test('finished work behind a blocker, and the ticket itself behind one, hold not
   goal(db, 'ABC-7', { blockers: ['ABC-8'], intent: 'closed' });
   kid(db, 'ABC-8', 'ABC-5', { blockers: ['ABC-7'] });
   assert.deepEqual(plan(db, WIDE).map(p => p.ticket.id).sort(), ['ABC-6', 'ABC-8']);
+});
+
+test('a build whose pull request wakes to re-check its wait holds no slot, so the wake never withdraws other work', () => {
+  const db = fresh();
+  const lay = layoutOf([{ id: 'all', catchAll: true, slots: 1 }], 0, []);
+  const RB = { id: 'build', steps: [{ id: 'make', kind: 'agent' }, { id: 'pr', kind: 'code' }, { id: 'merged', kind: 'wait' }] };
+  db.upsertTicket(T('ahead', { outcome: 'a' })); db.placeOutcome('a', { order: 0 });
+  db.startRun({ id: 'ahead#1', ticket: 'ahead', job: 'build', ttl: 1000, runbook: RB });
+  db.setStep('ahead#1', 'build/make', 'done', { status: 'done' }); db.setStep('ahead#1', 'build/pr', 'done', 'u'); db.setPr('ahead#1', 1);
+  db.setStep('ahead#1', 'build/merged', 'waiting');
+  db.upsertTicket(T('behind', { outcome: 'b' })); db.placeOutcome('b', { order: 1 });
+  db.startRun({ id: 'behind#1', ticket: 'behind', job: 'build', ttl: 1000, runbook: RB });
+  db.setStep('behind#1', 'build/make', 'running');
+  // A check event wakes the merge wait: its step runs again.
+  db.setStep('ahead#1', 'build/merged', 'running');
+  assert.deepEqual(workingRuns(db).map(r => r.id), ['behind#1'], 'the re-check holds no slot');
+  assert.deepEqual(ideal(db, lay).map(p => p.ticket.id), ['behind'], 'the running build keeps its slot');
+  // Checks failed: the agent step goes again, and that is work that holds a slot.
+  db.setStep('ahead#1', 'build/make', 'redo');
+  assert.deepEqual(workingRuns(db).map(r => r.id).sort(), ['ahead#1', 'behind#1']);
 });
