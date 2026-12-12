@@ -92,6 +92,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const sid = `${scope}${runbook.id}/${step.id}`;
     let prior = db.step(run, sid);
     if (prior?.state === 'done') { outputs[step.id] = prior.output; continue; }
+    // A pick question an earlier run of this ticket asked, and whose run was withdrawn or ended before the owner answered: this run
+    // takes it over, so the owner's picks are filed and not handed to a new agent session as an instruction (OSS-2487, 2026-12-12).
+    if (!prior && step.kind === 'agent') { const held = orphanPick(db, ticket.id, run); if (held) prior = { state: 'waiting', output: { picks: held } }; }
     if (shouldStop()) return { state: 'interrupted', step: sid };
     // A failed step waits on the owner (src/failure.mjs): "Drop it" ends the run, any other answer runs the step again with his words.
     if (prior?.state === 'waiting' && prior.output?.failure) {
@@ -661,4 +664,19 @@ export function repoKey(name, known, info = null) {
   const tail = s => String(s ?? '').toLowerCase().split('/').filter(Boolean).at(-1);
   return known.find(k => { const r = info?.[k]; return r && [String(r.github ?? '').toLowerCase(), tail(r.github), tail(r.path)].includes(want); })
     ?? known.find(k => { const r = info?.[k]; return r && tail(r.github) === tail(want); }) ?? null;
+}
+
+// The newest pick question of a ticket that no live run holds and that nothing has settled: not filed, not read by a pick step, not
+// closed, and not followed by a newer question. Returns the pick state a waiting step keeps ({ round, out }) or null.
+export function orphanPick(db, ticket, run) {
+  const qs = db.entries(ticket, 'question');
+  const q = qs.at(-1);
+  if (!Array.isArray(q?.body?.picks) || !q.body.picks.length) return null;
+  const round = q.round, key = `answer:${ticket}:${round}`;
+  if (pickClosed(db, ticket, round)) return null;
+  if (db.entries(ticket, 'pick').some(e => e.body?.round === round)) return null;
+  if (db.entries(ticket, 'instruction').some(e => e.body?.given === key)) return null;
+  const holder = db.runsOf(ticket).find(r => r.id !== run && r.state === 'waiting' && db.waitingStep(r.id)?.output?.picks?.round === round);
+  if (holder) return null;
+  return { round, out: { findings: q.body.picks } };
 }

@@ -278,3 +278,21 @@ test('a runbook that says asks puts numbered findings to the owner', async () =>
   assert.equal((await go()).state, 'waiting');
   assert.equal(db.openQuestion('OSS-2').body.picks.length, 2);
 });
+
+test('picks answered after the run that asked them was withdrawn are filed by the next run, with no new agent session', async () => {
+  let sessions = 0;
+  const { db } = setup({ status: 'done', result: COMMENT });
+  const adapters = { agent: { run: async () => { sessions++; return { status: 'done', result: COMMENT }; } }, tracker: local({ db }) };
+  const code = { report: () => 'reported' };
+  await runJob(db, { run: 'OSS-2#1', runbook: AUDIT, ticket: db.ticket('OSS-2'), adapters, code });
+  assert.equal(sessions, 1);
+  // The order changed: the run that holds the question is withdrawn, and the owner answers later.
+  db.moveRun('OSS-2#1', ['running', 'waiting'], 'cancelled', { reason: 'withdrawn' });
+  const round = db.openQuestion('OSS-2').round;
+  answer(db, 'OSS-2', { round, choice: null, text: 'no-security-policy, stale-pull-request-105' });
+  db.startRun({ id: 'OSS-2#2', ticket: 'OSS-2', job: 'build' });
+  const res = await runJob(db, { run: 'OSS-2#2', runbook: AUDIT, ticket: db.ticket('OSS-2'), adapters, code });
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(sessions, 1, 'the answer is not handed to a new agent session');
+  assert.deepEqual((await picked(db, 'OSS-1', 'OSS-2')).map(bare).sort(), ['No security policy', 'Stale pull request 105']);
+});

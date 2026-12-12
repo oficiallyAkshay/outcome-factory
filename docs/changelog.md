@@ -2,6 +2,7 @@
 
 ## Next
 
+- An audit's pick question survives the run that asked it. When that run was withdrawn before the owner answered, the next run takes the question over and files the picks, instead of handing the answer to a new agent session that built the fixes in the audit ticket and then failed it for having no findings list.
 - API 0.9.12. `POST /api/engine/restart` restarts the engine with its running jobs handed over, as an update does. It answers `202 { restarting: true }` first. The app calls it when the settings it gives the engine at start change, such as the PostHog key. Before, only an engine update restarted it this way; a stop stopped the jobs.
 - An agent that moves a ticket to another repository may name it by its GitHub name or folder name, not only the engine's key. A move to "outcome-factory-web" no longer fails the run and asks the owner when the engine calls that repository "outcome-factory-app".
 - An outcome that spans repositories runs in its work stream with no hand edit. It carries one `repo:` label for each repository, and the work stream that holds them all takes it on the next tick. Before, such an outcome had no label and sat in the catch-all stream until its id was added by hand to a stream's `outcomes`. Labels in two work streams still go to the catch-all. A build ticket with two `repo:` labels is still refused.
