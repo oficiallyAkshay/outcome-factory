@@ -1,5 +1,5 @@
 # Pages workflow template. Lives in the package's own repo only, as .github/workflows/pages.yml.
-# Deploys the static folder site/ to GitHub Pages: by hand, on a merge that changes site/, and after each numbers run,
+# Deploys the homepage of the static folder site/ to GitHub Pages: by hand, on a merge that changes site/, and after each numbers run,
 # so the footer bar shows fresh numbers. The numbers file is copied from its store branch into site/numbers.json.
 # Every step after the checkout is skipped unless site/index.html exists
 # (hashFiles needs the checkout and is not available in a job-level if, so the guard sits on each step).
@@ -50,12 +50,31 @@ jobs:
           git fetch --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" badges:refs/remotes/numbers/badges 2>/dev/null \
             && [ $(( $(date +%s) - $(git log -1 --format=%ct numbers/badges) )) -gt 604800 ] \
             && rm -f site/numbers.json && echo "Clonometer ledger is older than 7 days: numbers left out" || true
+      - name: Publish the homepage and what it loads
+        if: hashFiles('site/index.html') != ''
+        # Only the homepage is public. Design labs and earlier homepages stay in site/ but are left out.
+        # A file the homepage starts to load goes on this list; tests/pages-publish.test.mjs checks the list.
+        run: |
+          mkdir _site
+          cd site
+          cp --parents \
+            index.html style.css app3.css appui.css appui.js scenes.js story3.js \
+            scenes/asking.css scenes/closer.css scenes/feat.css scenes/foot3.css scenes/kinds3.css scenes/nochat.css \
+            scenes/polish3.css scenes/story3.css scenes/streams.css scenes/tools3.css scenes/v3.css scenes/verdict.css \
+            scenes/workgraph.css \
+            scenes/asking.js scenes/ff3.js scenes/kinds3.js scenes/nochat.js scenes/streams.js scenes/tools3.js \
+            scenes/v3.js scenes/verdict.js scenes/workgraph.js \
+            footfall/core/*.js footfall/widget/*.js \
+            assets/og.jpg assets/pixel.png assets/game-s.jpg assets/sketch-s.jpg assets/world/hero-*.jpg \
+            assets/logos/*.svg assets/inter/* \
+            ../_site/
+          if [ -f numbers.json ]; then cp numbers.json ../_site/; fi
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         if: hashFiles('site/index.html') != ''
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         if: hashFiles('site/index.html') != ''
         with:
-          path: site
+          path: _site
       - id: deployment
         if: hashFiles('site/index.html') != ''
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
