@@ -451,7 +451,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // A line an open child already serves gets no second ticket: its work is on the way. With every unmet line served, the review
     // waits for that work (OSS-2399 filed a fresh ticket for lines whose tickets were still running, 2026-12-12).
     const busy = new Set(db.children(ticket.id).filter(k => k.kind !== 'gate' && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
-    const todo = unmet.filter(l => !busy.has(l.line));
+    const todo = untried(db, ticket.id, run, unmet.filter(l => !busy.has(l.line)));
     if (!todo.length) return { verdict: 'more', made: [], keepOpen: true };
     r = { ...r, tickets: todo.map(l => lineTicket(l, lastRepoOf(db, ticket.id, l.line, rules.repos))) };
   }
@@ -487,7 +487,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       throw reask(`line${s ? 's' : ''} ${n.join(', ')} ${s ? 'are' : 'is'} not met with no ticket and no reason`, `Line${s ? 's' : ''} ${n.join(', ')} ${s ? 'are' : 'is'} not met and ${s ? 'have' : 'has'} no ticket and no reason. Write a ticket for each, or give it "waits": the numbers of the other lines it waits on, or "owner" when it waits on a pick or an answer of the owner. Send the whole RESULT line again.`);
     // Its repository: the one the line's own tickets used last (the agent of that ticket may move it), so a line over several
     // repositories never sends the review back for a ticket only the engine wrote (OSS-2399 looped on this, 2026-12-12).
-    r = { ...r, tickets: [...r.tickets, ...unfiled.map(l => lineTicket(l, lastRepoOf(db, ticket.id, l.line, rules.repos)))] };
+    r = { ...r, tickets: [...r.tickets, ...untried(db, ticket.id, run, unfiled).map(l => lineTicket(l, lastRepoOf(db, ticket.id, l.line, rules.repos)))] };
   }
   // A ticket the review files for a line and gives no repository takes the one that line's own tickets used last, so a review over
   // several repositories is not sent back, and then held for the owner, for a repository its line already shows (OSS-2261, 2026-12-12).
@@ -524,6 +524,17 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
 function lastRepoOf(db, outcome, line, repos) {
   const kids = db.children(outcome).filter(k => k.kind !== 'gate' && k.repo && (!repos?.length || repos.includes(k.repo)) && [k.line].flat().includes(line));
   return kids.sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0) || (b.change ?? 0) - (a.change ?? 0))[0]?.repo ?? null;
+}
+
+// A line the engine already filed its own ticket for, and that ticket closed with the line still not met, gets no second one: that
+// ticket had nothing it could do (OSS-2402 filed "Make this true: One question per finding" three times in 20 minutes while the line
+// waited on findings that only another line can bring, 2026-12-12). The review must name the work or the wait itself.
+const LINE_TICKET = /^Make this true: /;
+export const engineTried = (db, outcome, line) => db.children(outcome).some(k => k.stage === 'done' && LINE_TICKET.test(k.title ?? '') && [k.line].flat().includes(line));
+function untried(db, outcome, run, lines) {
+  const tried = lines.filter(l => engineTried(db, outcome, l.line));
+  if (tried.length) db.addEntry({ ticket: outcome, kind: 'note', key: `tried:${run}`, body: { text: `No new ticket for line${tried.length > 1 ? 's' : ''} ${tried.map(l => l.line).join(', ')}: the engine's own ticket for ${tried.length > 1 ? 'them' : 'it'} already closed and the line is still not met. The next review names the work or what it waits on.` } });
+  return lines.filter(l => !tried.includes(l));
 }
 
 // The ticket the engine files for a Done-when line the review found not met, from the review's own value and evidence for it.
