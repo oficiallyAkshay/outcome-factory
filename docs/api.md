@@ -121,7 +121,10 @@ Heads nest as deep as fits (at most 4 levels and 60 nodes). The engine only vali
 recorded as `made` on its parent, a ticket on its head), so a repeat files nothing. Every filed title is sentence case, never a
 key or a slug. `reuse` names an open outcome id from `candidates`: its new `lines` are added to its text through the tracker's
 `updateBody` and the children join it. A reuse that is closed, unknown, not a candidate or an ancestor of the source is refused and
-the node is filed new (the verdict output lists `refused`). There is no title match. A plan the schema or the rules refuse (depth,
+the node is filed new (the verdict output lists `refused`). There is no title match. `after` on a new top node names the open
+outcomes or tickets it waits on, from `queue` (the open top outcomes of the work stream in graph order) and `open`: they become
+its blockers, and a new outcome at the top of a work stream is placed right behind the last of them. A closed or unknown id, a gate,
+and the source or its ancestors are dropped. A plan the schema or the rules refuse (depth,
 size, sibling keys, `needs` that name no earlier sibling) goes back to the same review step once, with the reason, as an
 instruction; the second refusal is filed by the deterministic fallback: one outcome holding the leaves of the plan, or, for the
 owner's picks, the shape the audit-pick preference names (`shape: per-repo`: one outcome per repository under one compound outcome

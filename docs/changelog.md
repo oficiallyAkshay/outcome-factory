@@ -2,6 +2,7 @@
 
 ## Next
 
+- A new outcome the review files names what it waits on (`after`), from the work stream's open outcomes in graph order (`queue` in the filing context). They become its blockers, and a new top outcome sits right behind the last of them on the graph, not at the top of the tree.
 - A pick between pictured looks is the owner's yes to merging that look. A ticket for his look no longer asks "This change is for your look. Merge it?" after he picked the look. Words he gave with the pick hold the yes until a later question on that look is answered with a choice and no words.
 - A done report whose `done`, `left` or a line's `changes` items are objects saves them as their text (the object's `text`, `title`, `line`, `what` or `summary`), instead of sending the report back for "$.done[0]: expected string, got object".
 - An agent's result that gives a list of texts (`lessons`, `commands`, `waitsOn`, `attachments`) as one text is read as a list of one. It no longer fails the step and asks the owner "This keeps breaking: invalid result: $.lessons: expected array, got string".
