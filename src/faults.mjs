@@ -3,7 +3,7 @@
 // kind, the versions and code places only (a file relative to our source root, a line, a function of our own code), never a
 // message, a path, a title or a name. Each kind reads its limit from fault-thresholds.json. One report per kind and code place
 // per launch; nothing is sent with usage sharing off (the sender reads the consent file).
-import { readFileSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, unlinkSync, mkdirSync, existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { engineHome } from './claim.mjs';
@@ -102,4 +102,39 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
       return Promise.all(out);
     },
   };
+}
+
+// The test-only fault plant. OF_PLANT_FAULTS=<kind,...> (or "all") fires each named kind once at serve start, through its own
+// detector where one can be driven without a real board, as a test report: is_test is true, so the watcher and the counts skip it.
+// A release build (its package holds release.json, which only the release workflow writes) never reads the setting.
+export const KINDS = Object.keys(THRESHOLDS).filter(k => k !== 'about');
+export const isRelease = (root = ROOT) => existsSync(join(root, 'release.json'));
+
+/** The kinds the setting names, in thresholds order; none in a release build, whatever the setting says. */
+export function plantedKinds({ env = process.env, root = ROOT } = {}) {
+  if (isRelease(root)) return [];
+  const raw = String(env.OF_PLANT_FAULTS ?? '').trim();
+  if (!raw) return [];
+  const want = raw === 'all' ? KINDS : raw.split(',').map(s => s.trim());
+  return KINDS.filter(k => want.includes(k));
+}
+
+/** Fire each kind once as a test report, on its own report set (a planted fault never hides a real one). { kind: result }. */
+export async function plantFaults(kinds, { sendOpts = {}, thresholds = THRESHOLDS, now = Date.now, ...opts } = {}) {
+  const f = createFaults({ ...opts, thresholds, now, sendOpts: { ...sendOpts, isTest: true } });
+  const e = new Error('planted fault');
+  const out = {};
+  for (const kind of kinds) {
+    if (kind === 'crash') { f.crashed(e); out.crash = await f.lastCrash(); }
+    else if (kind === 'uncaught') out.uncaught = await f.uncaught(e);
+    else if (kind === 'connect') out.connect = await f.connect('local', thresholds.connect.failures, e);
+    else if (kind === 'slow') out.slow = await f.slow(thresholds.slow.seconds * 1000 + 1);
+    else if (kind === 'loop' || kind === 'stuck') {
+      // One planted run: started the loop limit's times (loop) and with no progress past the stuck limit (stuck).
+      const t = now(), last = kind === 'stuck' ? t - thresholds.stuck.minutes * 60_000 - 1 : t;
+      const db = { runsIn: () => [{ id: 'planted', state: 'running', started: last }], runSteps: () => [{ attempts: kind === 'loop' ? thresholds.loop.repeats : 0, at: last }] };
+      [out[kind]] = await f.watch(db, { paused: true });
+    } else if (kind === 'idle') out.idle = await f.report('idle'); // idle needs ready work on a real board for its limit: reported directly
+  }
+  return out;
 }
