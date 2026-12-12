@@ -80,7 +80,7 @@ async function toEngine(path, body) {
 }
 
 const commands = {
-  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | update [--check] | version'); },
+  help() { console.log('outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status | restart <id> | report <id> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | update [--check] | version'); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -352,6 +352,19 @@ const commands = {
       db.addEvent({ key: `restart:${id}:${db.now()}`, source: 'cli', type: 'restart', ticket: id });
     } finally { db.close(); }
     console.log(`${id} is ready`);
+  },
+  // The done report of one closed outcome, written again by the report job (the backfill runs it for each outcome id).
+  async report([id]) {
+    if (!id) return console.log('usage: report <id>');
+    try { if (await toEngine(`/api/tickets/${encodeURIComponent(id)}/report`)) return console.log(`the report of ${id} is queued`); } catch (e) { console.error(e.message); process.exit(1); }
+    const db = open(loadConfig(o.config).db);
+    try {
+      const t = db.ticket(id);
+      if (!t) { console.error(`no ticket ${id}`); process.exit(1); }
+      if (!['done', 'stopped'].includes(t.stage)) { console.error(`${id} is ${t.stage}: only a closed outcome gets a report`); process.exit(1); }
+      db.addEvent({ key: `report:${id}:${db.now()}`, source: 'cli', type: 'report', ticket: id });
+    } finally { db.close(); }
+    console.log(`the report of ${id} is queued`);
   },
   lanes() {
     const { lanes, pools, laneKey } = loadConfig(o.config);

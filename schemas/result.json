@@ -26,5 +26,6 @@
  "files":{"type":"array","items":{"$ref":"plan#/$defs/node"}},
  "ties":{"type":"array","items":{"type":"object","required":["ticket","line"],"properties":{"ticket":{"type":"string"},"line":{"type":"integer"}}}},
  "question":{"type":"object"},
+ "report":{"type":"object","description":"The done report of the report job (schemas/report.json); the report step checks it."},
  "lessons":{"type":"array","items":{"type":"string"}},
  "findings":{"anyOf":[{"type":"integer"},{"type":"array","items":{"type":"object","required":["key","title","problem"],"properties":{"key":{"type":"string"},"title":{"type":"string"},"problem":{"type":"string"},"evidence":{"type":"string"},"detail":{"type":"string"},"repo":{"type":"string"},"image":{"type":"string"},"visible":{"type":"boolean"},"done":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"line":{"type":"integer"}}}}]}}}

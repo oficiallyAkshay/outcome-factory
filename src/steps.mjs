@@ -14,6 +14,7 @@ import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, p
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
+import { reportData, saveAgentReport } from './report.mjs';
 import { shapeFaults, judgedRows, applyWatchAnswer, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -136,6 +137,9 @@ export function builtins(adapters, rules = {}) {
     },
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
+    // The done report of a closed outcome (src/report.mjs): its board data, then the agent's report checked and saved.
+    'report.data': ({ db, ticket }) => reportData(db, ticket),
+    'report.save': ctx => saveAgentReport(ctx.db, ctx),
     'outcome.filing': ({ db, ticket, step }) => ({ ...filingContext(db, rules, ticket, { parentJob: adapters.tracker?.parentJob ?? 'review' }), ...(step.only ? { only: true } : {}) }),
     // Any fault in applying a review sends the review back with review words, never the build's "fix it and commit".
     'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS })

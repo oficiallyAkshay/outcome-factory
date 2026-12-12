@@ -18,6 +18,7 @@ One page per command of the `outcome-factory` CLI.
 | [lanes](lanes.md) | Lists the lanes with their mode, slots and what each one takes. |
 | [lane](lane.md) | Sets one lane's mode in the config. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
+| [report](report.md) | Writes the done report of one closed outcome again. |
 | [learn](learn.md) | Runs one learning pass now: reads the runs finished since the last pass and proposes lessons. |
 | [screen](screen.md) | Names each commit of a repository that holds a private word, before the repository goes public. |
 | [claude](claude.md) | Finds Claude Code and checks that it is signed in, on any setup; `claude login` signs in, `--check` proves it with one real call. |

@@ -1,0 +1,117 @@
+// The done report of an outcome (schemas/report.json). When an outcome closes (its stage becomes done or stopped), the controller
+// starts a run of the job `report` on it: a code step reads the outcome's board data, an agent writes the report and picks the
+// impact measures, and a code step checks the report and saves it (db.saveReport). A report in a bad shape goes back to the agent
+// once; a second bad one raises an alarm and nothing is saved. A report run never changes the outcome's stage (src/stage.mjs).
+// `outcome-factory report <id>` runs it again for one closed outcome (the backfill uses it).
+import { settled, isGate } from './router.mjs';
+
+export const REPORT_JOB = 'report';
+export const REPORT_INDEX = 'index/report.md';
+export const REPORT_RUNBOOK = { id: REPORT_JOB, description: 'Write the done report of an outcome that closed: a full report when it was met, a short one when it was cancelled or stopped.',
+  steps: [
+    { id: 'data', label: "Reading the outcome's board data", kind: 'code', run: 'report.data' },
+    { id: 'report', label: 'Writing the done report', kind: 'agent', index: REPORT_INDEX, retries: 1 },
+    { id: 'save', label: 'Checking and saving the report', kind: 'code', run: 'report.save', onFail: 'report', maxRedo: 1 }] };
+
+const SINCE = 'report:since', WANT = 'report:want:', SEEN = 'report:seen:';
+const iso = ms => (ms == null ? null : new Date(ms).toISOString());
+const cut = (s, n) => (s == null ? null : String(s).slice(0, n));
+
+// The kind a closed outcome's report takes: full when it is done, short when it was cancelled or stopped.
+export const kindOf = t => (t?.stage === 'done' ? 'full' : 'short');
+
+// The last close of an outcome: its newest stage entry to done or stopped.
+const lastClose = (db, id) => db.entries(id, 'stage').filter(e => ['done', 'stopped'].includes(e.body?.stage)).at(-1) ?? null;
+
+// Ask for a report of one closed outcome (the command, through an event). An open outcome has no report yet.
+export function wantReport(db, id) {
+  const t = db.ticket(id);
+  if (!t) return { error: `no ticket ${id}` };
+  if (!settled(t)) return { error: `${id} is ${t.stage}: only a closed outcome (done or stopped) gets a report` };
+  db.kv(`${WANT}${id}`, '1');
+  return { ok: true };
+}
+
+// The outcomes whose report is due: each one asked for by id, and each outcome (a ticket of the review job) that closed since the
+// engine first looked, once per close. Outcomes closed before that wait for the backfill: a first start writes no reports for
+// the whole history.
+export function reportsDue(db, { parentJob = 'review' } = {}) {
+  let since = Number(db.kv(SINCE));
+  if (!since) { since = db.now(); db.kv(SINCE, since); }
+  const due = new Set(db.kvKeys(WANT).map(k => k.slice(WANT.length)).filter(id => db.ticket(id)));
+  for (const t of db.tickets()) {
+    if (t.job !== parentJob || isGate(t) || !settled(t) || (t.updated ?? 0) < since || due.has(t.id)) continue;
+    const close = lastClose(db, t.id);
+    if (close && close.at >= since && db.kv(`${SEEN}${t.id}`) !== close.key) due.add(t.id);
+  }
+  return [...due];
+}
+
+// A report run started for this outcome: this close is taken, and an ask by id is spent.
+export function reportStarted(db, id) {
+  const close = lastClose(db, id);
+  if (close) db.kv(`${SEEN}${id}`, close.key);
+  db.kvDelete(`${WANT}${id}`);
+}
+
+// What the report's agent reads: the outcome, its lines, child tickets, merged pull requests, runs, alarms, review verdicts and
+// the owner's questions and answers. The database is named read-only, so the agent can read more and a measure can name it.
+export function reportData(db, ticket) {
+  const t = db.ticket(ticket.id) ?? ticket;
+  const kids = db.children(t.id);
+  const runsOf = id => db.runsOf(id).filter(r => r.job !== REPORT_JOB);
+  const pulls = id => runsOf(id).filter(r => db.pr(r.id)).map(r => ({ number: db.pr(r.id), kind: db.meta(`kind:${r.id}`) ?? null, run: r.id, state: r.state, ended: iso(r.ended) }));
+  const runRow = r => ({ id: r.id, ticket: r.ticket, job: r.job, state: r.state, reason: r.end_reason ?? null, started: iso(r.started), ended: iso(r.ended) });
+  const reviews = runsOf(t.id).filter(r => r.job !== REPORT_JOB).map(r => {
+    const s = db.runSteps(r.id).findLast(x => x.output?.status && x.output?.verdict !== undefined);
+    return s ? { run: r.id, at: iso(s.at), verdict: s.output.verdict, result: cut(s.output.result, 1500), lines: s.output.lines ?? null } : null;
+  }).filter(Boolean);
+  const failed = runsOf(t.id).filter(r => r.state === 'failed').at(-1);
+  const failure = failed ? db.runSteps(failed.id).findLast(s => s.state === 'failed')?.output?.error ?? null : null;
+  const said = kind => db.entries(t.id, kind).map(e => ({ round: e.round ?? null, at: iso(e.at), text: cut(e.body?.text ?? e.body?.choice, 1500), ...(e.body?.choice ? { choice: e.body.choice } : {}) }));
+  const created = db.entries(t.id, 'stage')[0]?.at ?? null, close = lastClose(db, t.id);
+  return {
+    outcome: t.id, kind: kindOf(t), at: iso(db.now()),
+    title: t.title, body: t.body, stage: t.stage, intent: t.intent, repo: t.repo ?? null,
+    started: iso(created), ended: iso(close?.at),
+    stopped: kindOf(t) === 'short' ? { cancelled: t.intent === 'cancelled', failure: cut(failure, 2000), lastRun: failed ? runRow(failed) : null } : null,
+    lines: db.lines(t.id).map(l => ({ line: l.line, key: l.key, text: l.text, detail: l.detail, state: l.state, value: l.value, evidence: l.evidence, method: l.method })),
+    children: kids.map(k => ({ id: k.id, title: k.title, stage: k.stage, kind: k.kind, line: k.line ?? null, repo: k.repo ?? null, pulls: pulls(k.id), alarms: db.alarms(k.id).map(a => cut(a.text, 500)) })),
+    runs: [t, ...kids].flatMap(x => runsOf(x.id)).map(runRow).slice(-200),
+    alarms: db.alarms(t.id).map(a => ({ text: cut(a.text, 500), count: a.count })),
+    reviews: reviews.slice(-20),
+    questions: said('question').slice(-20), answers: said('answer').slice(-20),
+    report: db.report(t.id),
+    database: db.file ? `file:${db.file}?mode=ro` : null,
+  };
+}
+
+// Check the agent's report and save it. A bad one goes back to the agent with each reason while a redo is left (the step's
+// onFail); after that an alarm says why and nothing is saved.
+export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
+  const want = outputs.data ?? {};
+  const r = outputs[step.from ?? 'report']?.report;
+  let errors;
+  if (!r || typeof r !== 'object' || Array.isArray(r)) errors = ['$.report: missing; give the report as the "report" object of your RESULT line'];
+  else if (r.outcome !== ticket.id) errors = [`$.report.outcome: must be ${ticket.id}`];
+  else if (want.kind && r.kind !== want.kind) errors = [`$.report.kind: must be ${want.kind} (the outcome is ${want.stage})`];
+  else if (r.kind === 'full' && !(r.impact?.length > 0)) errors = ['$.report.impact: a full report gives at least one impact measure'];
+  else {
+    try {
+      db.saveReport(r);
+      db.clearAlarm(`report:${ticket.id}`);
+      return { saved: true, kind: r.kind };
+    } catch (e) {
+      if (!e.errors) throw e;
+      errors = e.errors.map(x => (typeof x === 'string' ? x : `${x.path}: ${x.message}`));
+    }
+  }
+  const sid = key.slice(run.length + 1);
+  const used = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).length;
+  if (used >= (step.maxRedo ?? 1)) {
+    db.alarm({ key: `report:${ticket.id}`, ticket: ticket.id, text: `The done report of ${ticket.id} was refused twice and is not saved: ${errors.join('; ').slice(0, 800)}. Run \`outcome-factory report ${ticket.id}\` to write it again.` });
+    return { saved: false, errors };
+  }
+  throw Object.assign(new Error(`the report has the wrong shape: ${errors.join('; ')}`), {
+    reask: `The engine refused your report and saved nothing: ${errors.join('; ').slice(0, 4000)}. Fix each reason and send the whole RESULT line again, with the whole report in "report".` });
+}
