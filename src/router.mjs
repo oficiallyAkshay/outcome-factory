@@ -220,10 +220,26 @@ const byTurn = (B, keep = new Set()) => (a, b) => {
   return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || keep.has(b.id) - keep.has(a.id) || a.id.localeCompare(b.id);
 };
 
-// The runs that hold a slot: running, except a run whose job only re-checks a wait. The planner and the API both
-// count slots from this one list.
+// The runs that only re-check a wait and hold no slot: a run with a step waiting, and a run whose pull request is open
+// and whose agent work is over (no agent step running or sent back). That run wakes on each check or merge event to read
+// its wait again; counted as working, each wake took a slot back and the engine withdrew other running work for it
+// (live: 32 runs withdrawn in 3 hours on 2026-12-11). Its agent step going again (checks failed) makes it work again.
+export function checkingRuns(db) {
+  const ids = db.checkingRuns();
+  for (const r of db.runsIn('running')) {
+    if (ids.has(r.id) || db.pr(r.id) === null) continue;
+    const rb = db.runbookOf(r.id);
+    if (!Array.isArray(rb?.steps)) continue;
+    const agent = rb.steps.filter(s => s.kind === 'agent').map(s => `${rb.id}/${s.id}`);
+    if (!db.runSteps(r.id).some(s => (s.state === 'running' || s.state === 'redo') && agent.some(a => s.id.endsWith(a)))) ids.add(r.id);
+  }
+  return ids;
+}
+
+// The runs that hold a slot: running, except a run that only re-checks a wait. The planner, the withdraw check and the
+// API all count slots from this one list.
 export function workingRuns(db) {
-  const checking = db.checkingRuns();
+  const checking = checkingRuns(db);
   return db.runsIn('running').filter(r => !checking.has(r.id));
 }
 
