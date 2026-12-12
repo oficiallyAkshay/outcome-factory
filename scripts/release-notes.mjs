@@ -9,7 +9,9 @@
 // Each entry is { version, date, title, sentence, picture, steps }, with no audience: a change only a developer feels has no
 // note ("No note:") and stays in docs/changelog.md. The picture is the drawn .svg (or, on a note whose motion failed, its
 // still); a motion is no picture, as a picture never moves. The steps are the in-app walkthrough. An entry of an older feed
-// is carried in today's shape (currentNote in src/update.mjs).
+// is carried in today's shape (currentNote in src/update.mjs), then rewritten by scripts/note-rewrites.json: a rewrite keyed
+// by an entry's version and old line gives it a title and sentence, or drops it (a repeat, a note about the notes or the
+// changelog, a change only a developer feels). Every entry has a title (schemas/notes.json).
 // The app repository is private: on each merged feature its workflow records the note here as an annotated tag, the ref
 // refs/app-notes/<merged at>-<number> (merged at as 20261211T031254Z), whose message holds the same lines (a motion as a link).
 // Usage (the release workflow): node scripts/release-notes.mjs --repo <owner/name> --version <x.y.z> [tag ...]
@@ -25,6 +27,7 @@ import { mergedPulls, newestTag, released } from './next-version.mjs';
 import { validate } from '../src/schema.mjs';
 
 export const FEED = 'notes.json';
+export const REWRITES = JSON.parse(readFileSync(new URL('./note-rewrites.json', import.meta.url), 'utf8')).rewrites;
 const LINK = /^https:\/\//;
 
 // The feed entry of one merged pull request ({ number, merged_at, body }), or null when it is no feature or has no note.
@@ -53,8 +56,15 @@ export function noteEntry(pr, { version, date, from, download }) {
 // repeated one).
 const same = (a, b) => a.sentence === b.sentence || (a.title && b.title && a.title.toLowerCase() === b.title.toLowerCase());
 const once = entries => entries.filter((e, i) => !entries.slice(i + 1).some(o => same(o, e)));
-export function buildRelease({ repo, version, date, pulls = [], appPulls = [], feed = null, exists = () => true }) {
-  const before = { entries: once((feed?.entries ?? []).map(currentNote)) };
+// A carried entry after its rewrite (null when the rewrite drops it). rewrites: [{ version, line, title?, sentence?, drop? }].
+export function rewritten(e, rewrites = REWRITES) {
+  const r = rewrites.find(w => w.version === e.version && w.line === e.sentence);
+  if (!r) return e;
+  if (r.drop) return null;
+  return { ...e, ...(r.title && { title: r.title }), ...(r.sentence && { sentence: r.sentence }) };
+}
+export function buildRelease({ repo, version, date, pulls = [], appPulls = [], feed = null, exists = () => true, rewrites = REWRITES }) {
+  const before = { entries: once((feed?.entries ?? []).map(currentNote).map(e => rewritten(e, rewrites)).filter(Boolean)) };
   if (!/^\d+\.\d+\.0$/.test(version)) return { text: '', feed: before, assets: [] }; // a patch release: no feature, no note
   const download = `https://github.com/${repo}/releases/download/v${version}`;
   const made = [...pulls.map(p => noteEntry(p, { version, date, from: 'engine', download })),
