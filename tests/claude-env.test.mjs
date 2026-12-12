@@ -507,3 +507,17 @@ test('a run whose agent reports a lost login is held, not failed, and the sign-i
   assert.deepEqual(db.runsOf('A').map(r => r.state), ['waiting']);
   assert.match(db.alarms().find(a => a.key === 'engine:claude-login').text, /^Claude is not signed in/);
 });
+
+test('prepareClaudeEnv holds the shell 1Password service account token aside, where a vault read finds it and no child inherits it', async () => {
+  const { opReader, TOKEN_VAR } = await import('../src/secrets.mjs');
+  const shell = dump({ PATH: '/usr/bin', [TOKEN_VAR]: 'made-up-op-token' });
+  const env = { PATH: '/usr/bin' };
+  await prepareClaudeEnv({ env, run: runner({ shell, status: { loggedIn: true, authMethod: 'claude.ai' } }), home: HOME, platform: KEYCHAIN, isTTY: false, os: 'linux', ...fs([`${HOME}/.local/bin/claude`]) });
+  assert.equal(env[TOKEN_VAR], undefined); // never in process.env: every child process would inherit it
+  const calls = [];
+  const read = opReader({ env: { PATH: '/bin' }, run: async (cmd, args, opts) => { calls.push(opts.env[TOKEN_VAR]); return 'a-value\n'; } });
+  assert.equal(await read({ vault: 'V', item: 'I', field: 'F' }), 'a-value'); // a Mac app start (no shell profile) still reads the vault
+  assert.deepEqual(calls, ['made-up-op-token']);
+  await prepareClaudeEnv({ env: { PATH: '/usr/bin' }, run: runner({ shell: dump({ PATH: '/usr/bin' }) }), home: HOME, platform: KEYCHAIN, isTTY: false, os: 'linux', ...fs([`${HOME}/.local/bin/claude`]) });
+  await assert.rejects(read({ vault: 'V', item: 'I', field: 'F' }), /no 1Password service account token is set/); // a later start's shell without one: gone
+});

@@ -7,6 +7,10 @@ export const MASK = '[secret]';
 export const TOKEN_VAR = 'OP_SERVICE_ACCOUNT_TOKEN';
 const MIN = 4; // a shorter value is too common a string to mask by its text, so it is refused
 const read = new Set();
+// The token read from the user's shell at start (adapters/agent/claude-env.mjs): the Mac app loads no shell profile, so the engine
+// it starts has none in its environment. Held here, never in process.env, so no child process inherits it.
+let held = null;
+export const holdToken = v => { held = typeof v === 'string' && v ? v : null; };
 
 const refused = reason => Object.assign(new Error(`1Password read refused: ${reason}`), { kind: 'fatal' });
 const sameRef = (a, b) => a.vault === b.vault && a.item === b.item && a.field === b.field;
@@ -41,7 +45,7 @@ export function secretFaults(list, vaults = []) {
 // failure, and `op` is never started, so it cannot ask for the desktop app's unlock. run: the command runner (adapters/exec.mjs).
 export function opReader({ env = process.env, run, timeout = 30_000 } = {}) {
   return async ({ vault, item, field }) => {
-    const token = env[TOKEN_VAR];
+    const token = env[TOKEN_VAR] || held;
     if (!token) throw refused(`no 1Password service account token is set (${TOKEN_VAR}); the engine does not open the 1Password app to ask`);
     const out = await run('op', ['item', 'get', item, '--vault', vault, '--fields', `label=${field}`, '--reveal'], {
       env: { PATH: env.PATH ?? '', HOME: env.HOME ?? '', [TOKEN_VAR]: token, OP_BIOMETRIC_UNLOCK_ENABLED: 'false' }, bare: true, input: '', timeout,
