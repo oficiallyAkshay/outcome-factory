@@ -173,6 +173,9 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
 }
 
 // ---- The look ------------------------------------------------------------------------------------------------------------
+// A ticket id in a line, also when the tracker wrote it as a link; else the line's first word.
+const idOf = v => (v == null ? null : /\b[A-Za-z][A-Za-z0-9]*-\d+\b/.exec(v)?.[0] ?? v.split(/\s+/)[0]);
+
 /** What the watcher ticket names: { vault, item, fixOutcome, lookMinutes }, from its lines; throws when the vault item is missing. */
 export function watcherOf(body = '') {
   const line = k => new RegExp(`^\\s*[-*]?\\s*${k}:\\s*(.+?)\\s*$`, 'im').exec(body)?.[1] ?? null;
@@ -180,7 +183,7 @@ export function watcherOf(body = '') {
   if (at < 1) throw fatal('the watcher names no "Vault item: <vault> / <item>" line, so it cannot read PostHog');
   const every = /^(\d+(?:\.\d+)?)\s*(hours?|h|minutes?|min|m)$/i.exec(line('Look every') ?? '');
   const lookMinutes = every ? Math.round(Number(every[1]) * (/^h/i.test(every[2]) ? 60 : 1)) : PLAN.lookMinutes;
-  return { vault: vi.slice(0, at).trim(), item: vi.slice(at + 3).trim(), fixOutcome: line('Fix outcome')?.match(/[A-Za-z][\w-]*-\d+|[\w-]+/)?.[0] ?? null, lookMinutes };
+  return { vault: vi.slice(0, at).trim(), item: vi.slice(at + 3).trim(), fixOutcome: idOf(line('Fix outcome')), lookMinutes };
 }
 
 // One HogQL query: the rows as objects keyed by column. A refused or failed read is transient: the look tries again, and the

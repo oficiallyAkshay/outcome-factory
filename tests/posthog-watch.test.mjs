@@ -115,6 +115,9 @@ test('the watcher ticket names its vault item, its fix outcome and its 4-hour lo
   assert.deepEqual(watcherOf('Goal\nVault item: Vault / Some item (US)\nFix outcome: F-12\nLook every: 4 hours\n'),
     { vault: 'Vault', item: 'Some item (US)', fixOutcome: 'F-12', lookMinutes: 240 });
   assert.equal(watcherOf('Vault item: V / I').lookMinutes, 240, '4 hours when not given');
+  assert.equal(watcherOf('Vault item: V / I\nFix outcome: [F-12](https://tracker.example/team/issue/F-12/fix-it)').fixOutcome, 'F-12', 'a fix outcome the tracker wrote as a link');
+  assert.equal(watcherOf('Vault item: V / I\nFix outcome: https://tracker.example/issue/F-12/fix').fixOutcome, 'F-12');
+  assert.equal(watcherOf('Vault item: V / I\nLook every: 90 minutes').lookMinutes, 90);
   assert.throws(() => watcherOf('no item'), /Vault item/);
 });
 
