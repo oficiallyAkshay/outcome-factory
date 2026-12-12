@@ -4,7 +4,8 @@ A tracker holds what a ticket **is**: its title, text, parent, blockers and orde
 what a ticket **does**: its stage, lane, runs, questions and answers. A tracker adapter carries
 the first into the engine as events, and carries the engine's stage changes, questions and answers back out
 as comments. It never reads a comment: a question is answered in the app or in chat, never on the tracker. It never rewrites a ticket's title or text, except to tick a met Done-when line's checkbox and to write
-line keys: a key at the end of each Done-when line of an outcome, and the key of the line a child serves in its title.
+line keys: a key at the end of each Done-when line of an outcome, and the key of the line a child serves in its title. Before it writes a key it reads the ticket (`read`): a title or text changed in the tracker since the engine's copy is
+kept and pulled, never written over.
 
 `local.mjs` is the default: with no tracker set (or `"kind": "local"`), tickets live in the engine's own
 database, `create` files `<parent>-<n>` under the parent, and `comment` keeps the text as a finding entry.
