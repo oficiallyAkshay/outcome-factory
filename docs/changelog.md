@@ -2,6 +2,7 @@
 
 ## Next
 
+- An agent run that must wait for other tickets ends with `"status":"waiting"` and `"waitsOn"`: the engine links those tickets as blockers, ends the run (a withdrawal, so the ticket reads ready behind them) and asks nothing. Before, a build that only had to wait could end only done or with a question, and posted the wait as a question with no choices (live: OSS-2352). Questions, free text included, are unchanged. `schemas/result.json` gains the status and the field.
 - A line review that answers `more` with no ticket no longer asks the owner "Review again". Its own lines decide: when they are all met they are ticked, and when one waits the outcome waits. The review had judged lines outside its scope, which still had open tickets, and six outcomes waited on a question with no right answer. Only a whole review with every line met still asks.
 - A repository added to `adapters.repos` in the live config takes its tickets with no engine restart. Before, its first ticket stalled until a restart, which also stopped the running builds. A config key that still needs a restart shows `restart needed: <key>` on the board, until the key is put back or the engine restarts.
 - `GET /api/notes?since=<version>` serves the notes feed of the newest release to the app: app and engine notes newer than that version, newest first, so the app can show what is new since it was last opened. API 0.9.8.

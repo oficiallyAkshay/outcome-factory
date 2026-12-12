@@ -1,5 +1,6 @@
 {"$id":"result","version":1,"type":"object","required":["status"],"properties":{
- "status":{"type":"string","enum":["done","blocked","failed"]},
+ "status":{"type":"string","enum":["done","blocked","failed","waiting"]},
+ "waitsOn":{"type":"array","items":{"type":"string"}},
  "result":{"type":"string"},
  "branch":{"type":"string"},
  "choices":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","required":["label"],"properties":{"label":{"type":"string"},"description":{"type":"string"},"image":{"type":"string"},"images":{"type":"array","items":{"type":"object","required":["image"],"properties":{"label":{"type":"string"},"image":{"type":"string"}}}},"visible":{"type":"boolean"}}}]}},
