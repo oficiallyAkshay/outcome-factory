@@ -3,7 +3,7 @@
 // that a pool runs, which runs in that pool. Inside a lane, free slots go by outcome order; one outcome waits on
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
 import { modeOf } from './lanes.mjs';
-import { watchHold, holdsWork } from './watch.mjs';
+import { watchHold, holdsWork, fixHold } from './watch.mjs';
 import { signOf } from './sign.mjs';
 
 export { signOf };
@@ -86,6 +86,9 @@ export function holdReason(db, t, ctx) {
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
   // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
   if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
+  // A fix outcome stays open while the watcher that files into it watches (src/watch.mjs): its review never closes it then.
+  const fixes = !kids.some(k => openKid(k, asked)) && t.job ? fixHold(db, t.id) : null;
+  if (fixes) return fixes;
   // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then.
   const watch = watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
   return watch && { code: 'watch', ...watch };
