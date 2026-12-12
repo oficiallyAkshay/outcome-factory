@@ -15,6 +15,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
+import { posthogLook } from './posthog-watch.mjs';
 import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, readFixes, revertFixes, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -147,6 +148,8 @@ export function builtins(adapters, rules = {}) {
     // Any fault in applying a review sends the review back with review words, never the build's "fix it and commit".
     'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS, redo: !!step.onFail })
       .catch(e => { throw e?.reask ? e : Object.assign(e instanceof Error ? e : new Error(String(e)), { reask: reviewRedo(e) }); }),
+    // The PostHog watcher's look (src/posthog-watch.mjs): its answer is an outcome review that waits, read by outcome.apply.
+    'posthog.look': ({ db, ticket, step }) => posthogLook({ db, ticket, step, adapters, fetchFn: adapters.fetch }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
   const waits = {

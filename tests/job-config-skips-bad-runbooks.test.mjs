@@ -27,5 +27,5 @@ test('a job skips a runbook file that does not load; the controller load stays s
   assert.throws(() => loadConfig(file));
   const cfg = loadConfig(file, { job: true });
   assert.ok(cfg.runbooks.build);
-  assert.deepEqual(Object.keys(cfg.runbooks).sort(), ['build', 'filing', 'report'], 'the good file and the built-in filing-only and report runbooks; the bad files are skipped');
+  assert.deepEqual(Object.keys(cfg.runbooks).sort(), ['build', 'filing', 'posthog-watch', 'report'], 'the good file and the built-in filing-only, PostHog watcher and report runbooks; the bad files are skipped');
 });
