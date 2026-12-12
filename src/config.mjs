@@ -206,6 +206,12 @@ export function saveStates(file, body) {
   return states;
 }
 
+// The answer to the engine's question about a status nothing maps (src/controller.mjs): one `in` override added to those saved.
+export function saveStatus(file, name, meaning) {
+  const { in: had = {}, out = {} } = JSON.parse(readFileSync(resolve(file), 'utf8')).adapters?.tracker?.states ?? {};
+  return saveStates(file, { in: { ...had, [name]: meaning }, out });
+}
+
 export function restartKeys(before, after, levels = ['job', 'boot']) {
   const props = SCHEMAS.config.properties;
   const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
