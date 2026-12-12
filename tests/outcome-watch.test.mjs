@@ -214,3 +214,17 @@ test('more with a line at wait files work only for the line not met', async () =
   assert.equal(out.verdict, 'more');
   assert.deepEqual(tracker.made.map(t => t.title), ['Make this true: b'], 'the ticket for the wait line is dropped; the fallback skips it');
 });
+
+test('a line whose engine-made ticket already closed gets no second one: the run notes it and files nothing for that line', async () => {
+  const db = open();
+  const tracker = fakeTracker();
+  const { code } = builtins({ tracker });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY(['a', 'b']) });
+  db.upsertTicket({ id: 'G-1', source: 's', parent: 'G', line: 2, title: 'Make this true: b', job: 'build', intent: 'closed' });
+  assert.equal(db.ticket('G-1').stage, 'done');
+  db.addEntry({ ticket: 'G', kind: 'instruction', key: 'redo:G#2:review/apply:1', body: { text: 'sent back once' } }); // the review was sent back once already
+  const review = { verdict: 'more', lines: [{ line: 1, result: 'not met' }, { line: 2, result: 'not met' }] };
+  await code['outcome.apply']({ db, run: 'G#2', ticket: db.ticket('G'), step: {}, outputs: { review } });
+  assert.deepEqual(tracker.made.map(t => t.title), ['Make this true: a'], 'line 2 is not filed a second time');
+  assert.match(db.entries('G', 'note').find(e => e.key === 'tried:G#2').body.text, /line 2: the engine's own ticket/);
+});
