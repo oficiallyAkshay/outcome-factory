@@ -52,12 +52,13 @@ The five pictures of the benchmark, one file each in [illustrations/](illustrati
 ![Jira](illustrations/jira.svg)
 ![GitHub](illustrations/github.svg)
 
-### The kept notes of 0.21 to 0.31 and the app
+### The kept notes of 0.9, 0.21 to 0.31 and the app
 
 Each kept note after the benchmark has its own picture, drawn to the same rules. Its rewrite in `scripts/note-rewrites.json` names the picture and the walkthrough steps.
 
 | Note | Picture | Kind | What it shows |
 | -- | -- | -- | -- |
+| 0.9 Stop work at an outcome | [Stop sign](illustrations/stop-sign.svg) | Pane skeleton | The graph with an amber sign on one card, and that card and the cards after it in the striped held zone |
 | 0.21 Move and reorder cards | [Move cards](illustrations/move-cards.svg) | Pane skeleton | The graph with Move cards in amber and one card lifted as it is dragged |
 | 0.22 Follow an update in one window | [Update window](illustrations/update-window.svg) | Pane skeleton | The update window: the mark, the version, and the download bar in amber |
 | 0.24 See why a line waits | [Line waits](illustrations/line-waits.svg) | Pane skeleton | An outcome card with a muted Done when line, and its hover that says what it waits on |
