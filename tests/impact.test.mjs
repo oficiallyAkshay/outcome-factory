@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
-import { npmReader, githubReader, runlogReader, readImpact } from '../src/impact.mjs';
+import { npmReader, githubReader, runlogReader, engineReader, readImpact, liveReaders, READS } from '../src/impact.mjs';
+import { SCHEMAS } from '../src/schema.mjs';
 
 const report = () => ({
   outcome: 'OUT-1', kind: 'full', at: '2026-12-07T21:11:00Z', achieved: 'Done.', missed: [], changed: {},
@@ -73,8 +74,9 @@ test('the npm reader asks the downloads API for the range, or the registry for t
   assert.equal(await read({ ref: 'pool' }), 517);
   assert.equal(await read({ ref: 'pool', from: '2026-12-01T00:00:00Z', to: '2026-12-08T00:00:00Z' }), 517);
   assert.equal(await read({ ref: '@scope/pool', metric: 'version' }), '0.2.1');
+  assert.equal(await npmReader(async url => { urls.push(url); return { ok: true, json: async () => ({ latest: '1.0.0', next: '1.1.0-rc', beta: '0.9.0' }) }; })({ ref: 'pool', metric: 'distTags' }), 2);
   assert.deepEqual(urls, ['https://api.npmjs.org/downloads/point/last-week/pool', 'https://api.npmjs.org/downloads/point/2026-12-01:2026-12-08/pool',
-    'https://registry.npmjs.org/@scope%2fpool/latest']);
+    'https://registry.npmjs.org/@scope%2fpool/latest', 'https://registry.npmjs.org/-/package/pool/dist-tags']);
   await assert.rejects(npmReader(async () => ({ ok: false, status: 404 }))({ ref: 'none' }), /answered 404/);
 });
 
@@ -105,4 +107,39 @@ test('the run log reader counts the runs of a ticket and every ticket under it',
   assert.equal(await read({ ref: '*', metric: 'done' }), 0);
   assert.equal(await read({ ref: 'OUT-1', from: '2999-01-01T00:00:00Z' }), 0);
   await assert.rejects(read({ ref: 'NONE' }), /no ticket NONE/);
+});
+
+test('the report shape allows exactly the source kinds and metrics the live readers read', () => {
+  const src = SCHEMAS.report.$defs.source;
+  assert.deepEqual(src.properties.kind.enum, Object.keys(READS));
+  assert.deepEqual(Object.fromEntries(src.oneOf.map(b => [b.properties.kind.const, b.properties.metric.enum])), READS);
+  assert.deepEqual(Object.keys(liveReaders({ db: open() })), Object.keys(READS));
+});
+
+test('saveReport refuses a measure whose source has no reader, with the reason, and saves nothing', () => {
+  const db = open();
+  const refused = (source, reason) => {
+    const r = { ...report(), impact: [{ label: 'X', value: 1, unit: 'x', source }] };
+    assert.throws(() => db.saveReport(r), e => { assert.match(e.message, reason); return true; });
+    assert.equal(db.report('OUT-1'), null);
+  };
+  refused({ kind: 'github', ref: 'example/pool', metric: 'merged pull requests #4, #5' }, /\$\.impact\[0\]\.source\.metric: not one of stars, forks, releases, mergedPullRequests/);
+  refused({ kind: 'npm', ref: 'pool', metric: 'dist-tags other than latest' }, /source\.metric: not one of downloads, version, distTags/);
+  refused({ kind: 'engine', ref: "SELECT count(*) FROM tickets WHERE parent='OUT-1'" }, /source\.ref: does not match pattern/);
+  refused({ kind: 'engine', ref: 'OUT-1', metric: 'done', from: '2026-12-01T00:00:00Z' }, /source\.from: unknown field/);
+  refused({ kind: 'url', ref: 'https://example.com' }, /source\.kind: not one of npm, github, runlog, engine/);
+  refused({ kind: 'tracker', ref: 'OUT-1' }, /source\.kind: not one of/);
+  for (const m of report().impact) assert.ok(READS[m.source.kind], m.source.kind);
+  db.saveReport({ ...report(), impact: [{ label: 'Done', value: 1, unit: 'tickets', source: { kind: 'engine', ref: 'OUT-1', metric: 'done' } }] });
+  assert.equal(db.report('OUT-1').impact[0].source.metric, 'done');
+});
+
+test('the engine reader counts the child tickets of a ticket by stage', async () => {
+  const kids = [{ stage: 'done' }, { stage: 'done' }, { stage: 'stopped' }, { stage: 'running' }];
+  const db = { ticket: id => (id === 'OUT-1' ? { id } : null), children: () => kids };
+  const read = engineReader(db);
+  assert.deepEqual(await Promise.all(['children', 'done', 'stopped', 'open'].map(metric => read({ ref: 'OUT-1', metric }))), [4, 2, 1, 1]);
+  assert.equal(await read({ ref: 'OUT-1' }), 4);
+  await assert.rejects(read({ ref: 'NONE' }), /no ticket NONE/);
+  await assert.rejects(read({ ref: 'OUT-1', metric: 'sql' }), /no metric sql/);
 });

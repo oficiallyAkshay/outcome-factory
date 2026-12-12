@@ -21,7 +21,23 @@ Check what you write. Read each pull request you list (`gh pr view <number> -R <
 - `missed`: what the goal asked and did not get, each with its line key. Empty when nothing was missed.
 - `changed`: the merged `pullRequests` (repo, number, title, merged), `releases`, the main `files` and `settings` that changed.
 - `lines`: every "Done when" line, numbered from 1, with its final `state` (met, not met, wait, open or dropped) and its `evidence`.
-- `impact`: at least one measure. Pick the measures that fit this outcome: what it changed for the people who use the work (downloads, jobs run, time saved, faults that no longer come, tickets closed). Each measure has a `label`, a `value`, a `unit` and a `source` that can be read again later: `kind` is `npm` (a package name), `github` (owner/repo), `runlog` (a log file), `tracker` (a ticket or a query), `engine` (a SQL query on the database) or `url`, `ref` says what to read, and `metric`, `from` and `to` narrow it. Read each value now, from its source, and set `read` to the time you read it. A measure you cannot read now is left out; when you can read none, use a count from the engine's own data (for example the child tickets done, with an `engine` source that holds the query).
+- `impact`: at least one measure. Pick the measures that fit this outcome: what it changed for the people who use the work (downloads, pull requests merged, runs done, child tickets done). Each measure has a `label`, a `value`, a `unit` and a `source`. The engine reads every source again each time the report opens, so a source must be one it can read. Only these kinds and metrics are allowed; the engine refuses any other and tells you why:
+
+  | `kind` | `ref` | `metric` (the first is the default) | `from`, `to` |
+  |---|---|---|---|
+  | `npm` | a package name | `downloads`, `version`, `distTags` (the count of dist-tags other than latest) | the days for `downloads` |
+  | `github` | `owner/name` | `stars`, `forks`, `releases`, `mergedPullRequests` | the merge days for `mergedPullRequests` |
+  | `runlog` | a ticket id (its runs and the runs of every ticket under it), or `*` | `runs`, `done`, `failed`, `minutes` | when the runs started |
+  | `engine` | a ticket id | `children`, `done`, `stopped`, `open` (its child tickets by stage) | not allowed |
+
+  One example of each:
+
+  - `{"label":"Downloads in the week after release","value":517,"unit":"downloads","source":{"kind":"npm","ref":"pool","metric":"downloads","from":"2026-12-01T00:00:00Z","to":"2026-12-08T00:00:00Z"}}`
+  - `{"label":"Pull requests merged","value":24,"unit":"pull requests","source":{"kind":"github","ref":"owner/repo","metric":"mergedPullRequests","from":"2026-12-07T00:00:00Z","to":"2026-12-11T00:00:00Z"}}`
+  - `{"label":"Runs that finished","value":31,"unit":"runs","source":{"kind":"runlog","ref":"OSS-1","metric":"done"}}`
+  - `{"label":"Child tickets done","value":15,"unit":"tickets","source":{"kind":"engine","ref":"OSS-1","metric":"done"}}`
+
+  A list of pull request numbers, a SQL query or free text is not a metric. Read each value now, from its source, and set `read` to the time you read it. A measure you cannot read now is left out; when you can read none, use the engine's child tickets done (`engine`, metric `done`).
 
 ## Short report (kind short)
 
