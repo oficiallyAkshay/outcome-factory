@@ -73,6 +73,7 @@ test('an audit round names its fix outcome "<Repo> Fixes (<date>)"; a round of o
   assert.equal(p.children.length, 2, 'the tickets sit straight under the fix outcome');
   assert.equal(p.repo, 'widgetry');
   assert.equal(namePicksPlan({ title: 'Widgetry Fixes (Dec 12)', children: [] }, { sourceTitle: 'x' }).title, 'Widgetry Fixes (Dec 12)', 'a Fixes title is kept');
+  assert.equal(namePicksPlan({ title: 'Fix the findings of Widgetry Audit', children: [] }, { sourceTitle: 'Widgetry Audit (Dec 12) [rounds-keep-running]' }).title, 'Widgetry Fixes (Dec 12)', 'a round\'s fix outcome takes the round name, whatever the agent called it');
 });
 
 test('later picks of the same source extend the same top outcome, and a repository already present gets the new ticket under its outcome', async () => {

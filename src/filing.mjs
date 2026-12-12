@@ -220,7 +220,9 @@ export function picksPlan({ auditTitle, sourceTitle = null, findings, prefs = DE
 // A plan the review's agent made for picks gets the same names (owner, 2026-12-09): the top head "Fix the findings of ...", every
 // head that has a repository "Fix <Repo> findings". Only titles change.
 export function namePicksPlan(plan, { sourceTitle, names = null }) {
-  const top = FIX_TOP.test(text(plan.title)) ? plan.title : fixTitle(sourceTitle);
+  // A round's fix outcome is always "<Repo> Fixes (<date>)", whatever the agent called it.
+  const want = fixTitle(sourceTitle);
+  const top = / Fixes \(/.test(want) ? want : FIX_TOP.test(text(plan.title)) ? plan.title : want;
   const kids = (plan.children ?? []).map(c => (Array.isArray(c.children) && c.children.length && c.repo ? { ...c, title: `Fix ${display(c.repo, names)} findings` } : c));
   return { ...plan, title: top, children: kids };
 }
