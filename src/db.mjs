@@ -6,7 +6,7 @@ import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSyn
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
-import { stageOf, stageFacts, openQuestionRows, doneWhenDetail, tieOf, withKey, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
+import { stageOf, stageFacts, openQuestionRows, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
 import { dueOf } from './due.mjs';
@@ -397,6 +397,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels, roles=excluded.roles, signed=excluded.signed, closedBlockers=excluded.closedBlockers`)
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels), JSON.stringify(withAsked(m.roles ?? [], m)) /* a ticket whose text asks the owner is his to review, however it was filed */, m.signed ? 1 : 0, JSON.stringify(m.closedBlockers ?? []));
       if ((cur.tie ?? null) !== tie.flag) st('UPDATE tickets SET tie=? WHERE id=?').run(tie.flag, m.id);
+      if (o && !['done', 'stopped'].includes(cur.stage ?? first)) api.reopenLines(o, lineList(line).filter(n => !lineList(cur.line).includes(n)));
       if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body));
       api.refreshStage(t.id);
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
@@ -533,12 +534,23 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         if (line !== null && !o) throw httpError(400, `${id} has no outcome to serve`, { code: 'no_outcome' });
         for (const n of line === null ? [] : list) if (!api.lines(o).some(l => l.line === n)) throw httpError(400, `${o} has no Done-when line ${n}`, { code: 'no_line' });
         st('UPDATE tickets SET line=?, updated=? WHERE id=?').run(lineStore(line), now(), id);
+        if (!['done', 'stopped'].includes(t.stage)) api.reopenLines(o, list.filter(n => !lineList(t.line).includes(n)));
         // The tie lives in the title: one line puts its key there, none takes the keys off; several are kept here and flagged.
         const key = list.length === 1 ? api.lines(o).find(l => l.line === list[0])?.key : null;
         if (line === null || key) api.retitle(id, withKey(t.title, key));
         changed('ticket');
         return api.ticket(id);
       });
+    },
+    // A ticket still to do that joins a met line opens it again: its result is cleared, and the line's tick comes off the
+    // outcome's text, sent to the tracker by the next tick (rebody).
+    reopenLines(outcome, joined) {
+      for (const l of api.lines(outcome).filter(x => x.state === 'met' && joined.includes(x.line))) {
+        st(`UPDATE lines SET state='open', value=NULL, evidence=NULL, run=NULL, at=NULL WHERE outcome=? AND line=?`).run(outcome, l.line);
+        const body = tickLine(api.ticket(outcome)?.body, l.line, l.text, false);
+        if (body !== null) api.rebody(outcome, body);
+        changed('line');
+      }
     },
     // A line asked for on a ticket the engine does not know yet (a filer made it in the tracker and calls before the next
     // pull): kept 7 days under intake `pendingLine:<id>`, applied when the ticket first arrives. { line, at } or null.
