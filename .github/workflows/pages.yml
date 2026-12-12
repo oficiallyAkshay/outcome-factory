@@ -50,6 +50,15 @@ jobs:
           git fetch --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" badges:refs/remotes/numbers/badges 2>/dev/null \
             && [ $(( $(date +%s) - $(git log -1 --format=%ct numbers/badges) )) -gt 604800 ] \
             && rm -f site/numbers.json && echo "Clonometer ledger is older than 7 days: numbers left out" || true
+      - name: Leave the lab pages out
+        if: hashFiles('site/index.html') != ''
+        # Design labs and earlier homepages stay in the repository but are not published.
+        run: |
+          cd site
+          rm -f next.html kit.html snapshot.html vision.html hero2.html v3.html story.js facts.mjs facts.json method.json
+          rm -f scenes/*.html scenes/backlog.* scenes/breakdown.* scenes/compound.* scenes/hero2.* scenes/kinds.css scenes/kinds.js \
+            scenes/narrow.css scenes/scroll*.* scenes/tools.css scenes/tools.js scenes/vision*.*
+          rm -f assets/world/t*-*.jpg assets/game.jpg assets/sketch.jpg
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         if: hashFiles('site/index.html') != ''
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
