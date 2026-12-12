@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { buildRelease, appNotes, rewritten, REWRITES } from '../scripts/release-notes.mjs';
+import { buildRelease, appNotes, rewritten, warning, REWRITES } from '../scripts/release-notes.mjs';
 import { titleFaults, noteFaults, DEVELOPER } from '../scripts/plain-note.mjs';
 import { validate, SCHEMAS } from '../src/schema.mjs';
 import { currentNote } from '../src/update.mjs';
@@ -154,7 +154,7 @@ const frames = { ref: 'refs/app-notes/20261212T181642Z-144', sha: 'c16e', messag
 const after31 = rewrites => buildRelease({ repo: 'o/r', version: '0.32.0', date: '2026-12-12', feed: published31, rewrites,
   appPulls: appNotes([frames], '2026-12-12T18:15:38Z', () => frames.message) }).feed;
 
-test('the release after v0.31.0 gives its untitled 0.31.0 entry and new app note a title, and stops without the rewrites', () => {
+test('the release after v0.31.0 gives its untitled 0.31.0 entry and new app note a title; without the rewrites the carried entry stops it and the app note is left out', () => {
   const feed = after31(REWRITES);
   assert.deepEqual(validate('notes', feed), []);
   assert.deepEqual(feed.entries.slice(0, 2).map(e => [e.version, e.title]), [['0.32.0', 'Frame cards on the graph'], ['0.31.0', 'Add a note to a card']]);
@@ -163,7 +163,8 @@ test('the release after v0.31.0 gives its untitled 0.31.0 entry and new app note
     assert.deepEqual(noteFaults(e.sentence), [], `${e.version} sentence "${e.sentence}"`);
   }
   const without = REWRITES.filter(r => r.app === undefined && r.version !== '0.31.0');
-  assert.deepEqual(validate('notes', after31(without)).map(e => `${e.path}: ${e.message}`), ['$.entries[0].title: missing', '$.entries[1].title: missing']);
+  assert.deepEqual(validate('notes', after31(without)).map(e => `${e.path}: ${e.message}`), ['$.entries[0].title: missing']);
+  assert.equal(after31(without).entries[0].version, '0.31.0', 'the untitled app note 144 is left out, not published');
 });
 
 // The app note recorded after the frames note (app pull request 147), about What's new itself with a raster still: the guide
@@ -183,9 +184,38 @@ test('the v0.32.0 release from the v0.31.0 feed and app notes 144 and 147 fits t
 
 test('every rewrite matches an entry of a published feed or a recorded app note, so none is a dead key', () => {
   const lines = [...published.entries.map(e => `${e.version} ${e.line}`), ...published31.entries.map(e => `${e.version} ${e.sentence}`),
-    ...[[144, frames], [147, whatsNew]].map(([n, a]) => `app ${n} ${a.message.split('\n')[0].slice('Note: '.length)}`)];
+    ...[[144, frames], [147, whatsNew], [151, undo]].map(([n, a]) => `app ${n} ${a.message.split('\n')[0].slice('Note: '.length)}`)];
   for (const r of REWRITES) assert.ok(lines.includes(`${r.app === undefined ? r.version : `app ${r.app}`} ${r.line}`), `${r.version ?? r.app} "${r.line}"`);
   assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.29.6', date: '2026-12-13', feed: next }).feed, next, 'a feed already rewritten is carried as it is');
+});
+
+// The app note recorded after the What's new note (app pull request 151), with only a Note line: every release after
+// pull request 283 stopped on its missing title until a rewrite gave it one.
+const undo = { ref: 'refs/app-notes/20261212T184536Z-151', sha: '9b51', message: "Note: Press Cmd+Z on a work stream's graph to undo frame, note, size and card changes, one step at a time, with a removed frame coming back with its cards.\n" };
+
+test('app note 151 takes its title and sentence from its rewrite, both passing the plain-writing rules', () => {
+  const notes = [frames, whatsNew, undo], message = sha => notes.find(n => n.sha === sha).message;
+  const r = buildRelease({ repo: 'o/r', version: '0.32.0', date: '2026-12-12', feed: published31, appPulls: appNotes(notes, '2026-12-12T18:15:38Z', message) });
+  assert.deepEqual(validate('notes', r.feed), []);
+  assert.deepEqual(r.skipped, []);
+  const e = r.feed.entries[0];
+  assert.equal(e.title, 'Undo changes on the graph');
+  assert.deepEqual(titleFaults(e.title), []);
+  assert.deepEqual(noteFaults(e.sentence), [], e.sentence);
+});
+
+test('a new untitled app note with no rewrite is left out with a warning naming its app pull request, and the feed still fits the schema', () => {
+  const r = buildRelease({ repo: 'o/r', version: '0.32.0', date: '2026-12-12', feed: published31, rewrites: REWRITES.filter(w => w.app !== 151),
+    appPulls: appNotes([undo], '2026-12-12T18:15:38Z', () => undo.message) });
+  assert.deepEqual(validate('notes', r.feed), []);
+  assert.deepEqual(r.feed.entries.filter(e => e.version === '0.32.0'), [], 'the untitled note is not in the feed');
+  assert.equal(r.text, '');
+  assert.deepEqual(r.skipped, [151]);
+  assert.match(warning(r.skipped), /app pull request 151 .*no title/);
+  const titled = buildRelease({ repo: 'o/r', version: '0.32.0', date: '2026-12-12', feed: published31, rewrites: REWRITES.filter(w => w.app !== 151),
+    appPulls: appNotes([undo], '2026-12-12T18:15:38Z', () => `Title: Undo on the graph\n${undo.message}`) });
+  assert.deepEqual(titled.feed.entries[0].title, 'Undo on the graph', 'a titled app note still goes in');
+  assert.deepEqual(titled.skipped, []);
 });
 
 // The five benchmark notes of 0.12 to 0.20 (docs/design/illustrations/notes.json): a rewrite gives each its drawn picture
