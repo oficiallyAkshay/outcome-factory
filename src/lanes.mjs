@@ -6,6 +6,8 @@ import { httpError } from './http-error.mjs';
 export const MODES = ['live', 'off'];
 export const modeOf = l => l.mode ?? 'live';
 export const KEYS = ['repo', 'team'];
+// A factory always has a workstream: a config with none (an earlier version's, or one written by hand) gets this one.
+export const withLanes = lanes => (lanes?.length ? lanes : [{ id: 'main', catchAll: true, slots: 2 }]);
 
 export function checkLanes(lanes = [], pools = []) {
   const out = [];

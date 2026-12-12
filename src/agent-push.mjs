@@ -5,9 +5,10 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { screened } from './engine.mjs';
 import { github } from '../adapters/github.mjs';
-import { KEY_SHAPES } from './screen.mjs';
+import { refusalLines } from './screen.mjs';
 
 const [file, remote, url] = process.argv.slice(2);
+let tip = null, upstream = null;
 const say = text => { process.stderr.write(`Outcome Factory refused the push: ${text}\n`); process.exit(1); };
 
 try {
@@ -17,6 +18,9 @@ try {
   if (here !== s.common && url !== s.url) process.exit(0);
   if (remote !== s.remote && url !== s.url) say(`a run pushes only to the remote ${s.remote}, not ${remote}`);
   const refs = readFileSync(0, 'utf8').split('\n').filter(Boolean).map(l => l.split(' '));
+  // The base the branch starts from, by its name (origin/main), for the squash the refusal names.
+  upstream = s.base ? `${s.remote}/${s.base}` : `${s.remote}/HEAD`;
+  try { if (!s.base) upstream = execFileSync('git', ['symbolic-ref', '--short', `refs/remotes/${s.remote}/HEAD`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || upstream; } catch { /* no remote HEAD: origin/HEAD stands */ }
   const hub = github({ repo: s.repo, remote: s.remote, base: s.base });
   const others = (s.repos ?? []).filter(r => r !== s.repo).map(repo => github({ repo }));
   const { github: screen } = screened({
@@ -24,12 +28,12 @@ try {
     githubs: [hub, ...others],
   }, { screen: s.screen });
   for (const [, sha, ref] of refs) {
+    tip = sha;
     const branch = ref.replace(/^refs\/heads\//, '');
     if (!ref.startsWith('refs/heads/') || !s.branches.includes(branch)) say(`a run pushes only ${s.branches.join(', ')}, not ${ref}. The default branch and merges are the engine's`);
     if (/^0+$/.test(sha)) say(`a run deletes no branch (${branch})`);
     await screen.push({ branch, sha });
   }
 } catch (e) {
-  const line = l => (KEY_SHAPES.some(p => p.test(l.text)) ? `${l.path}: a line that looks like a credential` : `${l.path} ${l.sign}${String(l.text).slice(0, 120)}`);
-  say([e.message, ...(e.stops ?? []).flatMap(x => x.lines.slice(0, 10).map(l => `  ${x.rule}: ${line(l)}`))].join('\n'));
+  say([e.message, ...refusalLines(e.stops, { tip, upstream })].join('\n'));
 }
