@@ -73,8 +73,9 @@ the slots of every lane and pool.
 | `mode` | `live` (the default) or `off`. See `outcome-factory lane`. |
 
 An outcome lives in one lane. A lane that lists it in `outcomes` keeps it. Else the outcome's own `repo:` label (or its
-`team`) picks the lane whose `values` hold it. An outcome with no repository label goes to the catch-all lane, whatever
-repositories its tickets use, and its tickets do not start there. An outcome never takes a repository from
+`team`) picks the lane whose `values` hold it. An outcome that spans repositories carries one `repo:` label for each, and
+the lane whose `values` hold them all takes it. An outcome with no repository label, or with labels in two lanes, goes to
+the catch-all lane, whatever repositories its tickets use, and its tickets do not start there. An outcome never takes a repository from
 `tracker.teamRepos` or from a guess, and the engine writes no `repo:` label on it. An outcome filed from your picks on
 another outcome sits beside that outcome and is placed by its own label too. A child outcome with no lane of its own takes
 the lane of the outcome above it. Adding or changing tickets never moves an outcome to another lane. An outcome that is no

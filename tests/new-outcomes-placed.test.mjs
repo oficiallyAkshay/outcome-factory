@@ -119,3 +119,25 @@ test('no guessed repository is written on an outcome; a build ticket still gets 
   assert.equal(made[0].repo, undefined, 'an outcome filed under a parent does not take its repository');
   assert.equal(made[1].repo, 'web');
 });
+
+// An outcome that spans repositories carries one repo: label for each. The lane whose values hold them all runs it, with no
+// listing by hand; labels that span lanes leave it in the catch-all.
+test('an outcome labelled with several repositories of one lane is placed in that lane', () => {
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => { throw new Error('no call'); }, teamRepos: { T: 'app' } });
+  const two = { nodes: [{ name: 'repo:eng' }, { name: 'repo:ui' }] };
+  const h = t.toTicket(issue('T-1', { title: 'Parent: a goal', description: 'Done when\n- it works', labels: two }));
+  assert.equal(h.refused, undefined, 'an outcome may name several repositories');
+  assert.equal(h.repo, undefined);
+  assert.equal(t.toTicket(issue('T-2', { parent: { identifier: 'T-1' }, labels: two })).refused, 'two repo labels: eng, ui', 'a build ticket still has one');
+  const db = open(':memory:');
+  const lanes = layoutOf([{ id: 'factory', key: 'repo', values: ['eng', 'ui'], slots: 1 }, { id: 'app', key: 'repo', values: ['app'], slots: 1 },
+    { id: 'all', catchAll: true, slots: 1 }], 0, []);
+  head(db, 'O-S', { labels: ['repo:eng', 'repo:ui'] });
+  head(db, 'O-X', { labels: ['repo:eng', 'repo:app'] });
+  head(db, 'O-U', { labels: ['repo:eng', 'repo:nowhere'] });
+  const B = board(db, lanes);
+  assert.equal(B.place.get('O-S').lane, 'factory');
+  assert.equal(B.unplaced(db.ticket('O-S')), false);
+  assert.equal(B.place.get('O-X').lane, 'all', 'labels in two lanes: no lane is guessed');
+  assert.equal(B.place.get('O-U').lane, 'all');
+});

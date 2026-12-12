@@ -75,11 +75,11 @@ export function githubIssues({
       const parent = parentOf(i), kids = (i.subIssues?.totalCount ?? 0) > 0;
       const stage = map.stageOf(state);
       const repoLabels = labels.filter(n => n.startsWith('repo:')).map(n => n.slice(5));
-      const refused = repoLabels.length > 1 ? `two repo labels: ${repoLabels.join(', ')}` : null;
       const gate = !kids && !!parent && rules.isGate(i.title, labels);
       const bareHead = !kids && !gate && /^\s*parent:/i.test(i.title ?? '') && /^\s*(#+\s*)?done when\b/im.test(i.body ?? '');
       const head = kids || bareHead;
-      const tRepo = refused ? undefined : repoLabels[0] ?? (head ? undefined : teamRepos[team]);
+      const refused = repoLabels.length > 1 && !head ? `two repo labels: ${repoLabels.join(', ')}` : null; // an outcome may name several
+      const tRepo = repoLabels.length > 1 ? undefined : repoLabels[0] ?? (head ? undefined : teamRepos[team]);
       return { id, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), team, ...(tRepo ? { repo: tRepo } : {}), ...(i.body != null ? { body: String(i.body).slice(0, 100_000) } : {}),
         parent, blockers, closedBlockers, labels, roles: labels.filter(l => l.startsWith('role:')).map(l => l.slice(5)), rank: -i.number, priority: 0,
         outcome: parent ?? id, job: head ? parentJob : gate || refused || rules.skipped(i.title) || (repos && tRepo && !repos.includes(tRepo)) ? null : rules.jobOf(labels),

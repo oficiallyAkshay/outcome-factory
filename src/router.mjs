@@ -179,8 +179,8 @@ export function board(db, L, all = db.tickets()) {
   };
   for (const [k, ts] of byKey) {
     const head = ts.find(t => t.id === k);
-    // Home: the head's own repo (or team). With none it stays null (the catch-all lane), whatever its tickets use, so a ticket
-    // added or changed never moves it. Only an outcome with no head ticket (a project) takes the most common one among its tickets.
+    // Home: the head's own repo (or team). With none it stays null (the catch-all lane, unless its own labels name one lane),
+    // whatever its tickets use, so a ticket added or changed never moves it. Only an outcome with no head ticket (a project) takes the most common one among its tickets.
     let home = head?.[L.key] ?? null;
     if (!head) {
       const n = {};
@@ -190,7 +190,9 @@ export function board(db, L, all = db.tickets()) {
     const rest = ts.filter(t => t.id !== k);
     const done = head ? settled(head) || (rest.length > 0 && rest.every(settled)) : ts.every(settled);
     const row = rows.get(k) ?? { order: Infinity, created: 0 };
-    place.set(k, { id: k, lane: inherited(k) ?? (home && laneOfValue.get(home)) ?? catchAll, order: row.order, created: row.created, home, done, tickets: ts });
+    // An outcome that names several repositories (one repo: label each, no single home) runs in the one lane that holds them all.
+    const spans = !home && L.key === 'repo' ? new Set((head?.labels ?? []).filter(n => n.startsWith('repo:')).map(n => laneOfValue.get(n.slice(5)) ?? null)) : new Set();
+    place.set(k, { id: k, lane: inherited(k) ?? (home && laneOfValue.get(home)) ?? (spans.size === 1 ? [...spans][0] : null) ?? catchAll, order: row.order, created: row.created, home, done, tickets: ts });
   }
   const cells = new Map();
   for (const p of place.values()) { const c = p.lane ?? ''; if (!cells.has(c)) cells.set(c, []); cells.get(c).push(p); }

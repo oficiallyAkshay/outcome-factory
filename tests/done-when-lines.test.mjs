@@ -33,11 +33,12 @@ test('a changed line text reopens only that line, and a dropped line is gone', (
 // An outcome with three lines, two judged, and a ticket on each line (the third serves two).
 function served(db = open(':memory:')) {
   db.upsertTicket({ id: 'G', source: 's', job: 'review', body: '## Done when\n- [ ] Alpha\n- [ ] Beta\n- [ ] Gamma' });
-  db.judgeLines('G', 'r1', [{ line: 1, met: true, value: 'a', evidence: 'ea' }, { line: 3, met: false, value: 'c' }]);
   db.upsertTicket({ id: 'A', source: 's', parent: 'G', line: 1 });
   db.upsertTicket({ id: 'B', source: 's', parent: 'G', line: 2 });
   db.upsertTicket({ id: 'C', source: 's', parent: 'G' });
   db.setLine('C', [1, 3]);
+  // Judged after its tickets joined: a ticket that joins a met line opens it again.
+  db.judgeLines('G', 'r1', [{ line: 1, met: true, value: 'a', evidence: 'ea' }, { line: 3, met: false, value: 'c' }]);
   return db;
 }
 const byText = db => Object.fromEntries(db.lines('G').map(l => [l.text, [l.line, l.state, l.value, l.evidence]]));
@@ -217,4 +218,20 @@ test('the API returns detail on every line, null when none', async () => {
     const list = await (await fetch(`${base}/api/tickets`)).json();
     assert.deepEqual((list.tickets ?? list).find(x => x.id === 'G').lines.map(l => [l.text, l.detail]), want);
   } finally { srv.close(); }
+});
+
+test('a ticket added to a ticked line makes the line read open, and the tick comes off the outcome text', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', body: '## Done when\n- [x] Alpha\n- [x] Beta' });
+  db.judgeLines('G', 'r1', [{ line: 1, met: true, value: 'a', evidence: 'ea' }, { line: 2, met: true }]);
+  db.upsertTicket({ id: 'OLD', source: 's', parent: 'G', line: 2, intent: 'closed' });
+  assert.equal(db.lines('G')[1].state, 'met', 'a closed ticket read on a met line does not reopen it');
+  db.upsertTicket({ id: 'A', source: 's', parent: 'G', job: 'build', intent: 'open', line: 1 });
+  assert.deepEqual(db.lines('G').map(l => [l.line, l.state, l.evidence]), [[1, 'open', null], [2, 'met', null]]);
+  assert.equal(db.ticket('G').body, '## Done when\n- [ ] Alpha\n- [x] Beta');
+  assert.ok(db.kv('send:body:G'), 'the new text is owed to the tracker');
+  db.upsertTicket({ id: 'B', source: 's', parent: 'G', job: 'build', intent: 'open' });
+  db.setLine('B', 2);
+  assert.equal(db.lines('G')[1].state, 'open', 'a ticket moved onto a met line reopens it too');
+  assert.equal(db.ticket('G').body, '## Done when\n- [ ] Alpha\n- [ ] Beta');
 });

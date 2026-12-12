@@ -149,13 +149,13 @@ function items(rows) {
   return out;
 }
 
-// The text with Done-when line `line` ticked, when that line still reads `text` and has an open checkbox; else null.
-// Nothing else in the text changes.
-export function tickLine(body, line, text) {
+// The text with Done-when line `line` ticked (or, with `on` false, unticked), when that line still reads `text` and its
+// checkbox changes; else null. Nothing else in the text changes.
+export function tickLine(body, line, text, on = true) {
   const rows = String(body ?? '').split('\n');
   const it = items(rows)[line - 1];
   if (it?.text !== text) return null;
-  const ticked = rows[it.i].replace(/^(\s*[-*]\s*)\[ \]/, '$1[x]');
+  const ticked = on ? rows[it.i].replace(/^(\s*[-*]\s*)\[ \]/, '$1[x]') : rows[it.i].replace(/^(\s*[-*]\s*)\[[xX]\]/, '$1[ ]');
   if (ticked === rows[it.i]) return null;
   rows[it.i] = ticked;
   return rows.join('\n');
