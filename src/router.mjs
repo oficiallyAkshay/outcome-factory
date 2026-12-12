@@ -330,10 +330,10 @@ function planState(db, L, { fresh = false } = {}) {
 const nth = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-export function explainer(db, L, { paused = false } = {}) {
+export function explainer(db, L, { paused = false, all = null } = {}) {
   let s, byId, hc;
   const state = () => (s ??= planState(db, inMode(L, 'live')));
-  const holds = () => (hc ??= holdContext(db)); // one read of the board for every ticket this explainer explains
+  const holds = () => (hc ??= holdContext(db, all ?? db.tickets())); // one read of the board for every ticket this explainer explains
   return t => {
     if (t.stage === 'done') return 'done';
     // A run sent back to an earlier step reads as running and holds no slot until it is picked again: say what it waits for.
