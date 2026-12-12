@@ -1,11 +1,8 @@
 /* Kinds v3: the "it could be anything" bento */
 .kindsbig { padding-top: clamp(80px, 11vh, 130px); padding-bottom: clamp(70px, 10vh, 120px); }
 .kindsbig .kb { position: relative; z-index: 1; width: min(1280px, 100%); margin: clamp(40px, 6vh, 64px) auto 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); grid-auto-rows: minmax(250px, auto); gap: 16px; text-align: left; }
-.kt { position: relative; overflow: hidden; margin: 0; padding: clamp(22px, 2.2vw, 30px); box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; gap: 28px; background: #0f1011; border: 1px solid #24262b; border-radius: 18px; isolation: isolate; }
+.kt { position: relative; overflow: hidden; margin: 0; padding: clamp(22px, 2.2vw, 30px); box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; gap: 28px; background: #0f1011; border: 1px solid #24262b; border-radius: 18px; isolation: isolate; --tint: #d9d5cc; }
 .kt.kt2 { grid-column: span 2; }
-.kt::before { content: ""; position: absolute; z-index: -1; right: -80px; top: -80px; width: 320px; height: 320px; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--tint) 10%, transparent) 0%, transparent 68%); opacity: 1; transition: opacity .45s ease, transform .45s ease; }
-.kt:nth-child(even)::before { right: auto; left: -80px; top: auto; bottom: -90px; }
-.kt:hover::before { opacity: 1; transform: scale(1.25); background: radial-gradient(circle, color-mix(in srgb, var(--tint) 24%, transparent) 0%, transparent 68%); }
 .kt-ico { display: block; width: 56px; height: 56px; color: var(--tint); flex: none; }
 .kt figcaption { display: flex; flex-direction: column; gap: 12px; }
 .kt-kind { font-size: 12px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--tint); }

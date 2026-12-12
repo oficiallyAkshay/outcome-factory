@@ -107,8 +107,8 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .closer .nochat .nccap { font-size: var(--fs-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--fw-semibold); text-wrap: balance; max-width: 15em; }
 :root .v3feat .fhead .fbeat { font-size: var(--fs-beat); line-height: var(--lh-beat); letter-spacing: var(--ls-beat); font-weight: var(--fw-medium); color: var(--tx-2); margin-top: var(--s-3); }
 :root .alphanote, :root .kb-cap { font-size: var(--fs-small); line-height: var(--lh-small); letter-spacing: var(--ls-small); color: var(--tx-3); }
-/* Green is "done" only. The green and blue word accents in headings were decoration: they go to bright ink so the accent is weight, not meaning. Amber ("needs you") stays: it is the page's one real meaning in a headline. */
-:root .v3feat h2 .hl.k1, :root .v3feat h2 .hl.k2, :root .scene h2.big .hl.k1, :root .scene h2.big .hl.k2 { color: #fff; }
+/* Green is "done" only: a heading accent is bright ink (weight, not meaning). Amber ("needs you") is the one accent with a meaning. */
+:root .scene h2 .hl { color: #fff; }
 :root .v3feat h2 .hl.amber { color: var(--ask); }
 
 /* ==========================================================================
@@ -177,18 +177,16 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
    7. HERO: copy legibility over the picture (taste rule CT29 contrast against the lightest colour behind; LS12; CT27 art keeps its colour)
    ========================================================================== */
 /* scrim: a left-to-right ramp under the copy only, and a short top ramp for the nav. Deeper than before so the sub line clears 4.5:1 against the lightest pixels of the sky. */
-:root .v3hero::after { background: linear-gradient(90deg, rgba(5, 8, 20, .84) 0%, rgba(5, 8, 20, .66) 30%, rgba(5, 8, 20, .26) 50%, rgba(5, 8, 20, 0) 64%), linear-gradient(180deg, rgba(5, 5, 5, .6) 0%, rgba(5, 5, 5, 0) 24%); }
+/* 1440 wide: the sub line ends near 40% of the width, where the crane pole and the clouds start; the ramp holds dark past it */
+:root .v3hero::after { background: linear-gradient(90deg, rgba(5, 8, 20, .9) 0%, rgba(5, 8, 20, .86) 40%, rgba(5, 8, 20, .45) 52%, rgba(5, 8, 20, 0) 66%), linear-gradient(180deg, rgba(5, 5, 5, .6) 0%, rgba(5, 5, 5, 0) 24%); }
 :root .v3copy { padding-top: clamp(88px, 13vh, 150px); padding-left: var(--edge); padding-right: var(--edge); }
 :root .v3copy h1, :root .v3copy .sub { max-width: none; }
 :root .v3copy .sub { margin-top: var(--s-6); max-width: 24em; color: var(--tx-1); text-shadow: 0 1px 2px rgba(0, 0, 0, .55), 0 2px 18px rgba(0, 0, 0, .8); text-wrap: pretty; }
 /* Footfall strip on the picture: one panel, frame radius family, hairline, blur */
 :root .v3copy .ffhero { margin-top: var(--s-6); padding: 0 var(--s-5); max-width: 100%; background: rgba(11, 11, 11, .72); border: 1px solid var(--ln-3); border-radius: var(--r-lg); box-shadow: var(--hi), var(--sh-float); -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2); }
-:root .v3copy .ffhero .footfall-footer { gap: var(--s-8); padding: var(--s-3) 0; }
-:root .ffwrap .footfall-footer .k-star { border-radius: var(--r-pill); border-color: var(--ln-3); }
-:root .ffwrap .footfall-footer .k-star > svg { margin-left: var(--s-3); }
-:root .ffwrap .footfall-footer { --k-mute: var(--tx-3); --k-line: var(--ln-3); }
-:root .closer .ffwrap { margin-top: var(--s-8); --k-line: var(--ln-3); }
-:root .closer .ffwrap .footfall-footer { border-top: 1px solid var(--ln-2); padding: var(--s-4) 0; gap: var(--s-4) var(--s-8); }
+/* Footfall's footer is themed only through the variables it reads (--k-ink, --k-mute, --k-line, --k-panel, --k-font); its layout is its own */
+:root .ffwrap .footfall-footer { --k-ink: var(--tx-1); --k-mute: var(--tx-3); --k-line: var(--ln-3); --k-panel: transparent; --k-font: inherit; }
+:root .closer .ffwrap { margin-top: var(--s-8); border-top: 1px solid var(--ln-2); }
 /* the shrunk demo overlaps the hero by 22vh: on narrow screens the copy block is taller than the picture, so the hero grows and keeps the strip clear of the demo (taste rule DN04: nothing clipped) */
 @media (max-width: 560px) { :root .v3hero { height: auto; min-height: max(620px, calc(100vh - 100px)); padding-bottom: calc(22vh + var(--s-4)); } }
 @media (max-width: 700px) {
@@ -204,10 +202,6 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .v3feat .fcard, :root .closer .closer-r { border: 1px solid var(--ln-2); border-radius: var(--r-frame); background-color: var(--bg-1); background-image: var(--dot); background-size: var(--dot-size) var(--dot-size); background-position: calc(var(--dot-size) / 2) calc(var(--dot-size) / 2); box-shadow: var(--hi); }
 :root .kt { border: 1px solid var(--ln-2); border-radius: var(--r-frame); background: var(--bg-2); box-shadow: var(--hi); transition: border-color var(--t-base) var(--ease-hover), background-color var(--t-base) var(--ease-hover); }
 :root .kt:hover { border-color: var(--ln-4); background: #131314; }
-/* no glows on a public page (taste rule CT26: "I generally don't want any glows in the page") */
-:root .kt::before, :root .kt:hover::before { display: none; }
-/* five hues + one green on six tiles read as a rainbow; green is "done" only. The green (Data) tile goes neutral; the rest keep their line colour. */
-:root .kt[style*="8fd08e" i] { --tint: #d9d5cc !important; }
 :root .kt-ico { width: 48px; height: 48px; stroke-width: 1.6; }
 :root .kt-kind { color: var(--tx-4); }
 :root .kt-q { font-size: clamp(20px, 1.7vw, 24px); line-height: 1.2; letter-spacing: -.022em; font-weight: var(--fw-semibold); color: var(--tx-1); text-wrap: balance; }

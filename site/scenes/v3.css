@@ -1,4 +1,4 @@
-/* v3 page: image hero, demo that grows on scroll */
+/* v3 page: image hero, then the demo in the page column */
 .v3hero { background: #0b1a33 url(../assets/world/hero-640.jpg) center bottom / cover no-repeat; position: relative; height: calc(100vh - 100px); min-height: 620px; overflow: hidden; text-align: left; }
 .v3art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center bottom; }
 .v3hero::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(5,8,20,.78) 0%, rgba(5,8,20,.55) 30%, rgba(5,8,20,0) 58%), linear-gradient(180deg, rgba(5,5,5,.55) 0%, rgba(5,5,5,0) 22%); }
@@ -8,27 +8,18 @@
 .v3copy .btns { margin-top: 26px; display: flex; gap: 12px; justify-content: flex-start; flex-wrap: wrap; }
 .v3copy .btn.ghost { background: #141516; border-color: #3a3c44; color: #f2efe9; }
 .v3copy .ffhero { margin-top: 22px; display: inline-block; padding: 0 18px; background: rgba(12,13,16,.82); border: 1px solid #2c2e34; border-radius: 12px; color: #f2efe9; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
-.v3copy .ffhero .footfall-footer { gap: 28px; padding: 12px 0; }
-.v3copy .ffhero .k-nums { gap: 22px; }
-.v3demo { position: relative; z-index: 2; margin-top: -22vh; transform-origin: 50% 0; will-change: transform; }
+/* the demo window fits the page column by layout, no script and no scale */
+.v3demo { position: relative; z-index: 2; width: min(var(--page-w, 1240px), calc(100% - 2 * var(--gutter, 16px))); margin: -22vh auto 0; }
 .v3demo .story { border-top: 0; background: none; }
 .v3feat { padding-top: clamp(80px, 12vh, 140px); padding-bottom: clamp(60px, 9vh, 110px); }
-@media (prefers-reduced-motion: reduce) { .v3demo { transform: none !important; } }
 /* feature pairs use the whole section width */
 #features.v3feat, #chains.v3feat { padding-left: 20px; padding-right: 20px; max-width: none; }
 #features .fcards, #chains .fcards { max-width: none; width: 100%; }
 #chains.v3feat { padding-top: 0; }
-/* Footfall's branded footer under the downloads */
-.closer .ffwrap { margin-top: 26px; color: #f2efe9; --k-line: #2c2e34; --k-panel: #141516; }
-.closer .ffwrap .footfall-footer { flex-wrap: wrap; gap: 22px 32px; border-top: 1px solid #26241f; }
 /* brand mark */
 .brand .inf { width: 26px; height: 15px; margin-right: 9px; color: #8fd08e; vertical-align: -2px; }
 /* button icons */
 .btn .bi { width: 1.05em; height: 1.05em; margin-right: .5em; vertical-align: -.16em; flex: none; }
-/* Footfall strip never runs past its column */
-.closer .ffwrap { max-width: 100%; overflow: hidden; }
-.closer .ffwrap .footfall-footer .k-nums { flex: 0 0 auto; }
-.closer .ffwrap .footfall-footer .k-end { align-items: flex-start; }
 .closer .btn.ghost.big { background: #141516; border-color: #3a3c44; }
 /* page header: a floating glass bar, no hard band across the picture */
 .nav { top: 14px; left: 50%; right: auto; transform: translateX(-50%); width: min(1240px, calc(100vw - 32px)); padding: 10px 14px 10px 20px; border-radius: 999px;

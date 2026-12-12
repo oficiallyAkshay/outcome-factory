@@ -50,7 +50,7 @@ h1 { font-weight: 600; letter-spacing: -0.04em; line-height: 0.98; font-size: cl
 .hhead { text-align: center; transition: opacity .5s, transform .5s; }
 .hhead h1 { font-size: clamp(36px, 4.6vw, 64px); }
 .hhead .sub { max-width: 44em; margin: 10px auto 0; font-size: clamp(16px, 1.3vw, 19px); }
-.hhead .try { margin-top: 18px; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+.hhead .try { margin-top: 18px; }
 .stage:not(.idle) .hhead { display: none; }
 /* Idle: the hero text sits on the app, over the finished run */
 .stage.idle .hhead { position: absolute; z-index: 6; left: clamp(16px, 3.2vw, 48px); right: clamp(16px, 3.2vw, 48px); top: 58px; bottom: 36px; display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 12px; background: radial-gradient(ellipse 36% 30% at center, rgba(12,12,13,.94) 0%, rgba(12,12,13,.82) 50%, rgba(12,12,13,0) 100%); }
@@ -58,21 +58,22 @@ h1 { font-weight: 600; letter-spacing: -0.04em; line-height: 0.98; font-size: cl
 .stage.idle .win { margin-top: 0; }
 .stage.idle .hhead h1 { font-size: clamp(44px, 6vw, 88px); }
 .stage.idle .hhead .sub { font-size: clamp(17px, 1.5vw, 22px); margin-top: 16px; color: #c9c9c9; }
-.stage.idle .hhead .try { margin-top: 30px; padding: 14px 30px; font-size: 17px; }
+.stage.idle .hhead .try { margin-top: 30px; }
 .stage.idle .top, .stage.intro .top { opacity: 0; pointer-events: none; }
 .stage.intro:not(.idle) .hhead .try { visibility: hidden; }
 
-/* The composer: the goal, typed large, before the app appears */
-.composer .cstart { pointer-events: auto; cursor: pointer; }
-.composer { position: absolute; left: 50%; top: 50%; z-index: 5; width: min(900px, calc(100% - 40px)); transform: translate(-50%, -50%); background: #1b1b1c; border: 1px solid #3c3c3f; border-radius: 16px; padding: 22px 26px 18px; box-shadow: 0 40px 100px rgba(0,0,0,.7); opacity: 0; pointer-events: none; transition: opacity .5s, transform .6s; }
-.stage.intro .composer { opacity: 1; }
-.stage.idle .composer { opacity: 0; transform: translate(-50%, -40%); }
-.composer { top: 58%; }
-.stage:not(.intro) .composer { transform: translate(-50%, -150%) scale(.8); }
+/* The composer: where the app's goal input (appui goalInput) sits before the app appears. Place and motion only; its look is the app's. */
+.composer button { pointer-events: auto; cursor: pointer; }
+/* the lab pages' own composer parts (story.js); the homepage uses the app's goal input instead */
 .clbl { font-size: 13px; font-weight: 600; color: var(--amber); }
 .cfield { margin-top: 10px; min-height: 2.5em; font-size: clamp(26px, 3vw, 42px); font-weight: 600; letter-spacing: -0.025em; line-height: 1.18; color: var(--ink); }
 .cbar { display: flex; align-items: center; justify-content: space-between; margin-top: 18px; padding-top: 14px; border-top: 1px solid #2e2e31; }
 .chint { font-size: 14px; color: var(--muted); }
+.composer { position: absolute; left: 50%; top: 50%; z-index: 5; width: min(900px, calc(100% - 40px)); transform: translate(-50%, -50%); border-radius: 8px; overflow: hidden; box-shadow: 0 40px 100px rgba(0,0,0,.7); opacity: 0; pointer-events: none; transition: opacity .5s, transform .6s; }
+.stage.intro .composer { opacity: 1; }
+.stage.idle .composer { opacity: 0; transform: translate(-50%, -40%); }
+.composer { top: 58%; }
+.stage:not(.intro) .composer { transform: translate(-50%, -150%) scale(.8); }
 .hl { transition: color .5s; }
 
 .hl.on.k1 { color: #8fd08e; }
@@ -411,11 +412,10 @@ h1 { font-weight: 600; letter-spacing: -0.04em; line-height: 0.98; font-size: cl
 .qsubmit { display: flex; justify-content: flex-end; }
 .qadd { font-size: 13px; font-weight: 600; padding: 6px 14px; border-radius: 6px; background: var(--ink); color: var(--bg); }
 .placing .qadd { opacity: .35; animation: none; }
-.coach { position: absolute; z-index: 30; transform: translate(-50%, 0); background: var(--ink); color: var(--bg); font-size: 14px; font-weight: 600; padding: 9px 14px; border-radius: 10px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .3s; box-shadow: 0 12px 30px rgba(0,0,0,.5); }
+/* The coach: the app's tip (appui coach), placed beside the step to take. Place and motion only. */
+.coach { position: absolute; z-index: 30; transform: translate(-50%, 0); pointer-events: none; opacity: 0; transition: opacity .3s; }
 .coach.on { opacity: 1; }
-.coach .ctail { position: absolute; left: 50%; top: -6px; width: 12px; height: 12px; margin-left: -6px; background: var(--ink); transform: rotate(45deg); }
 .coach.above { transform: translate(-50%, -100%); }
-.coach.above .ctail { top: auto; bottom: -6px; }
 .tbtn.skip, .tbtn.replay { font: inherit; font-size: 12px; color: #bdbdbd; cursor: pointer; }
 .tbtn.replay { display: none; color: #ececec; font-weight: 600; }
 .stage.ended .skip { display: none; }

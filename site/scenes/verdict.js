@@ -28,9 +28,9 @@
 
   var ORIG = { title: 'The Climb is live on the App Store', lines: ['The game plays start to end', 'The store page is approved by Apple', 'Twenty players finished level one'], ev1: '8 of 8 levels finished', why2: 'Apple sent the store page back: age rating missing', why3: 'Only 12 of 20 players finished: crash on older iPhones', ev2: 'Approved on the App Store', ev3: '20 of 20 players finished level one', t2: 'Fix the crash on older iPhones', t1: 'Cut the trailer to 30 seconds', ask: 'Pick an age rating', qt: 'Apple asks for an age rating. Which one?', qa: ['9+', 'For ages 9 and up.', 'No violence, no chat'], qb: ['12+', 'For ages 12 and up.'], pk: '9+' };
   var STORIES = {
-    game: { title: 'The Climb is on the App Store', lines: ['Plays start to end', 'Apple approved the page', '20 players beat level one'], ev1: '8 of 8 levels finished', why2: 'Apple wants an age rating', why3: 'Crash on older iPhones: 12 of 20', ev2: 'Approved on the App Store', ev3: '20 of 20 beat level one', t2: 'Fix the older iPhone crash', t1: 'Cut trailer to 30 seconds', ask: 'Pick an age rating', qt: 'Apple asks for an age rating. Which one?', qa: ['9+', 'For ages 9 and up.', 'No violence, no chat'], qb: ['12+', 'For ages 12 and up.'], pk: '9+' },
-    app: { title: 'Tally has 20 paying users', lines: ['Welcome email sent', 'Checkout approved', '20 freelancers paying'], ev1: 'Sent to 20 of 20 signups', why2: 'Refund policy page missing', why3: 'Only 6 freelancers paying', ev2: 'Provider approved checkout', ev3: '20 of 20 paying', t2: 'Resubmit to the provider', t1: 'Write the refund policy', ask: 'Pick a trial', qt: 'Free trial or a live demo?', qa: ['Live demo, no sign-up', 'Seen in ten seconds.', 'Fewer steps to try'], qb: ['14-day trial', 'Full access for two weeks.'], pk: 'Live demo, no sign-up' },
-    growth: { title: 'Ten sales calls a month', lines: ['Emails sound like me', 'Emails reach the inbox', '10 calls booked'], ev1: '20 of 20 read as mine', why2: 'Emails landed in spam', why3: 'Only 2 calls booked', ev2: 'Inbox placement above 95%', ev3: '10 calls booked', t2: 'Warm the inbox a week', t1: 'Set up the sending domain', ask: 'Pick a discount rule', qt: 'A reply asks for a discount. Offer one?', qa: ['No, a smaller first project', 'Keeps your rate intact.', 'Still wins the work'], qb: ['10% off', 'Quick yes, lower rate.'], pk: 'No, a smaller first project' }
+    game: { w: ['Build the eight levels', 'Playtest with 20 people'], title: 'The Climb is on the App Store', lines: ['Plays start to end', 'Apple approved the page', '20 players beat level one'], ev1: '8 of 8 levels finished', why2: 'Apple wants an age rating', why3: 'Crash on older iPhones: 12 of 20', ev2: 'Approved on the App Store', ev3: '20 of 20 beat level one', t2: 'Fix the older iPhone crash', t1: 'Cut trailer to 30 seconds', ask: 'Pick an age rating', qt: 'Apple asks for an age rating. Which one?', qa: ['9+', 'For ages 9 and up.', 'No violence, no chat'], qb: ['12+', 'For ages 12 and up.'], pk: '9+' },
+    app: { w: ['Send the welcome email', 'Set up checkout'], title: 'Tally has 20 paying users', lines: ['Welcome email sent', 'Checkout approved', '20 freelancers paying'], ev1: 'Sent to 20 of 20 signups', why2: 'Refund policy page missing', why3: 'Only 6 freelancers paying', ev2: 'Provider approved checkout', ev3: '20 of 20 paying', t2: 'Resubmit to the provider', t1: 'Write the refund policy', ask: 'Pick a trial', qt: 'Free trial or a live demo?', qa: ['Live demo, no sign-up', 'Seen in ten seconds.', 'Fewer steps to try'], qb: ['14-day trial', 'Full access for two weeks.'], pk: 'Live demo, no sign-up' },
+    growth: { w: ['Write the first emails', 'Book the calls'], title: 'Ten sales calls a month', lines: ['Emails sound like me', 'Emails reach the inbox', '10 calls booked'], ev1: '20 of 20 read as mine', why2: 'Emails landed in spam', why3: 'Only 2 calls booked', ev2: 'Inbox placement above 95%', ev3: '10 calls booked', t2: 'Warm the inbox a week', t1: 'Set up the sending domain', ask: 'Pick a discount rule', qt: 'A reply asks for a discount. Offer one?', qa: ['No, a smaller first project', 'Keeps your rate intact.', 'Still wins the work'], qb: ['10% off', 'Quick yes, lower rate.'], pk: 'No, a smaller first project' }
   };
   var ST = ORIG;
   function storyId() { var id = document.documentElement.dataset.story; return STORIES[id] ? id : 'game'; }
@@ -47,7 +47,7 @@
   }
 
   function build() {
-    if (card) { W = Math.max(480, root.clientWidth - 28); H = Math.max(380, root.clientHeight - 14); NW = 420; TW = 212; side = W >= 700; CARD = { x: Math.max(8, Math.round((W - (side ? 662 : 436)) / 2)), y: Math.max(6, Math.round((H - (side ? 400 : 500)) / 2)) }; sc.style.width = W + 'px'; sc.style.height = H + 'px'; fit(); }
+    if (card) { W = Math.max(480, root.clientWidth - 28); H = Math.max(380, root.clientHeight - 14); NW = 420; TW = 212; side = W >= 700; CARD = { x: Math.max(8, Math.round((W - (side ? 662 : 436)) / 2)), y: side ? Math.max(6, Math.round((H - 400) / 2)) : 8 }; sc.style.width = W + 'px'; sc.style.height = H + 'px'; fit(); }
     ST = card ? STORIES[storyId()] : ORIG;
     sc.textContent = '';
     var cv = U.canvas({ width: W, height: H }); cv.el.classList.add('vdcanvas'); sc.appendChild(cv.el);
@@ -58,7 +58,11 @@
     cv.add(n, CARD.x, CARD.y);
     if (card) { NB = CARD.y + (n.el.offsetHeight || 200); if (side) { TK = [{ x: CARD.x + NW + 30, y: CARD.y + 30 }, { x: CARD.x + NW + 30, y: CARD.y + 136 }]; QP = { x: CARD.x, y: NB + 62 }; } else { TK = [{ x: CARD.x, y: NB + 62 }, { x: CARD.x + 224, y: NB + 62 }]; QP = { x: Math.round((W - 440) / 2), y: NB + 62 + 84 }; } }
     var scan = el('div', 'vdscan'); n.el.appendChild(scan);
-    S = { cv: cv, n: n, scan: scan, ev: null, extra: [], words: ['', '', ''] };
+    S = { cv: cv, n: n, scan: scan, ev: null, extra: [], words: ['', '', ''], turn: [] };
+    if (card && !side && ST.w) ST.w.forEach(function (t, i) { // the tickets this turn ran, at the foot of the card until the review files new ones
+      var tk = U.ticketCard({ id: 'OF-3' + (8 + i), title: t, state: 'd', meta: 'Done this turn' }); cv.add(tk, TK[i].x, 0);
+      var y = H - 8 - tk.el.offsetHeight; tk.el.style.top = y + 'px'; S.turn.push(tk.el, vpath(TK[i].x + 106, NB, y));
+    });
     // The kit's line has only "No ticket yet" / "Met at review" in the state slot; write our own word in the same element.
     S.sync = function () {
       var rs = n.oc.querySelectorAll('.oc-row');
@@ -114,21 +118,32 @@
     });
     return qq;
   }
-  function ask(i) { return null; }
+  // Card mode: the question takes the foot of the card under the filed tickets; when it needs more room the camera pulls back.
+  function placeQ(qel, wire) {
+    if (!card || side) return;
+    var h = qel.offsetHeight, top = TK[0].y + (S.tkH || 80) + 24, y = Math.max(top, H - 8 - h), k = Math.min(1, (H - 8) / (y + h));
+    QP.y = y; qel.style.top = y + 'px'; if (wire) wire.setAttribute('d', 'M' + AXX() + ' ' + NB + 'L' + AXX() + ' ' + y);
+    S.cv.setView({ x: Math.round(W / 2 * (1 - k)), y: 0, k: k }, 300);
+  }
+  function dropTurn(fade) { S.turn.forEach(function (e) { if (fade) { e.classList.add('vdleave'); e.style.opacity = 0; setTimeout(function () { e.remove(); }, 400); } else e.remove(); }); S.turn = []; }
 
   // The finished still: the end of the verdict beat.
+  // The finished still: the end of the loop. Both filed tickets done, the question answered, every line passed, the outcome closed.
   function still() {
-    build(); S.cv.el.classList.add('in');
-    var n = S.n; S.words[0] = 'Passed'; n.setRunning(false); n.setLine(0, 'met'); n.setLine(1, ['r']); n.setLine(2, ['r']); n.setQuestionPill(1);
+    build(); S.cv.el.classList.add('in'); dropTurn(false);
+    var n = S.n; S.words = ['Passed', 'Passed', 'Passed']; n.setRunning(false); n.setLine(0, 'met'); n.setLine(1, 'met'); n.setLine(2, 'met');
     var a = mkTicket(0, 'OF-41', ST.t1), b = mkTicket(1, 'OF-42', ST.t2);
-    a.el.classList.remove('vdhide'); b.el.classList.remove('vdhide');
+    a.el.classList.remove('vdhide'); b.el.classList.remove('vdhide'); a.setState('d'); b.setState('d');
     var r2 = rowW(1), r3 = rowW(2);
     if (card && !side) { vpath(TK[0].x + 106, NB, TK[0].y); vpath(TK[1].x + 106, NB, TK[1].y); } else { S.cv.wire({ el: n.el, portY: r2.y - CARD.y }, a, {}); S.cv.wire({ el: n.el, portY: r3.y - CARD.y }, b, {}); }
-    var q = mkQuestion(false); S.cv.add(q.el, QP.x, QP.y);
+    var q = mkQuestion(false); S.cv.add(q.el, QP.x, QP.y); q.answer(ST.pk, { status: 'done' });
     var p = S.cv.svg.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'path'));
     p.setAttribute('class', 'askw'); p.setAttribute('d', card ? 'M' + AXX() + ' ' + NB + 'L' + AXX() + ' ' + QP.y : U.curveD(CARD.x + 420, r2.y, QP.x, QP.y + 13));
-    setTurn(1); setCap('Filed 2 itself. Asked you 1.', true);
+    S.tkH = a.el.offsetHeight; placeQ(q.el, p);
+    n.setReached('Reached just now'); n.setOpen(true); S.sync();
+    setTurn(2); setCap(CLOSED, true);
   }
+  var CLOSED = 'All three lines passed. Closed.';
 
   function AXX() { return side ? CARD.x + 40 : CARD.x + 218; }
   var gen = 0, live = false;
@@ -136,7 +151,7 @@
 
   async function run(ok) {
     while (ok()) {
-      build(); setTurn(1); setCap('The turn ends. Now it checks every line.', true);
+      build(); setTurn(1); setCap('The turn ends. It checks every done-when line.', true);
       var n = S.n, cv = S.cv, cx = CARD.x + NW;
       var Z = function (ms) { return sleep(ms, ok); };
       if (!await Z(800)) return;
@@ -145,25 +160,25 @@
       n.setRunning(false); n.setBadge('review');                      // the badge, alone
       if (!await Z(1700)) return;
       // judge line 1: passed
-      n.setReviewStep('Reading line 1'); scanTo(0); bc('It checks line one.');
+      n.setReviewStep('Reading line 1'); scanTo(0);
       if (!await Z(850)) return;
       S.words[0] = 'Passed'; n.setLine(0, 'met'); evShow(0, 'met', 'Evidence.', ST.ev1);
       if (!await Z(1800)) return;
       // line 2: not passed, and why
-      evHide(); n.setReviewStep('Reading line 2'); scanTo(1); bc('Line two has a gap.');
+      evHide(); n.setReviewStep('Reading line 2'); scanTo(1); bc('Each line gets its evidence, or the reason it failed.');
       if (!await Z(850)) return;
       S.words[1] = 'Not passed'; S.sync(); evShow(1, 'gap', 'Why.', ST.why2);
       if (!await Z(1900)) return;
       // line 3: not passed, and why
-      evHide(); n.setReviewStep('Reading line 3'); scanTo(2); bc('So does line three.');
+      evHide(); n.setReviewStep('Reading line 3'); scanTo(2);
       if (!await Z(850)) return;
       S.words[2] = 'Not passed'; S.sync(); evShow(2, 'gap', 'Why.', ST.why3);
       if (!await Z(1900)) return;
       evHide(); S.scan.style.opacity = 0;
       n.setReviewStep('1 passed. 2 not passed.');
       setCap('One line passed. Two did not.');
-      if (!await Z(1900)) return;                                     // the pause on the verdict
-      n.setReviewStep('Filing what is missing'); bc('It files the missing work.');
+      if (!await Z(3000)) return;                                     // the pause on the verdict
+      n.setReviewStep('Filing what is missing'); bc('It files the missing work.'); dropTurn(true);
       if (!await Z(900)) return;
       var items = [
         { text: ST.t2, row: 2, slot: 1, id: 'OF-42', line: 2 },
@@ -176,17 +191,18 @@
         scanTo(it.row);                                               // the source line lights
         if (!await Z(500)) return;
         var tk = null, w = null;
+        if (it.ask) {
+          var q = mkQuestion(false); S.q = q; q.el.classList.add('vdhide', 'vdshow'); cv.add(q.el, QP.x, QP.y);
+          var p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('class', 'askw vdask'); p.style.opacity = 0;
+          p.setAttribute('d', card ? 'M' + AXX() + ' ' + NB + 'L' + AXX() + ' ' + QP.y : U.curveD(cx, r.y, QP.x, QP.y + 13)); cv.svg.appendChild(p); S.askw = p;
+          S.tkH = tix['OF-41'] ? tix['OF-41'].el.offsetHeight : 80; placeQ(q.el, p);
+        }
         if (!it.ask) { tk = mkTicket(it.slot, it.id, it.text); if (card && !side) { w = vpath(TK[it.slot].x + 106, NB, TK[it.slot].y); w.style.opacity = 0; w.style.transition = 'opacity .6s'; (function (q) { requestAnimationFrame(function () { q.style.opacity = 1; }); })(w); } else { w = cv.wire({ el: n.el, portY: r.y - CARD.y }, tk, {}); w.draw(1100); } }
         ch = el('div', 'vdchip' + (it.ask ? ' ask' : ''), it.text); cv.world.appendChild(ch);
         await fly(ch, cx + 6, r.y, it.ask ? QP.x : TK[it.slot].x, (it.ask ? QP.y : TK[it.slot].y) + 13, 1250, ok);
         if (!ok()) return;
         if (tk) { tk.el.classList.remove('vdhide'); n.setLine(it.line, ['r']); tix[it.id] = tk; }
-        else {
-          n.setQuestionPill(1);
-          var q = mkQuestion(false); S.q = q; cv.add(q.el, QP.x, QP.y);
-          var p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('class', 'askw vdask'); p.style.opacity = 0;
-          p.setAttribute('d', card ? 'M' + AXX() + ' ' + NB + 'L' + AXX() + ' ' + QP.y : U.curveD(cx, r.y, QP.x, QP.y + 13)); cv.svg.appendChild(p); S.askw = p; requestAnimationFrame(function () { p.style.opacity = 1; });
-        }
+        else { n.setQuestionPill(1); S.q.el.classList.remove('vdhide'); requestAnimationFrame(function () { S.askw.style.opacity = 1; }); }
         ch.classList.add('gone');
         if (!await Z(700)) return;
       }
@@ -197,9 +213,12 @@
       if (!await Z(1000)) return;
       S.q.pressSend();
       if (!await Z(500)) return;
-      S.q.el.classList.add('vdleave'); S.askw.style.opacity = 0;
-      if (!await Z(400)) return;
-      S.q.el.parentNode && S.q.el.parentNode.removeChild(S.q.el); n.setQuestionPill(0);
+      if (card && !side) { S.q.answer(ST.pk, { status: 'running' }); placeQ(S.q.el, S.askw); n.setQuestionPill(0); }
+      else {
+        S.q.el.classList.add('vdleave'); S.askw.style.opacity = 0;
+        if (!await Z(400)) return;
+        S.q.el.parentNode && S.q.el.parentNode.removeChild(S.q.el); n.setQuestionPill(0);
+      }
       if (!await Z(600)) return;
       setTurn(2); setCap('Next turn. The new tickets finish.');
       if (!await Z(800)) return;
@@ -219,7 +238,7 @@
       if (!await Z(1100)) return;
       evHide(); S.scan.style.opacity = 0; n.setBadge(null);
       n.setReached('Reached just now'); n.setOpen(true);
-      setCap('All three lines passed. Closed.');
+      setCap(CLOSED);
       if (!await Z(3400)) return;
       cv.el.classList.remove('in');
       if (!await Z(600)) return;

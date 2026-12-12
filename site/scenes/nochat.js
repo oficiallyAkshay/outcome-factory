@@ -75,6 +75,7 @@
     var M, cv, tb, nodes, chats, gen = 0, live = false;
 
     function setCap(t, instant) {
+      t = t.replace(/ (\S+)$/, '\u00a0$1'); // widow fix: the last two words of every caption stay on one line
       if (CARD) { // beat-aligned headline: swap at the beat with a short slide-up
         if (cap.textContent === t) return; cap.textContent = t;
         if (t && !instant && cap.animate && !reduced) cap.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
@@ -289,7 +290,7 @@
         await wait(100); if (!alive()) return;
 
         // 3. each chat window IS its card: one object morphs from chat box to node box
-        old.classList.remove('on'); setCap(CAPS[2]); if (CARD) setTimeout(function () { if (alive()) setCap(CAPS[5]); }, 1100 * SLOW); cv.el.classList.add('on');
+        old.classList.remove('on'); setCap(CAPS[2]); cv.el.classList.add('on'); // each caption holds 3 s or more
         cells.forEach(function (c, i) { flag(c, false); setTimeout(function () { if (alive()) morph(c, NODES[i], i); }, 100 + i * 110 * SLOW); });
         await wait(2750 * SLOW); if (!alive()) return;
         tb.title.style.opacity = 1; bits(true);
@@ -306,7 +307,7 @@
         ];
         var s0 = performance.now();
         for (var i = 0; i < ev.length; i++) { var w = ev[i][0] - (performance.now() - s0); if (w > 0) await wait(w); if (!alive()) return; ev[i][1](); }
-        await wait(400); if (!alive()) return;
+        await wait(1000); if (!alive()) return;
         var q = qcard(), box = cv.askNode(nodes.store, q, { dx: CARD ? -14 : 70 }); cv.setView({ x: CARD ? -130 : 0, y: CARD ? 0 : -40, k: 1 }, 900);
         await wait(600); if (!alive()) return;
         TT('build', 0, [2, 3], 'done'); met('build', 0); TT('build', 1, [0, 1], 'running'); TT('trailer', 0, [1, 2], 'done'); met('trailer', 0); TT('play', 0, [0, 1], 'running');
