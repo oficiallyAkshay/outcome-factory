@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { unstick } from '../src/unstick.mjs';
+import { unstick, namedRepos } from '../src/unstick.mjs';
 import { answer } from '../src/questions.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { schedule, explainer } from '../src/router.mjs';
@@ -230,4 +230,11 @@ test('the question suggests the repository the ticket text names, and each choic
   assert.match(q.choices.find(c => c.label === 'api').description, /repo:api label/);
   assert.match(q.choices.find(c => c.label === 'Drop it').description, /cancelled/);
   assert.match(q.text, /label .* closes this question/);
+});
+
+// A homepage ticket named its repository at the top and mentioned another product's footer further down; the question suggested
+// the footer's repository because it came first in the config list (2026-12-12). The one named first in the text leads.
+test('the repository a ticket names first leads its repository question', () => {
+  const t = { title: 'The homepage scene', body: 'Repository: outcome-factory-engine, site/\n\n* The Footfall footer takes its colours from the page.' };
+  assert.deepEqual(namedRepos(t, ['footfall', 'outcome-factory-app', 'outcome-factory-engine']), ['outcome-factory-engine', 'footfall']);
 });
