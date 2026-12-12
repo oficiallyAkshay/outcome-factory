@@ -111,6 +111,23 @@ export function reportData(db, ticket) {
 
 // Check the agent's report and save it. A bad one goes back to the agent with each reason while a redo is left (the step's
 // onFail); after that an alarm says why and nothing is saved.
+// A list of texts (a short report's done and left, a line's changes) given as objects is read as their text: OSS-2423 and OSS-2426
+// were sent back for "$.done[0]: expected string, got object" (2026-12-12). The text is the object's text, title, line, what or
+// summary, else its string values joined. An object with no text is left for the check to refuse.
+const TEXT_KEYS = ['text', 'title', 'line', 'what', 'summary'];
+const asText = x => {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return x;
+  for (const k of TEXT_KEYS) if (typeof x[k] === 'string' && x[k].trim()) return x[k];
+  const all = Object.values(x).filter(v => typeof v === 'string' && v.trim());
+  return all.length ? all.join(': ') : x;
+};
+const mendList = (o, k) => { if (o && Array.isArray(o[k])) o[k] = o[k].map(asText); };
+export function mendTexts(r) {
+  mendList(r, 'done'); mendList(r, 'left');
+  for (const l of Array.isArray(r?.lines) ? r.lines : []) mendList(l, 'changes');
+  return r;
+}
+
 export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
   const want = outputs.data ?? {};
   const r = outputs[step.from ?? 'report']?.report;
@@ -121,6 +138,7 @@ export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
   else if (r.kind === 'full' && !(r.impact?.length > 0)) errors = ['$.report.impact: a full report gives at least one impact measure'];
   else {
     try {
+      mendTexts(r);
       db.saveReport(r);
       db.clearAlarm(`report:${ticket.id}`);
       return { saved: true, kind: r.kind };
