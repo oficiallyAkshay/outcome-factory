@@ -61,6 +61,33 @@ test('Try again reruns the step with the owner note; Drop it stops the ticket', 
   assert.equal(db.openQuestion('A-3'), null, 'no second question');
 });
 
+test('typed words drop the work only when they are the whole Drop it label; other words are a try that keeps them', async () => {
+  const db = open(':memory:');
+  const told = [];
+  const agent = { run: async ({ instructions }) => { told.push(instructions); throw failedWith(); } };
+  const said = async (id, text) => {
+    const run = start(db, id, build);
+    await executeRun(db, run, { runbooks: { build }, adapters: { agent } });
+    assert.ok(answer(db, id, { round: db.openQuestion(id).round, text }));
+    again(db, run);
+    const calls = told.length;
+    const res = await executeRun(db, run, { runbooks: { build }, adapters: { agent } });
+    return { ...res, ran: told.length - calls };
+  };
+  const words = 'Please do not drop it, try the other branch';
+  const tried = await said('T-1', words);
+  assert.notEqual(db.ticket('T-1').stage, 'stopped', 'his words are not Drop it');
+  assert.ok(tried.ran > 0, 'the step runs again');
+  assert.ok(told.at(-1).some(i => i.includes(words)), 'the agent gets his words');
+  assert.equal(tried.state, 'waiting', JSON.stringify(tried));
+  for (const [id, text] of [['T-2', 'Drop it'], ['T-3', 'drop it.']]) {
+    const dropped = await said(id, text);
+    assert.equal(dropped.state, 'failed', text);
+    assert.equal(dropped.ran, 0, `${text} runs nothing`);
+    assert.equal(db.ticket(id).stage, 'stopped', text);
+  }
+});
+
 test('a failed result without what was tried or a recommendation is asked for once, then still asked as a question', async () => {
   const db = open(':memory:');
   const run = start(db, 'A-4', build);

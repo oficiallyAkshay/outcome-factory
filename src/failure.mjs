@@ -71,6 +71,9 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
 // The joined question that is still open: the run waits on it.
 export const waitsOnJoin = (db, out) => !!out?.joins && db.openQuestion(out.joins.ticket)?.round === out.joins.round;
 
+// Typed words name a choice only when they are that whole label, case and end punctuation aside: "Please do not drop it" is a try.
+const typedLabel = (question, text) => choiceOf(question, { text: String(text ?? '').trim().replace(/[\s.!?,;:]+$/u, '') });
+
 // The owner's answer to a failure: null while it waits, { drop: true }, or { again: true }. A question that closed with no answer
 // (the other ticket was cancelled) asks again on this ticket: { ask: true }. Only "Drop it" with no other choice drops the work;
 // any other answer is a try with his words.
@@ -80,7 +83,7 @@ export function failureAnswer(db, ticket, out) {
   const a = db.entries(where.ticket, 'answer').find(x => x.round === where.round);
   if (!a) return out.joins && !waitsOnJoin(db, out) ? { ask: true } : null;
   const body = q?.body ?? {};
-  const choice = choiceOf(body, a.body) ?? (() => { const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' ')); return found.length === 1 ? found[0] : null; })();
+  const choice = choiceOf(body, a.body) ?? typedLabel(body, a.body?.text) ?? (() => { const { found } = takeLabels(body, a.body?.choice ?? ''); return found.length === 1 ? found[0] : null; })();
   return { [choice === DROP ? 'drop' : 'again']: true, words: wordsOf(body, a.body), choice, where };
 }
 
