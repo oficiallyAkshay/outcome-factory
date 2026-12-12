@@ -10,7 +10,7 @@
 // note ("No note:") and stays in docs/changelog.md. The picture is the drawn .svg (or, on a note whose motion failed, its
 // still); a motion is no picture, as a picture never moves. The steps are the in-app walkthrough. An entry of an older feed
 // is carried in today's shape (currentNote in src/update.mjs), then rewritten by scripts/note-rewrites.json: a rewrite keyed
-// by an entry's version and old line gives it a title and sentence (and may give it a picture and steps), or drops it (a repeat, a note about the notes or the
+// by an entry's version and old line (or, once applied, its sentence or title) gives it a title and sentence (and may give it a picture and steps), or drops it (a repeat, a note about the notes or the
 // changelog, a change only a developer feels). A new app note recorded with no title takes one from a rewrite keyed by its app
 // pull request number; one with neither is left out of the feed with a warning (warning) on the release run, so the
 // release still publishes. A rewrite's picture is a committed .svg (the benchmark drawings in docs/design/illustrations/): the
@@ -62,9 +62,14 @@ const same = (a, b) => a.sentence === b.sentence || (a.title && b.title && a.tit
 const once = entries => entries.filter((e, i) => !entries.slice(i + 1).some(o => same(o, e)));
 // An entry after its rewrite (null when the rewrite drops it). rewrites: [{ version | app, line, title?, sentence?, picture?,
 // steps?, drop? }]: a carried entry is keyed by its version, a new app note (its version not yet known) by its app pull
-// request number. A picture here is a committed path; buildRelease uploads it and links the asset.
+// request number. A carried entry a release already rewrote holds the rewrite's sentence or title, not its old line, so it
+// matches on any of the three, and a carried app note matches its app rewrite the same way: a later edit to a rewrite (a
+// picture, steps, a drop) still reaches it. A drop keeps the title it gave for that match. A picture here is a committed
+// path; buildRelease uploads it and links the asset, on every release that carries the entry.
+const lower = s => s?.toLowerCase();
 export function rewritten(e, rewrites = REWRITES, app = null) {
-  const r = rewrites.find(w => (app === null ? w.version === e.version : w.app === app) && w.line === e.sentence);
+  const r = rewrites.find(w => (app === null ? (w.app === undefined ? w.version === e.version : w.version === undefined) : w.app === app)
+    && (w.line === e.sentence || (w.sentence && w.sentence === e.sentence) || (w.title && lower(w.title) === lower(e.title))));
   if (!r) return e;
   if (r.drop) return null;
   return { ...e, ...(r.title && { title: r.title }), ...(r.sentence && { sentence: r.sentence }), ...(r.picture && { picture: r.picture }),
