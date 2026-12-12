@@ -3,7 +3,7 @@
 // or the run itself broke (a crash, a timeout, an unreadable reply, short faults used up). Outages and rate limits never reach
 // here: they keep waiting (src/runner.mjs, holdTransient). The same break on several tickets makes one question; the other
 // runs wait on it and take its answer.
-import { ask, titleBody, post, choiceOf, takeLabels, wordsOf } from './questions.mjs';
+import { ask, titleBody, post, choiceOf, wordsOf } from './questions.mjs';
 
 export const TRY = 'Try again', DROP = 'Drop it';
 
@@ -15,8 +15,8 @@ export function failureQuestion({ error, failed }) {
     quoted: true,
     ...titleBody(`The agent could not finish this: ${failed.reason || error}`, 'The agent could not finish this step. Try again, or drop it?'),
     choices: [
-      { label: TRY, description: 'The agent runs this step again. A note you add here goes to it.' },
-      { label: DROP, description: 'Work on this ticket stops, and the ticket is marked Canceled.' },
+      { label: TRY, description: 'The ticket runs this step again with your note. Its work continues.' },
+      { label: DROP, description: 'The ticket closes as Canceled. Its work stops, and you must reopen it to continue.' },
     ],
     suggestion: failed.suggestion || TRY,
     evidence: [`Tried: ${failed.tried || 'the agent did not say'}`, `Recommends: ${failed.suggestion || 'the agent did not say'}`],
@@ -25,8 +25,8 @@ export function failureQuestion({ error, failed }) {
     quoted: true,
     ...titleBody(`This keeps breaking: ${String(error).slice(0, 500)}`, 'This step keeps breaking. Try again, or drop it?'),
     choices: [
-      { label: TRY, description: 'The step runs again from the start, with its retries counted again. A note you add here goes to the agent.' },
-      { label: DROP, description: 'Work on this ticket stops, and the ticket is marked Canceled.' },
+      { label: TRY, description: 'The ticket runs this step again from the start with your note. Its work continues.' },
+      { label: DROP, description: 'The ticket closes as Canceled. Its work stops, and you must reopen it to continue.' },
     ],
     suggestion: `${TRY} once the cause is fixed`,
     evidence: [String(error).slice(0, 2000)],
@@ -71,11 +71,11 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
 // The joined question that is still open: the run waits on it.
 export const waitsOnJoin = (db, out) => !!out?.joins && db.openQuestion(out.joins.ticket)?.round === out.joins.round;
 
-// Typed words name a choice only when they are that whole label, case and end punctuation aside: "Please do not drop it" is a try.
-const typedLabel = (question, text) => choiceOf(question, { text: String(text ?? '').trim().replace(/[\s.!?,;:]+$/u, '') });
+// Words name a choice only when they are that whole label, case and end punctuation aside: "Please do not drop it" is a try.
+const wholeLabel = (question, words) => choiceOf(question, { text: String(words ?? '').trim().replace(/[\s.!?,;:]+$/u, '') });
 
 // The owner's answer to a failure: null while it waits, { drop: true }, or { again: true }. A question that closed with no answer
-// (the other ticket was cancelled) asks again on this ticket: { ask: true }. Only "Drop it" with no other choice drops the work;
+// (the other ticket was cancelled) asks again on this ticket: { ask: true }. Only an answer that is the whole "Drop it" label drops the work;
 // any other answer is a try with his words.
 export function failureAnswer(db, ticket, out) {
   const where = out.joins ?? { ticket, round: out.asked };
@@ -83,7 +83,7 @@ export function failureAnswer(db, ticket, out) {
   const a = db.entries(where.ticket, 'answer').find(x => x.round === where.round);
   if (!a) return out.joins && !waitsOnJoin(db, out) ? { ask: true } : null;
   const body = q?.body ?? {};
-  const choice = choiceOf(body, a.body) ?? typedLabel(body, a.body?.text) ?? (() => { const { found } = takeLabels(body, a.body?.choice ?? ''); return found.length === 1 ? found[0] : null; })();
+  const choice = choiceOf(body, a.body) ?? wholeLabel(body, a.body?.choice) ?? wholeLabel(body, a.body?.text);
   return { [choice === DROP ? 'drop' : 'again']: true, words: wordsOf(body, a.body), choice, where };
 }
 

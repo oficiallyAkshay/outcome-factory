@@ -88,6 +88,34 @@ test('typed words drop the work only when they are the whole Drop it label; othe
   }
 });
 
+test('an answer of Please do not drop it, try the other branch is a try even when it comes in as the choice; the picked Drop it still drops', async () => {
+  const db = open(':memory:');
+  const agent = { run: async () => { throw failedWith(); } };
+  const said = async (id, choice) => {
+    const run = start(db, id, build);
+    await executeRun(db, run, { runbooks: { build }, adapters: { agent } });
+    assert.ok(answer(db, id, { round: db.openQuestion(id).round, choice }));
+    again(db, run);
+    return executeRun(db, run, { runbooks: { build }, adapters: { agent } });
+  };
+  const tried = await said('P-1', 'Please do not drop it, try the other branch');
+  assert.equal(tried.state, 'waiting', JSON.stringify(tried));
+  assert.notEqual(db.ticket('P-1').stage, 'stopped', 'words with drop it inside are not Drop it');
+  for (const [id, choice] of [['P-2', 'Drop it'], ['P-3', 'drop it!']]) {
+    assert.equal((await said(id, choice)).state, 'failed', choice);
+    assert.equal(db.ticket(id).stage, 'stopped', choice);
+  }
+});
+
+test('the Try again and Drop it choices say what happens to the ticket and its work', async () => {
+  const { failureQuestion } = await import('../src/failure.mjs');
+  for (const q of [failureQuestion({ error: 'x', failed: { reason: 'x' } }), failureQuestion({ error: 'x' })]) {
+    const [tryIt, drop] = q.choices;
+    assert.match(tryIt.description, /^The ticket runs .* again .*\. Its work continues\.$/);
+    assert.equal(drop.description, 'The ticket closes as Canceled. Its work stops, and you must reopen it to continue.');
+  }
+});
+
 test('a failed result without what was tried or a recommendation is asked for once, then still asked as a question', async () => {
   const db = open(':memory:');
   const run = start(db, 'A-4', build);
