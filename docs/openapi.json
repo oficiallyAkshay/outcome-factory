@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.13",
+    "version": "0.9.14",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2801,11 +2801,11 @@
         "parameters": [{ "name": "since", "in": "query", "required": false, "description": "A version such as 1.4.0 (a leading v is allowed): only entries of newer versions come back. Without it, every entry.", "schema": { "type": "string", "pattern": "^v?\\d+\\.\\d+\\.\\d+$" } }],
         "responses": {
           "200": { "description": "The entries, newest first. Empty when there is no release or the release has no feed.", "content": { "application/json": { "schema": { "type": "object", "required": ["entries"], "properties": {
-            "entries": { "type": "array", "items": { "type": "object", "required": ["version", "date", "line", "audience", "media"], "properties": {
+            "entries": { "type": "array", "items": { "type": "object", "required": ["version", "date", "line", "media"], "properties": {
               "version": { "type": "string", "description": "The release that first shipped the change." },
               "date": { "type": "string", "description": "The release date, YYYY-MM-DD." },
-              "line": { "type": "string", "description": "The note: the new power, in one line." },
-              "audience": { "type": "string", "enum": ["app", "developer"], "description": "app for a change in the app, developer for one in the engine." },
+              "title": { "type": "string", "description": "2 to 6 words on what the user can now do. Absent on a note from before titles." },
+              "line": { "type": "string", "description": "The note: one sentence on what the user can now do." },
               "media": { "type": "object", "required": ["kind"], "description": "A motion or still of the change, or none.", "properties": {
                 "kind": { "type": "string", "enum": ["motion", "still", "none"] },
                 "url": { "type": "string", "description": "An https link to the file; absent when kind is none." } } } } } } } } } } },

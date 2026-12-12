@@ -174,12 +174,13 @@ test('while npm installs, the serving process keeps running its timers', async (
   assert.ok(ticks >= 10, `the timer fired ${ticks} times while npm ran`);
 });
 
-test('the notes feed is read from the newest release, checked against its schema, and cut to the versions after since, newest first', async () => {
+test('the notes feed is read from the newest release, stripped of the old audience, checked against its schema, and cut to the versions after since, newest first', async () => {
   const e = (version, line, audience = 'app') => ({ version, date: '2026-12-10', line, audience, media: { kind: 'none' } });
   const feed = { entries: [e('0.10.0', 'Export a board as CSV'), e('0.10.0', 'Serve notes', 'developer'), e('0.9.0', 'Pick a lane'), e('0.2.0', 'Old')] };
   let asked = null;
   const got = await notesFeed({ repo: 'o/r', fetchImpl: async url => (asked = url, { ok: true, status: 200, json: async () => feed }) });
   assert.equal(asked, 'https://github.com/o/r/releases/latest/download/notes.json');
+  assert.ok(got.entries.every(x => !('audience' in x)), 'a feed released before titles loses its audience, so no App or Developer split is served');
   assert.deepEqual(notesSince(got, '0.9.0').map(x => x.line), ['Export a board as CSV', 'Serve notes'], 'only newer versions, in feed order');
   assert.deepEqual(notesSince(got, 'v0.1.0').map(x => x.version), ['0.10.0', '0.10.0', '0.9.0', '0.2.0'], '0.10 is newer than 0.9');
   assert.equal(notesSince(got).length, 4);

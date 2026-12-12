@@ -35,7 +35,7 @@ The HTTP API is in [docs/api.md](../docs/api.md), with the full contract in [doc
 
 1. Branch from main.
 2. `npm test` must pass, and `node scripts/leak-scan.mjs` must print a clean scan.
-3. Open a pull request with one line `Kind: feature` (it gives an app user or a developer using the public API more power) or `Kind: fix` (fixes and internal work). The `gate` check must be green before it merges; it fails a pull request with no kind. A feature also needs its note: `Note: <one line>` and `Motion: <a .gif, .mp4, .webm or .mov of it working>`, or `Still: <a picture>` and `Motion failed: <the reason>` (see [the release guide](../docs/guides/release.md)).
+3. Open a pull request with one line `Kind: feature` (it gives an app user or a developer using the public API more power) or `Kind: fix` (fixes and internal work). The `gate` check must be green before it merges; it fails a pull request with no kind. A feature also needs its note: `Title: <2 to 6 words>`, `Note: <one sentence>` and `Motion: <a .gif, .mp4, .webm or .mov of it working>`, or `Still: <a picture>` and `Motion failed: <the reason>` (see [the release guide](../docs/guides/release.md)).
 
 ## Repository workflows
 

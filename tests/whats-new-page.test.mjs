@@ -45,8 +45,19 @@ test('with reduced motion on, every note shows a still: no video plays and each 
 
 test('note text is escaped, a note with no media gets no picture, and an empty feed says so', () => {
   assert.match(render(feed), /for each screen &lt;b&gt;\./);
-  const none = render({ entries: [{ version: '0.5.0', date: '2026-12-12', line: 'x', audience: 'developer', media: { kind: 'none' } }] });
+  const none = render({ entries: [{ version: '0.5.0', date: '2026-12-12', line: 'x', media: { kind: 'none' } }] });
   assert.match(none, /<div class="wn-thumb wn-none"><\/div>/);
-  assert.match(none, /For developers/);
   assert.match(render({ entries: [] }), /No notes yet\./);
+});
+
+test('each note shows its title and sentence, with no App or Developers split and no Added tag', () => {
+  const html = render(feed);
+  assert.match(rows(html)[1], /<h3 class="wn-name">Try a failed run again<\/h3><p class="wn-line">A failed run asks you first/);
+  assert.match(render({ entries: [{ version: '0.5.0', date: '2026-12-12', title: 'A <b> title', line: 'x', media: { kind: 'none' } }] }), /<h3 class="wn-name">A &lt;b&gt; title<\/h3>/);
+  assert.doesNotMatch(render({ entries: [{ version: '0.5.0', date: '2026-12-12', line: 'x', media: { kind: 'none' } }] }), /wn-name/, 'an older note with no title shows its sentence only');
+  // The page reads the same with an older feed that still carries an audience.
+  const older = render({ entries: feed.entries.map((e, i) => ({ ...e, audience: i % 2 ? 'developer' : 'app' })) });
+  const page = [readFileSync(new URL('../site/whats-new.js', import.meta.url), 'utf8'), readFileSync(new URL('../site/whats-new.html', import.meta.url), 'utf8'),
+    readFileSync(new URL('../site/whats-new.css', import.meta.url), 'utf8'), html, older].join('\n');
+  for (const word of [/In the app/, /For developers/, /\bDevelopers?\b/, /\bAdded\b/, /audience/, /wn-where/]) assert.doesNotMatch(page, word);
 });

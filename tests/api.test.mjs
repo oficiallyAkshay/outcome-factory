@@ -1182,7 +1182,7 @@ test('POST /api/engine/restart answers 202 before it asks the engine to restart,
 });
 
 test('GET /api/notes serves the feed entries newer than since, newest first, and refuses a since that is no version', async () => {
-  const e = (version, line) => ({ version, date: '2026-12-10', line, audience: 'app', media: { kind: 'none' } });
+  const e = (version, line) => ({ version, date: '2026-12-10', title: `${line} note`, line, media: { kind: 'none' } });
   let feed = { entries: [e('0.11.0', 'Newest'), e('0.10.0', 'Newer'), e('0.9.0', 'Seen')] };
   const updates = { status: async () => ({}), run: async () => ({}), setAuto: () => true, notes: async () => { if (!feed) throw new Error('offline'); return feed; } };
   const { srv, base } = await serve(open(), { updates });

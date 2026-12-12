@@ -1,37 +1,39 @@
-// A pull request marked feature carries its note: one line, plus a motion of the change working, or a still with the
+// A pull request marked feature carries its note: a title of 2 to 6 words and one sentence, plus a motion of the change working, or a still with the
 // reason the motion failed. The gate check fails a feature without it; a fix needs nothing. The release reads it by pull request.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 import { noteOf, noteGap } from '../scripts/pr-kind.mjs';
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
-const gate = body => {
-  try { return { code: 0, out: execFileSync('node', ['scripts/pr-kind.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, PR_BODY: body }, encoding: 'utf8', stdio: 'pipe' }) }; }
+const gate = (body, env = {}) => {
+  try { return { code: 0, out: execFileSync('node', ['scripts/pr-kind.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, PR_BODY: body, ...env }, encoding: 'utf8', stdio: 'pipe' }) }; }
   catch (e) { return { code: e.status, out: String(e.stderr) }; }
 };
 
 test('the note is read from the description: one line, its motion, or its still and the reason the motion failed', () => {
-  assert.deepEqual(noteOf('Closes T-1\n\nNote: Export a board as CSV\nMotion: .github/notes/export.gif\nKind: feature'),
-    { note: 'Export a board as CSV', motion: '.github/notes/export.gif', still: null, reason: null });
+  assert.deepEqual(noteOf('Closes T-1\n\nTitle: Export a board\nNote: Export a board as CSV\nMotion: .github/notes/export.gif\nKind: feature'),
+    { title: 'Export a board', note: 'Export a board as CSV', motion: '.github/notes/export.gif', still: null, reason: null, none: null });
   assert.deepEqual(noteOf('Note: Export\r\nStill: https://example.com/a.png\r\nMotion failed: no display on the build machine\r\n'),
-    { note: 'Export', motion: null, still: 'https://example.com/a.png', reason: 'no display on the build machine' });
-  assert.deepEqual(noteOf('nothing here'), { note: null, motion: null, still: null, reason: null });
+    { title: null, note: 'Export', motion: null, still: 'https://example.com/a.png', reason: 'no display on the build machine', none: null });
+  assert.deepEqual(noteOf('nothing here'), { title: null, note: null, motion: null, still: null, reason: null, none: null });
 });
 
 test('a feature with no note, or with a note but no motion and no still with a reason, fails the gate check', () => {
   const cases = {
     'no note': 'Closes T-1\n\nKind: feature',
-    'note, nothing else': 'Note: Export a board as CSV\nKind: feature',
+    'note, nothing else': 'Title: Export a board\nNote: Export a board as CSV\nKind: feature',
     'motion, no note': 'Motion: .github/notes/export.gif\nKind: feature',
-    'still with no reason': 'Note: Export a board as CSV\nStill: .github/notes/export.png\nKind: feature',
-    'reason with no still': 'Note: Export a board as CSV\nMotion failed: no display\nKind: feature',
-    'motion that is a picture': 'Note: Export a board as CSV\nMotion: .github/notes/export.png\nKind: feature',
-    'still that is a text file': 'Note: Export\nStill: notes.txt\nMotion failed: no display\nKind: feature',
+    'still with no reason': 'Title: Export a board\nNote: Export a board as CSV\nStill: .github/notes/export.png\nKind: feature',
+    'reason with no still': 'Title: Export a board\nNote: Export a board as CSV\nMotion failed: no display\nKind: feature',
+    'motion that is a picture': 'Title: Export a board\nNote: Export a board as CSV\nMotion: .github/notes/export.png\nKind: feature',
+    'still that is a text file': 'Title: Export a board\nNote: Export\nStill: notes.txt\nMotion failed: no display\nKind: feature',
     'two notes': 'Note: one\nNote: two\nMotion: a.gif\nKind: feature',
     'the template left as it is': read('.github/pull_request_template.md').replace('Kind: fix\n', ''),
   };
@@ -44,10 +46,10 @@ test('a feature with no note, or with a note but no motion and no still with a r
 });
 
 test('a feature with its note and motion, or its note, still and reason, passes', () => {
-  for (const body of ['Note: Export a board as CSV\nMotion: .github/notes/export.gif\nKind: feature',
-    'Note: Export a board as CSV\nMotion: https://github.com/o/r/assets/1/export.mp4\nKind: feature',
-    'Note: Export a board as CSV\nStill: .github/notes/export.png\nMotion failed: the recorder has no display on the build machine\nKind: feature',
-    read('.github/pull_request_template.md').replace('Kind: fix\n', '') + '\nNote: Export a board as CSV\nMotion: .github/notes/export.gif\n']) {
+  for (const body of ['Title: Export a board\nNote: Export a board as CSV\nMotion: .github/notes/export.gif\nKind: feature',
+    'Title: Export a board\nNote: Export a board as CSV\nMotion: https://github.com/o/r/assets/1/export.mp4\nKind: feature',
+    'Title: Export a board\nNote: Export a board as CSV\nStill: .github/notes/export.png\nMotion failed: the recorder has no display on the build machine\nKind: feature',
+    read('.github/pull_request_template.md').replace('Kind: fix\n', '') + '\nTitle: Export a board\nNote: Export a board as CSV\nMotion: .github/notes/export.gif\n']) {
     assert.equal(noteGap(body), null, body);
     assert.deepEqual(gate(body), { code: 0, out: 'kind: feature\n' });
   }
@@ -69,8 +71,8 @@ test('the build result carries the note and the engine writes it into the featur
   let body;
   const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/12'; } } });
   await code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), step: {},
-    outputs: { make: { status: 'done', result: 'r', prKind: 'feature', note: 'Export a board as CSV', motion: '.github/notes/export.gif' } } });
-  assert.match(body, /\nNote: Export a board as CSV\nMotion: \.github\/notes\/export\.gif\n/);
+    outputs: { make: { status: 'done', result: 'r', prKind: 'feature', title: 'Export a board', note: 'Export a board as CSV', motion: '.github/notes/export.gif' } } });
+  assert.match(body, /\nTitle: Export a board\nNote: Export a board as CSV\nMotion: \.github\/notes\/export\.gif\n/);
   assert.equal(noteGap(body), null, 'the pull request the engine opens passes the gate check');
 });
 
@@ -84,7 +86,7 @@ test('the build runbook tells the agent to write the note and capture the motion
 
 test('a note that breaks the plain-writing guide fails the gate check, naming the rule it breaks', async () => {
   const { noteFaults } = await import('../scripts/plain-note.mjs');
-  const body = note => `Note: ${note}\nMotion: .github/notes/export.gif\nKind: feature`;
+  const body = note => `Title: Export a board\nNote: ${note}\nMotion: .github/notes/export.gif\nKind: feature`;
   const twoSentences = 'Export a board as CSV. It opens in any spreadsheet.';
   assert.deepEqual(noteFaults(twoSentences, []), ['Rule 1, one sentence: the note has 2 sentences.']);
   let r = gate(body(twoSentences));
@@ -108,7 +110,7 @@ test('a plain one-line note passes; a dot inside a version or file name ends no 
   const { noteFaults } = await import('../scripts/plain-note.mjs');
   for (const note of ['Export a board as CSV', 'Export a board as CSV.', 'Open v1.2 boards and attach a.gif files to a card'])
     assert.deepEqual(noteFaults(note, ['zorblax']), [], note);
-  assert.deepEqual(gate('Note: Export a board as CSV\nMotion: .github/notes/export.gif\nKind: feature'), { code: 0, out: 'kind: feature\n' });
+  assert.deepEqual(gate('Title: Export a board\nNote: Export a board as CSV\nMotion: .github/notes/export.gif\nKind: feature'), { code: 0, out: 'kind: feature\n' });
 });
 
 test('the plain-writing guide is public, in docs/, and lists the rules the check names', () => {
@@ -134,9 +136,74 @@ test('the note step fails "Improves your workflow." as vague and passes a specif
   assert.match(vagueNote('Improves your workflow.'), /^Rule 7, says what changes/);
   assert.equal(vagueNote('Export a board as CSV'), null);
   assert.deepEqual(noteFaults('Improves your workflow.', []), [vagueNote('Improves your workflow.')]);
-  const r = gate('Note: Improves your workflow.\nMotion: .github/notes/export.gif\nKind: feature');
+  const r = gate('Title: Export a board\nNote: Improves your workflow.\nMotion: .github/notes/export.gif\nKind: feature');
   assert.equal(r.code, 1);
   assert.match(r.out, /Rule 7, says what changes/);
-  assert.deepEqual(gate('Note: Export a board as CSV\nMotion: .github/notes/export.gif\nKind: feature'), { code: 0, out: 'kind: feature\n' });
+  assert.deepEqual(gate('Title: Export a board\nNote: Export a board as CSV\nMotion: .github/notes/export.gif\nKind: feature'), { code: 0, out: 'kind: feature\n' });
   assert.match(read('docs/plain-writing.md'), /\*\*Says what changes\*\*/);
+});
+
+// The release note guide (docs/design/illustrations.md): a title of 2 to 6 words, no note about What's new, no repeats, and
+// no note on a change only a developer feels.
+const feature = (title, note = 'Export a board as CSV from its menu') =>
+  `${title === null ? '' : `Title: ${title}\n`}Note: ${note}\nMotion: .github/notes/export.gif\nKind: feature`;
+
+test('the note check refuses a feature with no title', () => {
+  assert.match(noteGap(feature(null)), /Rule 8, a title: the note has no title/);
+  const r = gate(feature(null));
+  assert.equal(r.code, 1);
+  assert.match(r.out, /Rule 8, a title/);
+});
+
+test('the note check refuses a title of 7 words, and of 1, and passes 2 and 6', () => {
+  assert.match(noteGap(feature('Export any board you own as CSV')), /Rule 8, a title: the title has 7 words; it needs 2 to 6/);
+  assert.match(noteGap(feature('Export')), /the title has 1 word;/);
+  assert.equal(gate(feature('Export any board you own as CSV')).code, 1);
+  assert.equal(noteGap(feature('Export boards')), null);
+  assert.equal(noteGap(feature('Export any board as a CSV')), null);
+});
+
+test("the note check refuses a note about What's new itself", () => {
+  assert.match(noteGap(feature("See what's new", 'Open a page that lists every new power')), /Rule 9, not about What's new: the title/);
+  assert.match(noteGap(feature('Find new powers', "Open What's new from the menu to see every change")), /Rule 9, not about What's new: the note/);
+  assert.match(noteGap(feature('Read every change', 'Read the release notes in the app')), /Rule 9/);
+  assert.equal(gate(feature("See what's new")).code, 1);
+});
+
+test('the note check refuses a title the notes feed already holds, in any case, read from NOTES_FEED in the gate', () => {
+  const taken = ['Export a board', 'Pick a theme'];
+  assert.match(noteGap(feature('export a board.'), { taken }), /Rule 10, no repeats: the notes feed already has the title "export a board\."/);
+  assert.equal(noteGap(feature('Export a lane'), { taken }), null);
+  const dir = mkdtempSync(join(tmpdir(), 'feed-'));
+  const path = join(dir, 'notes.json');
+  writeFileSync(path, JSON.stringify({ entries: [{ version: '0.5.0', date: '2026-12-11', title: 'Export a board', line: 'x', media: { kind: 'none' } }, { version: '0.4.0', date: '2026-12-10', line: 'Older note with no title', media: { kind: 'none' } }] }));
+  const r = gate(feature('Export a board'), { NOTES_FEED: path });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /Rule 10, no repeats/);
+  assert.deepEqual(gate(feature('Export a lane'), { NOTES_FEED: path }), { code: 0, out: 'kind: feature\n' });
+  assert.deepEqual(gate(feature('Export a board'), { NOTES_FEED: join(dir, 'none.json') }), { code: 0, out: 'kind: feature\n' }, 'no feed yet: nothing to repeat');
+});
+
+test('the note check refuses a note on a change only a developer feels; that feature says "No note:" and passes with nothing else', () => {
+  for (const note of ['`GET /api/stats` gives totals of tickets and runs', 'A new API route lists every run', 'Read the runs from /api/runs',
+    'The CLI prints each run on its own line', 'The result schema takes a title'])
+    assert.match(noteGap(feature('List the runs', note)) ?? '', /Rule 11, felt by a user/, note);
+  assert.equal(noteGap('Kind: feature\nNo note: a new API route; only a developer feels it'), null);
+  assert.deepEqual(gate('Kind: feature\nNo note: a new API route; only a developer feels it'), { code: 0, out: 'kind: feature\n' });
+  assert.match(noteGap('Kind: feature\nNo note: x\nNote: Read the runs from /api/runs\nMotion: a.gif'), /Rule/, 'a note given beside "No note" is still checked');
+});
+
+test('the engine writes the title, and "No note" for a developer-only feature, into the pull request it opens', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-2', source: 'local', job: 'build', title: 'Add a route' });
+  db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build' });
+  let body;
+  const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/13'; } } });
+  await code['github.pr.open']({ db, run: 'T-2#1', ticket: db.ticket('T-2'), step: {},
+    outputs: { make: { status: 'done', result: 'r', prKind: 'feature', noNote: 'a new API route' } } });
+  assert.match(body, /\nNo note: a new API route\n\nKind: feature$/);
+  assert.equal(noteGap(body), null);
+  assert.equal(parseResult('RESULT: {"status":"done","result":"r","prKind":"feature","title":"Export a board","note":"Export a board as CSV","motion":"a.gif"}').title, 'Export a board');
+  assert.match(CONTRACT, /"title" \(2 to 6 words/);
+  assert.match(CONTRACT, /"noNote"/);
 });

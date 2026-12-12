@@ -6,8 +6,8 @@
 // releases/latest/download/notes.json always serves it. Each release carries the feed of the release before it over, with
 // its own notes on top; a patch release (no feature) adds nothing. A motion or still committed in a pull request is uploaded
 // as an asset of the release and the feed links that asset: the motion files live in releases, never in the feed's git.
-// Each entry's audience is "app" for an app pull request and "developer" for one here, unless the body has a line
-// "Audience: app" or "Audience: developer".
+// Each entry is the note's title and its sentence (line), with no audience: a change only a developer feels has no note
+// ("No note:") and stays in docs/changelog.md. An entry of an older feed loses the audience it was saved with.
 // The app repository is private: on each merged feature its workflow records the note here as an annotated tag, the ref
 // refs/app-notes/<merged at>-<number> (merged at as 20261211T031254Z), whose message holds the same lines (a motion as a link).
 // Usage (the release workflow): node scripts/release-notes.mjs --repo <owner/name> --version <x.y.z> [tag ...]
@@ -23,7 +23,6 @@ import { validate } from '../src/schema.mjs';
 
 export const FEED = 'notes.json';
 const LINK = /^https:\/\//;
-const audienceOf = body => /^[ \t]*Audience:[ \t]*(app|developer)[ \t]*\r?$/im.exec(String(body ?? ''))?.[1].toLowerCase() ?? null;
 
 // The feed entry of one merged pull request ({ number, merged_at, body }), or null when it is no feature or has no note.
 // from: 'engine' or 'app'. asset: { path, name } when a file committed here must be uploaded for the entry's link.
@@ -39,16 +38,19 @@ export function noteEntry(pr, { version, date, from, download }) {
     asset = { path: pick[1].replace(/^\.?\//, ''), name };
     media = { kind: pick[0], url: `${download}/${name}` };
   }
-  const entry = { version, date, line: n.note, audience: audienceOf(pr.body) ?? (from === 'app' ? 'app' : 'developer'), media };
+  const entry = { version, date, ...(n.title ? { title: n.title } : {}), line: n.note, media };
   return { entry, asset, merged: pr.merged_at };
 }
 
 // The release text and the new feed. pulls and appPulls: the pull requests merged since the newest tag. feed: the feed of
 // the release before (null for none). exists(path): whether a committed file is in this checkout.
-// A line the feed already holds keeps only its oldest entry, the release that shipped it (v0.8.0 and v0.10.0 repeated one).
-const once = entries => entries.filter((e, i) => !entries.slice(i + 1).some(o => o.line === e.line));
+// A title or line the feed already holds keeps only its oldest entry, the release that shipped it (v0.8.0 and v0.10.0
+// repeated one).
+const same = (a, b) => a.line === b.line || (a.title && b.title && a.title.toLowerCase() === b.title.toLowerCase());
+const once = entries => entries.filter((e, i) => !entries.slice(i + 1).some(o => same(o, e)));
+const bare = ({ audience, ...e }) => e;
 export function buildRelease({ repo, version, date, pulls = [], appPulls = [], feed = null, exists = () => true }) {
-  const before = { entries: once(feed?.entries ?? []) };
+  const before = { entries: once((feed?.entries ?? []).map(bare)) };
   if (!/^\d+\.\d+\.0$/.test(version)) return { text: '', feed: before, assets: [] }; // a patch release: no feature, no note
   const download = `https://github.com/${repo}/releases/download/v${version}`;
   const made = [...pulls.map(p => noteEntry(p, { version, date, from: 'engine', download })),
@@ -56,7 +58,7 @@ export function buildRelease({ repo, version, date, pulls = [], appPulls = [], f
   for (const m of made) if (m.asset && !exists(m.asset.path)) { m.asset = null; m.entry.media = { kind: 'none' }; }
   made.sort((a, b) => String(b.merged).localeCompare(String(a.merged)));
   const entries = made.map(m => m.entry);
-  const shown = e => `- **${e.audience === 'app' ? 'App' : 'Developer'}:** ${e.line}${e.media.kind === 'none' ? '' : ` [${e.media.kind === 'motion' ? 'Motion' : 'Picture'}](${e.media.url})`}`;
+  const shown = e => `- ${e.title ? `**${e.title}.** ` : ''}${e.line}${e.media.kind === 'none' ? '' : ` [${e.media.kind === 'motion' ? 'Motion' : 'Picture'}](${e.media.url})`}`;
   const text = entries.length ? `## What's new in v${version}\n\n${entries.map(shown).join('\n')}\n` : '';
   return { text, feed: { entries: once([...entries, ...before.entries]) }, assets: made.map(m => m.asset).filter(Boolean) };
 }
