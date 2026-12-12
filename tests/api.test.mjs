@@ -260,7 +260,7 @@ test('GET /api/lanes gives the key, each lane and pool, its slots and how many r
   db.startRun({ id: 'r1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setIntent('ABC-2', 'open');
   const { srv, base } = await serve(db, LANES);
   try {
-    assert.deepEqual(await (await fetch(`${base}/api/lanes`)).json(), { key: 'repo',
+    assert.deepEqual(await (await fetch(`${base}/api/lanes`)).json(), { key: 'repo', total: 4, cap: 4,
       lanes: [{ id: 'web', values: ['web-app'], slots: 2, used: 1, mode: 'live' }, { id: 'rest', values: [], slots: 1, used: 0, mode: 'live', catchAll: true }],
       pools: [{ id: 'checks', jobs: ['review'], slots: 1, used: 0, mode: 'live' }] });
   } finally { srv.close(); }
@@ -474,6 +474,38 @@ test('the app sets a lane mode: POST /api/lanes/:id writes it to the config file
     assert.deepEqual([...view.lanes, ...view.pools].map(l => `${l.id}:${l.mode}`), ['web:off', 'rest:live', 'checks:live']);
     assert.equal((await post('web', { mode: 'sometimes' })).status, 400);
     assert.equal((await post('nowhere', { mode: 'off' })).status, 404);
+  } finally { srv.close(); }
+});
+
+test('the app sets a lane\'s slots: POST /api/lanes/:id writes them to the config file, and the scheduler and the stats use them at once', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-slots-'));
+  const file = join(dir, 'outcome-factory.json');
+  const cfg = { slots: 6, lanes: [{ id: 'of', outcomes: ['G-9'], slots: 3 }, { id: 'rest', outcomes: ['ABC-0'], slots: 6 }] };
+  writeFileSync(file, JSON.stringify(cfg));
+  const db = open();
+  db.upsertTicket({ id: 'ABC-0', source: 't', job: 'review', repo: 'web-app', title: 'An outcome' });
+  db.upsertTicket({ id: 'ABC-1', source: 't', job: 'build', repo: 'web-app', intent: 'open', parent: 'ABC-0', outcome: 'ABC-0' });
+  const { srv, base } = await serve(db, { ...JSON.parse(JSON.stringify(cfg)), configFile: file });
+  const post = (id, body) => fetch(`${base}/api/lanes/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const next = async () => (await (await fetch(`${base}/api/next`)).json()).map(x => x.ticket);
+  const stats = async () => (await (await fetch(`${base}/api/stats`)).json());
+  try {
+    assert.deepEqual(await next(), ['ABC-1']);
+    assert.equal((await post('of', { slots: 6 })).status, 200);
+    const r = await post('rest', { slots: 0 });
+    assert.equal(r.status, 200);
+    const view = await r.json();
+    assert.deepEqual([view.total, view.cap, ...view.lanes.map(l => `${l.id}:${l.slots}:${l.mode}`)], [6, 6, 'of:6:live', 'rest:0:live']);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes.map(l => l.slots), [6, 0]);
+    assert.deepEqual(await next(), [], 'a lane with 0 slots starts nothing');
+    const s = await stats();
+    assert.deepEqual([s.slots.total, ...s.lanes.map(l => `${l.id}:${l.slots}`)], [6, 'of:6', 'rest:0']);
+    assert.equal((await post('of', { slots: 0 })).status, 200);
+    assert.deepEqual([(await stats()).slots.total, (await (await fetch(`${base}/api/lanes`)).json()).cap], [0, 6], 'the field keeps the machine total as its top');
+    assert.equal((await post('rest', { slots: 2, mode: 'off' })).status, 200);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lanes[1], { id: 'rest', outcomes: ['ABC-0'], slots: 2, mode: 'off' });
+    for (const bad of [{ slots: -1 }, { slots: 1.5 }, { slots: '3' }, {}]) assert.equal((await post('rest', bad)).status, 400, JSON.stringify(bad));
+    assert.equal((await post('nowhere', { slots: 1 })).status, 404);
   } finally { srv.close(); }
 });
 
