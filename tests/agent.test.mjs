@@ -47,6 +47,15 @@ test('a long RESULT line with one or two closing brackets too many reads the obj
   assert.throws(() => parseResult(`RESULT: ${line}} more`), /not valid JSON/);
 });
 
+test('a full done report line a backfill run ended with, one closing brace too many, is read whole', () => {
+  // The line a live report run ended with (ids and names replaced); the old parser left both such runs waiting.
+  const line = 'RESULT: {"status":"done","result":"Full done report: both audit findings fixed and merged (PRs 79, 80)","report":{"outcome":"T-1","kind":"full","at":"2026-12-12T04:28:38Z","title":"Parent: repo CI check fixes","started":"2026-12-09T00:05:43Z","ended":"2026-12-09T05:00:22Z","achieved":"Both findings are fixed and merged.","missed":[],"changed":{"pullRequests":[{"repo":"owner/app","number":79,"title":"[repo-health] Give the live wiring a test that CI runs","merged":"2026-12-08T04:41:45Z"},{"repo":"owner/app","number":80,"title":"[repo-health] Stop lint faults before the push","merged":"2026-12-08T04:42:45Z"}],"releases":[],"files":["hooks/register.ts",".pre-commit-config.yaml"],"settings":[]},"lines":[{"line":1,"text":"Every picked finding is proven done","state":"met","evidence":"T-2 and T-3 are Done; PR 79 and PR 80 merged."}],"impact":[{"label":"Audit findings fixed and merged","value":2,"unit":"tickets","source":{"kind":"engine","ref":"select count(*) from tickets where parent=\'T-1\' and kind=\'work\' and stage=\'done\';"},"read":"2026-12-12T04:28:38Z"}],"repos":["owner/app"],"work":{"children":3,"done":2,"stopped":1,"pullRequests":2,"alarms":0,"questions":0},"timeline":[{"at":"2026-12-08T04:41:45Z","event":"PR 79 merged (T-3)"},{"at":"2026-12-09T05:00:19Z","event":"Outcome review: met"}]}}}';
+  const r = parseResult(`Report written.\n${line}`);
+  assert.equal(r.status, 'done');
+  assert.equal(r.report.outcome, 'T-1');
+  assert.deepEqual(r.report.timeline.map(e => e.event), ['PR 79 merged (T-3)', 'Outcome review: met']);
+});
+
 test('the RESULT contract reads JSON, falls back to plain text, and needs the line', () => {
   assert.deepEqual(parseResult('x\nRESULT: {"status":"done","result":"b","branch":"b"}'), { status: 'done', result: 'b', branch: 'b' });
   assert.deepEqual(parseResult('work\nRESULT: branch-x\n'), { status: 'done', result: 'branch-x' });
