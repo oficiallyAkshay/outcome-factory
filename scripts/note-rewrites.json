@@ -1,5 +1,9 @@
-{"about": "Rewrites of notes the feed carries over from older releases, applied by scripts/release-notes.mjs at release. Each is keyed by version and the entry's old line (its sentence once read in today's shape). A rewrite with title and sentence replaces them; one with drop takes the entry out of the feed and says why. Written to docs/design/illustrations.md.",
+{"about": "Rewrites of notes the feed carries over from older releases, applied by scripts/release-notes.mjs at release. Each is keyed by the entry's old line (its sentence once read in today's shape) and its version, or, for a new app note recorded with no title, its app pull request number (app). A rewrite with title and sentence replaces them; one with drop takes the entry out of the feed and says why. Written to docs/design/illustrations.md.",
  "rewrites": [
+  {"app": 144, "line": "You can put a named frame around cards on a work stream graph, then move it with its cards, resize it, drop cards in or out, and remove it.",
+   "title": "Frame cards on the graph", "sentence": "Put a named frame around cards on a work stream graph, then move, resize or remove it, and drop cards in or out."},
+  {"version": "0.31.0", "line": "You can now put a short note of up to 80 characters under any outcome card on a work stream graph, and edit it with a double-click.",
+   "title": "Add a note to a card", "sentence": "Put a short note of up to 80 characters under any outcome card on a work stream graph, and double-click it to edit."},
   {"version": "0.29.0", "line": "Select several graph cards with Cmd+drag (Ctrl+drag off a Mac), at any time, and drag any one of them to move them all together with their lines.",
    "title": "Select several graph cards", "sentence": "Cmd+drag (Ctrl+drag off a Mac) across the graph to select several cards, then drag one to move them all with their lines."},
   {"version": "0.28.0", "line": "The engine keeps each work stream graph's layout, and the API saves card positions, frames and notes one item at a time.",

@@ -1,0 +1,132 @@
+{
+ "entries": [
+  {
+   "version": "0.31.0",
+   "date": "2026-12-12",
+   "sentence": "You can now put a short note of up to 80 characters under any outcome card on a work stream graph, and edit it with a double-click."
+  },
+  {
+   "version": "0.29.0",
+   "date": "2026-12-12",
+   "sentence": "Select several graph cards with Cmd+drag (Ctrl+drag off a Mac), at any time, and drag any one of them to move them all together with their lines."
+  },
+  {
+   "version": "0.28.0",
+   "date": "2026-12-12",
+   "sentence": "The engine keeps each work stream graph's layout, and the API saves card positions, frames and notes one item at a time."
+  },
+  {
+   "version": "0.27.0",
+   "date": "2026-12-12",
+   "sentence": "The app shows when heat holds the factory's slots under the Settings total, and says the Mac is hot.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-136-fewer-when-hot.png"
+  },
+  {
+   "version": "0.25.0",
+   "date": "2026-12-12",
+   "sentence": "Settings shows what usage sharing sends, in plain words from the bundled allowlist, and your last share exactly as it was sent"
+  },
+  {
+   "version": "0.24.0",
+   "date": "2026-12-12",
+   "sentence": "Set each work stream's slots in Settings, and the engine uses the new number on its next tick without a restart."
+  },
+  {
+   "version": "0.24.0",
+   "date": "2026-12-12",
+   "sentence": "A Done when line that waits is a muted row, and its hover says what it waits on: the earlier lines by their words, or your pick."
+  },
+  {
+   "version": "0.24.0",
+   "date": "2026-12-12",
+   "sentence": "The Mac app tells you once when it reported a fault, or with sharing off lets you send that one report with one tap",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/app/note-119-fault-notice.png"
+  },
+  {
+   "version": "0.23.0",
+   "date": "2026-12-12",
+   "sentence": "An agent step reads only the 1Password items it names, with no prompt, and the engine masks every value it read in all output.",
+   "picture": "https://github.com/oficiallyAkshay/outcome-factory/releases/download/v0.23.0/note-230-run-secrets.png"
+  },
+  {
+   "version": "0.22.0",
+   "date": "2026-12-12",
+   "sentence": "An update shows one window with its version and what changed, then live download progress, then done."
+  },
+  {
+   "version": "0.21.0",
+   "date": "2026-12-12",
+   "sentence": "Move cards is a mode: drag a card to move it, or along its column to reorder it. Each move is kept at once and Cmd+Z undoes it."
+  },
+  {
+   "version": "0.20.0",
+   "date": "2026-12-12",
+   "sentence": "A finished outcome's pane shows its done report: what it achieved and missed, live impact values with their read times, and a short report for a cancelled outcome."
+  },
+  {
+   "version": "0.19.0",
+   "date": "2026-12-12",
+   "sentence": "Ask about an outcome in its Chat tab, and the engine answers and can file a ticket or an outcome for you"
+  },
+  {
+   "version": "0.18.0",
+   "date": "2026-12-12",
+   "sentence": "A closed outcome gets a done report, full with impact when met and short when stopped, and 'outcome-factory report <id>' writes it again."
+  },
+  {
+   "version": "0.18.0",
+   "date": "2026-12-12",
+   "sentence": "Open the changelog from the This Mac menu, and switch on All to see every change of the last 10 versions in one list."
+  },
+  {
+   "version": "0.18.0",
+   "date": "2026-12-12",
+   "sentence": "An outcome's Chat tab opens a fresh agent that answers questions about the outcome and files a ticket or an outcome when you ask"
+  },
+  {
+   "version": "0.17.0",
+   "date": "2026-12-12",
+   "sentence": "A done report reads each impact measure live from npm, GitHub and the run log, and marks a failed read stale."
+  },
+  {
+   "version": "0.16.0",
+   "date": "2026-12-12",
+   "sentence": "Settings > Statuses works on a real install: see what each status means, set where each write goes, and pick one when two fit"
+  },
+  {
+   "version": "0.15.0",
+   "date": "2026-12-12",
+   "sentence": "Map tracker statuses from Settings > Statuses, and get asked when more than one status fits a write"
+  },
+  {
+   "version": "0.14.0",
+   "date": "2026-12-12",
+   "sentence": "Open the changelog from Settings at any time: the last 10 versions and their features."
+  },
+  {
+   "version": "0.13.0",
+   "date": "2026-12-12",
+   "sentence": "Jira Cloud can be the board (alpha): statuses map by category, parents and Blocks links come in, and the engine moves issues through their workflow."
+  },
+  {
+   "version": "0.12.0",
+   "date": "2026-12-12",
+   "sentence": "Run GitHub issues labeled ready as tickets: the engine builds each one and closes the issue when its work ends."
+  },
+  {
+   "version": "0.11.0",
+   "date": "2026-12-12",
+   "sentence": "After an update, each install shows once what is new since it last opened: one tab per minor release, at most 10, then a link to the website page."
+  },
+  {
+   "version": "0.9.0",
+   "date": "2026-12-11",
+   "sentence": "Put a stop sign on an outcome, and nothing runs at it or after it until you take the sign off."
+  },
+  {
+   "version": "0.7.0",
+   "date": "2026-12-11",
+   "sentence": "Read what is new since a version: GET /api/notes returns the app and engine notes after it, newest first."
+  }
+ ]
+}
