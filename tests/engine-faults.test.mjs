@@ -9,7 +9,8 @@ import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { serial, fault, healed, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
+import { serial, fault, healed, tickFinished, tickAge, watchTick, escalateAlarms, RECUR } from '../src/intake.mjs';
+import { local } from '../adapters/tracker/local.mjs';
 import { watchConfig } from '../src/config.mjs';
 import { bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
 
@@ -44,6 +45,43 @@ test('the age of the last finished tick is kept, and a tick that has not finishe
   assert.deepEqual(reasons(db), ['engine:stalled']);
   tickFinished(db);
   assert.deepEqual(reasons(db), []);
+});
+
+test('an alarm that recovers 3 times in 24 hours files one fix ticket, raises nothing more while it is open, and counts again once it closes', async () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const tracker = local({ db });
+  const fixes = () => db.tickets().filter(x => /recurring alarm/i.test(x.title ?? ''));
+  const stallAndRecover = () => { t += 11 * 60_000; watchTick(db, 10 * 60_000); tickFinished(db); };
+  tickFinished(db);
+  assert.equal(RECUR.count, 3);
+  for (let i = 0; i < RECUR.count - 1; i++) stallAndRecover();
+  assert.deepEqual(await escalateAlarms(db, tracker), []);
+  assert.equal(fixes().length, 0);
+  stallAndRecover();
+  const [id] = await escalateAlarms(db, tracker);
+  const [fix] = fixes();
+  assert.equal(fix.id, id);
+  assert.match(fix.title, /engine:stalled/);
+  assert.match(fix.body, /engine:stalled/);
+  assert.match(fix.body, /3 times in 24 hours/);
+  for (let i = 0; i < 5; i++) { stallAndRecover(); assert.deepEqual(await escalateAlarms(db, tracker), []); }
+  assert.equal(fixes().length, 1);
+  db.setIntent(id, 'closed');
+  assert.deepEqual(await escalateAlarms(db, tracker), []); // the close resets the count: the recoveries before it do not count
+  for (let i = 0; i < RECUR.count - 1; i++) stallAndRecover();
+  assert.deepEqual(await escalateAlarms(db, tracker), []);
+  stallAndRecover();
+  assert.equal((await escalateAlarms(db, tracker)).length, 1);
+  assert.equal(fixes().length, 2);
+});
+
+test('recoveries spread wider than the window file nothing', async () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const tracker = local({ db });
+  for (let i = 0; i < 6; i++) { fault(db, 'tick', new Error('boom')); tickFinished(db); t += 13 * 3600_000; assert.deepEqual(await escalateAlarms(db, tracker), []); }
+  assert.equal(db.tickets().length, 0);
 });
 
 test('a config reload that fails is an alarm until a reload works', async () => {

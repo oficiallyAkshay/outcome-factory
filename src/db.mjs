@@ -639,6 +639,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       st(`DELETE FROM alarms WHERE key=? AND text=''`).run(key);
       const r = st(`UPDATE alarms SET count=0, text='recovered', last=? WHERE key=? AND count>0`).run(now(), key);
       if (r.changes) changed('alarm');
+      return r.changes > 0; // true when an alarm was up and is now cleared (a recovery)
     },
     alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 AND text<>'' ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
