@@ -45,17 +45,27 @@ export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
 
 // The notes feed (schemas/notes.json) of the newest release: app and engine notes, newest first, which the release
 // workflow carries from release to release (scripts/release-notes.mjs). Null when there is no repository, release or feed.
-// An entry of a feed released before titles drops its audience (app or developer): the notes have no such split.
+// An entry of an older feed is read in today's shape (currentNote).
 export async function notesFeed({ repo = REPO, fetchImpl = fetch } = {}) {
   if (!repo) return null;
   const res = await fetchImpl(`https://github.com/${repo}/releases/latest/download/notes.json`, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`the notes feed answer was ${res.status}`);
   const feed = await res.json();
-  if (Array.isArray(feed?.entries)) feed.entries = feed.entries.map(e => { if (e && typeof e === 'object') delete e.audience; return e; });
+  if (Array.isArray(feed?.entries)) feed.entries = feed.entries.map(currentNote);
   const errors = validate('notes', feed);
   if (errors.length) throw new Error(`the notes feed does not fit its schema: ${errors[0].path} ${errors[0].message}`);
   return feed;
+}
+
+// One feed entry in today's shape ({ version, date, title, sentence, picture, steps }). An entry of an older feed drops its
+// audience (the notes have no App or Developer split), its line becomes its sentence, and its still becomes its picture; its
+// motion is dropped, as a picture never moves (docs/design/illustrations.md).
+export function currentNote(e) {
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return e;
+  const { audience, line, media, ...rest } = e;
+  return { ...rest, ...(rest.sentence == null && line != null && { sentence: line }),
+    ...(rest.picture == null && media?.kind === 'still' && media.url && { picture: media.url }) };
 }
 
 // The entries of a feed newer than a version (all when since is null), newest first.

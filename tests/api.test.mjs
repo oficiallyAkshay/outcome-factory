@@ -1181,14 +1181,17 @@ test('POST /api/engine/restart answers 202 before it asks the engine to restart,
   bare.srv.close();
 });
 
-test('GET /api/notes serves the feed entries newer than since, newest first, and refuses a since that is no version', async () => {
-  const e = (version, line) => ({ version, date: '2026-12-10', title: `${line} note`, line, media: { kind: 'none' } });
+test('GET /api/notes serves the feed entries newer than since, newest first, each with its title, sentence, picture and steps, and refuses a since that is no version', async () => {
+  const e = (version, line) => ({ version, date: '2026-12-10', title: `${line} note`, sentence: line, picture: `https://example.com/${line}.svg`,
+    steps: [{ target: '#stop-sign', text: 'Pick Stop sign.', until: 'click' }] });
   let feed = { entries: [e('0.11.0', 'Newest'), e('0.10.0', 'Newer'), e('0.9.0', 'Seen')] };
   const updates = { status: async () => ({}), run: async () => ({}), setAuto: () => true, notes: async () => { if (!feed) throw new Error('offline'); return feed; } };
   const { srv, base } = await serve(open(), { updates });
   try {
     const get = async q => { const r = await fetch(`${base}/api/notes${q}`); return { status: r.status, body: await r.json() }; };
-    assert.deepEqual((await get('?since=0.9.0')).body.entries.map(x => x.line), ['Newest', 'Newer']);
+    assert.deepEqual((await get('?since=0.9.0')).body.entries.map(x => x.sentence), ['Newest', 'Newer']);
+    assert.deepEqual((await get('?since=0.10.0')).body.entries, [{ version: '0.11.0', date: '2026-12-10', title: 'Newest note', sentence: 'Newest',
+      picture: 'https://example.com/Newest.svg', steps: [{ target: '#stop-sign', text: 'Pick Stop sign.', until: 'click' }] }]);
     assert.deepEqual((await get('')).body.entries.map(x => x.version), ['0.11.0', '0.10.0', '0.9.0']);
     assert.deepEqual((await get('?since=0.11.0')).body, { entries: [] });
     assert.equal((await get('?since=latest')).status, 400);

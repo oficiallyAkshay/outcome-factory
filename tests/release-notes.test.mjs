@@ -8,44 +8,59 @@ import { validate, SCHEMAS } from '../src/schema.mjs';
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 const pulls = [
-  { number: 190, merged_at: '2026-12-11T05:00:00Z', body: 'Adds export.\n\nKind: feature\nTitle: Export a board\nNote: Export a board as CSV\nMotion: .github/notes/export.gif\nAudience: app' },
+  { number: 190, merged_at: '2026-12-11T05:00:00Z', body: 'Adds export.\n\nKind: feature\nTitle: Export a board\nNote: Export a board as CSV\nPicture: .github/notes/export.svg\n'
+    + 'Steps: [{"target": "#board-menu", "text": "Open the board menu.", "until": "click"}, {"target": "[data-action=export]", "text": "Pick Export as CSV."}]\nAudience: app' },
   { number: 191, merged_at: '2026-12-11T06:00:00Z', body: 'Kind: fix' },
   { number: 192, merged_at: '2026-12-11T07:00:00Z', body: 'Kind: feature\nTitle: See every run\nNote: Open a list of every run\nStill: https://example.com/runs.png\nMotion failed: no display' },
   { number: 193, merged_at: '2026-12-11T04:00:00Z', body: 'Kind: feature' }, // merged before the notes rule: no note, no entry
 ];
 const appPulls = [{ number: 40, merged_at: '2026-12-11T06:30:00Z', body: 'Kind: feature\nTitle: Pick a theme\nNote: Pick a theme\nMotion: https://example.com/theme.mp4' }];
-const bare = ({ audience, ...e }) => e;
-const old = { entries: [{ version: '0.4.0', date: '2026-12-09', line: 'Older power', audience: 'app', media: { kind: 'none' } }] };
+const old = { entries: [{ version: '0.4.0', date: '2026-12-09', line: 'Older power', audience: 'app', media: { kind: 'none' } },
+  { version: '0.3.0', date: '2026-12-01', title: 'See a still', line: 'An older still', media: { kind: 'still', url: 'https://example.com/old.png' } },
+  { version: '0.2.0', date: '2026-11-20', title: 'See a motion', line: 'An older motion', media: { kind: 'motion', url: 'https://example.com/old.gif' } }] };
+const carried = [{ version: '0.4.0', date: '2026-12-09', sentence: 'Older power' },
+  { version: '0.3.0', date: '2026-12-01', title: 'See a still', sentence: 'An older still', picture: 'https://example.com/old.png' },
+  { version: '0.2.0', date: '2026-11-20', title: 'See a motion', sentence: 'An older motion' }];
+
+test('a feed entry built from a pull request holds its title, sentence, picture and walkthrough steps', () => {
+  const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1) });
+  assert.deepEqual(r.feed.entries, [{ version: '0.5.0', date: '2026-12-11', title: 'Export a board', sentence: 'Export a board as CSV',
+    picture: 'https://github.com/o/r/releases/download/v0.5.0/note-190-export.svg',
+    steps: [{ target: '#board-menu', text: 'Open the board menu.', until: 'click' }, { target: '[data-action=export]', text: 'Pick Export as CSV.' }] }]);
+  assert.deepEqual(r.assets, [{ path: '.github/notes/export.svg', name: 'note-190-export.svg' }], 'the committed picture becomes a release asset');
+  assert.deepEqual(validate('notes', r.feed), []);
+});
 
 test('the release text puts the notes first under their version, and the feed gains them on top, newest first, each a title and a sentence with no audience', () => {
   const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls, appPulls, feed: old });
   assert.equal(r.text, [
     "## What's new in v0.5.0", '',
     '- **See every run.** Open a list of every run [Picture](https://example.com/runs.png)',
-    '- **Pick a theme.** Pick a theme [Motion](https://example.com/theme.mp4)',
-    '- **Export a board.** Export a board as CSV [Motion](https://github.com/o/r/releases/download/v0.5.0/note-190-export.gif)', ''].join('\n'));
+    '- **Pick a theme.** Pick a theme',
+    '- **Export a board.** Export a board as CSV [Picture](https://github.com/o/r/releases/download/v0.5.0/note-190-export.svg)', ''].join('\n'));
   assert.doesNotMatch(r.text, /App:|Developer:/);
-  assert.deepEqual(r.feed.entries.map(e => [e.version, e.title, e.line, e.media.kind]), [
-    ['0.5.0', 'See every run', 'Open a list of every run', 'still'],
-    ['0.5.0', 'Pick a theme', 'Pick a theme', 'motion'],
-    ['0.5.0', 'Export a board', 'Export a board as CSV', 'motion'],
-    ['0.4.0', undefined, 'Older power', 'none']]);
+  assert.deepEqual(r.feed.entries.map(e => [e.version, e.title, e.sentence, e.picture]), [
+    ['0.5.0', 'See every run', 'Open a list of every run', 'https://example.com/runs.png'],
+    ['0.5.0', 'Pick a theme', 'Pick a theme', undefined], // a motion is no picture: a picture never moves
+    ['0.5.0', 'Export a board', 'Export a board as CSV', 'https://github.com/o/r/releases/download/v0.5.0/note-190-export.svg'],
+    ...carried.map(e => [e.version, e.title, e.sentence, e.picture])]);
+  assert.deepEqual(r.feed.entries.slice(3), carried, 'an older entry is carried in today\'s shape: its line is its sentence, its still its picture');
   assert.ok(r.feed.entries.every(e => !('audience' in e)), 'no entry carries an audience, not even one carried over from an older feed');
   assert.ok(r.feed.entries.slice(0, 3).every(e => e.date === '2026-12-11'));
-  assert.deepEqual(r.assets, [{ path: '.github/notes/export.gif', name: 'note-190-export.gif' }], 'the committed motion becomes a release asset');
+  assert.deepEqual(r.assets, [{ path: '.github/notes/export.svg', name: 'note-190-export.svg' }]);
   assert.deepEqual(validate('notes', r.feed), []);
 });
 
-test('a committed motion missing from the checkout leaves the entry with no media, never a dead link', () => {
+test('a committed picture missing from the checkout leaves the entry with no picture, never a dead link', () => {
   const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1), exists: () => false });
-  assert.deepEqual(r.feed.entries[0].media, { kind: 'none' });
+  assert.equal('picture' in r.feed.entries[0], false);
   assert.deepEqual(r.assets, []);
   assert.equal(r.text, "## What's new in v0.5.0\n\n- **Export a board.** Export a board as CSV\n");
 });
 
 test('a patch release adds nothing to the feed and no notes to the release text', () => {
   const r = buildRelease({ repo: 'o/r', version: '0.4.1', date: '2026-12-11', pulls, appPulls, feed: old });
-  assert.deepEqual(r, { text: '', feed: { entries: [bare(old.entries[0])] }, assets: [] });
+  assert.deepEqual(r, { text: '', feed: { entries: carried }, assets: [] });
   assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.4.1', date: '2026-12-11' }).feed, { entries: [] });
 });
 
@@ -53,18 +68,19 @@ test('a line the feed repeats keeps only its oldest entry, the release that ship
   const e = (version, line) => ({ version, date: '2026-12-11', line, media: { kind: 'none' } });
   const feed = { entries: [e('0.10.0', 'Stop sign'), e('0.9.0', 'Stop sign'), e('0.8.0', 'Notes route'), e('0.7.0', 'Notes route')] };
   const want = [['0.9.0', 'Stop sign'], ['0.7.0', 'Notes route']];
-  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.10.3', date: '2026-12-12', feed }).feed.entries.map(x => [x.version, x.line]), want);
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.10.3', date: '2026-12-12', feed }).feed.entries.map(x => [x.version, x.sentence]), want);
   const minor = buildRelease({ repo: 'o/r', version: '0.11.0', date: '2026-12-12', pulls: pulls.slice(1, 2), feed });
-  assert.deepEqual(minor.feed.entries.map(x => [x.version, x.line]), want);
+  assert.deepEqual(minor.feed.entries.map(x => [x.version, x.sentence]), want);
 });
 
 test('the feed shape is schemas/notes.json and the schema refuses a bad entry', () => {
   assert.equal(SCHEMAS.notes.$id, 'notes');
-  const e = bare(old.entries[0]);
-  for (const bad of [{ ...e, version: '0.4.1' }, { ...e, audience: 'app' }, { ...e, title: '' }, { ...e, date: '9 Dec' }, { ...e, media: { kind: 'motion' } },
-    { ...e, media: { kind: 'none', url: 'https://x' } }, { ...e, media: { kind: 'motion', url: '.github/notes/a.gif' } }, { ...e, extra: 1 }])
+  const e = carried[1], step = { target: '#x', text: 'Open it.' };
+  for (const bad of [{ ...e, version: '0.4.1' }, { ...e, audience: 'app' }, { ...e, title: '' }, { ...e, date: '9 Dec' }, { ...e, sentence: '' },
+    { ...e, line: 'x' }, { ...e, media: { kind: 'none' } }, { ...e, picture: '.github/notes/a.svg' }, { ...e, steps: [] },
+    { ...e, steps: [{ target: '#x' }] }, { ...e, steps: [{ ...step, until: '' }] }, { ...e, steps: [{ ...step, extra: 1 }] }, { ...e, extra: 1 }])
     assert.ok(validate('notes', { entries: [bad] }).length > 0, JSON.stringify(bad));
-  assert.deepEqual(validate('notes', { entries: [{ ...e, media: { kind: 'motion', url: 'https://example.com/a.gif' } }] }), []);
+  assert.deepEqual(validate('notes', { entries: [{ ...e, steps: [step, { ...step, until: 'click' }] }] }), []);
 });
 
 test('app notes are read from the annotated tags under refs/app-notes/ merged after the newest tag', () => {
@@ -73,7 +89,11 @@ test('app notes are read from the annotated tags under refs/app-notes/ merged af
   const got = appNotes(refs, '2026-12-11T03:12:54Z', sha => msg[sha]);
   assert.deepEqual(got.map(p => [p.number, p.merged_at]), [[41, '2026-12-11T03:12:55Z']]);
   const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', appPulls: got });
-  assert.deepEqual(r.feed.entries, [{ version: '0.5.0', date: '2026-12-11', title: 'Pick a theme', line: 'Pick a theme', media: { kind: 'motion', url: 'https://example.com/theme.mp4' } }]);
+  assert.deepEqual(r.feed.entries, [{ version: '0.5.0', date: '2026-12-11', title: 'Pick a theme', sentence: 'Pick a theme' }]);
+  const drawn = appNotes([{ ref: 'refs/app-notes/20261211T031255Z-42', sha: 'd' }], '2026-12-11T03:12:54Z',
+    () => 'Title: Pick a theme\nNote: Pick a theme\nPicture: https://example.com/theme.svg\nSteps: [{"target": "#theme", "text": "Pick a theme."}]');
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', appPulls: drawn }).feed.entries[0],
+    { version: '0.5.0', date: '2026-12-11', title: 'Pick a theme', sentence: 'Pick a theme', picture: 'https://example.com/theme.svg', steps: [{ target: '#theme', text: 'Pick a theme.' }] });
 });
 
 test('a repeated title keeps only its oldest entry, and a feature with "No note" adds nothing', () => {

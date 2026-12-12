@@ -188,7 +188,10 @@ instruction. A comment on the tracker is never read.
 `GET /api/notes?since=1.4.0` answers `{ entries }`: the notes feed of the newest release (shape: `schemas/notes.json`), app and engine
 notes, newest first, with only the entries of versions newer than `since`. Without `since`, every entry. No entry has an
 audience: an older feed's `audience` is dropped when the engine reads it. Each entry holds `version`,
-`date`, `title` (2 to 6 words; absent on a note from before titles), `line` (the note, one sentence) and `media` (`{ kind: "motion" | "still", url }` or `{ kind: "none" }`).
+`date`, `title` (2 to 6 words; absent on a note from before titles), `sentence` (the note, one sentence), `picture` (an https link to its drawn
+picture, which never moves; absent when it has none) and `steps` (the in-app walkthrough: a list of `{ target, text, until? }`, the control a
+step marks, what it says and the action that moves it on; absent when it has none). An older feed is read in this shape: its `line` is the
+sentence, a still is the picture, and a motion is dropped.
 The app keeps the version it last showed and sends it as `since`, so it shows what is new since it was last opened. The engine reads
 the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
 or no feed answers an empty list; a `since` that is not a version is `400`, a failed read `502`, an engine with no updater `409`.

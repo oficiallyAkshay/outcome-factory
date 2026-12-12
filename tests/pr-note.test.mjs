@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
-import { noteOf, noteGap } from '../scripts/pr-kind.mjs';
+import { noteOf, noteGap, stepsOf } from '../scripts/pr-kind.mjs';
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 const gate = (body, env = {}) => {
@@ -19,10 +19,10 @@ const gate = (body, env = {}) => {
 
 test('the note is read from the description: one line, its motion, or its still and the reason the motion failed', () => {
   assert.deepEqual(noteOf('Closes T-1\n\nTitle: Export a board\nNote: Export a board as CSV\nMotion: .github/notes/export.gif\nKind: feature'),
-    { title: 'Export a board', note: 'Export a board as CSV', motion: '.github/notes/export.gif', still: null, reason: null, none: null });
+    { title: 'Export a board', note: 'Export a board as CSV', motion: '.github/notes/export.gif', still: null, reason: null, picture: null, steps: null, none: null });
   assert.deepEqual(noteOf('Note: Export\r\nStill: https://example.com/a.png\r\nMotion failed: no display on the build machine\r\n'),
-    { title: null, note: 'Export', motion: null, still: 'https://example.com/a.png', reason: 'no display on the build machine', none: null });
-  assert.deepEqual(noteOf('nothing here'), { title: null, note: null, motion: null, still: null, reason: null, none: null });
+    { title: null, note: 'Export', motion: null, still: 'https://example.com/a.png', reason: 'no display on the build machine', picture: null, steps: null, none: null });
+  assert.deepEqual(noteOf('nothing here'), { title: null, note: null, motion: null, still: null, reason: null, picture: null, steps: null, none: null });
 });
 
 test('a feature with no note, or with a note but no motion and no still with a reason, fails the gate check', () => {
@@ -55,6 +55,31 @@ test('a feature with its note and motion, or its note, still and reason, passes'
   }
 });
 
+test('a feature with a drawn picture and its walkthrough steps passes; a picture that is no .svg or steps that are no list fail', () => {
+  const steps = 'Steps: [{"target": "#stop-sign", "text": "Pick Stop sign.", "until": "click"}, {"target": "#graph", "text": "The cards after it wait."}]';
+  const note = 'Title: Stop work at a card\nNote: Stop work at a card and every card after it\n';
+  for (const body of [`${note}Picture: .github/notes/stop-sign.svg\n${steps}\nKind: feature`, `${note}Picture: https://example.com/stop.svg\n${steps}\nKind: feature`]) {
+    assert.equal(noteGap(body), null, body);
+    assert.deepEqual(gate(body), { code: 0, out: 'kind: feature\n' });
+  }
+  assert.deepEqual(stepsOf(steps.slice(7)), [{ target: '#stop-sign', text: 'Pick Stop sign.', until: 'click' }, { target: '#graph', text: 'The cards after it wait.' }]);
+  const bad = {
+    'picture that moves': `${note}Picture: .github/notes/stop-sign.gif\n${steps}\nKind: feature`,
+    'picture with no steps': `${note}Picture: .github/notes/stop-sign.svg\nKind: feature`,
+    'steps with no picture': `${note}${steps}\nKind: feature`,
+    'steps that are no JSON': `${note}Picture: a.svg\nSteps: open the menu\nKind: feature`,
+    'an empty list': `${note}Picture: a.svg\nSteps: []\nKind: feature`,
+    'a step with no target': `${note}Picture: a.svg\nSteps: [{"text": "Pick it."}]\nKind: feature`,
+    'a step with an unknown part': `${note}Picture: a.svg\nSteps: [{"target": "#a", "text": "Pick it.", "wait": 3}]\nKind: feature`,
+  };
+  for (const [name, body] of Object.entries(bad)) {
+    assert.ok(noteGap(body), name);
+    const r = gate(body);
+    assert.equal(r.code, 1, `${name}: the gate check fails`);
+    assert.match(r.out, /Picture|Steps/, name);
+  }
+});
+
 test('a fix passes with no note', () => {
   assert.equal(noteGap('Closes T-1\n\nKind: fix'), null);
   assert.deepEqual(gate('Closes T-1\n\nKind: fix'), { code: 0, out: 'kind: fix\n' });
@@ -73,7 +98,12 @@ test('the build result carries the note and the engine writes it into the featur
   await code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), step: {},
     outputs: { make: { status: 'done', result: 'r', prKind: 'feature', title: 'Export a board', note: 'Export a board as CSV', motion: '.github/notes/export.gif' } } });
   assert.match(body, /\nTitle: Export a board\nNote: Export a board as CSV\nMotion: \.github\/notes\/export\.gif\n/);
-  assert.equal(noteGap(body), null, 'the pull request the engine opens passes the gate check');
+  assert.equal(noteGap(body), null, 'the pull request the engine opens passes the gate check');  const steps = [{ target: '#stop-sign', text: 'Pick Stop sign.', until: 'click' }];
+  const drawn = parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'r', prKind: 'feature', title: 'Stop work at a card', note: 'Stop work at a card and every card after it', picture: '.github/notes/stop.svg', steps })}`);
+  assert.match(CONTRACT, /"picture"/);
+  await code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), step: {}, outputs: { make: drawn } });
+  assert.match(body, /\nPicture: \.github\/notes\/stop\.svg\nSteps: \[\{"target":"#stop-sign","text":"Pick Stop sign\.","until":"click"\}\]\n/);
+  assert.equal(noteGap(body), null, 'a drawn picture and its steps pass the gate check');
 });
 
 test('the build runbook tells the agent to write the note and capture the motion when it marks a pull request feature', () => {
