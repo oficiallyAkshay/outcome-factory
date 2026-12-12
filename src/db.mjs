@@ -118,6 +118,8 @@ function addExtras(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS watch_findings (outcome TEXT NOT NULL, fingerprint TEXT NOT NULL, title TEXT, detail TEXT, measure REAL NOT NULL,
     seen TEXT, state TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new','asked','fixing','fixed','skipped','dropped')), skipMeasure REAL, fix TEXT,
     fixedIn TEXT, looks INTEGER NOT NULL DEFAULT 1, at INTEGER NOT NULL, PRIMARY KEY (outcome, fingerprint))`);
+  // A finding's impact now and at its skip ({ installs, events }, JSON): a skip comes back when either count doubles.
+  for (const c of ['impact', 'skipImpact']) if (!has('watch_findings', c)) db.exec(`ALTER TABLE watch_findings ADD COLUMN ${c} TEXT`);
   // The display layout of each work stream's graph (src/layout.mjs): one row per card, frame or note; the last write of a row wins.
   db.exec(`CREATE TABLE IF NOT EXISTS layout (stream TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('cards','frames','notes')), id TEXT NOT NULL,
     body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (stream, kind, id))`);
@@ -260,7 +262,7 @@ function migrate(db, path) {
     const cols = db.prepare('PRAGMA table_info(tickets)').all().map(x => x.name);
     const table = name => db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(name);
     const waits = db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === 'waits');
-    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings') || !table('layout') || !waits) {
+    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings') || !db.prepare('PRAGMA table_info(watch_findings)').all().some(x => x.name === 'skipImpact') || !table('layout') || !waits) {
       db.exec('BEGIN IMMEDIATE');
       try { addExtras(db); lineKeys(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
     }
@@ -500,11 +502,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return out;
     },
     // The findings the looks of an outcome saw, and one written whole (src/watch.mjs decides its state).
-    findings: outcome => st('SELECT fingerprint, title, detail, measure, seen, state, skipMeasure, fix, fixedIn, looks, at FROM watch_findings WHERE outcome=? ORDER BY fingerprint').all(outcome),
+    findings: outcome => st('SELECT fingerprint, title, detail, measure, seen, state, skipMeasure, fix, fixedIn, looks, impact, skipImpact, at FROM watch_findings WHERE outcome=? ORDER BY fingerprint').all(outcome)
+      .map(f => ({ ...f, impact: f.impact ? JSON.parse(f.impact) : null, skipImpact: f.skipImpact ? JSON.parse(f.skipImpact) : null })),
     putFinding(outcome, f) {
-      const COLS = ['fingerprint', 'title', 'detail', 'measure', 'seen', 'state', 'skipMeasure', 'fix', 'fixedIn', 'looks'];
+      const COLS = ['fingerprint', 'title', 'detail', 'measure', 'seen', 'state', 'skipMeasure', 'fix', 'fixedIn', 'looks', 'impact', 'skipImpact'];
+      const val = c => (['impact', 'skipImpact'].includes(c) ? (f[c] ? JSON.stringify(f[c]) : null) : f[c] ?? null);
       st(`INSERT INTO watch_findings (outcome,${COLS},at) VALUES (?,${COLS.map(() => '?')},?) ON CONFLICT(outcome,fingerprint) DO UPDATE
-        SET ${COLS.slice(1).map(c => `${c}=excluded.${c}`)}, at=excluded.at`).run(outcome, ...COLS.map(c => f[c] ?? null), now());
+        SET ${COLS.slice(1).map(c => `${c}=excluded.${c}`)}, at=excluded.at`).run(outcome, ...COLS.map(val), now());
     },
     // The owner's answer at a line's date: a new date for lines still at wait, or stop (not met, with no date, so it cannot wait again).
     watchLines(outcome, lines, { due = null, stop = false }) {
