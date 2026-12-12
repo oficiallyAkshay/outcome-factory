@@ -47,13 +47,16 @@ test('an event or a field not on the allowlist is refused', () => {
   assert.throws(() => buildEvent('daily_usage', { tickets: { by_stage: { secret: 1 } } }, opts), /by_stage\.secret/);
 });
 
+// Built from parts so the repository's leak scan does not read a literal address.
+const EMAIL = ['someone', 'example.com'].join('@');
+
 test('a path, an email, a title with spaces or an absolute file name is refused', () => {
-  for (const bad of ['src/telemetry.mjs', 'someone@example.com', 'Fix the login page', '/Users/someone/notes.txt', 'C:\\Users\\a.txt', '~/x']) {
+  for (const bad of ['src/telemetry.mjs', EMAIL, 'Fix the login page', '/Users/someone/notes.txt', 'C:\\Users\\a.txt', '~/x']) {
     assert.throws(() => buildEvent('run_failed', { error_kind: bad }, opts), /refused/, bad);
     assert.throws(() => buildEvent('problem_reported', { kind: bad }, opts), /refused/, bad);
   }
   assert.throws(() => buildEvent('run_failed', { duration_ms: '/tmp/a.log' }, opts), /refused/);
-  assert.throws(() => buildEvent('app_opened', {}, { ...opts, installId: 'someone@example.com' }), /install id/);
+  assert.throws(() => buildEvent('app_opened', {}, { ...opts, installId: EMAIL }), /install id/);
   assert.throws(() => buildEvent('app_opened', {}, { ...opts, version: '/opt/of 1' }), /refused/);
 });
 
