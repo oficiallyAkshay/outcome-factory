@@ -81,7 +81,8 @@ async function toEngine(path, body) {
 }
 
 // `report missing` lists each outcome closed since --since (a date is midnight here; default: all) in the --team boards (default:
-// all) that has no saved report; `report backfill` asks for each one not already asked for, so a second run asks for none.
+// all) that has no saved report, or one that fails schemas/report.json now (marked invalid); `report backfill` asks for each one
+// not already asked for, so a second run asks for none.
 async function reportBackfill(ask) {
   const day = /^\d{4}-\d{2}-\d{2}$/.test(o.since ?? '') ? o.since.split('-').map(Number) : null;
   const since = !o.since ? 0 : day ? new Date(day[0], day[1] - 1, day[2]).getTime() : Date.parse(o.since);
@@ -100,8 +101,9 @@ async function reportBackfill(ask) {
   }
   const scope = `closed${o.since ? ` since ${o.since}` : ''}${teams ? ` in ${teams.join(', ')}` : ''}`;
   if (o.json) return console.log(JSON.stringify({ since: o.since ?? null, teams, missing, asked }, null, 2));
-  for (const m of missing) console.log(`${m.id}\t${m.kind}\t${m.intent}\t${m.closed}${m.queued ? '\tqueued' : ''}`);
-  console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${ask ? `; ${asked} asked for now` : ''}`);
+  for (const m of missing) console.log(`${m.id}\t${m.kind}\t${m.intent}\t${m.closed}${m.invalid ? '\tinvalid' : ''}${m.queued ? '\tqueued' : ''}`);
+  const invalid = missing.filter(m => m.invalid).length;
+  console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${invalid ? ` or an invalid one (${invalid} invalid)` : ''}${ask ? `; ${asked} asked for now` : ''}`);
 }
 
 const commands = {

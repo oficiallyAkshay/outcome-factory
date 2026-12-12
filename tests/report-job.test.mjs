@@ -226,3 +226,31 @@ test('report runs that wait on the owner do not stop the other reports', async (
   wantReport(db, 'G3');
   assert.ok(await drive(c, db, () => db.report('G3')), 'the third outcome still gets its report');
 });
+
+test('report missing lists a saved report that no longer fits the schema as invalid, and report backfill asks for it again', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-invalid-'));
+  try {
+    const config = join(dir, 'outcome-factory.json');
+    writeFileSync(config, JSON.stringify({ db: 'work.db', lanes: [{ id: 'main', catchAll: true, slots: 1 }], adapters: { tracker: { kind: 'local' } } }));
+    const db = open(join(dir, 'work.db'), { now: () => new Date(2026, 11, 2, 9).getTime() });
+    for (const id of ['OSS-7', 'OSS-8']) { db.upsertTicket({ id, source: 'linear', team: 'OSS', job: 'review', intent: 'open' }); db.upsertTicket({ id, source: 'linear', team: 'OSS', job: 'review', intent: 'closed' }); }
+    db.saveReport(full('OSS-8')); // fits the schema: out
+    // A report saved before the strict sources: a free-text GitHub metric that no live reader supports.
+    const old = full('OSS-7');
+    old.impact = [{ label: 'Pull requests merged', value: 2, unit: 'pull requests', source: { kind: 'github', ref: 'example/pkg', metric: 'merged pull requests #93, #94' }, read: '2026-12-02T09:00:00Z' }];
+    assert.throws(() => db.saveReport(old));
+    db.raw.prepare('INSERT INTO reports (outcome,kind,at,body) VALUES (?,?,?,?)').run('OSS-7', 'full', old.at, JSON.stringify(old));
+    db.close();
+    const env = { ...process.env, HOME: join(dir, 'home'), OF_HOME: join(dir, 'home') };
+    const of = (...a) => execFileSync(process.execPath, [fileURLToPath(new URL('../bin/of.mjs', import.meta.url)), ...a, '--config', config], { env, encoding: 'utf8', stdio: 'pipe' });
+    const list = JSON.parse(of('report', 'missing', '--json'));
+    assert.deepEqual(list.missing.map(m => [m.id, m.queued]), [['OSS-7', false]]);
+    assert.match(list.missing[0].invalid.join('\n'), /metric/);
+    assert.match(of('report', 'missing'), /^OSS-7\tfull\tclosed\t\S+\tinvalid\n1 outcome closed with no report or an invalid one \(1 invalid\)\n$/);
+    assert.match(of('report', 'backfill'), /1 invalid\); 1 asked for now/);
+    assert.match(of('report', 'backfill'), /; 0 asked for now/);
+    const after = open(join(dir, 'work.db'));
+    assert.deepEqual(after.pendingEvents().map(e => [e.type, e.ticket]), [['report', 'OSS-7']]);
+    after.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
