@@ -96,3 +96,31 @@ test('after his pick, findings the agent lists again make no second pick and the
   assert.equal(out.state, 'done');
   assert.equal(armed, 1);
 });
+
+// OSS-2533 (2026-12-12): he picked look B from three pictures with a note, then answered a follow-up about that look with a
+// choice, and was still asked "This change is for your look. Merge it?".
+const lookPick = (db, id, { words = 'B. Show the editing too', follow = { choice: 'Fit' } } = {}) => {
+  ask(db, id, { text: 'Which look should frames use?', choices: ['A', 'B', 'C'].map(label => ({ label, image: pic, description: `Frames drawn as look ${label}.` })), suggestion: 'A', evidence: ['e'] });
+  answer(db, id, { round: db.openQuestion(id).round, choice: 'B', text: words });
+  if (!follow) return;
+  ask(db, id, { text: 'Frames in look B: fit their cards, or drawn by hand?', choices: [{ label: 'Fit', description: 'A frame fits its cards.' }, { label: 'Hand', description: 'You draw each frame.' }], suggestion: 'Fit', evidence: ['e'] });
+  answer(db, id, { round: db.openQuestion(id).round, ...follow });
+};
+
+test('a pick between pictured looks is his yes to merging that look, once a follow-up settles his words', () => {
+  const db = world();
+  lookPick(db, 'P');
+  assert.deepEqual(reviewYes(db, 'P')?.picked, ['B']);
+});
+
+test('a look pick whose words are not settled, or a follow-up with words, still asks', () => {
+  const open1 = world();
+  lookPick(open1, 'P', { follow: null });
+  assert.equal(reviewYes(open1, 'P'), null);
+  const more = world();
+  lookPick(more, 'P', { follow: { choice: 'Fit', text: 'and make the label bigger' } });
+  assert.equal(reviewYes(more, 'P'), null);
+  const plain = world();
+  lookPick(plain, 'P', { words: null, follow: null });
+  assert.deepEqual(reviewYes(plain, 'P')?.picked, ['B']);
+});
