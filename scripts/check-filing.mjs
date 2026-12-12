@@ -1,5 +1,6 @@
 // Checks filed outcomes against docs/filing.md, as the running engine reads them: node scripts/check-filing.mjs <id>...
 // Draft mode checks an unfiled outcome's text, from a file or stdin (-): node scripts/check-filing.mjs --draft <file>
+// Board mode checks every open outcome that has a Done-when list, and every open work ticket outside one: node scripts/check-filing.mjs --board
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -52,6 +53,15 @@ export function problems(head, children) {
   return out;
 }
 
+// A work ticket outside any checked outcome still needs a repository the engine runs: with none it waits as a question.
+export function looseProblems(t) {
+  const out = [];
+  if (t.job === 'review' || t.kind === 'gate') return out;
+  if (labelsOf(t).length !== 1) out.push(`${t.id}: needs one repo: label, has ${labelsOf(t).length}`);
+  else if (!t.job) out.push(`${t.id}: the engine will not run it: is the repository in the config?`);
+  return out;
+}
+
 async function main(ids) {
   if (ids[0] === '--draft') {
     if (!ids[1]) throw new Error('give a draft file, or - for stdin');
@@ -60,7 +70,7 @@ async function main(ids) {
     if (found.length) process.exitCode = 1;
     return;
   }
-  if (!ids.length) throw new Error('give at least one outcome id');
+  if (!ids.length) throw new Error('give at least one outcome id, --draft <file> or --board');
   const { url, token } = JSON.parse(readFileSync(join(homedir(), '.outcome-factory/engine.json'), 'utf8'));
   const get = async path => {
     const r = await fetch(new URL(path, url), { headers: { authorization: `Bearer ${token}` } });
@@ -70,6 +80,16 @@ async function main(ids) {
   const all = [];
   for (let page; page?.length !== 0; all.push(...page)) page = await get(`/api/tickets?limit=100&offset=${all.length}`);
   let bad = 0;
+  if (ids[0] === '--board') {
+    const open = all.filter(t => OPEN.includes(t.intent));
+    const heads = open.filter(t => /^\s*parent:/i.test(t.title) && all.some(k => k.parent === t.id));
+    const loose = open.filter(t => !/^\s*parent:/i.test(t.title) && t.kind !== 'gate' && !heads.some(h => h.id === t.parent));
+    const found = [];
+    for (const t of loose) { const full = await get(`/api/tickets/${t.id}`); found.push(...looseProblems(full)); }
+    ids = heads.map(h => h.id);
+    bad += found.length;
+    if (found.length) console.log(found.join('\n'));
+  }
   for (const id of ids) {
     const head = await get(`/api/tickets/${id}`);
     const children = await Promise.all(all.filter(t => t.parent === id).map(t => get(`/api/tickets/${t.id}`)));
