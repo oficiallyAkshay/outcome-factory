@@ -26,16 +26,23 @@ export function nextVersion(tags, kinds, first = '0.1.0') {
 
 // The pull requests merged into a repository after a time (ISO), and their kinds. The REST list, not search: search lags, and the
 // pull request whose merge started this release must count. Sorted by update, newest first: a merge updates the pull request,
-// so the list stops at the first page that reaches back past the time.
-export function mergedPulls(repo, since, gh) {
+// so the list stops at the first page that reaches back past the time. tagSha: the released commit. Its own pull request is
+// already released, though GitHub can stamp its merge a second after the commit's date (v0.10.0 counted v0.9.0's feature again).
+export function mergedPulls(repo, since, gh, tagSha = null) {
   const merged = [];
   for (let page = 1; ; page++) {
     const prs = JSON.parse(gh(['api', `repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`]));
-    for (const p of prs) if (p.merged_at && p.merged_at > since) merged.push(p);
+    for (const p of prs) if (p.merged_at && p.merged_at > since && p.merge_commit_sha !== tagSha) merged.push(p);
     if (prs.length < 100 || prs.at(-1).updated_at <= since) return merged;
   }
 }
-export const mergedKinds = (repo, since, gh) => mergedPulls(repo, since, gh).map(p => kindOf(p.body) ?? 'fix');
+export const mergedKinds = (repo, since, gh, tagSha) => mergedPulls(repo, since, gh, tagSha).map(p => kindOf(p.body) ?? 'fix');
+
+// The released commit of a tag and its date (ISO): merges after that date are not in the release yet.
+export function released(repo, tag, gh) {
+  const [sha, since] = gh(['api', `repos/${repo}/commits/v${tag}`, '--jq', '.sha + " " + .commit.committer.date']).trim().split(' ');
+  return { sha, since };
+}
 
 // The kinds of the app pull requests recorded after a time (ISO), from the names of the refs under refs/app-kinds/.
 export const APP_KINDS = 'refs/app-kinds/';
@@ -57,8 +64,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const tag = newestTag(args);
   let kinds = [];
   if (tag) {
-    const since = gh(['api', `repos/${repo}/commits/v${tag}`, '--jq', '.commit.committer.date']).trim();
-    kinds = mergedKinds(repo, since, gh);
+    const { sha, since } = released(repo, tag, gh);
+    kinds = mergedKinds(repo, since, gh, sha);
     const app = appKinds(gh(['api', '--paginate', `repos/${repo}/git/matching-refs/app-kinds/`, '--jq', '.[].ref']).split('\n'), since);
     kinds.push(...app);
     const count = (list, k) => list.filter(x => x === k).length;

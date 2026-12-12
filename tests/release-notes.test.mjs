@@ -46,6 +46,15 @@ test('a patch release adds nothing to the feed and no notes to the release text'
   assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.4.1', date: '2026-12-11' }).feed, { entries: [] });
 });
 
+test('a line the feed repeats keeps only its oldest entry, the release that shipped it', () => {
+  const e = (version, line) => ({ version, date: '2026-12-11', line, audience: 'developer', media: { kind: 'none' } });
+  const feed = { entries: [e('0.10.0', 'Stop sign'), e('0.9.0', 'Stop sign'), e('0.8.0', 'Notes route'), e('0.7.0', 'Notes route')] };
+  const want = [['0.9.0', 'Stop sign'], ['0.7.0', 'Notes route']];
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.10.3', date: '2026-12-12', feed }).feed.entries.map(x => [x.version, x.line]), want);
+  const minor = buildRelease({ repo: 'o/r', version: '0.11.0', date: '2026-12-12', pulls: pulls.slice(1, 2), feed });
+  assert.deepEqual(minor.feed.entries.map(x => [x.version, x.line]), want);
+});
+
 test('the feed shape is schemas/notes.json and the schema refuses a bad entry', () => {
   assert.equal(SCHEMAS.notes.$id, 'notes');
   const e = old.entries[0];
