@@ -252,7 +252,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       if (!t) throw httpError(404, 'no ticket');
       json(res, 200, { ...placed([t])[0], entries: db.entries(params.id), runs: db.runsOf(params.id) });
     } },
-    // An outcome's done report, its impact measures read live from npm, GitHub and the run log on every call (no cache).
+    // An outcome's done report, its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache).
     { method: 'GET', path: '/api/reports/:outcome', handler: async ({ params, res }) => {
       const r = db.report(params.outcome);
       if (!r) throw httpError(404, 'no report');

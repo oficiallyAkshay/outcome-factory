@@ -22,7 +22,7 @@ const full = () => ({
     evidence: 'The parity tests pass on main.', repos: ['pool'], now: 'Credit first, then the subscription.', changes: ['Built the pool.'] }],
   impact: [
     { group: 'How the pool ran your agent jobs', label: 'Agent jobs sent through the pool', value: 593, unit: 'jobs',
-      source: { kind: 'runlog', ref: 'pool/jobs.log', metric: 'jobs', from: '2026-12-07T00:00:00Z', to: '2026-12-11T00:00:00Z' } },
+      source: { kind: 'runlog', ref: 'OUT-1', metric: 'runs', from: '2026-12-07T00:00:00Z', to: '2026-12-11T00:00:00Z' } },
     { label: 'Downloads from npm', value: 517, unit: 'downloads', source: { kind: 'npm', ref: 'pool' }, read: '2026-12-11T12:00:00Z' },
   ],
   constraints: [{ text: 'Keep every behaviour', result: 'Every parity test passes.' }],

@@ -154,11 +154,13 @@ kept as a note with its text), so a dead event is visible on its ticket.
 
 `GET /api/reports/:outcome` returns the outcome's done report (`schemas/report.json`) with each impact measure read
 again from its source on every call: `npm` (metric `downloads`, the default, over `from`..`to` or the last week; or
-`version`), `github` (ref `owner/name`; metric `stars`, the default, `forks`, `releases` or `mergedPullRequests` over
+`version`, or `distTags`, the count of dist-tags other than latest), `github` (ref `owner/name`; metric `stars`, the default, `forks`, `releases` or `mergedPullRequests` over
 `from`..`to`, through `gh api`) and `runlog` (ref a ticket id, its runs and those of every ticket under it, or `*` for
-all; metric `runs`, the default, `done`, `failed` or `minutes`). Each measure carries `read`, the time its value was read,
-and `stale`. A source that fails or gives no answer in 15 seconds, and a kind with no reader (`tracker`, `engine`,
-`url`), keeps the saved value and its saved `read`, with `stale: true` and the `error`; the other measures still load.
+all; metric `runs`, the default, `done`, `failed` or `minutes`) and `engine` (ref a ticket id; metric `children`, the
+default, `done`, `stopped` or `open`: its child tickets by stage, counted from the database). These are the only kinds
+and metrics the report shape allows: a report with any other is refused when it is saved. Each measure carries `read`,
+the time its value was read, and `stale`. A source that fails or gives no answer in 15 seconds keeps the saved value and
+its saved `read`, with `stale: true` and the `error`; the other measures still load.
 Nothing read is saved: no cache outlives the request. No report: `404`.
 
 ## Notes

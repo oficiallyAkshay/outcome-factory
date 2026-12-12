@@ -5,11 +5,13 @@
   "text":{"type":"string","minLength":1,"maxLength":4000},
   "at":{"type":"string","pattern":"^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?(Z|[+-]\\d{2}:\\d{2})$"},
   "texts":{"type":"array","items":{"$ref":"#/$defs/text"}},
-  "source":{"type":"object","additionalProperties":false,"required":["kind","ref"],"description":"Where a value is read again later: an npm package, a GitHub repository, a run log, the tracker, the engine's database or a web address.","properties":{
-   "kind":{"type":"string","enum":["npm","github","runlog","tracker","engine","url"]},
-   "ref":{"type":"string","minLength":1,"maxLength":2000},
-   "metric":{"type":"string","minLength":1,"maxLength":200},
-   "from":{"$ref":"#/$defs/at"},"to":{"$ref":"#/$defs/at"}}},
+  "source":{"type":"object","required":["kind","ref"],"description":"Where a value is read again each time the report opens (src/impact.mjs READS). npm: a package name; metric downloads (default, in from..to), version or distTags. github: owner/name; metric stars (default), forks, releases or mergedPullRequests (in from..to). runlog: a ticket id, or * for all runs; metric runs (default), done, failed or minutes, of runs started in from..to. engine: a ticket id; metric children (default), done, stopped or open, its child tickets by stage.",
+   "properties":{"kind":{"type":"string","enum":["npm","github","runlog","engine"]}},
+   "oneOf":[
+    {"additionalProperties":false,"required":["kind","ref"],"properties":{"kind":{"const":"npm"},"ref":{"type":"string","pattern":"^(@[a-z0-9][\\w.-]*/)?[a-z0-9][\\w.-]*$"},"metric":{"enum":["downloads","version","distTags"]},"from":{"$ref":"#/$defs/at"},"to":{"$ref":"#/$defs/at"}}},
+    {"additionalProperties":false,"required":["kind","ref"],"properties":{"kind":{"const":"github"},"ref":{"type":"string","pattern":"^[\\w.-]+/[\\w.-]+$"},"metric":{"enum":["stars","forks","releases","mergedPullRequests"]},"from":{"$ref":"#/$defs/at"},"to":{"$ref":"#/$defs/at"}}},
+    {"additionalProperties":false,"required":["kind","ref"],"properties":{"kind":{"const":"runlog"},"ref":{"type":"string","pattern":"^([A-Za-z][\\w.-]{0,199}|\\*)$"},"metric":{"enum":["runs","done","failed","minutes"]},"from":{"$ref":"#/$defs/at"},"to":{"$ref":"#/$defs/at"}}},
+    {"additionalProperties":false,"required":["kind","ref"],"properties":{"kind":{"const":"engine"},"ref":{"type":"string","pattern":"^[A-Za-z][\\w.-]{0,199}$"},"metric":{"enum":["children","done","stopped","open"]}}}]},
   "measure":{"type":"object","additionalProperties":false,"required":["label","value","unit","source"],"properties":{
    "group":{"type":"string","minLength":1,"maxLength":200},
    "label":{"type":"string","minLength":1,"maxLength":200},
