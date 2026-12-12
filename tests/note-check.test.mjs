@@ -1,0 +1,112 @@
+// The note check (scripts/note-check.mjs): a feature's note drawn on the What's new page at 1440, 1000 and 700 px in
+// headless Chrome and held to the release note guide's checks. The five benchmark notes pass; a note with a raster
+// picture, a ringed focus, two accents, 8 px drawing text or a step that marks no control fails, each for its reason.
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { benchmarks, chromePath, check, page, render, sourceFaults, WIDTHS } from '../scripts/note-check.mjs';
+
+// CI runners carry Chrome; a machine without it skips the page checks, never in CI.
+const skip = !chromePath() && !process.env.CI ? 'no Chrome on this machine' : false;
+
+// A drawn pane on the dot grid: its head, an amber tab, grey bars; it bleeds off the bottom edge only.
+const svg = ({ extra = '', size = 14 } = {}) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384">
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(255,255,255,.08)"/></pattern></defs>
+<rect width="640" height="384" fill="#0D1117"/><rect width="640" height="384" fill="url(#dots)"/>
+<g font-family="Inter, sans-serif"><path d="M120 400 V70 a10 10 0 0 1 10 -10 H510 a10 10 0 0 1 10 10 V400" fill="#141516" stroke="#34343A"/>
+<text x="150" y="110" font-size="${size}" fill="#F7F8F8">Themes</text><rect x="150" y="118" width="58" height="2" fill="#E0A458"/>
+<rect x="150" y="150" width="240" height="8" rx="4" fill="#33363c"/><rect x="150" y="170" width="180" height="8" rx="4" fill="#33363c"/>${extra}</g></svg>`;
+const note = (title, over = {}) => ({ title, sentence: 'Pick a theme for the app from Settings.', svg: svg(), steps: [{ target: '.st-nav', text: 'Open Settings.' }], ...over });
+
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+const NOTES = [
+  note('Clean note'),
+  note('Raster note', { svg: svg({ extra: `<image x="150" y="200" width="200" height="100" href="data:image/png;base64,${PNG.toString('base64')}"/>` }) }),
+  note('Ringed note', { svg: svg({ extra: '<rect x="140" y="92" width="80" height="34" rx="6" fill="none" stroke="#E0A458" stroke-width="2"/>' }) }),
+  note('Two accents note', { svg: svg({ extra: '<rect x="150" y="200" width="60" height="8" rx="4" fill="#4F9DFF"/>' }) }),
+  note('Small text note', { svg: svg({ size: 8 }) }),
+  note('Lost step note', { steps: [{ target: '.st-nav', text: 'Open Settings.' }, { target: 'button.no-such-control', text: 'Pick the theme.' }] }),
+];
+let faults = [];
+before(async () => { if (!skip) faults = await check(NOTES); });
+const of = title => faults.filter(f => f.startsWith(`${title}: `));
+
+test('the five benchmark notes pass every check at 1440, 1000 and 700 px', { skip }, async () => {
+  assert.equal(benchmarks().length, 5);
+  assert.deepEqual(await check([]), []);
+  // Each width was drawn and measured, not passed by default: every card has its text size and its room.
+  const seen = await render(page(benchmarks()), []);
+  assert.deepEqual(Object.keys(seen).map(Number).sort(), [...WIDTHS].sort());
+  for (const w of WIDTHS) for (const c of seen[w].cards) assert.ok(c.textPx >= 10 && c.room, `${w}: card ${c.i} measured`);
+});
+
+test('a clean note passes, so each failure below is for its own reason', { skip }, () => {
+  assert.deepEqual(of('Clean note'), []);
+});
+
+test('a raster picture fails', { skip }, () => {
+  assert.ok(of('Raster note').some(f => /raster image or a screenshot/.test(f)), faults.join('\n'));
+  assert.match(sourceFaults(PNG.toString('latin1'))[0], /no drawn svg/, 'a PNG named .svg fails');
+});
+
+test('a ring round the focus fails', { skip }, () => {
+  assert.deepEqual(of('Ringed note'), ['Ringed note: the picture has an outline, ring or lit box round its focus: draw the focus in the accent colour instead']);
+});
+
+test('two accent colours fail', { skip }, () => {
+  assert.deepEqual(of('Two accents note'), ["Two accents note: the picture uses 2 accent colours: keep one (amber), with the app's greys and status colours"]);
+});
+
+test('8 px drawing text fails at the smallest card', { skip }, () => {
+  const small = of('Small text note');
+  assert.ok(small.length && small.every(f => /text in the picture is [\d.]+ px at \d+ px: it needs at least 10 px/.test(f)), small.join('\n'));
+});
+
+test('a step that marks no control of the app fails', { skip }, () => {
+  assert.deepEqual(of('Lost step note'), ['Lost step note: the step "Pick the theme." marks "button.no-such-control", which is no control of the app (docs/design/app-controls.html)']);
+});
+
+test('a note that moves, shows a terminal, bleeds off two edges or lacks a part fails', { skip }, async () => {
+  const more = await check([
+    note('Moving note', { svg: svg({ extra: '<animate attributeName="x" from="0" to="10" dur="1s"/>' }) }),
+    note('Terminal note', { svg: svg({ extra: '<text x="150" y="230" font-size="14" font-family="Menlo, monospace" fill="#A4A9B2">$ of run</text>' }) }),
+    note('Bleeding note', { svg: svg({ extra: '<rect x="500" y="40" width="200" height="40" fill="#33363c"/>' }) }),
+    note('Bare note', { svg: null, steps: [] }),
+  ], { benchmarks: [] });
+  const has = (t, re) => assert.ok(more.some(f => f.startsWith(t) && re.test(f)), `${t} ${re}\n${more.join('\n')}`);
+  has('Moving note', /moves/);
+  has('Terminal note', /terminal/);
+  has('Bleeding note', /bleeds off 2 edges/);
+  has('Bare note', /no picture/);
+  has('Bare note', /no walkthrough/);
+});
+
+test('the gate reads the note from the pull request: the picture from its files, and a fix or no-note feature passes', { skip }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'note-head-'));
+  try {
+    mkdirSync(join(dir, '.github/notes'), { recursive: true });
+    writeFileSync(join(dir, '.github/notes/theme.svg'), svg());
+    const run = body => { try { return { code: 0, out: execFileSync('node', ['scripts/note-check.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, PR_BODY: body, HEAD_DIR: dir }, encoding: 'utf8', stdio: 'pipe' }) }; } catch (e) { return { code: e.status, out: e.stderr }; } };
+    const body = (pic, target = '.st-nav') => `Kind: feature\nTitle: Pick a theme\nNote: Pick a theme for the app from Settings.\nPicture: ${pic}\nSteps: [{"target": "${target}", "text": "Open Settings."}]`;
+    assert.equal(run(body('.github/notes/theme.svg')).code, 0);
+    const bad = run(body('.github/notes/theme.svg', '.gone'));
+    assert.equal(bad.code, 1);
+    assert.match(bad.out, /"\.gone", which is no control of the app/);
+    assert.match(run(body('../outside.svg')).out, /the note has no picture/, 'a path outside the pull request reads nothing');
+    assert.match(run('Kind: fix').out, /no note to check/);
+    assert.match(run('Kind: feature\nNo note: a new API route').out, /no note to check/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the gate runs the base\'s note check on every pull request, reading the pull request\'s files only for its picture', () => {
+  const gate = readFileSync(new URL('../.github/workflows/gate.yml', import.meta.url), 'utf8');
+  const job = gate.slice(gate.indexOf('\n  note:'), gate.indexOf('\n  gate:'));
+  assert.match(job, /if: github\.event_name == 'pull_request'/);
+  assert.match(job, /ref: '\$\{\{ github\.event\.pull_request\.base\.sha \}\}', path: base/);
+  assert.match(job, /then node base\/scripts\/note-check\.mjs;/);
+  assert.match(job, /PR_BODY: \$\{\{ github\.event\.pull_request\.body \}\}\n\s+HEAD_DIR: head/);
+  assert.doesNotMatch(gate, /Motion|motion/, 'the gate asks for no motion or still');
+});

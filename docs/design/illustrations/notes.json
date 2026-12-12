@@ -1,0 +1,12 @@
+[
+ {"title":"See what a finished outcome did","sentence":"Open a finished outcome to read what it achieved, what it missed, and its impact numbers, read live.","picture":"done-report.svg",
+  "steps":[{"target":".oc-card","text":"Click any outcome that is done.","until":"click"},{"target":".gside.rep","text":"What it achieved and missed come first, then its impact numbers."}]},
+ {"title":"Ask about any outcome","sentence":"Open the Chat tab of an outcome to ask how it is going, and have it file a ticket or an outcome for you.","picture":"chat-tab.svg",
+  "steps":[{"target":".oc-card","text":"Click any outcome card.","until":"click"},{"target":"a[data-act=\"gtab:chat\"]","text":"Ask in your own words. Say \"file it\" to turn an answer into work.","until":"click"}]},
+ {"title":"Your tracker, your statuses","sentence":"Pick which of your tracker's statuses each step uses, and choose when two fit.","picture":"statuses.svg",
+  "steps":[{"target":".st-nav[data-act=\"setup:statuses\"]","text":"Every step lists the status it moves a ticket to.","until":"click"},{"target":".st-card","text":"Your pick takes effect at once."}]},
+ {"title":"Use Jira as your board","sentence":"Point Outcome Factory at a Jira Cloud project, and it moves your issues through their workflow.","picture":"jira.svg",
+  "steps":[{"target":".st-nav","text":"Choose Jira Cloud as the board and sign in."}]},
+ {"title":"Turn GitHub issues into work","sentence":"Label an issue ready, and it gets built and closed when the work is done.","picture":"github.svg",
+  "steps":[{"target":".st-nav","text":"Turn on GitHub issues for a repository, then label an issue ready."}]}
+]

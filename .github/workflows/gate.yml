@@ -46,13 +46,31 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           NOTES_FEED: ${{ runner.temp }}/notes.json
+  # A feature's note, drawn on the What's new page at 1440, 1000 and 700 px in headless Chrome and held to the release note
+  # guide's checks (scripts/note-check.mjs, docs/design/illustrations.md). The check is the base's, as above; the pull
+  # request's own files are read only for its picture.
+  note:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ github.event.pull_request.base.sha }}', path: base }
+      - uses: actions/checkout@v4
+        with: { path: head, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: if [ -f base/scripts/note-check.mjs ]; then node base/scripts/note-check.mjs; else echo "the base has no note check yet"; fi
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_DIR: head
   # One stable check name for branch rules and auto-merge, whatever the matrix holds.
   gate:
     if: always()
-    needs: [test, pack, kind]
+    needs: [test, pack, kind, note]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - run: |
-          if [ "${{ needs.test.result }}" = success ] && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || [ "${{ needs.kind.result }}" = success ]; }; then exit 0; fi
-          echo "gate failed: test=${{ needs.test.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }}"; exit 1
+          if [ "${{ needs.test.result }}" = success ] && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ]; }; }; then exit 0; fi
+          echo "gate failed: test=${{ needs.test.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }} note=${{ needs.note.result }}"; exit 1

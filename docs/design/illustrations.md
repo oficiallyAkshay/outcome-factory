@@ -67,7 +67,7 @@ The five pictures of the benchmark, one file each in [illustrations/](illustrati
 
 ## Checks (a note merges when they pass)
 
-Rendered at three widths (1440, 1000 and 700 px wide):
+The gate's `note` job (`scripts/note-check.mjs`) draws the pull request's note on the What's new page beside the five benchmark notes ([notes.json](illustrations/notes.json)), at three widths (1440, 1000 and 700 px wide), and fails it on any of these. No owner looks at it.
 
 * every note has a title, a sentence, a picture and a walkthrough;
 * no picture is a recording, a terminal or a raster screenshot of a whole screen;
@@ -75,6 +75,7 @@ Rendered at three widths (1440, 1000 and 700 px wide):
 * the drawing leaves room on the dot grid (bleed on one edge only);
 * text in a drawing is at least 10 px at the smallest card;
 * every card in a row is the same height;
-* each walkthrough step's control exists, and each step with an action moves on when the action is done.
+* each walkthrough step's control exists: its target marks a control in [app-controls.html](app-controls.html), the app's controls as the app draws them. A step that marks a new control adds that control there;
+* each step with an action moves on when the action is done (judged in the app, not by the gate).
 
 Back to the [plain-writing guide](../plain-writing.md)
