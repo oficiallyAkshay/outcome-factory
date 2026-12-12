@@ -24,11 +24,15 @@ function parseObject(body) {
 }
 
 export function parseResult(text) {
-  const line = String(text).split('\n').filter(l => /^\s*RESULT:/.test(l)).at(-1);
-  if (line === undefined) throw new Error('agent gave no RESULT line');
-  const body = line.replace(/^\s*RESULT:\s*/, '').trim();
+  const lines = String(text).split('\n');
+  const at = lines.findLastIndex(l => /^\s*RESULT:/.test(l));
+  if (at < 0) throw new Error('agent gave no RESULT line');
+  const body = lines[at].replace(/^\s*RESULT:\s*/, '').trim();
   if (!body.startsWith('{')) return { status: 'done', result: body };
-  const r = parseObject(body);
+  // A long object (a done report) that the agent broke over several lines, or with a raw line break inside a string, is read with
+  // the lines after it (OSS-1625 and OSS-1722 asked the owner for this, 2026-12-11).
+  const rest = [body, ...lines.slice(at + 1)].join('\n').trim();
+  const r = parseObject(body) ?? parseObject(rest) ?? parseObject(rest.replace(/\r?\n/g, '\\n')) ?? parseObject(rest.replace(/\r?\n/g, ' '));
   if (r === undefined) throw new Error(`RESULT line starts with { but is not valid JSON: ${body.slice(0, 200)}`);
   const kept = Object.fromEntries(Object.entries(r).filter(([k]) => k in SCHEMAS.result.properties));
   assertValid('result', kept);

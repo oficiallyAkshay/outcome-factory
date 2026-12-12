@@ -145,7 +145,7 @@ export function builtins(adapters, rules = {}) {
     'report.save': ctx => saveAgentReport(ctx.db, ctx),
     'outcome.filing': ({ db, ticket, step }) => ({ ...filingContext(db, rules, ticket, { parentJob: adapters.tracker?.parentJob ?? 'review' }), ...(step.only ? { only: true } : {}) }),
     // Any fault in applying a review sends the review back with review words, never the build's "fix it and commit".
-    'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS })
+    'outcome.apply': ({ db, run, ticket, outputs, step }) => applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS, redo: !!step.onFail })
       .catch(e => { throw e?.reask ? e : Object.assign(e instanceof Error ? e : new Error(String(e)), { reask: reviewRedo(e) }); }),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
@@ -256,7 +256,7 @@ function healTies(db, outcome, ties) {
 
 // met: the outcome closes, with its gates, and the blocks it holds are released. ask: the question goes on the outcome. more: each ticket
 // is made once per run, under the outcome, with its blockers ("#2" is the second new ticket). At the round cap the outcome asks its owner.
-async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds = REVIEW_ROUNDS } = {}) {
+async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds = REVIEW_ROUNDS, redo = true } = {}) {
   let r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
   // A filing-only run (the job `filing`, started when an audit's picks wait) files the picks and never judges lines or closes the outcome.
   const only = outputs.filing?.only === true;
@@ -275,8 +275,11 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const missed = [...part].filter(n => !(r.lines ?? []).some(l => l?.line === n));
     if (missed.length) throw reask(`the line review did not judge line${missed.length > 1 ? 's' : ''} ${missed.join(', ')}`, `This is a line review: judge only line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}, and give a result for each. Send the whole RESULT line again.`);
     r = { ...r, lines: r.lines.filter(l => part.has(l.line)) };
-    const off = (r.tickets ?? []).filter(t => ![t.line].flat().some(n => part.has(n)));
-    if (off.length) throw reask('a ticket of the line review serves no judged line', `This is a line review: each ticket gives "line", one of ${[...part].join(', ')}. Send the whole RESULT line again.`);
+    // A ticket for another line of the outcome is kept: the review found work there, and sending it back only to drop it cost a
+    // run each time (OSS-2261 was sent back 6 times in 12 hours, 2026-12-12). Only a line the outcome does not have goes back.
+    const real = new Set(db.lines(ticket.id).map(l => l.line));
+    const off = (r.tickets ?? []).filter(t => ![t.line].flat().some(n => part.has(n) || real.has(n)));
+    if (off.length) throw reask('a ticket of the line review serves no line of the outcome', `Each ticket gives "line", the number of one of this outcome's Done-when lines: ${[...real].sort((x, y) => x - y).join(', ')}. Send the whole RESULT line again.`);
     db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: `Line review of line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}.` } });
   }
   // A review never files a ticket that waits on an open pick question: the pick files its own tickets when the owner answers (owner, 2026-12-09:
@@ -419,6 +422,10 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const unmet = judged.filter(l => l.state !== 'met' && l.state !== 'wait');
     if (!unmet.length && judged.some(l => l.state === 'wait')) return watchLook(db, run, ticket, judged, now, adapters, rules);
     if (!unmet.length && part) return { verdict: 'lines', lines: [...part], keepOpen: true };
+    // Sent back once first: a line that waits on work outside this outcome (another outcome's ticket, a running proof) is a wait,
+    // not "more" (8 outcomes asked the owner this in 48 hours, and each answer was Review again, 2026-12-12).
+    if (!unmet.length && redo && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
+      throw reask('the review said more with no ticket and every line met', 'Your verdict is "more" but you named no ticket, and every line you judged is met. A line that still waits on work outside this outcome (a ticket of another outcome, a running proof) is "wait", with "next", "value" and "method"; a line that needs new work is "not met" with a ticket. When every line holds, the verdict is met. Send the whole RESULT line again.');
     if (!unmet.length) {
       await raise(db, ticket.id, { quoted: true, text: 'Review this outcome again?', body: `The review says more work is needed but names none, and every Done-when line reads met. It said: ${String(r.result ?? '').slice(0, 600)}`,
         choices: [{ label: 'Review again', description: 'One more review run. No ticket is filed until it names one.' }], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
