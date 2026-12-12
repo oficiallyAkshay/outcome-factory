@@ -350,7 +350,8 @@ test('a merge is held while the required check is red on main', async () => {
   await assert.rejects(red.g.merge(3), e => e.mainRed && e.kind === 'transient' && /gate is red on main/.test(e.message));
   assert.ok(!red.calls.some(c => c.includes('pr merge')), 'nothing merged or armed');
   assert.ok(red.calls.includes('gh api repos/o/r/commits/main/check-runs?check_name=gate'));
-  const green = gh([head, main('success')], { requiredCheck: 'gate' });
+  const passed = ['pr view', { ...head[1], statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }];
+  const green = gh([passed, main('success')], { requiredCheck: 'gate' });
   assert.equal(await green.g.armMerge(3), 'armed');
 });
 
@@ -528,4 +529,43 @@ test('the checks-failed error carries the failing tests, and a failed log read f
   await assert.rejects(builtins({ github: fakeHub({ pr, failedTests: async () => tests }) }).waits['github.pr.merged'](ctx()), e => e.checksFailed && e.failedTests.length === 1 && e.failedTests[0].file === 'tests/import-graph.test.mjs');
   await assert.rejects(builtins({ github: fakeHub({ pr, failedTests: async () => { throw new Error('no log'); } }) }).waits['github.pr.merged'](ctx()), e => e.checksFailed && e.kind === 'checks-failed' && e.failedTests.length === 0);
   await assert.rejects(builtins({ github: fakeHub({ pr }) }).waits['github.pr.merged'](ctx()), e => e.checksFailed && e.failedTests.length === 0);
+});
+
+test('a merge waits until every check of the head has reported and passed, from the moment before any check registers', async () => {
+  // Replays a pull request right after its push, on a repository with no branch protection: GitHub merges at once on
+  // any `gh pr merge`, so the engine must hold it. The head holds a workflow that runs on pull requests.
+  const gate = (status, conclusion = '') => ({ __typename: 'CheckRun', name: 'gate', status, conclusion });
+  const at = (rollup, opts) => gh([
+    ['--json mergeStateStatus', { mergeStateStatus: 'CLEAN' }], // no branch protection: the host calls it ready
+    ['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: rollup }],
+    ['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/gate.yml\n'],
+    ['show abc:.github/workflows/gate.yml', 'on:\n  pull_request:\njobs: {}\n'],
+  ], opts);
+  for (const [name, rollup, opts] of [
+    ['no check registered yet', []],
+    ['gate queued', [gate('QUEUED')]],
+    ['gate running', [gate('IN_PROGRESS')]],
+    ['gate failed', [gate('COMPLETED', 'FAILURE')]],
+    ['the required check not registered, another passed', [{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' }], { requiredCheck: 'gate' }],
+    ['the required check passed, another still runs', [gate('COMPLETED', 'SUCCESS'), { __typename: 'StatusContext', context: 'ci/x', state: 'PENDING' }], { requiredCheck: 'gate' }],
+  ]) {
+    const { g, calls } = at(rollup, opts);
+    assert.equal(await g.armMerge(3), 'merge-when-green', name);
+    await assert.rejects(g.merge(3), e => e.notGreen && e.kind === 'transient', name);
+    assert.match(await g.mergeIfReady(3), /the checks of abc/, name);
+    assert.ok(!calls.some(c => c.includes('pr merge')), `${name}: nothing merged or armed`);
+  }
+  const green = at([gate('COMPLETED', 'SUCCESS')]);
+  assert.equal(await green.g.armMerge(3), 'armed');
+  assert.ok(green.calls.some(c => c.startsWith('gh pr merge 3 --auto')));
+  // Auto-merge refused while the head read green, and a check registered before the direct merge: still held.
+  let reads = 0;
+  const late = gh([['--auto', GH.autoOff()], ['--json statusCheckRollup', { statusCheckRollup: [gate('COMPLETED', 'SUCCESS')] }],
+    ['headRefOid', () => JSON.stringify({ title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: [gate('COMPLETED', 'SUCCESS'), ...(reads++ ? [{ __typename: 'CheckRun', name: 'late', status: 'QUEUED' }] : [])] })]]);
+  assert.equal(await late.g.armMerge(3), 'merge-when-green');
+  assert.ok(!late.calls.some(c => c.startsWith('gh pr merge 3 --squash')), 'no direct merge');
+  // A repository with no workflow that runs on a pull request has no check to wait for.
+  const none = gh([['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: [] }],
+    ['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/release.yml\n'], ['show abc:', 'on:\n  push:\n    branches: [main]\n']]);
+  assert.equal(await none.g.armMerge(3), 'armed');
 });
