@@ -1,4 +1,4 @@
-// Kinds v3: an editorial bento of range. Eight plain tiles, each an icon, a kind and one outcome in the person's words.
+// Kinds v3: an editorial bento of range. Eight plain tiles in one neutral tint, each an icon, a kind and one outcome in the person's words.
 (function () {
   var host = document.querySelector('.kb');
   if (!host || host.dataset.built) return;
@@ -14,19 +14,18 @@
     cap: '<path d="M28 10L4 22l24 12 24-12z"/><path d="M14 28v10c0 4 7 8 14 8s14-4 14-8V28"/><path d="M52 22v14"/>'
   };
   var T = [
-    ['Software', 'Ship my budgeting app.', 'code', '#7fb0ff', 2],
-    ['Product', 'Launch a paid app for freelancers.', 'rocket', '#6fd6c4'],
-    ['Business', 'Book ten sales calls a month.', 'call', '#d9c9a3'],
-    ['Research', 'Find out why churn rose.', 'find', '#7fb0ff'],
-    ['Writing', 'Turn 200 voice notes into a book.', 'book', '#c59bff'],
-    ['Data', 'Clean five years of messy books.', 'data', '#8fd08e'],
-    ['Engineering', 'Move us off the old framework.', 'branch', '#f08fb0'],
-    ['Teaching', 'Build the course I keep promising.', 'cap', '#6fd6c4', 2]
+    ['Software', 'Ship my budgeting app.', 'code', 2],
+    ['Product', 'Launch a paid app for freelancers.', 'rocket'],
+    ['Business', 'Book ten sales calls a month.', 'call'],
+    ['Research', 'Find out why churn rose.', 'find'],
+    ['Writing', 'Turn 200 voice notes into a book.', 'book'],
+    ['Data', 'Clean five years of messy books.', 'data'],
+    ['Engineering', 'Move us off the old framework.', 'branch'],
+    ['Teaching', 'Build the course I keep promising.', 'cap', 2]
   ];
   var tiles = T.map(function (t, i) {
     var d = document.createElement('figure');
-    d.className = 'kt' + (t[4] === 2 ? ' kt2' : '');
-    d.style.setProperty('--tint', t[3]);
+    d.className = 'kt' + (t[3] === 2 ? ' kt2' : '');
     d.style.setProperty('--d', (i * 70) + 'ms');
     d.innerHTML = '<svg class="kt-ico" viewBox="0 0 56 56" width="56" height="56" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ico[t[2]] + '</svg><figcaption><span class="kt-kind"></span><q class="kt-q"></q></figcaption>';
     d.querySelector('.kt-kind').textContent = t[0];

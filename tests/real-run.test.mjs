@@ -315,15 +315,16 @@ test('a repo without auto-merge: arming with pending checks waits, and the merge
   const { github, MERGE_LATER } = await import('../adapters/github.mjs');
   const { builtins } = await import('../src/steps.mjs');
   let checks = 'PENDING', merged = false;
+  const rollup = () => [{ name: 'gate', status: checks === 'PENDING' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: checks === 'PENDING' ? '' : 'SUCCESS' }];
   const run = async (cmd, args) => {
-    if (args.includes('title,state,headRefName,headRefOid,baseRefName,isCrossRepository,changedFiles')) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
+    if (args.some(a => a.startsWith('title,state,headRefName,headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc', statusCheckRollup: rollup() });
     if (args.includes('rev-parse')) return 'abc';
     if (args.includes('merge')) {
       if (args.includes('--auto')) throw GH.autoOff();
       merged = true; return '';
     }
     if (args.includes('statusCheckRollup') && !args.includes('state,mergeable,mergeStateStatus,statusCheckRollup,url'))
-      return JSON.stringify({ statusCheckRollup: [{ name: 'gate', status: checks === 'PENDING' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: checks === 'PENDING' ? '' : 'SUCCESS' }] });
+      return JSON.stringify({ statusCheckRollup: rollup() });
     if (args.includes('view')) return JSON.stringify({ state: merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE' });
     return '[]';
   };

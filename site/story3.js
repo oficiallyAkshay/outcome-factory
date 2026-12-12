@@ -385,26 +385,17 @@ function story3() {
   goal.append(goalText, caret);
   top.append(el('span', 'who', 'Your goal'), goal);
   goal.replaceChildren(goalText);
-  // The composer: where you write the goal, large, before anything else is on screen.
-  const comp = el('div', 'composer');
+  // The composer: the app's new outcome page, where you write the goal, before anything else is on screen.
+  const goalBox = U.goalInput({ send: 'Start' });
+  const comp = el('div', 'composer'); comp.append(goalBox.el);
   const cText = el('span', 'ctext');
   let cSpans = [];
-  const cField = el('p', 'cfield');
-  cField.append(cText, caret);
-  const cBar = el('div', 'cbar');
-  const start = el('button', 'cstart', 'Start  ⏎'); start.type = 'button';
-  const hint = el('span', 'chint');
-  cBar.append(hint, start);
-  hint.textContent = 'Write the outcome, not the steps.';
-  comp.append(el('span', 'clbl', 'New goal'), cField, cBar);
+  goalBox.field.append(cText, caret);
+  const start = goalBox.button;
 
   // ---- The window: the app's own canvas, toolbar, cards and question boxes (appui kit, lifted from the web app). ----
   const win = el('div', 'win');
-  const bar = el('div', 'titlebar');
-  const lights = el('span', 'lights');
-  lights.append(el('i'), el('i'), el('i'));
-  const wtitle = el('span', 'wtitle', 'Outcome Factory');
-  bar.append(lights, wtitle);
+  const strip = U.windowStrip({ title: 'Outcome Factory' }), bar = strip.el;
   const cv = U.canvas({ width: '100%', height: '100%' });
   const canvas = cv.box;
   const tb = cv.toolbar({ title: 'The Climb', bits: [], needs: 0 });
@@ -473,25 +464,13 @@ function story3() {
     wires = [...pairs].map((k) => { const [a, b] = k.split('>'); const w = cv.wire(nodes[a].u, nodes[b].u, { kind: 'plain' }); w.el.classList.add('dw'); return { a, b, p: w }; });
   }
 
-  // The add-work card (a small form: the app's new-work page, in a box).
-  const qn = el('div', 'appui qadd-card');
-  const qhead = el('div', 'nh'), qbody = el('div', 'qbody');
-  qn.append(qhead, qbody);
+  // The add-work card: the app's own add box, under the toolbar's add button.
+  const qn = el('div', 'qadd-card');
   canvas.append(qn);
   function buildAdd() {
-    qhead.replaceChildren(); qbody.replaceChildren();
-    qn.dataset.kind = 'add';
-    qhead.append(el('span', 'nname', 'New work'), el('span', 'qwhere', 'You add it, any time'));
-    const field = el('div', 'field');
-    field.append(el('span', 'typed', IDEAS[idea].text), el('span', 'caret'));
-    const ideas = el('div', 'ideas');
-    ideas.append(el('span', 'ilbl2', 'Ideas for this goal'));
-    Object.entries(IDEAS).forEach(([k, v]) => { const b = el('button', `idea${k === idea ? ' pick' : ''}`, v.text); b.type = 'button'; b.dataset.k = k; ideas.append(b); });
-    const r1 = el('div', 'prm placed');
-    r1.append(el('span', 'k', 'Goes after'), el('span', 'v', '03 Playtest · 04 Store page'));
-    const sub = el('div', 'qsubmit');
-    { const qb = el('button', 'qadd', 'Add to the goal'); qb.type = 'button'; sub.append(qb); }
-    qbody.append(field, ideas, r1, sub);
+    const add = U.addWork({ title: 'Add a ticket', where: 'to the goal', text: IDEAS[idea].text, ideasLabel: 'Ideas for this goal', pick: idea,
+      ideas: Object.entries(IDEAS).map(([k, v]) => ({ key: k, text: v.text })), submit: 'Add to the outcome' });
+    qn.replaceChildren(add.el);
   }
 
   // A question: the app's real question card, beside the card that asks it, joined by its wire.
@@ -805,8 +784,8 @@ function story3() {
       if (k) s.classList.add('on');
     });
     caret.style.visibility = p < PRESS ? 'visible' : 'hidden';
-    start.classList.toggle('ready', p >= TYPED);
-    start.classList.toggle('press', p >= PRESS && p < PRESS + 0.006);
+    start.disabled = p < TYPED;
+    start.classList.toggle('appui-pressed', p >= PRESS && p < PRESS + 0.006);
     stage.classList.toggle('intro', p < PRESS + 0.006);
     const q = clamp((p - TYPE_END) / (1 - TYPE_END));
     const st = replay(q * TOTAL);
@@ -948,9 +927,8 @@ function story3() {
   }
   let started = false, play = 0, gi = 0, waiting = null, visible = false, last = 0, rafId = 0, confetti_ = 0;
 
-  const coach = el('div', 'coach');
-  const coachText = el('span');
-  coach.append(coachText, el('i', 'ctail'));
+  const tip = U.coach(), coach = tip.el;
+  coach.classList.add('coach');
   stage.append(coach);
 
   function release() { waiting = null; gi++; kick(); }
@@ -974,14 +952,13 @@ function story3() {
     coach.classList.toggle('on', !!t);
     if (!t) return;
     const d = waiting.kind === 'answer' ? P[waiting.id] : null;
-    coachText.textContent = d ? (d.idea ? 'Its idea. Your call' : 'Only you can decide this. Pick one') : COACH[waiting.kind];
+    tip.set(d ? (d.idea ? 'Its idea. Your call' : 'Only you can decide this. Pick one') : COACH[waiting.kind]);
     const sb = stage.getBoundingClientRect(), isAns = waiting.kind === 'answer' && askQ;
     const r = (isAns ? askQ.q.el : t).getBoundingClientRect();
     const below = isAns ? false : r.bottom - sb.top + 60 < sb.height;
     coach.classList.toggle('above', !below);
     const half = coach.offsetWidth / 2 + 10;
     coach.style.left = `${Math.max(half, Math.min(sb.width - half, r.left + r.width / 2 - sb.left))}px`;
-    coach.querySelector('.ctail').style.left = `${r.left + r.width / 2 - sb.left - parseFloat(coach.style.left) + coach.offsetWidth / 2}px`;
     coach.style.top = below ? `${r.bottom - sb.top + 14}px` : `${r.top - sb.top - 14}px`;
   }
 
@@ -1033,7 +1010,7 @@ function story3() {
     if (k === 'climb') applyIdea('android');
     closeAsk();
     emitted.clear(); landed.clear(); learnNow = []; freshId = ''; using = ''; usingBy = '';
-    wtitle.textContent = `Outcome Factory \u2014 ${S.wtitle}`;
+    strip.setTitle(`Outcome Factory \u2014 ${S.wtitle}`);
     const gt = tb.title.querySelector('.gt'); gt.textContent = S.wtitle; gt.title = S.wtitle;
     goalText.replaceChildren();
     goalSpans(goalText).forEach(([sp, t]) => { sp.textContent = t; sp.classList.add('on'); });
@@ -1054,7 +1031,7 @@ function story3() {
   Object.values(STORIES).forEach((v) => {
     const b = el('button', 'pcard'); b.type = 'button'; b.dataset.k = v.ikey;
     const top1 = el('span', 'pr'); top1.append(el('span', 'pt', v.name), el('span', 'ptag', v.tag));
-    b.append(top1, el('span', 'pg', v.pitch), el('span', 'pgo', 'Start  \u2192'));
+    b.append(top1, el('span', 'pg', v.pitch), el('span', 'btn ghost pgo', 'Start'));
     pcards.append(b);
   });
   pick.append(pcards);
@@ -1063,7 +1040,7 @@ function story3() {
   // The track starts at the window's top and is half a window plus half the chooser tall: the sticky chooser slides from the top to the window's centre, then rests.
   function layoutPick() {
     const h = pick.offsetHeight;
-    const OFF = 100;
+    const OFF = 130; // below the skeleton's title card
     track.style.top = `${win.offsetTop + OFF}px`; track.style.left = `${win.offsetLeft}px`; track.style.width = `${win.offsetWidth - 360}px`;
     track.style.height = `${Math.max(h, win.offsetHeight / 2 + h / 2 - OFF)}px`;
     pick.style.top = `max(80px, calc(50vh - ${Math.round(h / 2)}px))`;

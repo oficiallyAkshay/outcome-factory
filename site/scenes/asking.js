@@ -62,7 +62,7 @@
   }
 
   function build() {
-    if (card) { W = Math.max(480, root.clientWidth - 28); H = Math.max(380, root.clientHeight - 14); stage.style.width = W + 'px'; stage.style.height = H + 'px'; side = W >= 940; gx = Math.max(8, Math.round((W - (side ? 910 : 460)) / 2)) + (side ? 0 : 20); gy = side ? Math.max(8, Math.round((H - 330) / 2)) : Math.max(6, Math.round((H - 500) / 2)); }
+    if (card) { W = Math.max(480, root.clientWidth - 28); H = Math.max(380, root.clientHeight - 14); stage.style.width = W + 'px'; stage.style.height = H + 'px'; side = W >= 940; gx = Math.max(8, Math.round((W - (side ? 910 : 460)) / 2)) + (side ? 0 : 20); gy = side ? Math.max(8, Math.round((H - 330) / 2)) : 8; }
     stage.replaceChildren();
     cv = U.canvas({ width: W, height: H });
     stage.append(cv.el);
@@ -76,6 +76,13 @@
     const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', 'M2 1 L2 18 L6.5 14 L10 22 L13 20.5 L9.5 13 L16 13 Z'); p.setAttribute('fill', '#fff'); p.setAttribute('stroke', '#000'); p.setAttribute('stroke-width', '1.4'); p.setAttribute('stroke-linejoin', 'round'); s.append(p); cur.append(s);
     stage.append(cur); cur.style.opacity = 0;
     askBox = null; layout();
+  }
+  // Card mode: the question sits at the foot of the card, joined to the outcome by its wire; when it is taller than the room
+  // between, the camera pulls back so all of it shows (never cut by the card).
+  function slot(qel, wire) {
+    const nb = gy + node.el.offsetHeight, h = qel.offsetHeight, y = Math.max(nb + 40, H - 8 - h), k = Math.min(1, (H - 8) / (y + h));
+    qel.style.top = y + 'px'; wire.setAttribute('d', 'M' + W / 2 + ' ' + nb + 'L' + W / 2 + ' ' + y);
+    cv.setView({ x: Math.round(W / 2 * (1 - k)), y: 0, k }, 300);
   }
   function vpath(x, y1, y2, cls) {
     const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('fill', 'none'); if (cls) p.setAttribute('class', cls);
@@ -112,9 +119,10 @@
     const q = U.question(Object.assign({ as: 'node' }, c.q));
     const nh = el('div', 'ak-nh'); nh.append(el('b', null, c.label)); q.el.insertBefore(nh, q.el.firstChild);
     if (card && !side) {
-      const nb = gy + node.el.offsetHeight, qy = nb + 40;
-      cv.add(q.el, Math.round((W - 460) / 2), qy); const w = vpath(W / 2, nb, qy, 'askw'); node.el.classList.add('focus');
-      askBox = { el: q.el, close() { if (q.el.parentNode) q.el.parentNode.removeChild(q.el); w.remove(); node.el.classList.remove('focus'); } };
+      if (askBox) askBox.close();
+      cv.add(q.el, Math.round((W - 460) / 2), 0); const w = vpath(W / 2, 0, 0, 'askw'); node.el.classList.add('focus'); slot(q.el, w);
+      askBox = { el: q.el, close() { if (q.el.parentNode) q.el.parentNode.removeChild(q.el); w.remove(); node.el.classList.remove('focus'); },
+        answered(v) { q.answer(v, { status: 'running' }); node.el.classList.remove('focus'); slot(q.el, w); } };
       return q;
     }
     askBox = cv.askNode(node, q, { dx: card ? 30 : 70 });
@@ -122,10 +130,10 @@
   }
   async function cycle(c, i, ok) {
     // a. work
-    say('Work is running.'); setTally(i, [0, 14, 28][i]);
-    await tick(1500, ok);
-    // b. it needs you
-    const q = openQuestion(c, i); say('Something needs you.'); setTally(i + 1, [0, 14, 28][i]);
+    say(i ? [0, 14, 28][i] + ' calls made without you so far.' : 'The work runs without you.'); setTally(i, [0, 14, 28][i]);
+    await tick(3000, ok);
+    // b. it needs you: only this line waits, the rest runs on
+    const q = openQuestion(c, i); say('Only this line waits. The rest runs on.'); setTally(i + 1, [0, 14, 28][i]);
     await tick(1500, ok);
     // c. you answer
     const opt = q.el.querySelector('.op[data-key="' + (c.pick === 'A' || c.pick === 'C' ? c.pick : 'A') + '"]') || q.el.querySelector('.op');
@@ -136,13 +144,13 @@
     const send = q.el.querySelector('.qadd'); moveCur(send, 700); await tick(800, ok);
     q.pressSend(); send.classList.add('ak-click'); await tick(350, ok);
     // d. the work updates
-    cur.style.opacity = 0; askBox.close(); node.setQuestionPill(0); cv.redraw();
+    cur.style.opacity = 0; if (askBox.answered) askBox.answered(c.pick); else askBox.close(); node.setQuestionPill(0); cv.redraw();
     node.setLineTicket(c.line, c.line === 2 ? 3 : 0, 'running');
-    node.setBadge('review', 'Updating the plan'); say('Updating the plan.');
+    node.setBadge('review', 'Updating the plan'); say(c.cap);
     await tick(1400, ok);
     node.setBadge(null);
     node.setLineTicket(c.line, c.line === 2 ? 3 : 0, 'running');
-    c.apply(); say(c.cap); setTally(i + 1, [14, 28, 41][i]);
+    c.apply(); setTally(i + 1, [14, 28, 41][i]);
     await tick(2000, ok);
   }
   async function loop(ok) {
@@ -152,15 +160,25 @@
         build(); stage.classList.remove('out'); setTally(0, 0); cap.textContent = ''; cap.classList.remove('on');
         await tick(500, ok);
         for (let i = 0; i < CYCLES.length; i++) await cycle(CYCLES[i], i, ok);
-        node.setLineTicket(2, 0, 'done'); say('It works. It asks when it needs you. Then it carries on.'); setTally(3, 41);
+        node.setLineTicket(2, 0, 'done'); say(FINAL); setTally(3, 41);
         await tick(3500, ok);
         stage.classList.add('out'); await tick(600, ok);
       }
     } catch (e) { /* left the screen */ }
   }
+  // The final frame: all three questions answered, the plan changed by each, the last answer still shown.
+  const FINAL = 'Three questions for you. 41 calls it made itself.';
   function still() {
     if (card) { CYCLES = cyclesFor(storyId()); chipTitle = NODES[storyId()].chip; }
-    build(); layout(); openQuestion(CYCLES[0], 0); cap.textContent = 'Something needs you.'; cap.classList.add('on'); setTally(1, 0);
+    build(); layout();
+    CYCLES.forEach((c, i) => {
+      const q = openQuestion(c, i);
+      if (askBox.answered) askBox.answered(c.pick); else { q.pick(c.pick); askBox.close(); }
+      node.setQuestionPill(0); node.setLineTicket(c.line, c.line === 2 ? 3 : 0, 'running'); c.apply();
+    });
+    node.setLineTicket(2, 0, 'done'); cv.redraw();
+    if (beat) beat.textContent = FINAL; else { cap.textContent = FINAL; cap.classList.add('on'); }
+    setTally(3, 41);
   }
 
   addEventListener('resize', layout);

@@ -115,7 +115,8 @@
   }
   // ---- card mode: a seeded layered dependency graph that braids, narrows through bottlenecks, and grows wider and faster ----
   var PITCH = NW + 110, ROW = NH + 16, CY = 75;
-  var COLW = [3, 7, 4, 2, 6, 11, 8, 3, 5, 14, 9, 4, 12, 18, 10, 5, 16, 24, 20, 26, 30, 28, 32, 36], NCOL = 3 + COLW.length, KEND = .17;
+  // the columns after the first three cards; their count and their tallest column give the graph about the card's shape, so it fits whole
+  var COLW = [4, 8, 6, 12, 18, 14, 24, 30, 36], NCOL = 3 + COLW.length;
   function addColumn(ci, now, spread) {
     var R = S.rand, w = COLW[ci - 3], prev = S.cols[ci - 1], col = [], shift = (R() - .5) * ROW * Math.min(w, 7) * .5, i, n;
     for (i = 0; i < w; i++) {
@@ -276,19 +277,12 @@
       if (S.count >= TARGET) { S.grow = false; S.grown = true; }
     }
     if (S.nodes.length) {
-      var b = bounds(), pad = S.grown || S.i > 14 ? (CARD ? 22 : 34) : 70, W = S.W, H = S.H;
-      var kt = Math.min(1.15, (W - 2 * pad) / (b.x1 - b.x0), (H - 2 * pad) / (b.y1 - b.y0));
-      if (CARD && !S.grow && !S.grown && S.i === 0) { // card mode, first beats: stay near the app's native size and pan to the newest cards
-        var kc = Math.min(.95, (W - 56) / NW), m = Math.min(3, S.nodes.length), sub;
-        for (; m > 1; m--) { sub = S.nodes.slice(-m); if ((sub[m - 1].x + sub[m - 1].w - sub[0].x) * kc + 56 <= W) break; }
-        sub = S.nodes.slice(-m); b = { x0: sub[0].x, x1: sub[m - 1].x + sub[m - 1].w, y0: sub[0].y, y1: sub[0].y + sub[0].h }; kt = kc;
-      }
-      if (CARD && (S.grow || S.grown)) { // pull back and pan with the front of the graph; it ends bigger than the card
-        var u = Math.min(1, (S.colIdx - 3) / (NCOL - 3)), fk = .95 * Math.pow(KEND / .95, Math.pow(u, .8)), fr = .7 + .34 * u * u, fx = (S.colIdx - 1) * PITCH + NW;
-        kt = fk; b = { x0: fx - (fr - .5) * W / fk, x1: fx - (fr - .5) * W / fk, y0: CY, y1: CY };
-      }
+      var b = bounds(), pad = CARD ? 22 : S.grown || S.i > 14 ? 34 : 70, W = S.W, H = S.H;
+      var kt = Math.min(CARD ? .95 : 1.15, (W - 2 * pad) / (b.x1 - b.x0), (H - 2 * pad) / (b.y1 - b.y0));
       var a = 1 - Math.exp(-dt / (S.i > 14 ? .55 : .5)), v = S.view;
       v.cx += ((b.x0 + b.x1) / 2 - v.cx) * a; v.cy += ((b.y0 + b.y1) / 2 - v.cy) * a; v.lk += (Math.log(kt) - v.lk) * a;
+      // in a card the whole graph stays inside it: the camera eases in, but never lags behind a new card at the edge
+      if (CARD) v.lk = Math.min(v.lk, Math.log(Math.min((W / 2 - pad) / Math.max(1, v.cx - b.x0, b.x1 - v.cx), (H / 2 - pad) / Math.max(1, v.cy - b.y0, b.y1 - v.cy))));
       var k = Math.exp(v.lk);
       cv.setView({ x: W / 2 - v.cx * k, y: H / 2 - v.cy * k, k: k }, 0);
     }
@@ -314,10 +308,10 @@
     build(); S.floor = 25; S.minX0 = 0; S.minY = 0; S.maxX = 1; S.maxY = 1;
     var now = performance.now(); S.last = now;
     requestAnimationFrame(tick);
-    setCap('One work graph.', true);
+    setCap('Each card is one outcome and its done-when lines.', true);
     var r1 = domNode(0, now);
-    await wait(1700); if (!ok()) return;
-    await setCap('Chain the next one.'); if (!ok()) return;
+    await wait(3000); if (!ok()) return;
+    await setCap('Each one waits only on the cards it needs.'); if (!ok()) return;
     var r2 = domNode(1, performance.now()); var w1 = cv.wire(r1.node, r2.node); w1.draw(1100);
     await wait(1300); if (!ok()) return;
     var r3 = domNode(2, performance.now()); var w2 = cv.wire(r2.node, r3.node); w2.draw(900);
@@ -344,8 +338,8 @@
     await wait(1300); if (!ok()) return;
     if (!CARD) burst();
     S.confAt = performance.now();
-    await setCap('Chain them as far as the work goes.'); if (!ok()) return;
-    await wait(2700); if (!ok()) return;
+    await setCap(doneCap()); if (!ok()) return;
+    await wait(3200); if (!ok()) return;
     capOff(); await wait(700);
     S.alive = false;
   }
@@ -360,12 +354,13 @@
     var g = 0; if (CARD) { while (S.colIdx < NCOL) addColumn(S.colIdx, now - 1000, 0); } else while (S.count < TARGET && g++ < 4000) { spawn(now - 1000); }
     S.nodes.forEach(function (n) { n.flip = 0; n.born = -1e6; }); S.wires.forEach(function (w) { w.born = -1e6; });
     S.waveAt = 1; var b = bounds();
-    var W = S.W, H = S.H, k = Math.min(1.15, (W - 68) / (b.x1 - b.x0), (H - 68) / (b.y1 - b.y0));
+    var W = S.W, H = S.H, pad = CARD ? 22 : 34, k = Math.min(CARD ? .95 : 1.15, (W - 2 * pad) / (b.x1 - b.x0), (H - 2 * pad) / (b.y1 - b.y0));
     S.view = { cx: (b.x0 + b.x1) / 2, cy: (b.y0 + b.y1) / 2, lk: Math.log(k) };
-    if (CARD) { k = KEND; S.view = { cx: (NCOL - 1) * PITCH + NW - .54 * W / k, cy: CY, lk: Math.log(k) }; }
     cv.setView({ x: W / 2 - S.view.cx * k, y: H / 2 - S.view.cy * k, k: k }, 0);
-    draw(1e6); setCap('Chain them as far as the work goes.', true);
+    draw(1e6); setCap(doneCap(), true);
   }
+
+  function doneCap() { return S.count + ' outcomes in one chain, each one met.'; }
 
   // new growth starts from the third real node
   var basePick = pickParent;

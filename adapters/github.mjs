@@ -85,6 +85,13 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
   const json = async (...a) => JSON.parse((await gh(...a)) || 'null');
   const required = (rollup = []) => (requiredCheck ? (rollup ?? []).filter(c => (c.name ?? c.context) === requiredCheck) : rollup);
   const api = `repos/${repo ?? '{owner}/{repo}'}`;
+  // Whether the commit holds a workflow that runs on a pull request: its checks are still to come while none has reported.
+  const prWorkflows = async sha => {
+    const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
+    for (const f of String(await git('ls-tree', '-r', '--name-only', sha, '--', '.github/workflows')).split('\n').filter(f => /\.ya?ml$/.test(f)))
+      if (/\bpull_request/.test(String(await git('show', `${sha}:${f}`)))) return true;
+    return false;
+  };
   let methods;
   const allowed = async () => methods ??= await json('api', api).then(r => {
     const ok = METHODS.filter(m => r?.[m === 'merge' ? 'allow_merge_commit' : `allow_${m}_merge`] !== false);
@@ -241,7 +248,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
     // branch tip, and GitHub itself refuses the merge if the head moves after this read (--match-head-commit).
     async merge(number, { auto = false, method } = {}) {
       method ??= (await allowed())[0];
-      const p = await json('pr', 'view', String(number), '--json', 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository,changedFiles');
+      const p = await json('pr', 'view', String(number), '--json', 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository,changedFiles,statusCheckRollup');
       const refuse = (why, more = { kind: 'refused' }) => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), more); };
       if (p?.state === 'MERGED') return 'merged';
       if (p?.state === 'CLOSED') refuse('it is closed');
@@ -257,6 +264,14 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
         if (last && String(last.status).toLowerCase() === 'completed' && !['success', 'neutral', 'skipped'].includes(String(last.conclusion).toLowerCase()))
           refuse(`${requiredCheck} is red on ${p.baseRefName}`, { kind: 'transient', mainRed: true });
       }
+      // Held until every check of the head has reported and passed. With no branch protection GitHub merges at once on
+      // any merge call (gh's --auto included), and right after a push the head has no check yet: an empty list is not
+      // green while the head holds a workflow that runs on pull requests, or a required check is named.
+      const rollup = p?.statusCheckRollup ?? [];
+      const { state } = summarizeChecks(required(rollup));
+      const waiting = rollup.some(c => classify(c) === 'pending');
+      if (waiting || (state === 'none' ? !!requiredCheck || await prWorkflows(ours) : state !== 'pass'))
+        refuse(`the checks of ${ours} ${state === 'none' ? 'have not reported yet' : waiting ? 'still run' : `are ${state}`}`, { kind: 'transient', notGreen: true });
       // A squash commit is the title and number only: GitHub's default message adds the pull request text and every
       // commit message, which can carry a tracker id into a public history.
       const msg = method === 'squash' ? ['--subject', p.title ? `${p.title} (#${number})` : `Pull request #${number}`, '--body', ''] : [];
@@ -276,7 +291,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
           last = e;
           const msg = String(e.message);
           if (isRateFault(e)) throw e;
-          if (e.mainRed) return MERGE_LATER;
+          if (e.mainRed || e.notGreen) return MERGE_LATER;
           if (NOT_ALLOWED.test(msg)) continue;
           if (conflict(msg)) return MERGE_LATER;
           if (!/auto.?merge/i.test(msg)) throw e;
@@ -286,6 +301,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
           try { return await this.merge(number, { method: m }); }
           catch (e2) {
             last = e2;
+            if (e2.notGreen) return MERGE_LATER;
             if (NOT_ALLOWED.test(String(e2.message))) continue;
             if (conflict(String(e2.message))) return MERGE_LATER;
             throw e2;
@@ -302,7 +318,7 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       let last;
       for (const m of await allowed()) {
         try { return await this.merge(number, { method: m }); }
-        catch (e) { last = e; if (isRateFault(e) || !NOT_ALLOWED.test(String(e.message))) throw e; }
+        catch (e) { last = e; if (e.notGreen) return e.message; if (isRateFault(e) || !NOT_ALLOWED.test(String(e.message))) throw e; }
       }
       throw last;
     },
