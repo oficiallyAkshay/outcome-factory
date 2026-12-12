@@ -57,7 +57,7 @@ function review(w, plans, { run = 'C-1#1' } = {}) {
   return { seen, go: () => runJob(db, { run, runbook: REVIEW, ticket: db.ticket('C-1'), adapters, code, rules }) };
 }
 // The conductor's children, then the fixing outcome the owner's picks make BESIDE it ("Fix the findings of ...").
-const tree = (db, id, depth = 0) => [...db.children(id), ...(depth === 0 ? db.tickets().filter(t => /^Fix the findings of /.test(bare(t.title) ?? '')) : [])].flatMap(t => [{ depth, id: t.id, title: bare(t.title), state: t.intent, repo: t.repo, line: t.line, job: t.job }, ...tree(db, t.id, depth + 1)]);
+const tree = (db, id, depth = 0) => { const kids = db.children(id); return [...kids, ...(depth === 0 ? db.tickets().filter(t => /^Fix the findings of /.test(bare(t.title) ?? '') && !kids.some(k => k.id === t.id)) : [])].flatMap(t => [{ depth, id: t.id, title: bare(t.title), state: t.intent, repo: t.repo, line: t.line, job: t.job }, ...tree(db, t.id, depth + 1)]); };
 const perRepo = {
   status: 'done', result: 'files', verdict: 'files', files: [{
     title: 'Fix what the audit found: Full audit', goal: 'Every picked finding of the audit is fixed.', answer: 'all three', line: 1,
@@ -124,7 +124,7 @@ test('a compound per-repository audit tree: the review agent\'s plan is filed as
   assert.equal(w.db.ticket('C-1').intent, 'open', 'the review keeps the outcome open');
 });
 
-test('a review with no plan for waiting picks files them by the deterministic fallback: per repository, one fixing outcome beside the conductor', async () => {
+test('a review with no plan for waiting picks files them by the deterministic fallback: per repository, one fixing outcome inside the conductor', async () => {
   const w = world();
   await audited(w);
   const r = review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'Something else', line: 1 }] });

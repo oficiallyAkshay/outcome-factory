@@ -80,14 +80,14 @@ test('findings past the output cap still go to the owner', async () => {
   assert.equal(db.openQuestion('OSS-2').body.picks.length, 1);
 });
 
-test('the pick is filed once, as To Do tickets, in a fixing outcome beside the conductor, with its repository', async () => {
+test('the pick is filed once, as To Do tickets, in a fixing outcome inside the conductor, with its repository', async () => {
   const { db, go, filed } = setup({ labels: ['role:audit-pick'], repo: 'ensemble', out: { ...OUT, findings: [FINDINGS[0], { ...FINDINGS[1], repo: 'astra' }] } });
   await go();
   answer(db, 'OSS-2', { round: db.openQuestion('OSS-2').round, text: 'no-security-policy; stale-pull-request' });
   assert.equal((await go()).state, 'done');
   await filed();
   const head = db.tickets().find(t => /^Fix the findings of /.test(t.title ?? ''));
-  assert.equal(head.parent ?? null, null, 'the top outcome sits beside the conductor, which is top level');
+  assert.equal(head.parent, 'OSS-1', 'the fix outcome sits inside the conductor');
   // Two repositories: the audit-pick preference gives one outcome per repository under the one compound outcome.
   const groups = db.children(head.id);
   assert.deepEqual(groups.map(g => [g.parent, g.job, g.intent, g.repo]).sort(), [[head.id, 'review', 'open', 'astra'], [head.id, 'review', 'open', 'ensemble']]);
