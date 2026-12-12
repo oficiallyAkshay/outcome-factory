@@ -14,10 +14,12 @@ const heldBy = t => ((t.intent ?? 'open') !== 'open' ? `held: its intent is ${t.
 
 // The start path asks only the intent half (holdReason); a waiting run asks both before it resumes, and so does the stop of a run.
 // A stop sign holds it too, except a run whose pull request waits to merge (merging): that one goes on and lands.
+// merging: the run's pull request is armed to merge. It goes on behind a stop sign and in a lane that is off: it starts no new work,
+// only reads the merge and closes its ticket, and a lane turned off after the arm left such runs waiting for ever (OSS-2293, 2026-12-12).
 export function mayMove(t, B, L, { merging = false } = {}) {
   const at = B.route(t);
   const lane = at && [...L.lanes, ...L.pools].find(x => x.id === at);
-  return !heldBy(t) && !!lane && modeOf(lane) === 'live' && (merging || !B.signed(t));
+  return !heldBy(t) && !!lane && (merging || modeOf(lane) === 'live') && (merging || !B.signed(t));
 }
 
 
