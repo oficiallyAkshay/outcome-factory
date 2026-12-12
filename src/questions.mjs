@@ -80,7 +80,7 @@ export function titled(q) {
 // screen: the approval key of an outbound screen stop; its answer approves those lines only.
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
 // A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
-export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, command = null, commands = null, watch = null, missed = null, change = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, command = null, commands = null, watch = null, missed = null, status = null, change = null, class: cls, classes }) {
   const detail = typeof body === 'string' ? body.replace(/\r/g, '').trim().slice(0, QUESTION_CHARS) : '';
   const cmds = commandsOf({ commands, command });
   if (cmds.length) text = plainTitle(text, cmds);
@@ -100,13 +100,13 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     else if (open) return open.round;
     if (!suggestion || !(Array.isArray(evidence) ? evidence.length : evidence))
       throw Object.assign(new Error('a question needs a recommendation and its evidence'), { kind: 'fatal' });
-    const faults = picks || screen || approval || cap || watch || missed || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
+    const faults = picks || screen || approval || cap || watch || missed || status || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
     if (faults.length) throw Object.assign(new Error(`the question is refused: ${faults.join('; ')}`), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(detail ? { body: detail } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(detail ? { body: detail } : {}), ...(cmds.length ? { commands: cmds, command: cmds.join('\n') } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
     db.refreshStage(ticket);
     return round;
   });
@@ -293,7 +293,7 @@ function overAsk(db, t, q) {
 }
 export function settleClosedAsk(db, ticket) {
   const t = db.ticket(ticket), q = t ? db.openQuestion(ticket) : null;
-  if (!q) return false;
+  if (!q || (q.body?.status && t.intent === 'held')) return false; // a status question asks about the hold itself (src/controller.mjs)
   const why = MOVED[t.intent] && !(SHOWN[t.intent] && ownEnd(db, ticket, t.intent, q)) ? `the ticket was ${MOVED[t.intent]} in the tracker` : overAsk(db, t, q);
   if (!why) return false;
   db.tx(() => {
@@ -411,7 +411,7 @@ export const sendBack = (error, ticket, round, { choice = null, words = '' } = {
 // The questions of a ticket the owner already answered, for the rule that he is never asked the same thing twice (src/choice-rules.mjs).
 // An outbound-screen stop, a merge approval, a round cap and a watch's last look are the engine's own and are bound to their own change.
 export function answeredAsks(db, ticket) {
-  return db.entries(ticket, 'question').filter(q => !q.body?.screen && !q.body?.approval && !q.body?.cap && !q.body?.watch).flatMap(q => {
+  return db.entries(ticket, 'question').filter(q => !q.body?.screen && !q.body?.approval && !q.body?.cap && !q.body?.watch && !q.body?.status).flatMap(q => {
     const a = db.entries(ticket, 'answer').find(x => x.round === q.round);
     if (!a) return [];
     const shown = { ...q.body, ...(db.questionView?.(ticket, q.round) ?? {}) };
