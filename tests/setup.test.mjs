@@ -143,3 +143,18 @@ test('status and doctor read an unexpired capacity pause, never a guard reason a
   const past = open(path); past.setGuardReason(null); past.setCapacityUntil(Date.now() - 1000); past.close();
   assert.deepEqual(engineFaults(path), [], 'an expired pause is not shown');
 });
+
+test('init and install leave a new factory with exactly one catch-all workstream', async () => {
+  const dir = tmp('of-');
+  execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'init', '.'], { cwd: dir, encoding: 'utf8', env: { ...process.env, LINEAR_API_KEY: '' } });
+  const one = lanes => assert.deepEqual(lanes.map(l => [l.id, !!l.catchAll, l.slots]), [['main', true, 2]]);
+  one(JSON.parse(readFileSync(join(dir, 'outcome-factory.json'), 'utf8')).lanes);
+  // A config repository with no workstreams (an earlier version's) installs and loads with the same one.
+  const src = configRepo();
+  const f = join(src, 'outcome-factory.json');
+  const cfg = JSON.parse(readFileSync(f, 'utf8'));
+  delete cfg.lanes;
+  writeFileSync(f, JSON.stringify(cfg));
+  const r = await install(src, { home: tmp('of-home-'), run: okRun, service: false });
+  one(loadConfig(r.config).lanes);
+});
