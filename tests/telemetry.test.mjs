@@ -12,6 +12,7 @@ const opts = { installId: ID, version: '0.3.0', os: '22.13.0', isTest: true };
 
 // A sample value for every field, from the allowlist itself.
 const sample = f => f.type === 'number' ? 3 : f.type === 'boolean' ? true : f.type === 'version' ? '1.2.3'
+  : f.type === 'source' ? 'src/engine.mjs' : f.type === 'symbol' ? 'Object.tick'
   : f.type === 'word' ? f.values[0] : f.type === 'counts' ? Object.fromEntries(f.keys.map(k => [k, 1]))
   : Object.fromEntries(Object.entries(f.fields).map(([k, x]) => [k, sample(x)]));
 

@@ -7,7 +7,9 @@
     "word": "one short word from the values list",
     "version": "a version number of digits and dots, such as 0.3.0",
     "counts": "a set of numbers, each under a word from the keys list",
-    "group": "a set of the fields listed under it"
+    "group": "a set of the fields listed under it",
+    "source": "a file of the program's own code, relative to its source folder, such as src/engine.mjs",
+    "symbol": "the name of a function in the program's own code"
   },
   "common": {
     "is_test": { "type": "boolean", "summary": "True only when a test or development build sent the event." },
@@ -111,6 +113,14 @@
     "engine_started": { "kind": "usage", "sender": "engine", "summary": "The engine started.", "fields": {
       "slots": { "type": "number", "summary": "How many run slots the engine has." },
       "workstreams": { "type": "number", "summary": "How many work streams are set up." }
+    } },
+    "engine_fault": { "kind": "error", "sender": "engine", "summary": "The engine met a fault: at most one report for each kind and code place in one launch.", "fields": {
+      "kind": { "type": "word", "values": ["crash", "uncaught", "loop", "stuck", "idle", "slow", "connect"], "summary": "The kind of fault." },
+      "file": { "type": "source", "summary": "The file of our own code where the fault was met." },
+      "line": { "type": "number", "summary": "The line in that file." },
+      "function": { "type": "symbol", "summary": "The function of our own code where the fault was met." },
+      "connector": { "type": "word", "values": ["linear", "github", "jira", "local", "slack", "claude", "other"], "summary": "The kind of connector that failed to connect." },
+      "mac_version": { "type": "version", "summary": "The version of the Mac app that runs the engine." }
     } },
     "run_failed": { "kind": "error", "sender": "engine", "summary": "A run ended with an error.", "fields": {
       "error_kind": { "type": "word", "values": ["transient", "conflict", "checks_failed", "billing", "refused", "silent", "fatal"], "summary": "The kind of error, from the engine's fixed list." },
