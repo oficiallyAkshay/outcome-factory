@@ -354,13 +354,17 @@ export function reviewYes(db, id) {
     if (q.screen || q.cap) continue;
     if (q.approval) { if (choiceOf(q, a.body) !== 'Merge it') held = null; continue; }
     const shown = { ...q, ...(db.questionView?.(ticket, a.round) ?? {}) };
-    if (!(shown.multi || q.picks || shown.choices?.length >= 3) || ![q, shown].some(x => asksWhichFixes({ ...shown, text: x.text }) || asksMerge(x.text))) continue;
-    // A question that says itself that nothing merges is no yes to a merge.
-    if (/\b(?:no|not|nothing|never|without)\b[^.?!\n]{0,20}\bmerg/i.test(shown.text ?? '')) continue;
     const { found } = takeLabels(shown, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
     const picked = (shown.choices ?? []).filter(c => found.includes(c?.label ?? c) && (c.image || c.picture || c.images?.length));
     const words = wordsOf(shown, a.body);
-    if (picked.length) { held = { ticket, round: a.round, picked: picked.map(c => c.label), at: a.at }; pending = !!words; }
+    const fixes = (shown.multi || q.picks || shown.choices?.length >= 3) && [q, shown].some(x => asksWhichFixes({ ...shown, text: x.text }) || asksMerge(x.text));
+    // His pick between pictured looks is his yes to the look too (owner, 2026-12-12: "always asks me again to merge it or not
+    // despite approval"). A later question that only refines that look, answered with a choice and no words, settles words he
+    // gave with the pick; words there hold it again.
+    if (!fixes && !picked.length) { if (held?.look) pending = words ? true : (a.body?.choice ? false : pending); continue; }
+    // A question that says itself that nothing merges is no yes to a merge.
+    if (/\b(?:no|not|nothing|never|without)\b[^.?!\n]{0,20}\bmerg/i.test(shown.text ?? '')) continue;
+    if (picked.length) { held = { ticket, round: a.round, picked: picked.map(c => c.label), at: a.at, look: !fixes }; pending = !!words; }
     else pending = !!words && !/\bskip\b/i.test(words);
   }
   // His own later instruction on this ticket asks for something the pick never showed.

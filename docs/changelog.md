@@ -3,6 +3,7 @@
 ## Next
 
 - `docs/design/illustrations.md` is the release note guide: the title and sentence, the drawn picture, the What's new page, the walkthrough and the checks a note passes. Its worked examples are the five benchmark pictures, as SVG files in `docs/design/illustrations/`. The plain-writing guide, the pull request template and the outcome review's feature note rule point to it.
+- A pick between pictured looks is the owner's yes to merging that look. A ticket for his look no longer asks "This change is for your look. Merge it?" after he picked the look. Words he gave with the pick hold the yes until a later question on that look is answered with a choice and no words.
 - A done report whose `done`, `left` or a line's `changes` items are objects saves them as their text (the object's `text`, `title`, `line`, `what` or `summary`), instead of sending the report back for "$.done[0]: expected string, got object".
 - An agent's result that gives a list of texts (`lessons`, `commands`, `waitsOn`, `attachments`) as one text is read as a list of one. It no longer fails the step and asks the owner "This keeps breaking: invalid result: $.lessons: expected array, got string".
 - A run whose pull request is armed to merge finishes in a work stream that is off, as it already does behind a stop sign. It starts no new work: it reads the merge and closes its ticket. A run whose stream was turned off after its merge was armed no longer waits for ever on a pull request that has merged.
