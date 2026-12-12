@@ -492,8 +492,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     // A new title written by the engine (a line's key put in it): stored now, so the tie holds at once, and sent to the tracker
     // by the next tick (src/outcomes.mjs sendKeys). The same for a text whose Done-when lines gained keys.
-    retitle(id, title) { const t = api.ticket(id); if (!t || t.title === title) return; api.upsertTicket({ id, source: t.source, title }); api.kv(`send:title:${id}`, '1'); },
-    rebody(id, body) { const t = api.ticket(id); if (!t || t.body === body) return; api.upsertTicket({ id, source: t.source, body }); api.kv(`send:body:${id}`, '1'); },
+    // An engine change to a title or text, owed to the tracker. The send keeps the text the tracker held before it (`was`), so a
+    // tracker edit made in between is pulled, never written over (src/outcomes.mjs sendKeys).
+    retitle(id, title) { api.reword(id, 'title', title); },
+    rebody(id, body) { api.reword(id, 'body', body); },
+    reword(id, what, text) {
+      const t = api.ticket(id); if (!t || t[what] === text) return;
+      const key = `send:${what}:${id}`, owed = api.kv(key);
+      api.upsertTicket({ id, source: t.source, [what]: text });
+      if (owed === null || owed === '1') api.kv(key, JSON.stringify({ was: t[what] ?? null }));
+    },
     // line: one whole number from 1, a list of them (a ticket may serve several Done-when lines), or null.
     setLine(id, line) {
       const list = lineList(line);

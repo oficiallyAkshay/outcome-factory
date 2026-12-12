@@ -171,3 +171,54 @@ test('a key the tracker stored with escaped brackets is read, and a line that ca
   assert.equal(sent.length, 1, 'the escaped copy the tracker hands back is not stamped or sent again');
   assert.deepEqual(db.lines('G').map(l => l.key), ['linear-wins', 'ties-survive']);
 });
+
+test('a tracker edit made between two ticks survives: the engine pulls it and never writes its older copy back', async () => {
+  // The engine's copy still carries repeated keys; it heals them, but before the send the owner rewrites the text in the tracker.
+  const stale = 'Goal.\n\n## Done when\n- Old wording \\[old-wording\\] \\[old-wording\\]\n- Second \\[second\\]\n';
+  const edit = 'Goal, rewritten.\n\n## Done when\n- New wording of the first line \\[old-wording\\]\n      How it is checked.\n- New second \\[second\\]\n';
+  const keys = s => (s.match(/\[[a-z0-9-]+\\?\]/g) ?? []).length;
+  const db = open(':memory:');
+  outcome(db, stale);
+  const held = { G: stale }, writes = [];
+  const tracker = { name: 'linear', read: async id => ({ id, body: held[id] }), updateBody: async (id, body) => { writes.push(body); held[id] = body; }, setTitle: async () => {} };
+  keyLines(db);
+  assert.notEqual(db.ticket('G').body, stale, 'the engine changed its copy');
+  held.G = edit; // the owner's edit lands in the tracker before the engine sends
+  await sendKeys(db, tracker);
+  assert.deepEqual(writes, [], 'the older copy is not written over the edit');
+  assert.equal(db.ticket('G').body, edit, 'the engine pulls the edit');
+  // The next tick: the edit already has its keys, so nothing is stamped and nothing is written.
+  keyLines(db);
+  await sendKeys(db, tracker);
+  assert.deepEqual(writes, []);
+  assert.equal(held.G, edit, 'the tracker text is unchanged');
+  assert.equal(keys(held.G), keys(edit), 'the key count is unchanged');
+  assert.deepEqual(db.lines('G').map(l => l.key), ['old-wording', 'second']);
+});
+
+test('an edit that adds a line gets that line keyed on top of the edit, not on the older copy', async () => {
+  const db = open(':memory:');
+  outcome(db, 'Goal.\n\n## Done when\n- One line\n');
+  const edit = 'Goal.\n\n## Done when\n- One line, reworded\n- A new line\n';
+  const held = { G: 'Goal.\n\n## Done when\n- One line\n' }, writes = [];
+  const tracker = { name: 'linear', read: async id => ({ id, body: held[id] }), updateBody: async (id, body) => { writes.push(body); held[id] = body; } };
+  keyLines(db);
+  held.G = edit;
+  await sendKeys(db, tracker);
+  assert.deepEqual(writes, []);
+  keyLines(db);
+  await sendKeys(db, tracker);
+  assert.deepEqual(writes, [stampKeys(edit)], 'one write: the edit with its keys');
+});
+
+test('a send owed by an older engine, with no copy of what the tracker held, pulls the tracker text and writes nothing', async () => {
+  const db = open(':memory:');
+  outcome(db, 'Goal.\n\n## Done when\n- One line [one-line]\n');
+  db.kv('send:body:G', '1');
+  const writes = [], edit = 'Goal.\n\n## Done when\n- One line, edited \\[one-line\\]\n';
+  const tracker = { name: 'linear', read: async id => ({ id, body: edit }), updateBody: async (id, body) => writes.push(body) };
+  await sendKeys(db, tracker);
+  assert.deepEqual(writes, []);
+  assert.equal(db.ticket('G').body, edit);
+  assert.deepEqual(db.kvKeys('send:'), []);
+});
