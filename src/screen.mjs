@@ -11,8 +11,9 @@ import { createHash } from 'node:crypto';
 // The screen (an added line stops the push, a question never quotes one) and the leak scan (a tracked file fails the check) read this one list.
 export const KEY_SHAPES = [/\b(sk|ghp|gho|lin_api|xox[bp])[_-][A-Za-z0-9]{16,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/];
 
-// Both screens read this one git log (lead: text before the author line). The agent writes this repository's refs and config, so nothing it can set may change the read: no replace refs or grafts, fixed prefixes and encoding.
-export const logArgs = (lead = '') => ['--no-replace-objects', '-c', 'core.quotePath=false', 'log', '-p', '--root', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--src-prefix=a/', '--dst-prefix=b/', '--encoding=UTF-8', `--format=%x00${lead}%an <%ae>%n%cn <%ce>%n%B%n%x00%x00`];
+// Both screens read this one git log. The agent writes this repository's refs and config, so nothing it can set may change the read: no replace refs or grafts, fixed prefixes and encoding.
+// Each commit opens with its id, then its author and committer lines, then its message, so a stop names the commit and field it hit.
+export const logArgs = () => ['--no-replace-objects', '-c', 'core.quotePath=false', 'log', '-p', '--root', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--src-prefix=a/', '--dst-prefix=b/', '--encoding=UTF-8', '--format=%x00%H%n%an <%ae>%n%cn <%ce>%n%B%n%x00%x00'];
 
 const MAX_DELETIONS = 150; // net removed lines a change may carry without an approval
 
@@ -34,12 +35,18 @@ const glob = g => new RegExp(`^${g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(
 const unquote = p => (p.startsWith('"') ? p.replace(/^"|"$/g, '').replace(/\\(["\\])/g, '$1') : p);
 function changes(diff) {
   const lines = [], paths = new Set();
-  let from = null, path = null, msg = false, hunk = false; // hunk: inside a patch's lines, where "+++ " is an added line, not a file header
+  let from = null, path = null, msg = 0, hunk = false; // hunk: inside a patch's lines, where "+++ " is an added line, not a file header
+  let commit = null; // the commit a line belongs to (logArgs puts its id first)
+  const push = l => lines.push(commit ? { ...l, commit } : l);
   for (let line of String(diff).split('\n')) {
-    // A log commit is \0, its message, then \0\0: a message holds no NUL and a diff line never starts with one.
-    if (line.startsWith('\0\0')) { msg = false; continue; }
-    if (line.startsWith('\0')) { path = null; hunk = false; msg = true; line = line.slice(1); }
-    if (msg) { lines.push({ path: '(commit message)', sign: 'm', text: line }); continue; }
+    // A log commit is \0, its id, author, committer and message, then \0\0: a message holds no NUL and a diff line never starts with one.
+    if (line.startsWith('\0\0')) { msg = 0; continue; }
+    if (line.startsWith('\0')) {
+      path = null; hunk = false; msg = 1; line = line.slice(1);
+      if (/^[0-9a-f]{40,64}$/.test(line)) { commit = line; continue; }
+      commit = null; msg = 3; // no id: an older reader's text, the message alone
+    }
+    if (msg) { push({ path: msg === 1 ? '(commit author)' : msg === 2 ? '(commit committer)' : '(commit message)', sign: 'm', text: line }); if (msg < 3) msg++; continue; }
     if (line.startsWith('diff ')) hunk = false;
     else if (line.startsWith('@@')) { hunk = true; continue; }
     const cc = /^diff --cc (.+)$/.exec(line);
@@ -57,7 +64,7 @@ function changes(diff) {
     if (move) { paths.add(unquote(move[1])); continue; }
     if (!hunk && line.startsWith('--- ')) { from = unquote(line.slice(4)).replace(/^a\//, ''); continue; }
     if (!hunk && line.startsWith('+++ ')) { const to = unquote(line.slice(4)).replace(/^b\//, ''); path = to === '/dev/null' ? from : to; if (path) paths.add(path); continue; }
-    if (path && /^[+-]/.test(line)) lines.push({ path, sign: line[0], text: line.slice(1) });
+    if (path && /^[+-]/.test(line)) push({ path, sign: line[0], text: line.slice(1) });
   }
   return { lines, paths: [...paths] };
 }
@@ -85,6 +92,28 @@ export function screenText(texts, words = []) {
   return hit.length ? [{ rule: 'private-words', lines: hit }] : [];
 }
 
+// The lines of a refused agent push (src/agent-push.mjs): for each hit, the commit, the field (message, author, committer, file or
+// branch name) and the word it hit, then how to clear it. A push sends every commit of the branch, so a new commit on top never
+// clears a hit: one in the newest commit clears by amending it, one in an earlier commit only by a squash.
+// tip: the commit pushed; upstream: the base the branch starts from, such as origin/main.
+const FIELD = { '(commit message)': 'message', '(commit author)': 'author', '(commit committer)': 'committer', branch: 'branch name' };
+export function refusalLines(stops = [], { tip, upstream } = {}) {
+  const short = c => c.slice(0, 7), out = [], seen = new Set(), earlier = new Set();
+  let newest = false;
+  for (const s of stops) for (const l of s.lines.slice(0, 20)) {
+    const field = FIELD[l.path] ?? (l.sign === 'path' ? `file name ${l.path}` : `file ${l.path}${l.sign === '-' ? ' (removed line)' : l.sign === '+' ? ' (added line)' : ''}`);
+    const what = l.found?.length ? l.found.map(w => `"${w}"`).join(', ')
+      : KEY_SHAPES.some(p => p.test(l.text)) ? 'a line that looks like a credential' : `${l.sign === 'm' ? '' : l.sign}${String(l.text).slice(0, 120)}`;
+    const line = `  ${s.rule}: ${l.commit ? `commit ${short(l.commit)} ` : ''}${field}: ${what}`;
+    if (seen.has(line)) continue;
+    seen.add(line); out.push(line);
+    if (l.commit && tip && l.commit !== tip) earlier.add(short(l.commit)); else if (l.commit) newest = true;
+  }
+  if (earlier.size) out.push(`The hit is in an earlier commit (${[...earlier].join(', ')}). A push sends every commit of the branch, so a new commit cannot clear it: squash the branch into one clean commit (git reset --soft ${upstream ?? '<base>'} && git commit), then push again with --force-with-lease.`);
+  else if (newest) out.push('The hit is in the newest commit. A new commit on top cannot clear it: fix it and amend that commit (git commit --amend, with --reset-author for an author), then push again.');
+  return out;
+}
+
 // The words of the list that a text holds, as written in the text (the owner wants the question to name them, 2026-12-09).
 export const found = (words, s) => [...new Set(words.flatMap(w => { const g = new RegExp(w.source, w.flags.includes('g') ? w.flags : `${w.flags}g`); return [...String(s).matchAll(g)].map(m => m[0]); }))].slice(0, 5);
 
@@ -104,13 +133,14 @@ export function screenState(screen = {}) {
 // Run before a repository goes public. With no word list it refuses: an empty answer would mean clean.
 export async function screenHistory(repo, words, run) {
   if (!words.length) throw refusal('no private word list is set (screen.wordsFile)');
-  const log = String(await run('git', ['-C', repo, ...logArgs('%H%n'), '--all'], { whole: true }));
+  const log = String(await run('git', ['-C', repo, ...logArgs(), '--all'], { whole: true }));
   const hit = s => words.some(w => w.test(s));
   const out = [];
   for (const chunk of log.split(/^\0(?!\0)/m).slice(1)) {
-    const [commit, ...rest] = chunk.split('\n'), body = rest.join('\n');
-    const { lines, paths } = changes(`\0${body}`);
-    const where = [lines.some(l => l.sign === 'm' && hit(l.text)) && 'message', lines.some(l => l.sign === '+' && hit(l.text)) && 'added lines',
+    const commit = chunk.slice(0, chunk.indexOf('\n'));
+    const { lines, paths } = changes(`\0${chunk}`);
+    const said = f => lines.some(l => l.sign === 'm' && f(l.path) && hit(l.text));
+    const where = [said(p => p === '(commit message)') && 'message', said(p => p !== '(commit message)') && 'author', lines.some(l => l.sign === '+' && hit(l.text)) && 'added lines',
       paths.some(hit) && 'file names'].filter(Boolean);
     if (where.length) out.push({ commit, where });
   }

@@ -10,6 +10,8 @@ const DAY = 86_400_000;
 export const RESULTS = ['met', 'wait', 'not met'];
 export const WATCH_MORE = 'Watch 30 more days', WATCH_STOP = 'Stop watching', WATCH_KEEP = 'Keep watching';
 export const FIX_IT = 'Fix it', SKIP = 'Skip';
+// The role of a revert ticket: it merges without the owner's yes (src/steps.mjs ownerYes; owner, 2026-12-11).
+export const REVERT = 'revert';
 export const lookKey = (outcome, run = '') => `look:${outcome}:${run}`;
 
 // A line's date (ms): see due.mjs; the days past storing default to the policy's watchDays.
@@ -41,6 +43,7 @@ export function shapeFaults(r, count = Infinity) {
   for (const [i, f] of (Array.isArray(r.seen) ? r.seen : []).entries()) {
     if (typeof f?.fingerprint !== 'string' || !f.fingerprint.trim()) out.push(`finding ${i + 1} has no "fingerprint": the same short id on each look that sees it`);
     if (!Number.isFinite(f?.measure)) out.push(`finding ${i + 1} has a "measure" that is not a number: give how large it is now, as a number`);
+    if (f?.holdsFix !== undefined && typeof f.holdsFix !== 'boolean') out.push(`finding ${i + 1} has a "holdsFix" that is not true or false`);
   }
   if (r.fixOutcome !== undefined && (typeof r.fixOutcome !== 'string' || !r.fixOutcome.trim())) out.push('"fixOutcome" is not the id of an outcome');
   return out;
@@ -63,12 +66,16 @@ export function containsFix(state, fixedIn) {
 
 // Keep a look's findings and return the fingerprints due a question: a new one, a fixed one seen on a state that holds the fix,
 // a skipped one at twice its measure at the skip. One asked, fixing or dropped is never due, however many looks see it.
-export function recordFindings(db, outcome, seen, { contains = containsFix } = {}) {
+// Each fixed one seen on a state that holds its fix is also pushed to `reverts` ({ fingerprint, fix, fixedIn, state }): its fix did not work.
+export function recordFindings(db, outcome, seen, { contains = containsFix, reverts = [] } = {}) {
   return db.tx(() => {
     const old = new Map(db.findings(outcome).map(f => [f.fingerprint, f])), due = [];
     for (const f of seen) {
       const was = old.get(f.fingerprint);
-      const back = was && ((was.state === 'fixed' && contains(f.state, was.fixedIn)) || (was.state === 'skipped' && f.measure >= 2 * was.skipMeasure));
+      // A look may judge itself whether its state holds the fix (`holdsFix`, from the fix's commit it was given); else the states compare.
+      const holds = was?.state === 'fixed' && (typeof f.holdsFix === 'boolean' ? f.holdsFix : contains(f.state, was.fixedIn));
+      if (holds && was.fix) reverts.push({ fingerprint: f.fingerprint, fix: was.fix, fixedIn: was.fixedIn, state: f.state ?? null });
+      const back = was && (holds || (was.state === 'skipped' && f.measure >= 2 * was.skipMeasure));
       const state = !was || back ? 'new' : was.state;
       const kept = back || !was ? {} : { skipMeasure: was.skipMeasure, fix: was.fix, fixedIn: was.fixedIn };
       db.putFinding(outcome, { fingerprint: f.fingerprint, title: f.title ?? was?.title, detail: f.detail ?? was?.detail, measure: f.measure, seen: f.state ?? null, state, ...kept, looks: (was?.looks ?? 0) + 1 });
@@ -118,15 +125,16 @@ export function fixHold(db, id) {
 }
 
 // Ask the owner about each due finding. A finding stays new, and is asked at a later look, while no open fix outcome is known.
-export async function askFindings(db, watcher, due, adapters, rules) {
+// why: a Map of fingerprint to the reason it is asked again (its fix failed, or its fix was reverted), said first in the question.
+export async function askFindings(db, watcher, due, adapters, rules, why = new Map()) {
   const into = fixOutcomeOf(db, watcher);
   if (!due.length || !live(db.ticket(into))) return [];
   const asked = [];
-  for (const fp of due) {
+  for (const fp of new Set(due)) {
     const f = db.findings(watcher).find(x => x.fingerprint === fp);
     const name = f.title ?? fp;
-    const body = [`The watch of ${watcher} found this${f.seen ? ` on ${f.seen}` : ''}.`, f.detail, `Measure now: ${f.measure}.`, `Finding: ${fp}`].filter(Boolean).join('\n');
-    const id = await fileChild(db, adapters, into, { title: `Fix or skip: ${name}`.slice(0, 200), body, kind: 'gate', key: `finding:${watcher}:${fp}:${f.looks}` });
+    const body = [why.get(fp), `The watch of ${watcher} found this${f.seen ? ` on ${f.seen}` : ''}.`, f.detail, `Measure now: ${f.measure}.`, `Finding: ${fp}`].filter(Boolean).join('\n');
+    const id = await fileChild(db, adapters, into, { title: `Fix or skip: ${name}`.slice(0, 200), body, kind: 'gate', key: `finding:${watcher}:${fp}:${f.looks}${why.has(fp) ? ':again' : ''}` });
     await raise(db, id, { ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), quoted: true, class: 'other', suggestion: FIX_IT,
       evidence: [`${watcher} saw ${fp} on ${f.looks} look${f.looks > 1 ? 's' : ''}, measure ${f.measure}`],
       choices: [{ label: FIX_IT, description: `One fix ticket is filed under ${into}. ${watcher} keeps watching.` },
@@ -136,6 +144,51 @@ export async function askFindings(db, watcher, due, adapters, rules) {
   }
   askedFindings(db, watcher, asked);
   return asked;
+}
+
+// The fix tickets a watch filed, read on each look. A fix that is done is fixed in the state that holds its merge (as fixMerged). A fix that stopped (its run failed and the owner dropped it, or it was cancelled) sets its finding back to new: the
+// Map returned holds each such fingerprint with the reason, and the look asks it again as one question that says the reason.
+export async function readFixes(db, watcher, adapters) {
+  const again = new Map();
+  for (const f of db.findings(watcher).filter(x => x.state === 'fixing')) {
+    const t = db.ticket(f.fix);
+    if (t?.stage === 'done') {
+      // Done without the merge step marking it (fixMerged): the state that holds the merge, else its pull request.
+      const n = pullOf(db, f.fix), hub = adapters.githubFor?.(t) ?? adapters.github;
+      let m = null;
+      try { m = n ? await hub?.mergedIn?.(n) : null; } catch { m = null; }
+      setFinding(db, watcher, f.fingerprint, { state: 'fixed', fixedIn: m?.version ?? m?.commit ?? (n ? `pull request ${n}` : null) });
+    } else if (t?.stage === 'stopped') {
+      const why = `The fix ticket ${f.fix} stopped: ${stopReason(db, f.fix)}.`;
+      db.tx(() => { db.putFinding(watcher, { ...f, state: 'new', fix: null }); db.addEntry({ ticket: watcher, kind: 'note', key: `fixstop:${watcher}:${f.fix}`, body: { text: `${why} ${f.fingerprint} can be asked again.` } }); });
+      again.set(f.fingerprint, why);
+    }
+  }
+  return again;
+}
+const pullOf = (db, id) => { const r = db.runsOf(id).findLast(x => db.pr(x.id)); return r ? db.pr(r.id) : null; };
+// Why a ticket stopped: the error of its dropped run (src/runner.mjs keeps it as a finding entry), else its last failed step's.
+function stopReason(db, id) {
+  const dropped = db.entries(id, 'finding').findLast(e => e.body?.dropped && e.body.error)?.body.error;
+  const run = db.runsOf(id).at(-1);
+  const step = run && db.runSteps(run.id).findLast(s => s.state === 'failed' && s.output?.error)?.output.error;
+  return String(dropped ?? step ?? (db.ticket(id)?.intent === 'cancelled' ? 'it was cancelled' : 'its run failed')).replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
+// A fix after which a look still sees its finding is reverted: one revert ticket under the fix outcome, a build that reverts the fix's
+// pull request. It has the revert role, so it merges without the owner's yes (owner, 2026-12-11). Returns { fingerprint, fix, id } for each.
+export async function revertFixes(db, watcher, reverts, adapters) {
+  const made = [];
+  for (const { fingerprint: fp, fix, fixedIn: merged, state } of reverts) {
+    const t = db.ticket(fix), n = pullOf(db, fix);
+    if (!t?.parent || !n) continue;
+    const body = [`Revert pull request ${n}${merged && merged !== `pull request ${n}` ? ` (merge commit ${merged})` : ''}, the fix of ${fix}: the watch of ${watcher} still sees ${fp}${state ? ` on ${state}` : ''}, a state that holds the fix.`,
+      'Make the revert with git revert of that merge, and nothing else. It merges without the owner\'s yes.', `Finding: ${fp}`].join('\n');
+    const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], start: true, key: `revert:${fix}` });
+    db.addEntry({ ticket: watcher, kind: 'note', key: `reverted:${fix}`, body: { text: `${fp} is seen on a state that holds the fix ${fix}: ${id} reverts pull request ${n}, and ${fp} is asked again.` } });
+    made.push({ fingerprint: fp, fix, id });
+  }
+  return made;
 }
 
 // The owner's answers on the finding questions, read each tick: Fix it (or his own words) files the fix ticket, Skip keeps the

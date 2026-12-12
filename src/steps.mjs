@@ -15,7 +15,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
-import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, readFixes, revertFixes, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -25,7 +25,8 @@ const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.n
 // Work for the owner's look merges only after his yes (owner, 2026-12-09: a review ticket merged 13 page changes with no pick).
 // A pick of the pictured fixes to merge is that yes, so it is not asked a second time (pickedYes).
 async function ownerYes(db, run, ticket, outputs, n, adapters) {
-  if (!ticket.roles?.includes('owner-review')) return;
+  // A revert of a fix a watch still sees merges without his yes (owner, 2026-12-11).
+  if (!ticket.roles?.includes('owner-review') || ticket.roles.includes(REVERT)) return;
   const approval = `merge:${ticket.id}:${n}`;
   const q = db.entries(ticket.id, 'question').findLast(e => e.body?.approval === approval);
   // A no with words is work to do, not a stop (ruling): the run goes back with them, and the next change is asked about again.
@@ -126,6 +127,8 @@ export function builtins(adapters, rules = {}) {
       const lines = db.lines(ticket.id).map(l => ({ line: l.line, text: l.text, state: l.state, value: l.value, method: l.method, next: iso(l.next), date: iso(l.due) }));
       // A line review (other work of the outcome is still open): `judge` names the finished lines, the only ones this run judges.
       const judge = finishedLines(db, ticket);
+      // The merged fixes of this watch's findings: a look says for each one it sees again whether its state holds the fix (holdsFix).
+      const fixes = db.findings(ticket.id).filter(f => f.state === 'fixed' && f.fixedIn).map(f => ({ fingerprint: f.fingerprint, ticket: f.fix, fixedIn: f.fixedIn }));
       // A child's last pull request and the kind it was marked with, so the review can check the kind against the change.
       const pulled = t => {
         const r = db.runsOf(t.id).findLast(r => db.pr(r.id));
@@ -133,7 +136,7 @@ export function builtins(adapters, rules = {}) {
       };
       return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...pulled(t), ...reported(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
-        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}) }] : [])];
+        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}), ...(fixes.length ? { fixes } : {}) }] : [])];
     },
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
@@ -283,19 +286,24 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (onPick.size && r.lines) r = { ...r, lines: r.lines.map(l => (onPick.has(l?.line) && l.waits === undefined ? { ...l, waits: 'owner' } : l)) };
   if (!only) {
     let due = [];
+    const reverts = [];
+    // The fix tickets this watch filed, read first: a stopped one sets its finding back to new, with the reason (src/watch.mjs).
+    const why = await readFixes(db, ticket.id, adapters);
     // A fixed finding that names its merge commit names the version once a release holds it, before this look's findings are kept.
     if (Array.isArray(r.seen) && r.seen.length) await releasedFixes(db, ticket.id, t => adapters.githubFor?.(t) ?? adapters.github);
     db.tx(() => {
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy)) : db.lines(ticket.id);
       if (r.fixOutcome) nameFixOutcome(db, ticket.id, r.fixOutcome.trim());
-      if (Array.isArray(r.seen) && r.seen.length) due = recordFindings(db, ticket.id, r.seen);
+      if (Array.isArray(r.seen) && r.seen.length) due = recordFindings(db, ticket.id, r.seen, { reverts });
       if (part) judged = judged.filter(l => part.has(l.line));
       const open = judged.filter(l => l.state !== 'met' && l.state !== 'wait').map(l => l.line);
       if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
     });
     await tickMet(db, ticket, adapters);
     // Each finding due a question is asked on its own question ticket under the fix outcome (src/watch.mjs), never on this outcome.
-    await askFindings(db, ticket.id, due, adapters, rules);
+    // A fix after which the finding still shows is reverted, and the finding is asked again; a stopped fix's finding is asked again.
+    for (const v of await revertFixes(db, ticket.id, reverts, adapters)) why.set(v.fingerprint, `The fix ${v.fix} did not hold: ${v.id} reverts it, with no merge question.`);
+    await askFindings(db, ticket.id, [...due, ...why.keys()], adapters, rules, why);
   }
   // The line states decide between met, more and wait: a line not met files work, and only for lines not at wait; ask and files stay.
   const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.map(l => l.line));
@@ -416,7 +424,12 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
         choices: [{ label: 'Review again', description: 'One more review run. No ticket is filed until it names one.' }], suggestion: 'Review again', evidence: ['the review gave verdict more with no ticket and no line open'] }, adapters, rules);
       return { verdict: 'ask', keepOpen: true };
     }
-    r = { ...r, tickets: unmet.map(lineTicket) };
+    // A line an open child already serves gets no second ticket: its work is on the way. With every unmet line served, the review
+    // waits for that work (OSS-2399 filed a fresh ticket for lines whose tickets were still running, 2026-12-12).
+    const busy = new Set(db.children(ticket.id).filter(k => k.kind !== 'gate' && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
+    const todo = unmet.filter(l => !busy.has(l.line));
+    if (!todo.length) return { verdict: 'more', made: [], keepOpen: true };
+    r = { ...r, tickets: todo.map(l => lineTicket(l, lastRepoOf(db, ticket.id, l.line, rules.repos))) };
   }
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
   // The owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again.
@@ -448,7 +461,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const n = unfiled.map(l => l.line), s = n.length > 1;
     if (!db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask(`line${s ? 's' : ''} ${n.join(', ')} ${s ? 'are' : 'is'} not met with no ticket and no reason`, `Line${s ? 's' : ''} ${n.join(', ')} ${s ? 'are' : 'is'} not met and ${s ? 'have' : 'has'} no ticket and no reason. Write a ticket for each, or give it "waits": the numbers of the other lines it waits on, or "owner" when it waits on a pick or an answer of the owner. Send the whole RESULT line again.`);
-    r = { ...r, tickets: [...r.tickets, ...unfiled.map(lineTicket)] };
+    // Its repository: the one the line's own tickets used last (the agent of that ticket may move it), so a line over several
+    // repositories never sends the review back for a ticket only the engine wrote (OSS-2399 looped on this, 2026-12-12).
+    r = { ...r, tickets: [...r.tickets, ...unfiled.map(l => lineTicket(l, lastRepoOf(db, ticket.id, l.line, rules.repos)))] };
   }
   const kept = r.tickets.filter(t => !waitsOnPick(t));
   // Every work ticket it files must have a repository the engine can name (owner, 2026-12-11): an outcome over several repositories
@@ -456,7 +471,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (rules.repos?.length) {
     const outcomeJob = adapters.tracker?.parentJob ?? 'review', lent = adapters.tracker?.repoFallback?.(ticket.id) ?? null;
     const kids = db.children(ticket.id);
-    const bare = kept.map((t, i) => [t, i + 1]).filter(([t]) => t.kind !== 'gate' && (t.job ?? adapters.tracker?.defaultJob ?? 'build') !== outcomeJob
+    // A ticket the engine wrote itself (`auto`) is never sent back: the agent cannot change it. With no repository it is filed, and the
+    // repository question (src/unstick.mjs) asks once.
+    const bare = kept.map((t, i) => [t, i + 1]).filter(([t]) => t.kind !== 'gate' && !t.auto && (t.job ?? adapters.tracker?.defaultJob ?? 'build') !== outcomeJob
       && !(rules.repos.includes(t.repo) || repoFrom({ body: t.body, line: t.line }, ticket, kids, rules.repos) || lent));
     if (bare.length) throw reask(`${bare.length} new ticket${bare.length > 1 ? 's name' : ' names'} no repository`,
       `This outcome has no repository of its own, so each ticket you file needs "repo". Ticket${bare.length > 1 ? 's' : ''} ${bare.map(([, n]) => n).join(', ')} ${bare.length > 1 ? 'have' : 'has'} none. Give each one "repo", one of: ${rules.repos.join(', ')}. Split a ticket that needs two.`);
@@ -472,8 +489,14 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   return { verdict: 'more', made: ids, keepOpen: true };
 }
 
+// The repository a line's own tickets used last: the one an engine-made ticket for that line takes (its agent may move it).
+function lastRepoOf(db, outcome, line, repos) {
+  const kids = db.children(outcome).filter(k => k.kind !== 'gate' && k.repo && (!repos?.length || repos.includes(k.repo)) && [k.line].flat().includes(line));
+  return kids.sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0) || (b.change ?? 0) - (a.change ?? 0))[0]?.repo ?? null;
+}
+
 // The ticket the engine files for a Done-when line the review found not met, from the review's own value and evidence for it.
-const lineTicket = l => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line,
+const lineTicket = (l, repo = null) => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line, auto: true, ...(repo ? { repo } : {}),
   body: [`The outcome review found this Done-when line not met.`, l.value != null ? `Measured: ${l.value}` : null, l.evidence ? `Evidence: ${l.evidence}` : null, '', 'Done when', `- ${l.text}`].filter(x => x !== null).join('\n') });
 
 // A wait files no work and ends the run; the router holds the outcome until its next look (src/watch.mjs). A wait round writes no
