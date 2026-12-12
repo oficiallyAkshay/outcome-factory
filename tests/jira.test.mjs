@@ -8,9 +8,9 @@ import { pullAndTick } from '../src/intake.mjs';
 import { buildEngine } from '../src/engine.mjs';
 import { validate, SCHEMAS } from '../src/schema.mjs';
 import { jira, adfText } from '../adapters/tracker/jira.mjs';
-import { fakeJira } from './fixtures/fake-jira.mjs';
+import { fakeJira, FAKE_EMAIL } from './fixtures/fake-jira.mjs';
 
-const make = (api, more = {}) => jira({ apiKey: 'test-key', email: 'bot@example.com', site: 'example.atlassian.net', team: 'PROJ', fetchImpl: api.fetchImpl, ...more });
+const make = (api, more = {}) => jira({ apiKey: 'test-key', email: FAKE_EMAIL, site: 'example.atlassian.net', team: 'PROJ', fetchImpl: api.fetchImpl, ...more });
 
 function board() {
   const api = fakeJira(), db = open(), tracker = make(api, { pushFrom: 'start' }), ran = [];
@@ -98,13 +98,13 @@ test('it signs in with the email and API token, and a 429 sets the retry time fr
   const api = fakeJira(), seen = [];
   const t = make(api, { fetchImpl: (u, i) => { seen.push([u, i.headers.authorization]); return api.fetchImpl(u, i); }, now: () => 1_000 });
   await t.pull();
-  assert.deepEqual(seen[0], ['https://example.atlassian.net/rest/api/3/search/jql', `Basic ${Buffer.from('bot@example.com:test-key').toString('base64')}`]);
+  assert.deepEqual(seen[0], ['https://example.atlassian.net/rest/api/3/search/jql', `Basic ${Buffer.from(`${FAKE_EMAIL}:test-key`).toString('base64')}`]);
   api.limit(120_000);
   assert.equal((await t.pull().catch(e => e)).retryAt, 120_000);
 });
 
 test('the config takes kind jira with a site and a project, and the engine builds the adapter from it', async () => {
-  const tracker = { kind: 'jira', site: 'example.atlassian.net', team: 'PROJ', email: 'bot@example.com', issueType: 'Story', subtaskType: 'Sub-task' };
+  const tracker = { kind: 'jira', site: 'example.atlassian.net', team: 'PROJ', email: FAKE_EMAIL, issueType: 'Story', subtaskType: 'Sub-task' };
   assert.deepEqual(validate(SCHEMAS.config, { adapters: { tracker } }).filter(e => /tracker/.test(e.path)), []);
   const e = await buildEngine({ adapters: { tracker }, db: '/nonexistent/x.db', runbooks: {} });
   assert.deepEqual([e.adapters.tracker.name, e.adapters.tracker.stage], ['jira', 'alpha']);

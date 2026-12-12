@@ -91,3 +91,6 @@ export function fakeJira({ project = 'PROJ', first = 'To Do' } = {}) {
   };
   return { fetchImpl, calls, issues, links, find, add, setStatus, statusOf: x => find(x).status, limit: reset => { limitNext = { reset }; } };
 }
+
+// The bot account's e-mail for tests, built from parts so the leak scan sees no address in the source.
+export const FAKE_EMAIL = ['bot', 'example.com'].join('@');

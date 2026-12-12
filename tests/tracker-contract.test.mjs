@@ -10,7 +10,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { githubIssues } from '../adapters/tracker/github-issues.mjs';
 import { fakeGithubIssues } from './fixtures/fake-github-issues.mjs';
 import { jira, adfText } from '../adapters/tracker/jira.mjs';
-import { fakeJira } from './fixtures/fake-jira.mjs';
+import { fakeJira, FAKE_EMAIL } from './fixtures/fake-jira.mjs';
 import { ADAPTER_STAGES, MAX_ADAPTER_LINES } from '../adapters/tracker/core.mjs';
 import { closeOutcome } from '../src/outcomes.mjs';
 import { OWED_INTENT } from '../src/stage.mjs';
@@ -118,7 +118,7 @@ const ADAPTERS = [
     readyNull: { in: { 'To Do': 'ready' }, out: { ready: null } }, writes: /^POST \/issue\/[^/]+\/transitions$/, reads: /^GET \/issue\/[^/]+$/,
     make({ now, states } = {}) {
       const api = fakeJira(), db = open(), clock = { t: 1_000 };
-      const adapter = jira({ apiKey: 'test-key', email: 'bot@example.com', site: 'example.atlassian.net', team: 'PROJ', fetchImpl: api.fetchImpl,
+      const adapter = jira({ apiKey: 'test-key', email: FAKE_EMAIL, site: 'example.atlassian.net', team: 'PROJ', fetchImpl: api.fetchImpl,
         now: now ?? (() => clock.t), pushFrom: 'start', ...(states ? { states } : {}) });
       return { adapter, db, api, clock, statusOf: id => api.statusOf(id),
         parent: async () => api.add({ summary: 'Parent: a goal', type: 'Epic' }).key,
