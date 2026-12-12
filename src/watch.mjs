@@ -2,12 +2,12 @@
 // again later. The line stores its next look, its wake events and its date; between looks the router holds the outcome (no slot,
 // no agent). The look at the date that still finds a line at wait asks the owner once: watch 30 more days, or stop watching.
 import { DEFAULT_POLICY } from './policy.mjs';
-import { ruling } from './questions.mjs';
+import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
 
 const DAY = 86_400_000;
 export const RESULTS = ['met', 'wait', 'not met'];
-export const WATCH_MORE = 'Watch 30 more days', WATCH_STOP = 'Stop watching';
+export const WATCH_MORE = 'Watch 30 more days', WATCH_STOP = 'Stop watching', WATCH_KEEP = 'Keep watching';
 export const lookKey = (outcome, run = '') => `look:${outcome}:${run}`;
 
 // A line's date (ms): see due.mjs; the days past storing default to the policy's watchDays.
@@ -48,6 +48,15 @@ export function judgedRows(r, lines, now, policy = DEFAULT_POLICY) {
   });
 }
 
+// A watched outcome's looks: its last good look, its next look and the gate (the floor since the last look and the day's cap).
+function looksOf(db, id, wait, now, policy) {
+  const looks = db.keyed(lookKey(id)).map(e => e.at);
+  const last = Math.max(0, ...looks, ...wait.map(l => l.at ?? 0));
+  const today = looks.filter(at => at > now - DAY);
+  const gate = Math.max(last + policy.watchFloor, today.length >= policy.watchLooks ? today[today.length - policy.watchLooks] + DAY : 0);
+  return { last, gate, next: Math.min(...wait.map(l => l.next ?? Infinity)) };
+}
+
 // Why an outcome's next review waits, as { text, until } (the router's hold `watch`), or null when it is due. It waits while no line is open
 // or not met, a line is at wait and no date has come, until the earliest next look or a wake event; both also need the floor since
 // the last look and a free look under the day's cap. The look at the date needs neither.
@@ -57,11 +66,7 @@ export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   now ??= db.now();
   const date = Math.min(...wait.map(l => l.due ?? Infinity));
   if (now >= date) return null;
-  const looks = db.keyed(lookKey(id)).map(e => e.at);
-  const last = Math.max(0, ...looks, ...wait.map(l => l.at ?? 0));
-  const today = looks.filter(at => at > now - DAY);
-  const gate = Math.max(last + policy.watchFloor, today.length >= policy.watchLooks ? today[today.length - policy.watchLooks] + DAY : 0);
-  const next = Math.min(...wait.map(l => l.next ?? Infinity));
+  const { last, gate, next } = looksOf(db, id, wait, now, policy);
   const woke = wait.some(l => { const w = l.wake ? JSON.parse(l.wake) : null; return !!w && [id, w.ticket].filter(Boolean).some(t => db.eventSeen(t, last + 1, w.events)); });
   if (now >= gate && (now >= next || woke)) return null;
   const until = Math.min(date, woke ? gate : Math.max(gate, next));
@@ -93,4 +98,65 @@ export function applyWatchAnswer(db, id, policy = DEFAULT_POLICY) {
     db.addEntry({ ticket: id, kind: 'note', key, body: { text: `The owner answered ${r.choice ?? 'in words'} for line${lines.length > 1 ? 's' : ''} ${lines.join(', ')}.` } });
   });
   return r.choice;
+}
+
+// ---- The missed-look alarm (owner, 2026-12-11: part of the watch itself, not of one watcher; on the timer, never on an event) ----
+// A look is late when no good look came one look interval after it fell due: no look started (the engine was down, or nothing
+// started it), or its looks keep failing. The interval is the time from the last good look to the next look it set. The alarm is
+// one question on the watcher, once per gap (keyed by the last good look), that never holds its looks, and the next good look closes it.
+// An open question that holds its ticket's work: any but a missed-look alarm.
+export const holdsWork = (db, id) => { const q = db.openQuestion(id); return !!q && !q.body?.missed; };
+const missedKey = (id, last) => `missed:${id}:${last}`;
+const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+
+// When the look of a watched outcome counts as missed, as { last, next, late } (ms); null when it is not watched or its date has come
+// (the look at the date asks its own question).
+export function lookLate(db, id, lines, now = db.now(), policy = DEFAULT_POLICY) {
+  const wait = lines.filter(l => l.state === 'wait');
+  if (!wait.length || lines.some(l => l.state === 'open' || l.state === 'not met')) return null;
+  if (now >= Math.min(...wait.map(l => l.due ?? Infinity))) return null;
+  const { last, gate, next } = looksOf(db, id, wait, now, policy);
+  if (!last || !Number.isFinite(next)) return null;
+  return { last, next, late: Math.max(next, gate) + Math.max(next - last, policy.watchFloor) };
+}
+
+// Run on each tick of the engine, the first one at its start: close each alarm whose gap a good look ended, then raise one for each
+// watcher whose look is late and has no alarm yet for this gap. A watcher with another question open is asked nothing more.
+export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAULT_POLICY) {
+  const now = db.now();
+  for (const e of db.keyed('missed:')) {
+    const q = db.openQuestion(e.ticket);
+    if (!q?.body?.missed || q.round !== e.round) continue;
+    if (lookLate(db, e.ticket, db.lines(e.ticket), now, policy)?.last === q.body.missed) continue;
+    db.tx(() => {
+      db.addEntry({ ticket: e.ticket, kind: 'note', round: q.round, key: `settled:${e.ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the watcher looked again.` } });
+      db.refreshStage(e.ticket);
+    });
+  }
+  let raised = 0;
+  for (const [id, lines] of db.watched()) {
+    const t = db.ticket(id), d = t?.intent === 'open' && lookLate(db, id, lines, now, policy);
+    if (!d || now <= d.late || db.entrySeq(missedKey(id, d.last)) || db.openQuestion(id)) continue;
+    const failing = db.runsOf(id).some(r => r.started >= d.next);
+    const waiting = lines.filter(l => l.state === 'wait').map(l => l.line);
+    const round = await raise(db, id, { ...titleBody(`Watcher ${id} has had no good look since ${at(d.last)}. Keep watching, or stop watching?`, 'A watcher has had no good look for more than one look interval. Keep watching, or stop watching?',
+      `Watcher ${id} ("${t.title ?? id}") last looked at ${at(d.last)}. Its next look was due at ${at(d.next)}, and ${failing ? 'its looks since then have failed' : 'no look has started since then'}. This question closes by itself at the next good look.`),
+      choices: [{ label: WATCH_KEEP, description: 'The engine keeps looking on its timer. Nothing changes.' },
+        { label: WATCH_STOP, description: `Line${waiting.length > 1 ? 's' : ''} ${waiting.join(', ')} read not met. The next review files work, or asks you.` }],
+      suggestion: WATCH_KEEP, evidence: [`last good look: ${at(d.last)}`, `next look due: ${at(d.next)}`, failing ? 'looks started since then and failed' : 'no look started since then'],
+      watch: waiting, missed: d.last, quoted: true, class: 'other' }, adapters, rules);
+    db.addEntry({ ticket: id, kind: 'note', round, key: missedKey(id, d.last), body: { text: `Watcher ${id} missed its look: no good look since ${at(d.last)}.` } });
+    raised++;
+  }
+  return raised;
+}
+
+// The earliest time a watcher's look counts as missed, for the controller's timer; null when none is pending.
+export function missedDue(db, now = db.now(), policy = DEFAULT_POLICY) {
+  const due = [];
+  for (const [id, lines] of db.watched()) {
+    const d = db.ticket(id)?.intent === 'open' && lookLate(db, id, lines, now, policy);
+    if (d && !db.entrySeq(missedKey(id, d.last)) && !db.openQuestion(id)) due.push(d.late + 1);
+  }
+  return due.length ? Math.min(...due) : null;
 }
