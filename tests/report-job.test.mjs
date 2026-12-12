@@ -187,7 +187,7 @@ test('report missing lists the closed outcomes with no report since a date in th
     assert.equal(db.report('OSS-3'), null);
     db.close();
     const env = { ...process.env, HOME: join(dir, 'home'), OF_HOME: join(dir, 'home') };
-    const of = (...a) => execFileSync(process.execPath, [new URL('../bin/of.mjs', import.meta.url).pathname, ...a, '--config', config], { env, encoding: 'utf8', stdio: 'pipe' });
+    const of = (...a) => execFileSync(process.execPath, [fileURLToPath(new URL('../bin/of.mjs', import.meta.url)), ...a, '--config', config], { env, encoding: 'utf8', stdio: 'pipe' });
     const list = JSON.parse(of('report', 'missing', '--since', '2026-12-01', '--team', 'OSS', '--json'));
     assert.deepEqual(list.missing.map(m => [m.id, m.kind, m.queued]), [['OSS-2', 'full', false], ['OSS-3', 'short', false]]);
     assert.match(of('report', 'backfill', '--since', '2026-12-01', '--team', 'OSS'), /2 outcomes closed since 2026-12-01 in OSS with no report; 2 asked for now/);
