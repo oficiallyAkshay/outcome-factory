@@ -166,6 +166,31 @@ async function fileAnswers(db, adapters, owed) {
   }
 }
 
+// The findings whose fix is the ticket `fix`, as [watcher, finding] (each watcher that asked about a finding has an ASKED entry).
+const fixedBy = (db, fix) => [...new Set(db.keyed(ASKED).map(e => e.ticket))].flatMap(w => db.findings(w).filter(f => f.fix === fix).map(f => [w, f]));
+const isVersion = s => version(s) !== null;
+
+// The pull request of the fix ticket `fix` merged: its finding is fixed, in the state that holds the merge (the released version that
+// holds it, else the merge commit). A look that sees the finding on that state or a later one asks about it again.
+export async function fixMerged(db, fix, hub, pr) {
+  const open = fixedBy(db, fix).filter(([, f]) => f.state === 'fixing');
+  if (!open.length) return 0;
+  const m = (await hub?.mergedIn?.(pr)) ?? null;
+  const fixedIn = m?.version ?? m?.commit ?? null;
+  db.tx(() => { for (const [w, f] of open) setFinding(db, w, f.fingerprint, { state: 'fixed', fixedIn }); });
+  return open.length;
+}
+
+// Before a look's findings are kept: a fix that merged before its release names the merge commit; once a release holds that commit,
+// the finding names the version, so a look on that version or a later one finds it. A release that cannot be read changes nothing.
+export async function releasedFixes(db, watcher, hubFor) {
+  for (const f of db.findings(watcher).filter(x => x.state === 'fixed' && x.fixedIn && !isVersion(x.fixedIn) && x.fix)) {
+    let v = null;
+    try { v = await hubFor(db.ticket(f.fix) ?? { id: f.fix })?.releaseOf?.(f.fixedIn); } catch { v = null; }
+    if (v) db.putFinding(watcher, { ...f, fixedIn: v });
+  }
+}
+
 // Stop watching: every finding question still open closes with no answer needed, and its finding is dropped. Fix tickets go on.
 function closeFindingQuestions(db, watcher, tracker) {
   for (const e of db.keyed(`${ASKED}${watcher}:`)) {

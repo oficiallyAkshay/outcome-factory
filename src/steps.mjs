@@ -15,7 +15,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
-import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -151,7 +151,13 @@ export function builtins(adapters, rules = {}) {
       if (noPr(outputs)) return true;
       const n = pullOf(db, run);
       const { state, conflicting, behind, checks, branch, head } = await hub(ticket).pr(n);
-      if (state === 'merged') { db.clearAlarm(`merge-stuck:${ticket.id}`); if (branch) await hub(ticket).deleteBranch?.(branch); return true; }
+      if (state === 'merged') {
+        db.clearAlarm(`merge-stuck:${ticket.id}`);
+        // A watch finding fixed by this ticket is fixed now, in the state that holds the merge (src/watch.mjs).
+        await fixMerged(db, ticket.id, hub(ticket), n);
+        if (branch) await hub(ticket).deleteBranch?.(branch);
+        return true;
+      }
       if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
       if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict' });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
@@ -277,6 +283,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (onPick.size && r.lines) r = { ...r, lines: r.lines.map(l => (onPick.has(l?.line) && l.waits === undefined ? { ...l, waits: 'owner' } : l)) };
   if (!only) {
     let due = [];
+    // A fixed finding that names its merge commit names the version once a release holds it, before this look's findings are kept.
+    if (Array.isArray(r.seen) && r.seen.length) await releasedFixes(db, ticket.id, t => adapters.githubFor?.(t) ?? adapters.github);
     db.tx(() => {
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy)) : db.lines(ticket.id);
       if (r.fixOutcome) nameFixOutcome(db, ticket.id, r.fixOutcome.trim());
