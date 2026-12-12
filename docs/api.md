@@ -372,6 +372,14 @@ A page the engine serves may call the API from its own origin. A front end on an
 To allow other origins, set `"cors": ["https://ui.example"]` in the config (`"*"` allows any).
 Preflight `OPTIONS` answers `204`. The `x-total-count` header is exposed.
 
+## Lanes
+
+`GET /api/lanes` gives each lane and pool with its `slots`, `used` and `mode`, the slots the scheduler uses now (`total`) and
+the machine total (`cap`, the most one lane can use). `POST /api/lanes/:id` with `{ "slots": 6 }`, `{ "mode": "off" }` or both
+writes the lane's config key; the scheduler and the `slots` of `/api/stats` use it on the next tick, with no restart. Slots of
+the live lanes that add up to more than `cap` are not refused: higher-ranked work goes first. A lane with `0` slots starts
+nothing until it has a slot again.
+
 ## Lessons
 
 ```
