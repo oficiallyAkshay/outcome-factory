@@ -25,6 +25,10 @@ export const kindOf = t => (t?.stage === 'done' ? 'full' : 'short');
 // The last close of an outcome: its newest stage entry to done or stopped.
 const lastClose = (db, id) => db.entries(id, 'stage').filter(e => ['done', 'stopped'].includes(e.body?.stage)).at(-1) ?? null;
 
+// An outcome: a ticket of the parent job, or a ticket with no parent (its own outcome: built by its own run, or cancelled before
+// any job), never a gate. A child ticket is part of its outcome's report.
+const isOutcome = (t, parentJob) => !isGate(t) && (t.job === parentJob || !t.parent);
+
 // Ask for a report of one closed outcome (the command, through an event). An open outcome has no report yet.
 export function wantReport(db, id) {
   const t = db.ticket(id);
@@ -34,7 +38,7 @@ export function wantReport(db, id) {
   return { ok: true };
 }
 
-// The outcomes whose report is due: each one asked for by id, and each outcome (a ticket of the review job) that closed since the
+// The outcomes whose report is due: each one asked for by id, and each outcome (isOutcome) that closed since the
 // engine first looked, once per close. Outcomes closed before that wait for the backfill: a first start writes no reports for
 // the whole history.
 export function reportsDue(db, { parentJob = 'review' } = {}) {
@@ -42,7 +46,7 @@ export function reportsDue(db, { parentJob = 'review' } = {}) {
   if (!since) { since = db.now(); db.kv(SINCE, since); }
   const due = new Set(db.kvKeys(WANT).map(k => k.slice(WANT.length)).filter(id => db.ticket(id)));
   for (const t of db.tickets()) {
-    if (t.job !== parentJob || isGate(t) || !settled(t) || (t.updated ?? 0) < since || due.has(t.id)) continue;
+    if (!isOutcome(t, parentJob) || !settled(t) || (t.updated ?? 0) < since || due.has(t.id)) continue;
     const close = lastClose(db, t.id);
     if (close && close.at >= since && db.kv(`${SEEN}${t.id}`) !== close.key) due.add(t.id);
   }
@@ -57,7 +61,7 @@ export function reportsMissing(db, { since = 0, teams = null, parentJob = 'revie
   const writing = new Set(db.openRuns().filter(r => r.job === REPORT_JOB).map(r => r.ticket));
   const asked = new Set(db.pendingEvents().filter(e => e.type === 'report').map(e => e.ticket));
   return db.tickets()
-    .filter(t => t.job === parentJob && !isGate(t) && settled(t) && (!teams || teams.includes(t.team ?? t.source)))
+    .filter(t => isOutcome(t, parentJob) && settled(t) && (!teams || teams.includes(t.team ?? t.source)))
     .map(t => { const r = db.report(t.id); return { t, errors: r ? validate('report', r) : null, close: lastClose(db, t.id) }; })
     .filter(({ errors, close }) => (!errors || errors.length) && close && close.at >= since)
     .sort((a, b) => a.close.at - b.close.at)
