@@ -15,13 +15,12 @@ export const CONTRACT = 'End with one line: RESULT: {"status":"done"|"blocked"|"
   'A change you commit names its pull request\'s kind in "prKind": "feature" when it gives an app user or a developer using the public API more power, "fix" for fixes and internal work; the release sets the version from it. A feature also gives its note: "note" (the new power, in one line) and "motion" (the path of a .gif, .mp4, .webm or .mov of it working, committed under .github/notes/), or, when the motion failed, "still" (a .png, .jpg or .webp there) and "motionFailed" (the reason); the gate check fails a feature pull request without them.';
 
 function parseObject(body) {
-  for (let s = body, extra = 0; extra <= 2; extra++) {
+  for (let s = body, cut = 0; ; cut++) {
     try { return JSON.parse(s); } catch {}
-    const m = /^([\s\S]*)[}\]]\s*$/.exec(s);
+    const m = cut < 2 && /^([\s\S]*)[}\]]\s*$/.exec(s);
     if (!m) return undefined;
     s = m[1];
   }
-  return undefined;
 }
 
 export function parseResult(text) {

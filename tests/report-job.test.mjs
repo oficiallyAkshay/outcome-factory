@@ -11,7 +11,7 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { builtins } from '../src/steps.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { REPORT_RUNBOOK, REPORT_JOB } from '../src/report.mjs';
+import { REPORT_RUNBOOK, REPORT_JOB, wantReport } from '../src/report.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -208,25 +208,20 @@ test('report missing lists the closed outcomes with no report since a date in th
 });
 
 test('report runs that wait on the owner do not stop the other reports', async () => {
+  // Live, two report runs whose RESULT line did not parse waited on the owner and held both report places, so 79 more asked for by the backfill never began.
   const db = open(':memory:');
-  const agent = { run: async ({ ticket, step }) => {
-    if (step.id !== 'report') return { status: 'done', result: 'met', verdict: 'met', lines: [] };
-    if (ticket.id !== 'G3') return { status: 'blocked', result: 'Which measure?', suggestion: 'npm', evidence: 'two sources' };
-    return { status: 'done', result: 'written', report: short(ticket.id) };
+  const agent = { run: async ({ ticket }) => {
+    if (ticket.id !== 'G3') throw new Error('RESULT line starts with { but is not valid JSON: {"status":"done"');
+    return { status: 'done', result: 'written', report: full(ticket.id) };
   } };
   const adapters = { agent };
   const { code, waits } = builtins(adapters);
-  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 6 }], slots: 6, runbooks: { review: REVIEW, build: BUILD, report: REPORT_RUNBOOK }, code, waits, adapters });
+  const c = createController(db, { lanes: LANES, slots: 6, runbooks: { review: REVIEW, build: BUILD, report: REPORT_RUNBOOK }, code, waits, adapters });
   await c.tick();
-  for (const id of ['G1', 'G2']) db.upsertTicket({ id, source: 's', title: id, body: BODY, job: 'review', intent: 'open' });
-  await c.tick(); await c.settle();
-  for (const id of ['G1', 'G2']) db.upsertTicket({ id, source: 's', intent: 'cancelled' });
+  for (const id of ['G1', 'G2']) db.upsertTicket({ id, source: 's', title: id, body: BODY, job: 'review', intent: 'closed' });
+  for (const id of ['G1', 'G2']) wantReport(db, id);
   assert.ok(await drive(c, db, () => ['G1', 'G2'].every(id => db.runsOf(id).some(x => x.job === REPORT_JOB && x.state === 'waiting'))), 'both report runs wait on the owner');
-  console.log('DBG0', JSON.stringify(db.openRuns().map(r => [r.id, r.state, r.end_reason])));
-  db.upsertTicket({ id: 'G3', source: 's', title: 'G3', body: BODY, job: 'review', intent: 'open' });
-  await c.tick(); await c.settle(); console.log('DBG1', JSON.stringify(db.runs ? db.openRuns().map(r => [r.id, r.state]) : 0), JSON.stringify(db.runsOf('G1').map(r=>[r.job,r.state,r.end_reason])));
-  await c.tick(); await c.settle();
-  db.upsertTicket({ id: 'G3', source: 's', intent: 'cancelled' });
-  const got = await drive(c, db, () => db.report('G3')); console.log('DBG', JSON.stringify(db.openRuns().map(r => [r.id, r.state])), JSON.stringify(db.runsOf('G3').map(r=>[r.job,r.state])));
-  assert.ok(got, 'the third outcome still gets its report');
+  db.upsertTicket({ id: 'G3', source: 's', title: 'G3', body: BODY, job: 'review', intent: 'closed' });
+  wantReport(db, 'G3');
+  assert.ok(await drive(c, db, () => db.report('G3')), 'the third outcome still gets its report');
 });

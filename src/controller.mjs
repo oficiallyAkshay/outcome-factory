@@ -526,7 +526,7 @@ export function createController(db, cfg) {
   function startReports() {
     if (!runbooks[REPORT_JOB]) return 0;
     const open = db.openRuns(), busy = new Set(open.map(r => r.ticket));
-    let n = 0, working = open.filter(r => r.job === REPORT_JOB).length, route;
+    let n = 0, working = open.filter(r => r.job === REPORT_JOB && r.state !== 'waiting').length, route;
     for (const id of reportsDue(db, { parentJob: adapters.tracker?.parentJob ?? 'review' })) {
       if (working >= MAX_REPORTS) break;
       if (busy.has(id)) continue;
