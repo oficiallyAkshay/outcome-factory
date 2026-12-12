@@ -9,6 +9,7 @@ import { builtins } from './steps.mjs';
 import { loadCodeSteps, workflowSteps } from './workflows.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { githubIssues } from '../adapters/tracker/github-issues.mjs';
 import { github } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize } from './screen.mjs';
@@ -58,6 +59,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }) };
   const adapters = {
     tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names }), ...a.tracker })
+      : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names }), ...a.tracker })
       : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null,
     github: github({ ...where, ...(a.github ?? {}), limits: lim }),
     agent: a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg),
@@ -89,7 +91,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     guard.repos.splice(0, Infinity, ...Object.values(next).map(r => r.github).filter(Boolean));
     adapters.githubs.splice(0, Infinity, ...Object.values(next).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy })));
     adapters.agent.forget?.(changed);
-    if (adapters.tracker?.name === 'linear') db?.kvDelete?.('linear:since');
+    if (['linear', 'github-issues'].includes(adapters.tracker?.name)) db?.kvDelete?.(`${adapters.tracker.name}:since`);
     return true;
   };
   return { runbooks: cfg.runbooks, adapters: out, rules, code, waits, policy: pol, repos: repoMap, setRepos };

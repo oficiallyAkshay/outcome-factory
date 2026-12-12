@@ -7,6 +7,8 @@ import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { githubIssues } from '../adapters/tracker/github-issues.mjs';
+import { fakeGithubIssues } from './fixtures/fake-github-issues.mjs';
 import { ADAPTER_STAGES, MAX_ADAPTER_LINES } from '../adapters/tracker/core.mjs';
 import { closeOutcome } from '../src/outcomes.mjs';
 import { OWED_INTENT } from '../src/stage.mjs';
@@ -77,17 +79,34 @@ function fakeLinear() {
     setStatus: (id, name) => { const i = find(id); i.state = STATES.find(s => s.name === name); touch(i); } };
 }
 
-// Each harness gives the same views of its tracker: the ticket's text, its blockers and its comments.
+// Each harness gives the same views of its tracker: the ticket's text, its blockers and its comments. A tracker also names its
+// statuses (S: parked, todo, started, done, cancelled), the config that maps ready to no status (readyNull), and how its calls
+// that write a status (writes) and read one issue (reads) look.
 const ADAPTERS = [
   {
     name: 'linear', file: 'adapters/tracker/linear.mjs', tracker: true,
+    S: { parked: 'Backlog', todo: 'Todo', started: 'In Progress', done: 'Done', cancelled: 'Canceled' },
+    readyNull: { in: { Todo: 'ready' }, out: { ready: null } }, writes: /issueUpdate/, reads: /issue\(id/,
     make({ now, states } = {}) {
       const api = fakeLinear(), db = open(), clock = { t: 1_000 };
       const adapter = linear({ apiKey: 'test-key', team: 'T', fetchImpl: api.fetchImpl, now: now ?? (() => clock.t), pushFrom: 'start', ...(states ? { states } : {}) });
       const issue = id => api.find(id);
-      return { adapter, db, api, clock,
+      return { adapter, db, api, clock, statusOf: id => api.find(id).state.name,
         parent: async () => (await adapter.create({ title: 'Parent: a goal', teamFrom: 'T', key: 'seed:parent' })).id,
         bodyOf: id => issue(id).description, titleOf: id => issue(id).title, commentsOf: id => api.comments.filter(c => c.issueId === issue(id).id).map(c => c.body),
+        blockersOf: async id => (await adapter.pull()).find(e => e.ticket === id).payload.blockers };
+    },
+  },
+  {
+    name: 'github-issues', file: 'adapters/tracker/github-issues.mjs', tracker: true,
+    S: { parked: 'Open', todo: 'Ready', started: 'Ready', done: 'Closed', cancelled: 'Not planned' },
+    readyNull: { in: { ready: 'ready' }, out: { ready: null } }, writes: /closeIssue|reopenIssue|LabelsToLabelable|LabelsFromLabelable/, reads: /issue\(number/,
+    make({ now, states } = {}) {
+      const api = fakeGithubIssues(), db = open(), clock = { t: 1_000 };
+      const adapter = githubIssues({ apiKey: 'test-key', repo: 'o/r', team: 'GH', fetchImpl: api.fetchImpl, now: now ?? (() => clock.t), pushFrom: 'start', ...(states ? { states } : {}) });
+      return { adapter, db, api, clock, statusOf: id => api.statusOf(id),
+        parent: async () => api.add({ title: 'Parent: a goal', labels: ['ready'] }) && `GH-${api.issues.length}`,
+        bodyOf: id => api.find(id).body, titleOf: id => api.find(id).title, commentsOf: id => api.find(id).comments.map(c => c.body),
         blockersOf: async id => (await adapter.pull()).find(e => e.ticket === id).payload.blockers };
     },
   },
@@ -166,14 +185,14 @@ for (const A of ADAPTERS) {
     const ids = [];
     for (const k of ['a', 'b', 'c', 'd']) ids.push((await h.adapter.create({ title: k, parent, key: `k:${k}`, start: true })).id);
     (await h.adapter.pull(h.db)).commit();
-    h.api.setStatus(ids[1], 'Backlog'); h.api.setStatus(ids[2], 'Done'); h.api.setStatus(ids[3], 'Canceled');
+    h.api.setStatus(ids[1], A.S.parked); h.api.setStatus(ids[2], A.S.done); h.api.setStatus(ids[3], A.S.cancelled);
     const evs = await h.adapter.pull(h.db);
     evs.commit();
     const seen = new Set(evs.map(e => e.key));
     const intents = Object.fromEntries(evs.filter(e => e.type === 'ticket.upsert').map(e => [e.ticket, e.payload.intent]));
     assert.deepEqual(ids.slice(1).map(id => intents[id]), ['held', 'closed', 'cancelled']);
     assert.equal((await A.make().adapter.pull()).length, 0, 'a new install with no tickets reads nothing');
-    h.api.setStatus(ids[0], 'Done'); // a change of content: a move that keeps the intent (Todo to In Progress) changes nothing the engine reads, so it writes nothing
+    h.api.setStatus(ids[0], A.S.done); // a change of content: a move that keeps the intent (Todo to In Progress) changes nothing the engine reads, so it writes nothing
     // the pull asks from the stored position on; an event at the position itself comes again with the same key, so it is no repeat
     assert.deepEqual((await h.adapter.pull(h.db)).filter(e => !seen.has(e.key)).map(e => [e.ticket, e.payload.intent]), [[ids[0], 'closed']]);
   }, { trackerOnly: true });
@@ -211,9 +230,9 @@ for (const A of ADAPTERS) {
     h.db.addEntry({ ticket: a.id, kind: 'stage', body: { stage: 'done' } });
     const from = h.api.calls.length;
     assert.equal(await h.adapter.push(h.db), 1);
-    const calls = h.api.calls.slice(from), write = calls.findIndex(q => /issueUpdate/.test(q));
+    const calls = h.api.calls.slice(from), write = calls.findIndex(q => A.writes.test(q));
     assert.ok(write >= 0, 'the status is written');
-    assert.ok(calls.slice(write + 1).some(q => /issue\(id/.test(q)), 'the ticket is read after the write');
+    assert.ok(calls.slice(write + 1).some(q => A.reads.test(q)), 'the ticket is read after the write');
     assert.deepEqual(readsOf(h, a.id).map(e => e.payload.intent), ['closed'], 'the read after the write is stored');
     assert.equal(h.db.ticket(a.id).intent, 'open', 'the write itself sets no intent: the stored read does, at the next tick');
   }, { trackerOnly: true });
@@ -222,12 +241,12 @@ for (const A of ADAPTERS) {
     const h = A.make(), parent = await h.parent();
     const a = await h.adapter.create({ title: 'A', parent, key: 'k:a', start: true });
     h.db.upsertTicket({ id: a.id, source: A.name, job: 'build', intent: 'open' });
-    h.api.setStatus(a.id, 'Canceled'); // the owner, during the run
+    h.api.setStatus(a.id, A.S.cancelled); // the owner, during the run
     h.db.addEntry({ ticket: a.id, kind: 'stage', body: { stage: 'done' } });
     const from = h.api.calls.length;
     await h.adapter.push(h.db);
-    assert.equal(h.api.calls.slice(from).filter(q => /issueUpdate/.test(q)).length, 0, 'no status is written');
-    assert.equal(h.api.find(a.id).state.name, 'Canceled');
+    assert.equal(h.api.calls.slice(from).filter(q => A.writes.test(q)).length, 0, 'no status is written');
+    assert.equal(h.statusOf(a.id), A.S.cancelled);
     assert.deepEqual(readsOf(h, a.id).map(e => e.payload.intent), ['cancelled']);
     assert.match(h.db.entries(a.id, 'note').at(-1).body.text, /owner moved this ticket.*kept/);
   }, { trackerOnly: true });
@@ -238,13 +257,13 @@ for (const A of ADAPTERS) {
     const c = await h.adapter.create({ title: 'C', parent, key: 'k:c', start: true });
     h.db.upsertTicket({ id: parent, source: A.name, job: 'review' });
     h.db.upsertTicket({ id: g.id, source: A.name, parent, kind: 'gate', intent: 'open' });
-    h.api.setStatus(c.id, 'Canceled');
+    h.api.setStatus(c.id, A.S.cancelled);
     h.db.upsertTicket({ id: c.id, source: A.name, job: 'build', intent: 'cancelled' });
     await closeOutcome(h.db, h.db.ticket(parent), A.name);
     h.db.reopen(c.id, A.name);
     assert.deepEqual([h.db.ticket(g.id).intent, h.db.ticket(c.id).intent], ['open', 'cancelled'], 'nothing is set before the tracker is read');
     await h.adapter.push(h.db);
-    assert.deepEqual([h.api.find(g.id).state.name, h.api.find(c.id).state.name], ['Done', 'Todo']);
+    assert.deepEqual([h.statusOf(g.id), h.statusOf(c.id)], [A.S.done, A.S.todo]);
     assert.deepEqual([readsOf(h, g.id).at(-1).payload.intent, readsOf(h, c.id).at(-1).payload.intent], ['closed', 'open']);
     assert.deepEqual(h.db.kvKeys(OWED_INTENT), [], 'each owed status is written once');
   }, { trackerOnly: true });
@@ -252,25 +271,25 @@ for (const A of ADAPTERS) {
   // The owner answered "Do them now" for parked tickets, but the board maps ready to no status and they sit in Backlog: the owed
   // open intent was dropped with nothing written, so they stayed parked and their outcome waited with free slots (2026-12-12).
   it('an owed open intent moves a parked Backlog ticket to Todo even when the config writes no status for ready', async () => {
-    const h = A.make({ states: { in: { Todo: 'ready' }, out: { ready: null } } }), parent = await h.parent();
+    const h = A.make({ states: A.readyNull }), parent = await h.parent();
     const p = await h.adapter.create({ title: 'Parked', parent, key: 'k:p' });
-    h.api.setStatus(p.id, 'Backlog');
+    h.api.setStatus(p.id, A.S.parked);
     h.db.upsertTicket({ id: p.id, source: A.name, parent, job: 'build', intent: 'held' });
     h.db.setIntent(p.id, 'open', A.name);
     await h.adapter.push(h.db);
-    assert.equal(h.api.find(p.id).state.name, 'Todo');
+    assert.equal(h.statusOf(p.id), A.S.todo);
     assert.equal(readsOf(h, p.id).at(-1).payload.intent, 'open');
     assert.deepEqual(h.db.kvKeys(OWED_INTENT), [], 'written once, then no longer owed');
     h.db.addEntry({ ticket: p.id, kind: 'stage', body: { stage: 'ready' } });
-    h.api.setStatus(p.id, 'In Progress');
+    h.api.setStatus(p.id, A.S.started);
     await h.adapter.push(h.db);
-    assert.equal(h.api.find(p.id).state.name, 'In Progress', 'a stage push still writes nothing for ready');
+    assert.equal(h.statusOf(p.id), A.S.started, 'a stage push still writes nothing for ready');
   }, { trackerOnly: true });
 
   it('a done ticket taken back for picks reopens in the tracker first; an owed write that fails stays owed with an alarm', async () => {
     const h = A.make(), parent = await h.parent();
     const d = await h.adapter.create({ title: 'D', parent, key: 'k:d', start: true });
-    h.api.setStatus(d.id, 'Done');
+    h.api.setStatus(d.id, A.S.done);
     h.db.upsertTicket({ id: d.id, source: A.name, job: 'build', intent: 'closed' });
     assert.equal(h.db.reopenDone(d.id, A.name), true);
     assert.equal(h.db.ticket(d.id).intent, 'closed', 'nothing is set before the tracker is read');
@@ -280,7 +299,7 @@ for (const A of ADAPTERS) {
     assert.match(h.db.alarms().find(a => a.key === `owed:${d.id}`).text, /could not write the open status/);
     h.clock.t = 6_001;
     await h.adapter.push(h.db);
-    assert.equal(h.api.find(d.id).state.name, 'Todo');
+    assert.equal(h.statusOf(d.id), A.S.todo);
     assert.equal(readsOf(h, d.id).at(-1).payload.intent, 'open');
     assert.equal(h.db.alarms().some(a => a.key === `owed:${d.id}`), false);
   }, { trackerOnly: true });

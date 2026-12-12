@@ -82,6 +82,15 @@ test('doctor finds the tracker key in the environment', async () => {
   assert.ok(r.lines.find(l => l.name === 'tracker key').ok);
 });
 
+test('doctor finds the GitHub Issues tracker key in GITHUB_TOKEN', async () => {
+  const src = configRepo();
+  const file = join(src, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), adapters: { tracker: { kind: 'github-issues', repo: 'o/r' } } }));
+  const r = await doctor(file, { run: okRun, env: { GITHUB_TOKEN: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
+  const key = r.lines.find(l => l.name === 'tracker key');
+  assert.deepEqual([key.ok, key.detail], [true, 'GITHUB_TOKEN found']);
+});
+
 test('doctor fails a config whose agent step names a missing index file', async () => {
   const src = configRepo();
   writeFileSync(join(src, 'runbooks/build.json'), readFileSync(join(src, 'runbooks/build.json'), 'utf8').replace('index/build.md', 'index/gone.md'));

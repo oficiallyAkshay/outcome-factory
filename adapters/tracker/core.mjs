@@ -49,8 +49,9 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', skipTitles =
 // One HTTP door to the tracker with its rate limit. A rate limit never sleeps the caller (the loop or a job): the call
 // fails at once with the retry time, kept here, and every call before that time fails the same way without going out.
 // When the budget is nearly gone the retry time is the reset; on a rate-limit answer it is the reset, else `waitMs`.
+// `resetScale` turns the reset header into milliseconds (GitHub sends seconds).
 export function limitedClient({ name, url, headers = {}, fetchImpl = fetch, now = Date.now, minRemaining = 5, waitMs = 60_000, timeoutMs = 30_000,
-  remainingHeader, resetHeader, isLimited = r => r.status === 429, errorsOf = () => null }) {
+  remainingHeader, resetHeader, resetScale = 1, isLimited = r => r.status === 429, errorsOf = () => null }) {
   const limit = { remaining: null, reset: null, retryAt: null };
   const limited = () => Object.assign(new Error(`${name}: rate limit, retry at ${new Date(limit.retryAt).toISOString()}`), { retryAt: limit.retryAt });
   return async function request(body) {
@@ -61,7 +62,7 @@ export function limitedClient({ name, url, headers = {}, fetchImpl = fetch, now 
     if (r.headers?.get) {
       const rem = r.headers.get(remainingHeader), reset = r.headers.get(resetHeader);
       if (rem !== null) limit.remaining = Number(rem);
-      if (reset !== null) limit.reset = Number(reset);
+      if (reset !== null) limit.reset = Number(reset) * resetScale;
     }
     const j = await r.json().catch(() => ({}));
     if (isLimited(r, j)) { limit.remaining = 0; limit.retryAt = limit.reset > now() ? limit.reset : now() + waitMs; throw limited(); }
