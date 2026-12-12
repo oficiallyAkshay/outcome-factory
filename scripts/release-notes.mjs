@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { kindOf, noteOf, MOTION, STILL } from './pr-kind.mjs';
-import { mergedPulls, newestTag } from './next-version.mjs';
+import { mergedPulls, newestTag, released } from './next-version.mjs';
 import { validate } from '../src/schema.mjs';
 
 export const FEED = 'notes.json';
@@ -45,8 +45,10 @@ export function noteEntry(pr, { version, date, from, download }) {
 
 // The release text and the new feed. pulls and appPulls: the pull requests merged since the newest tag. feed: the feed of
 // the release before (null for none). exists(path): whether a committed file is in this checkout.
+// A line the feed already holds keeps only its oldest entry, the release that shipped it (v0.8.0 and v0.10.0 repeated one).
+const once = entries => entries.filter((e, i) => !entries.slice(i + 1).some(o => o.line === e.line));
 export function buildRelease({ repo, version, date, pulls = [], appPulls = [], feed = null, exists = () => true }) {
-  const before = { entries: feed?.entries ?? [] };
+  const before = { entries: once(feed?.entries ?? []) };
   if (!/^\d+\.\d+\.0$/.test(version)) return { text: '', feed: before, assets: [] }; // a patch release: no feature, no note
   const download = `https://github.com/${repo}/releases/download/v${version}`;
   const made = [...pulls.map(p => noteEntry(p, { version, date, from: 'engine', download })),
@@ -56,7 +58,7 @@ export function buildRelease({ repo, version, date, pulls = [], appPulls = [], f
   const entries = made.map(m => m.entry);
   const shown = e => `- **${e.audience === 'app' ? 'App' : 'Developer'}:** ${e.line}${e.media.kind === 'none' ? '' : ` [${e.media.kind === 'motion' ? 'Motion' : 'Picture'}](${e.media.url})`}`;
   const text = entries.length ? `## What's new in v${version}\n\n${entries.map(shown).join('\n')}\n` : '';
-  return { text, feed: { entries: [...entries, ...before.entries] }, assets: made.map(m => m.asset).filter(Boolean) };
+  return { text, feed: { entries: once([...entries, ...before.entries]) }, assets: made.map(m => m.asset).filter(Boolean) };
 }
 
 // The app's feature notes recorded after a time (ISO), as pull requests. refs: [{ ref, sha }]; message(sha): the tag's message.
@@ -86,8 +88,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       gh(['release', 'download', `v${tag}`, '--repo', repo, '--pattern', FEED, '--dir', dir]);
       feed = JSON.parse(readFileSync(join(dir, FEED), 'utf8'));
     }
-    const since = gh(['api', `repos/${repo}/commits/v${tag}`, '--jq', '.commit.committer.date']).trim();
-    pulls = mergedPulls(repo, since, gh);
+    const { sha, since } = released(repo, tag, gh);
+    pulls = mergedPulls(repo, since, gh, sha);
     const refs = gh(['api', '--paginate', `repos/${repo}/git/matching-refs/app-notes/`, '--jq', '.[] | select(.object.type == "tag") | [.ref, .object.sha] | @tsv'])
       .split('\n').filter(Boolean).map(l => { const [ref, sha] = l.split('\t'); return { ref, sha }; });
     appPulls = appNotes(refs, since, sha => gh(['api', `repos/${repo}/git/tags/${sha}`, '--jq', '.message']));
