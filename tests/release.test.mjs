@@ -82,3 +82,33 @@ test('the release workflow cuts a release on every engine merge and carries the 
   assert.doesNotMatch(wf, /ALSO_TOKEN|APP_READ_TOKEN|--also/, 'the release reads the app kinds from refs here, with no app token');
   assert.match(wf, /gh release download app /);
 });
+
+// The files the notes build reads: the modules scripts/release-notes.mjs imports (followed through), the files they open
+// next to themselves, the schemas, and each picture a note rewrite links. A change to any of them must start a release,
+// or the published feed lags main (the 0.9.0 picture and steps waited on a release nobody started).
+function notesInputs(read = f => readFileSync(join(root, f), 'utf8')) {
+  const seen = new Set(), todo = ['scripts/release-notes.mjs'];
+  while (todo.length) {
+    const f = todo.pop();
+    if (seen.has(f)) continue;
+    seen.add(f);
+    const text = read(f), at = dirname(f);
+    for (const m of text.matchAll(/(?:from\s+|new URL\()\s*'(\.\.?\/[^']+)'/g)) {
+      const p = join(at, m[1]);
+      if (p.endsWith('.mjs')) todo.push(p); else seen.add(p);
+    }
+  }
+  const rewrites = JSON.parse(read('scripts/note-rewrites.json')).rewrites;
+  return [...seen, 'schemas/notes.json', ...rewrites.map(r => r.picture).filter(Boolean)];
+}
+const pushPaths = wf => JSON.parse(/^\s+paths:\s*(\[.*\])\s*$/m.exec(wf)[1].replace(/'/g, '"'));
+const glob = g => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\0').replace(/\*/g, '[^/]*').replace(/\0/g, '.*')}$`);
+
+test('a change to any file the notes build reads starts a release', () => {
+  const paths = pushPaths(readFileSync(join(root, '.github/workflows/release.yml'), 'utf8')).map(glob);
+  const inputs = notesInputs();
+  for (const need of ['scripts/note-rewrites.json', 'scripts/pr-kind.mjs', 'src/update.mjs', 'docs/design/illustrations/stop-sign.svg'])
+    assert.ok(inputs.includes(need), `the notes build input list misses ${need}`);
+  const unwatched = inputs.filter(f => !paths.some(p => p.test(f)));
+  assert.deepEqual(unwatched, [], `release.yml push paths miss files the notes build reads: ${unwatched.join(', ')}`);
+});
