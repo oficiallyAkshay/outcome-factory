@@ -150,6 +150,17 @@ An event whose handling fails is tried again after 5 s, 30 s, 2 min and 10 min. 
 not tried again. The engine records that once, as a `finding` entry on the event's ticket (`event <type> failed: <error>`; a failed note is
 kept as a note with its text), so a dead event is visible on its ticket.
 
+## Reports
+
+`GET /api/reports/:outcome` returns the outcome's done report (`schemas/report.json`) with each impact measure read
+again from its source on every call: `npm` (metric `downloads`, the default, over `from`..`to` or the last week; or
+`version`), `github` (ref `owner/name`; metric `stars`, the default, `forks`, `releases` or `mergedPullRequests` over
+`from`..`to`, through `gh api`) and `runlog` (ref a ticket id, its runs and those of every ticket under it, or `*` for
+all; metric `runs`, the default, `done`, `failed` or `minutes`). Each measure carries `read`, the time its value was read,
+and `stale`. A source that fails or gives no answer in 15 seconds, and a kind with no reader (`tracker`, `engine`,
+`url`), keeps the saved value and its saved `read`, with `stale: true` and the `error`; the other measures still load.
+Nothing read is saved: no cache outlives the request. No report: `404`.
+
 ## Notes
 
 ```
@@ -169,6 +180,21 @@ notes, newest first, with only the entries of versions newer than `since`. Witho
 The app keeps the version it last showed and sends it as `since`, so it shows what is new since it was last opened. The engine reads
 the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
 or no feed answers an empty list; a `since` that is not a version is `400`, a failed read `502`, an engine with no updater `409`.
+
+## Statuses
+
+`GET /api/statuses` answers what the Settings > Statuses screen shows: `{ tracker, statuses, writes, asks }`. Each entry of
+`statuses` is one status of the connected tracker (Linear, GitHub Issues, Jira), read now: `{ name, type, team, means, default, own }`,
+`means` being what it means to the engine now (`open`, `held`, `closed`, `cancelled`, or `null` when nothing maps it, which holds the
+ticket), `default` what the adapter's defaults and the tracker's categories make it, and `own` true when a saved override names it.
+Each entry of `writes` is one of the five writes (`ready`, `running`, `waiting`, `done`, `stopped`): `{ stage, status, default, own, fits }`,
+`status` being the status the engine moves a ticket to (`null`: none), and `fits` the statuses that status lands on in each team. A
+write that two or more statuses fit in a team is an ask, `{ stage, status, fits, picked: null }`: the engine never guesses. While it is
+open no ticket is moved there; the write stays owed, one note on the ticket says why, and it lands once a status is picked.
+`PUT /api/statuses` with `{ "in": { "<status>": "<meaning>" }, "out": { "<write>": "<status>" | null } }` saves only the overrides:
+the body replaces `adapters.tracker.states` in the config file, and the tracker uses it at once, with no restart. An empty body takes
+every override away. 400 for an unknown key or write, 409 with no config file or no outside tracker, 501 on the local board (no statuses),
+502 when the tracker does not answer.
 
 ## Graph writes
 

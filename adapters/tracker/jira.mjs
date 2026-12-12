@@ -5,11 +5,12 @@
 // The interface is in README.md next to this file; what every tracker does the same way is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { withAsked } from '../../src/roles.mjs';
-import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, pullChanged, wholeEvery, pushStages, isBacklog } from './core.mjs';
+import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, pullChanged, wholeEvery, pushStages, isBacklog, fitsOf, statusView } from './core.mjs';
 
 export const MARKER = '[outcome-factory]';
 const PROP = 'outcome-factory.comments'; // an issue property: comment key -> comment id, so a repeated comment edits its own
 const CANCEL = /cancel|won.?t|declin|duplicate|reject|abandon|obsolete/i;
+const alike = (status, s) => CANCEL.test(status) && CANCEL.test(s.name); // a cancel goes to a cancel-like status; two of them are an ask
 const FIELDS = ['summary', 'description', 'status', 'resolution', 'labels', 'parent', 'issuelinks', 'issuetype', 'subtasks', 'updated'];
 
 // Jira's default statuses by name, then its three status categories (new, indeterminate, done); `canceled` is the type this
@@ -47,6 +48,9 @@ export function jira({
   const post = (path, body) => call(body, { path });
   const whole = wholeEvery(15 * 60_000, now); // a change that moves no `updated` is read within 15 minutes and at start
   const lastState = new Map();
+  let known = null; // the project's statuses, for the push's asks: read once, and again at each GET /api/statuses
+  const projectStatuses = async () => (known = [...new Map((await get(`/project/${encodeURIComponent(team)}/statuses`)).flatMap(t => t.statuses ?? [])
+    .map(s => [s.name, { name: s.name, type: s.statusCategory?.key === 'done' && CANCEL.test(s.name) ? 'canceled' : s.statusCategory?.key, team }])).values()]);
 
   const iso = t => new Date(t).toISOString();
   const links = i => (i.fields.issuelinks ?? []).filter(l => l.type?.name === linkType && l.inwardIssue); // on B, "is blocked by" A: A is the inward issue
@@ -167,8 +171,11 @@ export function jira({
     },
     // One issue read now, as a pull reads it: a status write reads its ticket before and after (core.mjs). Null when there is none.
     async read(id) { const i = await issue(id); lastState.set(id, i ? stateOf(i) : null); return i ? api.toTicket(i) : null; },
+    // Settings > Statuses: the project's statuses, read now (a Done-category one that reads as cancelled has the type canceled).
+    async statuses() { return statusView(map, await projectStatuses(), alike); }, setStates: s => map.set(s),
     push(db) {
       return pushStages({ db, name: 'jira', out: map.out, intentOut: DEFAULT_STATES.out, pushFrom, scopeOf: () => team, moveTo: api.moveTo, read: api.read, comment: (...a) => this.comment(...a),
+        fits: async (id, st) => (CANCEL.test(st) ? fitsOf(known ??= await projectStatuses(), st, alike) : []), // only a cancel can fit two
         statusOf: async id => (await issue(id))?.fields?.status?.name ?? null,
         inBacklog: async id => { if (!lastState.has(id)) await api.read(id); return isBacklog(lastState.get(id)); } });
     },
