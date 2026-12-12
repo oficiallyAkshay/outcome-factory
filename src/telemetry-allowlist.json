@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "about": "Every event Outcome Factory may send to PostHog, and every field each one may carry. The engine and the Mac app read this one file; an event or a field that is not here is refused before it is sent. A word field takes only the words listed in its values.",
+  "types": {
+    "number": "a number zero or above: a count, a size or a time in milliseconds",
+    "boolean": "true or false",
+    "word": "one short word from the values list",
+    "version": "a version number of digits and dots, such as 0.3.0",
+    "counts": "a set of numbers, each under a word from the keys list",
+    "group": "a set of the fields listed under it"
+  },
+  "common": {
+    "is_test": { "type": "boolean", "summary": "True only when a test or development build sent the event." },
+    "app_version": { "type": "version", "summary": "The version of the program that sent the event." },
+    "os_version": { "type": "version", "summary": "The macOS or Node.js version the program runs on." },
+    "$lib": { "type": "word", "values": ["outcome-factory-mac", "outcome-factory-engine"], "summary": "Which program sent the event: the Mac app or the engine." },
+    "$geoip_disable": { "type": "boolean", "values": [true], "summary": "Always true: PostHog finds no location from the address." },
+    "$process_person_profile": { "type": "boolean", "values": [false], "summary": "Always false: PostHog makes no person profile." },
+    "$ip": { "type": "null", "summary": "Always empty: no network address is kept." }
+  },
+  "events": {
+    "app_opened": { "kind": "usage", "sender": "app", "summary": "The Mac app opened.", "fields": {} },
+    "daily_usage": {
+      "kind": "usage", "sender": "app", "summary": "A summary of counts and timings, at most every 6 hours.",
+      "fields": {
+        "schema": { "type": "number", "summary": "The version of this summary's shape." },
+        "engine_up": { "type": "boolean", "summary": "Whether the engine answered when the summary was made." },
+        "paused": { "type": "boolean", "summary": "Whether the engine was paused." },
+        "questions_open": { "type": "number", "summary": "How many questions wait for an answer." },
+        "install_age_days": { "type": "number", "summary": "Whole days since this install first ran." },
+        "tickets": { "type": "group", "summary": "Tickets the engine holds now.", "fields": {
+          "total": { "type": "number", "summary": "How many tickets in all." },
+          "by_stage": { "type": "counts", "keys": ["new", "ready", "running", "waiting", "done", "stopped", "other"], "summary": "How many tickets are in each stage." }
+        } },
+        "runs_24h": { "type": "group", "summary": "Runs started in the last 24 hours.", "fields": {
+          "total": { "type": "number", "summary": "How many runs started." },
+          "by_state": { "type": "counts", "keys": ["running", "waiting", "interrupted", "cancelling", "done", "failed", "cancelled", "superseded", "paused", "other"], "summary": "How many of those runs are in each state." }
+        } },
+        "failures_24h": { "type": "counts", "keys": ["failed", "cancelled", "paused", "other"], "summary": "How many runs of the last 24 hours did not finish well, by state." },
+        "timings_24h": { "type": "group", "summary": "How long work took in the last 24 hours.", "fields": {
+          "runs_measured": { "type": "number", "summary": "How many ended runs the timings come from." },
+          "run_median_ms": { "type": "number", "summary": "The middle run length, in milliseconds." },
+          "claim_to_done_avg_ms": { "type": "number", "summary": "The average time from a claimed ticket to done, in milliseconds." }
+        } },
+        "slots": { "type": "group", "summary": "The engine's run slots.", "fields": {
+          "used": { "type": "number", "summary": "How many slots run work now." },
+          "total": { "type": "number", "summary": "How many slots there are." }
+        } },
+        "outcomes": { "type": "group", "summary": "Outcomes the engine holds now.", "fields": {
+          "total": { "type": "number", "summary": "How many outcomes in all." },
+          "done": { "type": "number", "summary": "How many outcomes are done." },
+          "done_24h": { "type": "number", "summary": "Outcomes done in the last 24 hours." },
+          "done_7d": { "type": "number", "summary": "Outcomes done in the last 7 days." },
+          "open": { "type": "number", "summary": "Outcomes not done and not stopped." }
+        } },
+        "delivery": { "type": "group", "summary": "Tickets delivered.", "fields": {
+          "done_24h": { "type": "number", "summary": "Tickets done in the last 24 hours." },
+          "done_7d": { "type": "number", "summary": "Tickets done in the last 7 days." },
+          "child_tickets": { "type": "number", "summary": "How many tickets belong to an outcome." }
+        } },
+        "setup": { "type": "group", "summary": "How this install is set up.", "fields": {
+          "memory_gb": { "type": "number", "summary": "The Mac's memory, in whole gigabytes." },
+          "chip": { "type": "word", "values": ["apple", "intel"], "summary": "The kind of chip in the Mac." },
+          "tracker": { "type": "word", "values": ["linear", "local", "other"], "summary": "Where the tickets live." },
+          "agent": { "type": "word", "values": ["claude_code", "codex", "gemini_cli", "other"], "summary": "Which coding agent does the work." },
+          "chat": { "type": "boolean", "summary": "Whether chat is set up." },
+          "repos": { "type": "number", "summary": "How many repositories are connected." }
+        } },
+        "totals": { "type": "group", "summary": "The engine's lifetime counts.", "fields": {
+          "tickets": { "type": "counts", "keys": ["filed", "done", "stopped"], "summary": "Tickets filed, done and stopped since the install began." },
+          "outcomes": { "type": "counts", "keys": ["filed", "completed"], "summary": "Outcomes filed and completed since the install began." },
+          "done_when_lines": { "type": "counts", "keys": ["total", "met", "not_met", "open"], "summary": "Done-when lines, by state." },
+          "graph": { "type": "counts", "keys": ["depth", "blocker_chain"], "summary": "The deepest outcome tree and the longest chain of blockers, in tickets." },
+          "workstreams": { "type": "number", "summary": "How many work streams are set up." },
+          "questions": { "type": "counts", "keys": ["asked", "answered"], "summary": "Questions asked and answered." },
+          "runs": { "type": "counts", "keys": ["total", "done", "failed", "cancelled"], "summary": "Runs, by how they ended." },
+          "errors": { "type": "counts", "keys": ["transient", "conflict", "checks_failed", "billing", "refused", "silent", "fatal"], "summary": "Errors, by kind." },
+          "alarms": { "type": "number", "summary": "How many alarms are raised now." }
+        } }
+      }
+    },
+    "onboarding_step": { "kind": "usage", "sender": "app", "summary": "A person reached a step of the setup guide.", "fields": {
+      "step": { "type": "word", "values": ["welcome", "replay", "connect", "project", "choices", "first", "plan", "answered", "skipped"], "summary": "The step reached." },
+      "goal": { "type": "word", "values": ["climb", "app", "growth", "own"], "summary": "The sample outcome picked, or own for a person's own." }
+    } },
+    "tool_ready": { "kind": "usage", "sender": "app", "summary": "A tool the setup guide checks became ready.", "fields": {
+      "tool": { "type": "word", "values": ["github", "claude", "linear", "app"], "summary": "The tool that became ready." }
+    } },
+    "onboarding_finished": { "kind": "usage", "sender": "app", "summary": "A person finished the setup guide.", "fields": {
+      "outcome": { "type": "word", "values": ["climb", "app", "growth", "own", "none"], "summary": "The first outcome started, or none." }
+    } },
+    "notification_opened": { "kind": "usage", "sender": "app", "summary": "A person opened a notification.", "fields": {
+      "page": { "type": "word", "values": ["outcome", "ticket", "question", "new", "window", "other"], "summary": "The kind of page the notification opened." }
+    } },
+    "engine_paused": { "kind": "usage", "sender": "app", "summary": "A person paused the engine.", "fields": {} },
+    "engine_resumed": { "kind": "usage", "sender": "app", "summary": "A person resumed the engine.", "fields": {} },
+    "update_installed": { "kind": "usage", "sender": "app", "summary": "An update was installed.", "fields": {} },
+    "first_ticket_done": { "kind": "usage", "sender": "app", "summary": "The first ticket this install finished.", "fields": {
+      "install_age_days": { "type": "number", "summary": "Whole days since this install first ran." }
+    } },
+    "first_outcome_done": { "kind": "usage", "sender": "app", "summary": "The first outcome this install finished.", "fields": {
+      "install_age_days": { "type": "number", "summary": "Whole days since this install first ran." }
+    } },
+    "outcome_done": { "kind": "usage", "sender": "app", "summary": "An outcome reached done.", "fields": {
+      "child_tickets": { "type": "number", "summary": "How many tickets the outcome had." },
+      "install_age_days": { "type": "number", "summary": "Whole days since this install first ran." }
+    } },
+    "problem_reported": { "kind": "error", "sender": "app", "summary": "The app showed a problem with the engine.", "fields": {
+      "kind": { "type": "word", "values": ["node", "start", "port", "missing", "crash", "slow", "none"], "summary": "Which problem the app found." }
+    } },
+    "engine_started": { "kind": "usage", "sender": "engine", "summary": "The engine started.", "fields": {
+      "slots": { "type": "number", "summary": "How many run slots the engine has." },
+      "workstreams": { "type": "number", "summary": "How many work streams are set up." }
+    } },
+    "run_failed": { "kind": "error", "sender": "engine", "summary": "A run ended with an error.", "fields": {
+      "error_kind": { "type": "word", "values": ["transient", "conflict", "checks_failed", "billing", "refused", "silent", "fatal"], "summary": "The kind of error, from the engine's fixed list." },
+      "duration_ms": { "type": "number", "summary": "How long the run took, in milliseconds." }
+    } }
+  }
+}
