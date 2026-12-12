@@ -3,6 +3,7 @@
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
 import { approvalKey, refusal, KEY_SHAPES, screenText } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
+import { OPEN_RUN, stageFacts, stageOf } from './stage.mjs';
 import { choiceFaults } from './choice-rules.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 
@@ -276,12 +277,24 @@ function ownEnd(db, ticket, intent, q) {
   return db.runsOf(ticket).some(r => ends.includes(r.state) && r.ended != null && r.ended <= stages[i].at && !stages.slice(0, i).some(e => e.at >= r.ended));
 }
 const MOVED = { closed: 'closed', cancelled: 'cancelled', held: 'parked' };
+// Why a question can change nothing any more: the run that asked it ended, and the ticket is done or a run of the same job that
+// started after it finished. A question its run still waits on, or that no run asked, stays open. Null when it stays.
+const asksRound = (o, round) => o?.asked === round || o?.picks?.round === round || o?.picks?.repoAsk?.round === round;
+function overAsk(db, t, q) {
+  const runs = db.runsOf(t.id);
+  if (runs.some(r => OPEN_RUN.includes(r.state) && asksRound(db.waitingStep(r.id)?.output, q.round))) return null;
+  const asker = runs.findLast(r => !OPEN_RUN.includes(r.state) && r.started <= q.at && db.runSteps(r.id).some(s => asksRound(s.output, q.round)));
+  if (!asker) return null;
+  if (stageOf(t, { ...stageFacts(db.raw, [t.id]).get(t.id), asked: false }) === 'done') return 'the ticket is done'; // its stage without this question
+  return runs.some(r => r.job === asker.job && r.state === 'done' && r.started >= asker.started) ? 'a newer run of this step finished' : null;
+}
 export function settleClosedAsk(db, ticket) {
-  const t = db.ticket(ticket), q = t && MOVED[t.intent] ? db.openQuestion(ticket) : null;
+  const t = db.ticket(ticket), q = t ? db.openQuestion(ticket) : null;
   if (!q) return false;
-  if (SHOWN[t.intent] && ownEnd(db, ticket, t.intent, q)) return false;
+  const why = MOVED[t.intent] && !(SHOWN[t.intent] && ownEnd(db, ticket, t.intent, q)) ? `the ticket was ${MOVED[t.intent]} in the tracker` : overAsk(db, t, q);
+  if (!why) return false;
   db.tx(() => {
-    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the ticket was ${MOVED[t.intent]} in the tracker.` } });
+    db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
     if (t.intent === 'held') {
       for (const r of db.runsOf(ticket)) if (r.state === 'waiting') db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn' });
       db.lift(ticket);
