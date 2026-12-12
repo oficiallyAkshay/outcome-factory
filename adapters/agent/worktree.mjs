@@ -112,8 +112,11 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       const start = await fresh();
       // A branch that holds work the base lacks (a run that was paused, withdrawn or cut off; its dirty edits were
       // committed as WIP on close) carries on from that tip and takes in fresh main; starting again from main would
-      // throw that work away. A conflict with main is left for the agent.
-      if (await has(b) && Number(String(await git('rev-list', '--count', `${start}..refs/heads/${b}`).catch(() => '0')).trim()) > 0) {
+      // throw that work away. A conflict with main is left for the agent. Commits whose change the base already holds are no
+      // work of the branch (a branch cut before the base's history was rewritten carries old copies of its commits): a branch
+      // with only those starts again from the base.
+      const own = async () => String(await git('cherry', start, `refs/heads/${b}`).catch(() => '+')).split('\n').some(l => l.startsWith('+'));
+      if (await has(b) && Number(String(await git('rev-list', '--count', `${start}..refs/heads/${b}`).catch(() => '0')).trim()) > 0 && await own()) {
         await git('worktree', 'add', path, b);
         await identify(path);
         await run('git', ['-C', path, 'merge', '--no-edit', '-q', start]).catch(() => run('git', ['-C', path, 'merge', '--abort']).catch(() => {}));

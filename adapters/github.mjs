@@ -136,7 +136,11 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       await fetchBase(base, dir, remote);
       const files = range => run('git', ['diff', '--name-only', range], dir ? { cwd: dir } : undefined).then(o => String(o).trim() !== '');
       const head = commit ?? `refs/heads/${branch}`, tip = `refs/remotes/${remote}/${base}`;
-      return (await files(`${tip}...${head}`)) && (await files(`${tip}..${head}`));
+      if (!(await files(`${tip}...${head}`)) || !(await files(`${tip}..${head}`))) return false;
+      // A commit whose change the base already holds is no change of this branch: a branch cut before the base's history was
+      // rewritten carries the old copies of the base's own commits, under other ids. Only a commit with a change of its own counts.
+      const own = await run('git', ['cherry', tip, head], dir ? { cwd: dir } : undefined);
+      return String(own).split('\n').some(l => l.startsWith('+'));
     },
     async named(text, { base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote } = {}) {
       base = bare(base, remote);

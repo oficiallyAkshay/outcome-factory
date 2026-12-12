@@ -457,3 +457,24 @@ test('the agent child sees only the basics, its preset keys and the account vari
     for (const k of ['LINEAR_API_KEY', 'OF_TOKEN', 'ANTHROPIC_API_KEY']) assert.ok(!seen.includes(k), `${k} reached the agent`);
   } finally { for (const [k, v] of Object.entries(keep)) v === undefined ? delete process.env[k] : (process.env[k] = v); }
 });
+
+test('a branch that holds only old copies of the base\'s own commits starts again from the base; one with its own work carries on', async () => {
+  const { repo, g } = gitRepo();
+  const commit = (f, text, date) => { writeFileSync(join(repo, f), text); g('add', f); execFileSync('git', ['-c', 'user.name=t', '-c', `user.email=${['t', 'example.invalid'].join('@')}`, '-C', repo, 'commit', '-q', '-m', f, ...(date ? ['--date', date] : [])], { env: { ...process.env, ...(date ? { GIT_COMMITTER_DATE: date } : {}) } }); };
+  g('checkout', '-q', '-b', 'of/T-6');
+  commit('b.txt', 'b\n');              // the branch's copy of a base commit
+  g('checkout', '-q', 'main');
+  commit('b.txt', 'b\n', '2020-01-01T00:00:00'); // the base holds the same change under another id (its history was rewritten)
+  const main = String(g('rev-parse', 'main')).trim();
+  const wt = worktrees({ repo, dir: mkdtempSync(join(tmpdir(), 'of-agent-wt-')) });
+  const p = await wt.open('T-6#1-1');
+  assert.equal(String(execFileSync('git', ['-C', p, 'rev-parse', 'HEAD'])).trim(), main, 'started again from the base');
+  await wt.close('T-6#1-1');
+  // A branch with a change of its own still carries on.
+  g('checkout', '-q', '-b', 'of/T-7');
+  commit('own.txt', 'mine\n');
+  g('checkout', '-q', 'main');
+  const p7 = await wt.open('T-7#1-1');
+  assert.equal(readFileSync(join(p7, 'own.txt'), 'utf8'), 'mine\n');
+  await wt.close('T-7#1-1');
+});
