@@ -2,6 +2,7 @@
 
 ## Next
 
+- The gate's note check refuses a walkthrough step that asks the user to do something (it starts with Open, Click, Pick, Press, Select or Tap) but has no `until`, and a step whose `until` names no action the app reports. The actions (open an outcome, pick Stop sign, open a tab of an outcome's pane, open a Settings page such as Statuses) are listed in `docs/design/app-actions.json`, each with its control and the part that shows after it. The fault names the step and what to add.
 - The release publishes the notes feed again. It stopped at 0.32.0 on the app's new note about What's new, recorded with no title. The guide forbids a note about What's new itself, so `scripts/note-rewrites.json` drops it by its app pull request number.
 - The outcome review files its own "Make this true" ticket for a Done-when line at most once. When that ticket has closed and the line is still not met, the engine files no second one and notes why; the next review names the work or what the line waits on. One outcome had filed the same ticket three times in 20 minutes.
 - The release publishes the notes feed again. It stopped at 0.32.0 because two notes had no title: the 0.31.0 note on card notes, and the app's new note on frames, recorded with no `Title:` line. `scripts/note-rewrites.json` gives both a title and a sentence. A rewrite keyed by `app` (the app pull request number) gives a new app note its title before it has a version.

@@ -19,7 +19,7 @@ const svg = ({ extra = '', size = 14 } = {}) => `<svg xmlns="http://www.w3.org/2
 <g font-family="Inter, sans-serif"><path d="M120 400 V70 a10 10 0 0 1 10 -10 H510 a10 10 0 0 1 10 10 V400" fill="#141516" stroke="#34343A"/>
 <text x="150" y="110" font-size="${size}" fill="#F7F8F8">Themes</text><rect x="150" y="118" width="58" height="2" fill="#E0A458"/>
 <rect x="150" y="150" width="240" height="8" rx="4" fill="#33363c"/><rect x="150" y="170" width="180" height="8" rx="4" fill="#33363c"/>${extra}</g></svg>`;
-const note = (title, over = {}) => ({ title, sentence: 'Pick a theme for the app from Settings.', svg: svg(), steps: [{ target: '.st-nav', text: 'Open Settings.' }], ...over });
+const note = (title, over = {}) => ({ title, sentence: 'Pick a theme for the app from Settings.', svg: svg(), steps: [{ target: '.st-nav', text: 'Open Settings.', until: 'click' }], ...over });
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 const NOTES = [
@@ -28,7 +28,10 @@ const NOTES = [
   note('Ringed note', { svg: svg({ extra: '<rect x="140" y="92" width="80" height="34" rx="6" fill="none" stroke="#E0A458" stroke-width="2"/>' }) }),
   note('Two accents note', { svg: svg({ extra: '<rect x="150" y="200" width="60" height="8" rx="4" fill="#4F9DFF"/>' }) }),
   note('Small text note', { svg: svg({ size: 8 }) }),
-  note('Lost step note', { steps: [{ target: '.st-nav', text: 'Open Settings.' }, { target: 'button.no-such-control', text: 'Pick the theme.' }] }),
+  note('Lost step note', { steps: [{ target: '.st-nav', text: 'Open Settings.', until: 'click' }, { target: 'button.no-such-control', text: 'Theme picker.' }] }),
+  note('No until note', { steps: [{ target: '.oc-card', text: 'Open any outcome.' }, { target: '.gside', text: 'Its pane shows what it did.' }] }),
+  note('Unknown until note', { steps: [{ target: '.oc-card', text: 'Open any outcome.', until: 'hover' }, { target: '.oc-card', text: 'Pick Stop sign.', until: '.oc-card' }, { target: '.st-card', text: 'Click the card.', until: 'click' }] }),
+  note('Part until note', { steps: [{ target: '.oc-card', text: 'Open any outcome.', until: '.gside' }, { target: '.tbtn.gsign', text: 'Pick Stop sign.', until: 'click' }] }),
 ];
 let faults = [];
 before(async () => { if (!skip) faults = await check(NOTES); });
@@ -66,7 +69,17 @@ test('8 px drawing text fails at the smallest card', { skip }, () => {
 });
 
 test('a step that marks no control of the app fails', { skip }, () => {
-  assert.deepEqual(of('Lost step note'), ['Lost step note: the step "Pick the theme." marks "button.no-such-control", which is no control of the app (docs/design/app-controls.html)']);
+  assert.deepEqual(of('Lost step note'), ['Lost step note: the step "Theme picker." marks "button.no-such-control", which is no control of the app (docs/design/app-controls.html)']);
+});
+
+test('a step that asks for an action fails with no until, or with an until that names no action the app reports', { skip }, () => {
+  assert.deepEqual(of('No until note'), ['No until note: the step "Open any outcome." asks the user to do something but has no until: add "until": "click" (the app moves on when its control is clicked) or "until": "<a part that shows>", from the actions in docs/design/app-actions.json']);
+  assert.deepEqual(of('Unknown until note'), [
+    'Unknown until note: the step "Open any outcome." waits for "hover", which is no action the app reports: use "click" on a control that docs/design/app-actions.json lists, or a part that it lists as shown',
+    'Unknown until note: the step "Pick Stop sign." waits for ".oc-card", which is no action the app reports: use "click" on a control that docs/design/app-actions.json lists, or a part that it lists as shown',
+    'Unknown until note: the step "Click the card." waits for a click on ".st-card", which is no control the app reports a click on: mark a control that docs/design/app-actions.json lists, or add the action there',
+  ]);
+  assert.deepEqual(of('Part until note'), [], 'a part that shows and a click on a listed control both move on');
 });
 
 test('a note that moves, shows a terminal, bleeds off two edges or lacks a part fails', { skip }, async () => {
@@ -90,11 +103,14 @@ test('the gate reads the note from the pull request: the picture from its files,
     mkdirSync(join(dir, '.github/notes'), { recursive: true });
     writeFileSync(join(dir, '.github/notes/theme.svg'), svg());
     const run = body => { try { return { code: 0, out: execFileSync('node', ['scripts/note-check.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, PR_BODY: body, HEAD_DIR: dir }, encoding: 'utf8', stdio: 'pipe' }) }; } catch (e) { return { code: e.status, out: e.stderr }; } };
-    const body = (pic, target = '.st-nav') => `Kind: feature\nTitle: Pick a theme\nNote: Pick a theme for the app from Settings.\nPicture: ${pic}\nSteps: [{"target": "${target}", "text": "Open Settings."}]`;
+    const body = (pic, target = '.st-nav', until = ', "until": "click"') => `Kind: feature\nTitle: Pick a theme\nNote: Pick a theme for the app from Settings.\nPicture: ${pic}\nSteps: [{"target": "${target}", "text": "Open Settings."${until}}]`;
     assert.equal(run(body('.github/notes/theme.svg')).code, 0);
     const bad = run(body('.github/notes/theme.svg', '.gone'));
     assert.equal(bad.code, 1);
     assert.match(bad.out, /"\.gone", which is no control of the app/);
+    const idle = run(body('.github/notes/theme.svg', '.st-nav', ''));
+    assert.equal(idle.code, 1);
+    assert.match(idle.out, /the step "Open Settings\." asks the user to do something but has no until/);
     assert.match(run(body('../outside.svg')).out, /the note has no picture/, 'a path outside the pull request reads nothing');
     assert.match(run('Kind: fix').out, /no note to check/);
     assert.match(run('Kind: feature\nNo note: a new API route').out, /no note to check/);

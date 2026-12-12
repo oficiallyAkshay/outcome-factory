@@ -2,7 +2,8 @@
      web/views/outcome.js, web/views/report.js, web/views/setup.js, web/views/graph-chrome.js), each in the states a step
      can wait for. The note check (scripts/note-check.mjs) looks up each step's target in this markup: a target that marks
      nothing here fails the check. A step that marks a control not listed yet adds that control's markup here, as the app
-     draws it, in the same pull request. -->
+     draws it, in the same pull request. The actions a step's until may wait for, and their controls and parts, are in
+     app-actions.json beside this file. -->
 <div class="oc" data-oc="OUT-1"><div class="oc-card"><div class="oc-hd"><div class="oc-id"></div><div class="oc-tt"></div></div></div></div>
 <div class="oc signed" data-oc="OUT-2"><div class="oc-card"></div></div>
 <div class="oc done"><div class="oc-card"></div></div>
