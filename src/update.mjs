@@ -45,12 +45,14 @@ export async function latest({ repo = REPO, fetchImpl = fetch } = {}) {
 
 // The notes feed (schemas/notes.json) of the newest release: app and engine notes, newest first, which the release
 // workflow carries from release to release (scripts/release-notes.mjs). Null when there is no repository, release or feed.
+// An entry of a feed released before titles drops its audience (app or developer): the notes have no such split.
 export async function notesFeed({ repo = REPO, fetchImpl = fetch } = {}) {
   if (!repo) return null;
   const res = await fetchImpl(`https://github.com/${repo}/releases/latest/download/notes.json`, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`the notes feed answer was ${res.status}`);
   const feed = await res.json();
+  if (Array.isArray(feed?.entries)) feed.entries = feed.entries.map(e => { if (e && typeof e === 'object') delete e.audience; return e; });
   const errors = validate('notes', feed);
   if (errors.length) throw new Error(`the notes feed does not fit its schema: ${errors[0].path} ${errors[0].message}`);
   return feed;

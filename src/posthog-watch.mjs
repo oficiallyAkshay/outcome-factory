@@ -71,10 +71,11 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
   const found = new Map();
   // A sighting: `unit` keys what one sighting is (a row, or an install-day), `real` whether it counts toward measure and impact.
   const sight = (fp, make, row, unit = `row:${row.t}:${row.install}:${found.get(fp)?.n ?? 0}`) => {
-    const f = found.get(fp) ?? found.set(fp, { fingerprint: fp, ...make(), n: 0, units: new Set(), installs: new Set(), events: 0, tests: 0, state: null }).get(fp);
+    const f = found.get(fp) ?? found.set(fp, { fingerprint: fp, ...make(), n: 0, units: new Set(), installs: new Set(), events: 0, tests: 0, state: null, testState: null }).get(fp);
     f.n++;
+    // The version a finding shows on is that of its real reports; a finding of test events only keeps theirs.
+    if (row.test) { f.tests++; f.testState = newer(f.testState, versionOf(row)); return f; }
     f.state = newer(f.state, versionOf(row));
-    if (row.test) { f.tests++; return f; }
     f.events++; f.installs.add(row.install); f.units.add(unit);
     return f;
   };
@@ -126,7 +127,7 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
     const real = rows.filter(r => !r.test), lead = real[0] ?? rows[0];
     const f = sight(fp, make, lead, unit);
     if (real.length > 1) f.events += real.length - 1;
-    for (const r of rows.slice(1)) f.state = newer(f.state, versionOf(r));
+    for (const r of rows.slice(1)) if (r.test) f.testState = newer(f.testState, versionOf(r)); else f.state = newer(f.state, versionOf(r));
     if (!real.length) f.tests += rows.length - 1;
   };
   const steps = byInstall('onboarding_step'), finished = byInstall('onboarding_finished');
@@ -171,7 +172,7 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
     const detail = [`Fault kind: ${f.kind}.`, f.what, `Impact: ${impact.installs} install${impact.installs === 1 ? '' : 's'}, ${impact.events} event${impact.events === 1 ? '' : 's'} in ${plan.days} days${impact.tests ? ` (${impact.tests} test event${impact.tests === 1 ? '' : 's'} left out)` : ''}.`,
       f.claimed ? `It also explains ${f.claimed} engine stop${f.claimed === 1 ? '' : 's'} the Mac app saw.` : null, fix,
       `Repository: ${app ? repos.app : repos.engine}`].filter(Boolean).join('\n');
-    return { fingerprint: f.fingerprint, measure, title: f.title, detail, state: f.state, impact };
+    return { fingerprint: f.fingerprint, measure, title: f.title, detail, state: f.state ?? f.testState ?? null, impact };
   }).sort((a, b) => b.measure - a.measure || a.fingerprint.localeCompare(b.fingerprint));
 }
 

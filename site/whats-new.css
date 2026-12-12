@@ -23,7 +23,7 @@
 .wn-media { display: block; width: 100%; height: 100%; object-fit: cover; }
 .wn-line { font-size: 21px; line-height: 1.35; color: var(--ink); overflow-wrap: anywhere; }
 .wn-line code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .92em; }
-.wn-where { margin-top: 8px; color: var(--muted); font-size: 15px; }
+.wn-name { margin: 0 0 6px; font-size: 21px; line-height: 1.3; font-weight: 600; color: var(--ink); }
 
 @media (max-width: 760px) {
   .wn { padding-top: 96px; }
@@ -32,5 +32,5 @@
   .wn-ver { text-align: left; display: flex; gap: 12px; align-items: baseline; padding-bottom: 14px; }
   .wn-rail { display: none; }
   .wn-row { grid-template-columns: minmax(0, 1fr); gap: 14px; }
-  .wn-line { font-size: 18px; }
+  .wn-name, .wn-line { font-size: 18px; }
 }

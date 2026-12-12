@@ -1,6 +1,7 @@
 // What's new: the website page that lists every note of the notes feed (schemas/notes.json), newest first, with its motion.
 // The look is the owner's pick (docs/design/notes-whats-new.md, screen 11): a vertical timeline, version and date on the
-// left rail, one row per note with its picture on the left and its line on the right.
+// left rail, one row per note with its picture on the left and its title and sentence on the right. Every note in the feed
+// is a new power a user feels, so no note is grouped by who feels it and none carries a tag (docs/design/illustrations.md).
 // The deploy (.github/workflows/pages.yml) puts the latest release's notes.json beside this page. With reduced motion on,
 // a motion is shown as a still: a video does not play and shows its first frame, a GIF is frozen on its first frame.
 // render() takes data and returns markup, so a test builds the page from a fixture feed (tests/whats-new-page.test.mjs).
@@ -44,7 +45,7 @@ export function render(feed, { reduced = false } = {}) {
 <div class="wn-ver"><b>${esc(g.version)}</b><time datetime="${esc(g.date)}">${day(g.date)}</time></div><div class="wn-rail" aria-hidden="true"><i></i></div>
 <ol class="wn-rows">${g.notes.map(n => {
     const pic = media(n.media, { reduced });
-    return `<li class="wn-row" data-version="${esc(n.version)}" data-media="${esc(n.media?.kind ?? 'none')}"><div class="wn-thumb${pic ? '' : ' wn-none'}">${pic}</div><div><p class="wn-line">${line(n.line)}</p><p class="wn-where">${n.audience === 'app' ? 'In the app' : 'For developers'}</p></div></li>`;
+    return `<li class="wn-row" data-version="${esc(n.version)}" data-media="${esc(n.media?.kind ?? 'none')}"><div class="wn-thumb${pic ? '' : ' wn-none'}">${pic}</div><div>${n.title ? `<h3 class="wn-name">${esc(n.title)}</h3>` : ''}<p class="wn-line">${line(n.line)}</p></div></li>`;
   }).join('')}</ol></section>`).join('\n');
 }
 
