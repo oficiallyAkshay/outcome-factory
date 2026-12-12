@@ -2,6 +2,7 @@
 
 ## Next
 
+- A line review that answers `more` with no ticket no longer asks the owner "Review again". Its own lines decide: when they are all met they are ticked, and when one waits the outcome waits. The review had judged lines outside its scope, which still had open tickets, and six outcomes waited on a question with no right answer. Only a whole review with every line met still asks.
 - A repository added to `adapters.repos` in the live config takes its tickets with no engine restart. Before, its first ticket stalled until a restart, which also stopped the running builds. A config key that still needs a restart shows `restart needed: <key>` on the board, until the key is put back or the engine restarts.
 - `GET /api/notes?since=<version>` serves the notes feed of the newest release to the app: app and engine notes newer than that version, newest first, so the app can show what is new since it was last opened. API 0.9.8.
 - README: a feature list of what you can do now (Done when lines, the graph, questions with pictures, plan versions, live Linear sync), three app screenshots on demo data, and clones and views badges. The npm badges are gone: the package is not on npm, so the terminal install takes the package from the latest GitHub release. The clonometer workflow now counts views too.
