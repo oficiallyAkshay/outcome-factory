@@ -40,6 +40,34 @@ test('a design-options ticket the engine files carries the role with no extra st
   assert.deepEqual(await tracker.roles(b), []);
 });
 
+// AST-3002's goal: the owner rules from a written finding. Text that only tells of an earlier ruling, or quotes one, is a build.
+const ruling = { title: 'Investigate: do errands need DBOS?', body: '**Goal**\n\nThe owner rules keep or drop on DBOS for errands from one written finding. DBOS stays until he rules (owner, 2026-12-12).\n\n**Done when**\n\n* One finding in the repository holds the counts.\n* The finding goes to the owner as a ruling on this outcome.' };
+
+test('a ticket whose goal is an owner ruling from a written finding asks the owner; one that tells of an earlier ruling does not', () => {
+  assert.equal(asksOwner(ruling), true);
+  for (const t of [
+    { title: 'Look', body: 'The owner decides which to keep from the written finding.' },
+    { title: 'Look', body: 'He rules on the store from a short report.' },
+    { title: 'Look', body: '- [ ] The finding goes to him as a ruling.' },
+    { title: 'Send the owner one review question with the full report and ways to apply it' },
+  ]) assert.equal(asksOwner(t), true, t.body ?? t.title);
+  for (const t of [
+    { title: 'Drop DBOS', body: 'DBOS stays until he rules (owner, 2026-12-12).' },
+    { title: 'Drop DBOS', body: 'The owner ruled drop on DBOS from the written finding (2026-12-12). Remove it.' },
+    { title: 'Drop DBOS', body: 'Per the owner\'s ruling on the finding, remove DBOS.' },
+    { title: 'Drop DBOS', body: 'His ruling said "The owner rules keep or drop on DBOS from one written finding" and he ruled drop.' },
+    { title: 'A ticket whose goal says the owner rules from a written finding goes to him', body: 'Its goal said the owner rules keep or drop from one written finding. Match a goal that says the owner rules or decides from a finding.' },
+    { title: 'Fix it', body: 'When the read fails, send him a question on Slack.' },
+    { title: 'Drop DBOS', body: 'Build what the ruling says.\n\n> The owner rules keep or drop on DBOS from one written finding.' },
+  ]) assert.equal(asksOwner(t), false, t.body);
+});
+
+test('a hand-filed ruling ticket gets the owner-review role when the engine stores it', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'R', source: 'linear', intent: 'open', repo: 'r', ...ruling });
+  assert.deepEqual(db.ticket('R').roles, ['owner-review']);
+});
+
 const issue = (id, t, attachments = []) => ({ id: `u-${id}`, identifier: id, title: t.title, description: t.body, sortOrder: -1, updatedAt: '2026-12-10T00:00:00.000Z', state: { name: 'To Do', type: 'unstarted' }, parent: null,
   project: null, labels: { nodes: [] }, inverseRelations: { nodes: [] }, comments: { nodes: [] }, children: { nodes: [] }, attachments: { nodes: attachments } });
 
