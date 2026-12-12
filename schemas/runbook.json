@@ -19,7 +19,8 @@
      "retries":{"$ref":"#/$defs/retries"},"with":{"$ref":"#/$defs/with"},
      "index":{"$ref":"#/$defs/target"},
      "timeout":{"type":"integer","minimum":1,"maximum":86400},"maxTurns":{"type":"integer","minimum":1,"maximum":1000},
-     "permissionMode":{"type":"string","maxLength":100},"model":{"type":"string","maxLength":100},"silent":{"type":"number","minimum":0,"maximum":2000000},"promptBudget":{"type":"integer","minimum":1}}},
+     "permissionMode":{"type":"string","maxLength":100},"model":{"type":"string","maxLength":100},"silent":{"type":"number","minimum":0,"maximum":2000000},"promptBudget":{"type":"integer","minimum":1},
+     "secrets":{"type":"array","maxItems":20,"items":{"type":"object","additionalProperties":false,"required":["env","vault","item","field"],"properties":{"env":{"type":"string","pattern":"^[A-Z_][A-Z0-9_]*$","maxLength":100},"vault":{"type":"string","minLength":1,"maxLength":200},"item":{"type":"string","minLength":1,"maxLength":200},"field":{"type":"string","minLength":1,"maxLength":200}}}}}},
     {"type":"object","additionalProperties":false,"required":["until"],"properties":{
      "id":{"$ref":"#/$defs/name"},"kind":{"const":"wait"},"description":{"$ref":"#/$defs/note"},"label":{"$ref":"#/$defs/label"},
      "retries":{"$ref":"#/$defs/retries"},"with":{"$ref":"#/$defs/with"},

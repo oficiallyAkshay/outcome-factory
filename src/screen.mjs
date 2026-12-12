@@ -63,7 +63,8 @@ function changes(diff) {
 }
 
 // Returns [{ rule, lines }].
-export async function screenDiff(diff, { protected: protect = [], maxDeletions = MAX_DELETIONS, words = [] } = {}) {
+// held: a test for a value the engine read as a secret (src/secrets.mjs); an added line or a commit message that holds one stops (secret-value).
+export async function screenDiff(diff, { protected: protect = [], maxDeletions = MAX_DELETIONS, words = [], held = () => false } = {}) {
   const { lines, paths } = changes(diff), stops = [];
   const add = (rule, hit) => hit.length && stops.push({ rule, lines: hit });
   const globs = protect.map(glob), guarded = p => globs.some(g => g.test(p));
@@ -72,6 +73,7 @@ export async function screenDiff(diff, { protected: protect = [], maxDeletions =
   const removed = lines.filter(l => l.sign === '-');
   if (removed.length - (lines.length - removed.length) > maxDeletions) add('deletions', removed);
   add('secret', lines.filter(l => l.sign === '+' && KEY_SHAPES.some(p => p.test(l.text))));
+  add('secret-value', lines.filter(l => l.sign !== '-' && held(l.text)));
   const hit = s => words.some(w => w.test(s));
   add('private-words', [...lines.filter(l => l.sign !== '-' && hit(l.text)).map(l => ({ ...l, found: found(words, l.text) })), ...paths.filter(hit).map(p => ({ path: p, sign: 'path', text: p, found: found(words, p) }))]);
   return stops;
