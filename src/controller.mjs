@@ -6,7 +6,7 @@ import { unstick } from './unstick.mjs';
 import { reapJob } from './proc-start.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { statfsSync, existsSync } from 'node:fs';
+import { statfsSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone } from './router.mjs';
@@ -28,6 +28,20 @@ const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and pr
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
+// Virama writes its verdict about every 10 s; one older than three writes means Virama is down, and counts as no verdict.
+const VERDICT_FRESH = 30_000;
+
+// Virama's live verdict for the Mac, { verdict: 'hot' | 'cool', stamp: the write's mtime }, or null when the file is unset,
+// missing, unreadable, stale or says something else.
+export function readVerdict(file, now = Date.now()) {
+  if (!file) return null;
+  try {
+    const { mtimeMs } = statSync(file);
+    if (now - mtimeMs > VERDICT_FRESH) return null;
+    const v = readFileSync(file, 'utf8').trim();
+    return v === 'hot' || v === 'cool' ? { verdict: v, stamp: mtimeMs } : null;
+  } catch { return null; }
+}
 
 // Free bytes on the volume that holds a path (the nearest folder that exists, so a worktree root not made yet counts).
 export function freeBytes(path) {
@@ -39,7 +53,7 @@ export function freeBytes(path) {
 
 export function createController(db, cfg) {
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
-    minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir) } = cfg;
+    minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   const bound = p => withDeadline(() => p, pol('callTimeout'), 'call');
   const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); };
@@ -225,6 +239,24 @@ export function createController(db, cfg) {
 
   const inMode = m => modeLayout(layoutOf(lanes, slots, pools), m);
 
+  // The heat cap (owner, 2026-12-12): while Virama's fresh verdict says hot, the whole factory's total drops by 1 for each new
+  // verdict, down to 1; while it says cool, the total rises by 1 for each new verdict, back to the Settings total. No verdict, or a
+  // stale one, applies no cap. A step is taken once per verdict write, not per tick: an event-driven tick can come many times a
+  // second, and would cut the total to 1 on one hot reading. The cap only holds back starts and resumes into a slot: running work
+  // keeps going (the withdraw plan reads the Settings total). Lanes and pools share what is left as they do under the Settings total.
+  let heatCap = null, heatStamp = null;
+  function checkHeat() {
+    const settings = layoutOf(lanes, slots, pools).total;
+    const v = readVerdict(typeof heatFile === 'function' ? heatFile() : heatFile);
+    if (!v) heatCap = null;
+    else if (v.stamp !== heatStamp) heatCap = v.verdict === 'hot' ? Math.max(1, (heatCap ?? settings) - 1) : heatCap == null || heatCap + 1 >= settings ? null : heatCap + 1;
+    if (heatCap != null && heatCap > settings) heatCap = null; // Settings lowered below the cap: Settings rules
+    heatStamp = v?.stamp ?? null;
+    const reason = v?.verdict === 'hot' || heatCap != null ? 'hot' : null;
+    db.setHeat(reason ? { total: heatCap ?? settings, reason } : null);
+  }
+  const heated = L => (heatCap == null ? L : { ...L, total: Math.min(L.total, heatCap) });
+
   function roomOnDisk() {
     let free;
     try { free = disk(); } catch (e) { return `the disk could not be read: ${e.message ?? e}`; }
@@ -396,6 +428,7 @@ export function createController(db, cfg) {
     lastWall = wall; lastMono = m;
     const grace = wall < graceUntil;
     let started = 0;
+    checkHeat();
     // No resume while the disk is short: a job that died on a full disk would only die again.
     const resumeRoom = roomOnDisk();
     if (resumeRoom) log(`${resumeRoom}, no resumes`);
@@ -471,7 +504,7 @@ export function createController(db, cfg) {
     } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
     // The owner's answers on watch findings file their fix tickets before the picks (src/watch.mjs).
     try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
-    const picks = schedule(db, layoutOf(lanes, slots, pools), { busy: load?.busy || !!room || outage });
+    const picks = schedule(db, heated(layoutOf(lanes, slots, pools)), { busy: load?.busy || !!room || outage });
     for (const { ticket, lane } of picks) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
@@ -546,7 +579,7 @@ export function createController(db, cfg) {
   function mayGo(r, held, dead) {
     if (r.job === FILING_JOB || r.job === REPORT_JOB || !resumesIntoWork(db, r, held)) return true;
     const why = holdReason(db, { ...db.ticket(r.ticket), stage: 'ready' });
-    if (!why) return fits(db, inMode('live'), r.ticket);
+    if (!why) return fits(db, heated(inMode('live')), r.ticket);
     if (held || db.children(r.ticket).length > 0) return true;
     if (why.code === 'nojob' || why.code === 'gate') dead?.set(r.id, [r.ticket, why.text]);
     return false;

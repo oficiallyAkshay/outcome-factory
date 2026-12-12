@@ -1,0 +1,86 @@
+// The heat cap: while Virama's fresh verdict says hot, the factory's total drops by 1 for each new verdict (down to 1); while it
+// says cool, it rises by 1 for each new verdict, back to the Settings total. No verdict or a stale one applies no cap.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, utimesSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { open } from '../src/db.mjs';
+import { createController, readVerdict } from '../src/controller.mjs';
+import { createApi } from '../src/api.mjs';
+
+const lanes = [{ id: 'main', catchAll: true, slots: 3 }]; // Settings total 3
+const runbooks = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'hold' }] } };
+
+function factory() {
+  const file = join(mkdtempSync(join(tmpdir(), 'heat-')), 'verdict');
+  let write = 0;
+  // Each say is a new Virama write: a fresh mtime that moves on each call.
+  const say = (v, age = 0) => { writeFileSync(file, `${v}\n`); const at = (Date.now() - age) / 1000 + (age ? 0 : ++write / 1000); utimesSync(file, at, at); };
+  let clock = 1000;
+  const db = open(':memory:', { now: () => ++clock });
+  for (let i = 1; i <= 6; i++) db.upsertTicket({ id: `T-${i}`, source: 'test', job: 'build', intent: 'open' });
+  let free; const gate = new Promise(r => { free = r; });
+  const ctl = createController(db, { lanes, slots: 3, runbooks, code: { hold: async () => { await gate; return { ok: true }; } }, minFreeGb: 0, disk: () => 1e12, heatFile: () => file });
+  return { db, ctl, say, file, free };
+}
+const running = db => db.runsIn('running').length;
+
+test('a hot verdict cuts the total by one per new verdict, down to 1, and running work keeps going', async () => {
+  const { db, ctl, say, free } = factory();
+  say('hot');
+  assert.equal(await ctl.tick(), 2, 'the first hot verdict cuts 3 to 2');
+  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' });
+  assert.equal(await ctl.tick(), 0, 'the same verdict read again takes no second step');
+  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' });
+  say('hot'); await ctl.tick();
+  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' });
+  say('hot'); await ctl.tick();
+  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' }, 'the floor is 1');
+  assert.equal(running(db), 2, 'a cut withdraws no running work');
+  free(); await ctl.settle();
+});
+
+test('a cool verdict raises the total by one per new verdict, back to the Settings total', async () => {
+  const { db, ctl, say, free } = factory();
+  say('hot'); await ctl.tick(); say('hot'); await ctl.tick();
+  assert.deepEqual(db.heat(), { total: 1, reason: 'hot' });
+  say('cool'); assert.equal(await ctl.tick(), 0, 'two run, the cap is 2: nothing starts');
+  assert.deepEqual(db.heat(), { total: 2, reason: 'hot' });
+  say('cool'); assert.equal(await ctl.tick(), 1, 'back at 3: one more starts');
+  assert.equal(db.heat(), null, 'at the Settings total the cap is gone');
+  say('cool'); await ctl.tick();
+  assert.equal(db.heat(), null);
+  assert.equal(running(db), 3);
+  free(); await ctl.settle();
+});
+
+test('no verdict file, or a stale one, applies no cap', async () => {
+  const { db, ctl, say, free } = factory();
+  say('hot', 60_000);
+  assert.equal(readVerdict(join(tmpdir(), 'no-such-verdict-file')), null);
+  assert.equal(await ctl.tick(), 3, 'a stale hot verdict is no verdict');
+  assert.equal(db.heat(), null);
+  free(); await ctl.settle();
+});
+
+test('a cap held while the verdict goes stale is lifted at once', async () => {
+  const { db, ctl, say, free } = factory();
+  say('hot'); await ctl.tick();
+  assert.equal(running(db), 2);
+  say('hot', 60_000); assert.equal(await ctl.tick(), 1);
+  assert.equal(db.heat(), null);
+  free(); await ctl.settle();
+});
+
+test('the stats show the Settings total, the heat-capped total and the reason', async () => {
+  const db = open(':memory:');
+  const srv = createApi(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], pools: [{ id: 'audits', jobs: ['audit'], slots: 1 }] }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  const stats = async () => (await (await fetch(`http://127.0.0.1:${srv.address().port}/api/stats`)).json()).heat;
+  try {
+    assert.deepEqual(await stats(), { settings: 3, total: 3, reason: null });
+    db.setHeat({ total: 1, reason: 'hot' });
+    assert.deepEqual(await stats(), { settings: 3, total: 1, reason: 'hot' });
+  } finally { srv.close(); }
+});

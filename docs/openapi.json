@@ -2862,6 +2862,24 @@
                         "null"
                       ]
                     },
+                    "heat": {
+                      "type": "object",
+                      "description": "The heat cap from Virama's verdict: the Settings total, the total new starts may fill now, and why it is lower (hot, or null).",
+                      "properties": {
+                        "settings": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "type": "integer"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    },
                     "claim_to_done": {
                       "type": "object",
                       "properties": {
