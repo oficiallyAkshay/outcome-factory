@@ -9,7 +9,7 @@
 //    blocker, or keep waiting. A cancelled blocker never asks: it holds nothing (src/router.mjs holdReason).
 import { board, holdReason, mayMove, isGate, settled, cancelled } from './router.mjs';
 import { modeOf } from './lanes.mjs';
-import { raise } from './questions.mjs';
+import { raise, titleBody } from './questions.mjs';
 import { repoFrom } from './child.mjs';
 
 const DROP = 'Drop it', NOW = 'Do them now', DROP_ALL = 'Drop them', KEEP = 'Leave them parked', UNBLOCK = 'Drop the blocker', WAIT = 'Keep waiting';
@@ -89,7 +89,7 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
     const named = namedRepos(t, rules.repos);
     const choices = [...new Set([...named, ...[...near].sort()])].slice(0, 3);
     todo.push(() => put(db, t.id, 'repo', '', {
-      text: `Which repository is "${t.title}" for? It has no repo label, so it cannot start. Pick one or type its name. A repo label added in the tracker also closes this question.`,
+      ...titleBody(`Which repository is "${t.title}" for?`, 'Which repository is this ticket for?', 'It has no repo label, so it cannot start. Pick one or type its name. A repo label added in the tracker also closes this question.'),
       choices: [...choices.map(label => ({ label, description: `The ticket gets the repo:${label} label and starts in ${label}.` })), { label: DROP, description: 'The ticket is cancelled and never starts.' }],
       suggestion: choices[0] ?? 'Type the repository name',
       evidence: [named.length ? `Its text names ${named.join(', ')}.` : '', near.size ? `Other tickets of ${top.id} use ${[...near].sort().join(', ')}.` : `No ticket of ${top.id} names a repository.`].filter(Boolean).join(' '),
@@ -135,8 +135,8 @@ function parkedRule(db, L, B, idx, adapters, rules, todo) {
     if (db.keyed(`unstick:${id}:`).some(e => e.key.endsWith(':parked') && setOf(e) === set) || db.openQuestion(id)) continue;
     const behind = idx.all.filter(t => open(t) && t.id !== id && !under(t.id, id, idx) && [...leavesOf(t.id, idx, memo)].some(l => leaves.includes(l))).length;
     todo.push(() => put(db, id, 'parked', set, {
-      text: [`Only parked tickets are left in "${x.title}", so it cannot finish.${behind ? ` ${behind} ticket${behind === 1 ? '' : 's'} wait${behind === 1 ? 's' : ''} behind it.` : ''}`,
-        ...leaves.slice(0, 8).map(l => `- ${l}: ${idx.byId.get(l).title}`), ...(leaves.length > 8 ? [`- and ${leaves.length - 8} more`] : [])].join('\n'),
+      ...titleBody(`Start the parked tickets of "${x.title}"?`, 'Start the parked tickets of this outcome?', [`Only parked tickets are left in "${x.title}", so it cannot finish.${behind ? ` ${behind} ticket${behind === 1 ? '' : 's'} wait${behind === 1 ? 's' : ''} behind it.` : ''}`,
+        ...leaves.slice(0, 8).map(l => `- ${l}: ${idx.byId.get(l).title}`), ...(leaves.length > 8 ? [`- and ${leaves.length - 8} more`] : [])].join('\n')),
       choices: [{ label: NOW, description: 'They move to To Do and start.' }, { label: DROP_ALL, description: `They are cancelled${behind ? ', and the waiting work goes on' : ''}.` }, { label: KEEP, description: 'Nothing changes. Not asked again for these.' }],
       suggestion: NOW, evidence: `Parked: ${leaves.join(', ')}`,
     }, adapters, rules));
@@ -162,7 +162,7 @@ function blockerRule(db, idx, adapters, rules, todo) {
     const run = db.runsOf(b).findLast(r => ['failed', 'cancelled'].includes(r.state));
     const why = run?.state === 'failed' ? 'its last run failed' : 'its run was stopped';
     todo.push(() => put(db, t.id, 'blocker', b, {
-      text: `"${t.title}" waits on ${b} "${x.title}", which stopped: ${why}. Drop the blocker, or keep waiting?`,
+      ...titleBody(`Drop the blocker ${b} "${x.title}", or keep waiting?`, `Drop the blocker ${b}, or keep waiting?`, `"${t.title}" waits on ${b} "${x.title}", which stopped: ${why}.`),
       choices: [{ label: UNBLOCK, description: `It no longer waits on ${b} and can start on the next tick.` }, { label: WAIT, description: `Nothing changes: it starts only when ${b} is done. Not asked again for ${b}.` }],
       suggestion: WAIT, evidence: `${b} is stopped: ${why}. ${t.id} has it as a blocker.`,
     }, adapters, rules));

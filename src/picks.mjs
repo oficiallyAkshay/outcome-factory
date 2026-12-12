@@ -128,7 +128,8 @@ export function pickQuestion(findings, { again = false, repo = null, shots = [] 
   const attachments = [...new Map([...list.map(f => f.picture).filter(Boolean), ...shots].map(p => [p.hash, p])).values()];
   return {
     ...(attachments.length ? { attachments } : {}),
-    text: `${again ? 'Your answer did not match a finding. ' : ''}The audit${repo ? ` of ${String(repo).split('/').pop()}` : ''} found ${list.length} thing${list.length === 1 ? '' : 's'} to fix. Pick the ones to fix, or pick none.`,
+    ...(again ? { body: 'Your answer did not match a finding.' } : {}),
+    text: `The audit${repo ? ` of ${String(repo).split('/').pop()}` : ''} found ${list.length} thing${list.length === 1 ? '' : 's'} to fix. Pick the ones to fix, or pick none.`,
     choices: [...list.map(f => { const d = plainOf(f, f.label); return { label: f.label, ...(d ? { description: d } : {}), ...(isRef(f.image) ? { image: f.image } : {}) }; }), { label: NONE, description: 'Nothing is filed. The findings stay unfixed.' }, { label: ELSE, description: 'Type what to file instead' }],
     multi: true, class: 'other', suggestion: list[0].label,
     evidence: list.map(f => `${f.label}: ${f.text}`),

@@ -33,7 +33,7 @@ test('a question never quotes a line that looks like a credential, under any rul
   for (const [d, o] of cases) {
     const stops = await screenDiff(d, o);
     assert.ok(stops.length > 1);
-    try { cleared(open(':memory:'), 'T', stops); assert.fail('no question'); } catch (e) { assert.match(e.question.text, /looks like a credential/); assert.doesNotMatch(e.question.text, /ghp_/); }
+    try { cleared(open(':memory:'), 'T', stops); assert.fail('no question'); } catch (e) { assert.match(e.question.body, /looks like a credential/); assert.doesNotMatch(e.question.body, /ghp_/); }
   }
 });
 
