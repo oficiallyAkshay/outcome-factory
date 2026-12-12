@@ -79,7 +79,7 @@ test('a word in the message of an earlier commit is named as its message, and a 
 
 test('the screen tells author, committer and message lines apart, and names each line\'s commit', async () => {
   const c = 'a'.repeat(40);
-  const diff = `\0${c}\nzebracorn <x@example.invalid>\nt <y@example.invalid>\nplain\n\0\0\n${['diff --git a/f b/f', '--- a/f', '+++ b/f', '@@ -0,0 +1 @@', '+zebracorn'].join('\n')}`;
+  const diff = `\0${c}\nzebracorn <noreply@example.invalid>\nt <noreply@example.invalid>\nplain\n\0\0\n${['diff --git a/f b/f', '--- a/f', '+++ b/f', '@@ -0,0 +1 @@', '+zebracorn'].join('\n')}`;
   const [stop] = await screenDiff(diff, { words: [/zebracorn/] });
   assert.deepEqual(stop.lines.map(l => [l.commit, l.path]), [[c, '(commit author)'], [c, 'f']]);
 });
