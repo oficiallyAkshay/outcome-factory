@@ -1,0 +1,272 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Notes and What's new: picture cards, deeper</title>
+<link rel="stylesheet" href="mock.css">
+<!-- Each screen is one section; open screens.html#<id> to see it alone. render.mjs takes one picture per section. -->
+
+<!-- 1. App notes -->
+<section class="screen" id="notes-app"><div class="win">
+  <div class="bar"><div class="lights"><i></i><i></i><i></i></div>Notes for app users</div>
+  <div class="sheet">
+    <div class="eyebrow">NOTES · APP USERS</div>
+    <div class="h1">One line under a picture of the screen it changed</div>
+    <div class="sub">The picture is cut from the real screen. A fix gets a line and no picture.</div>
+    <div class="grid4" style="margin-top:20px">
+      <div class="pc"><div class="pic dots" data-m="q"></div><div class="txt"><div class="line">A failed run asks you first: try again with a note, or drop it.</div><div class="meta"><span class="tag">Added</span><span class="tag ship">Shipped</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="g"></div><div class="txt"><div class="line">Work starts only when everything before it is done.</div><div class="meta"><span class="tag">Added</span><span class="tag ship">Shipped</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="w"></div><div class="txt"><div class="line">A Done-when line can wait for a number that comes with time.</div><div class="meta"><span class="tag">Added</span><span class="tag ship">Shipped</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="p"></div><div class="txt"><div class="line">A choice in a question shows one picture for each screen.</div><div class="meta"><span class="tag">Added</span><span class="tag ship">Shipped</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="s"></div><div class="txt"><div class="line">Snooze a question until 9 AM tomorrow.</div><div class="meta"><span class="tag">Added</span><span class="tag made">Example</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="d"></div><div class="txt"><div class="line">Drag a ticket into another work stream.</div><div class="meta"><span class="tag">Added</span><span class="tag made">Example</span><span class="go">Show me</span></div></div></div>
+      <div class="pc" style="grid-column: span 2"><div class="txt"><div class="eyebrow" style="margin-bottom:8px">FIXES · LINE ONLY</div>
+        <div class="line" style="color:#c9ccd2">Quitting and opening the app no longer ends on “stopped with an error”.</div>
+        <div class="line" style="color:#c9ccd2;margin-top:6px">A new outcome in a work stream shows with no restart.</div>
+        <div class="meta"><span class="tag fix">Fixed</span><span class="tag ship">Shipped</span></div></div></div>
+    </div>
+  </div>
+</div></section>
+
+<!-- 2. Developer notes -->
+<section class="screen" id="notes-dev"><div class="win">
+  <div class="bar"><div class="lights"><i></i><i></i><i></i></div>Notes for developers</div>
+  <div class="sheet">
+    <div class="eyebrow">NOTES · DEVELOPERS</div>
+    <div class="h1">The picture is the call you make</div>
+    <div class="sub">The command, then what comes back. Copy it, or open its docs.</div>
+    <div class="grid4" style="margin-top:20px">
+      <div class="pc"><div class="pic dots"><div class="mc"><s>$</s>GET /api/stats<span class="ok">{ "totals": { "tickets": 214, … } }</span></div></div><div class="txt"><div class="line"><code>GET /api/stats</code> gives totals: tickets, outcomes, runs and alarms.</div><div class="meta"><span class="tag dev">API 0.9.7</span><span class="tag ship">Shipped</span><span class="go">Docs</span></div></div></div>
+      <div class="pc"><div class="pic dots"><div class="mc"><s>"update":</s>{ "everyMinutes": 5 }</div></div><div class="txt"><div class="line"><code>update.everyMinutes</code> sets how often the engine looks for a release.</div><div class="meta"><span class="tag dev">Config</span><span class="tag ship">Shipped</span><span class="go">Docs</span></div></div></div>
+      <div class="pc"><div class="pic dots"><div class="mc"><s>$</s>outcome-factory claude --check<span class="ok">signed in · kind: null</span></div></div><div class="txt"><div class="line"><code>claude --check</code> says if Claude is signed in, and why not.</div><div class="meta"><span class="tag dev">CLI</span><span class="tag ship">Shipped</span><span class="go">Docs</span></div></div></div>
+      <div class="pc"><div class="pic dots"><div class="mc"><s>Kind:</s>feature</div></div><div class="txt"><div class="line">A pull request says <code>Kind: feature</code> or <code>Kind: fix</code>, and the release sets the version.</div><div class="meta"><span class="tag dev">Release</span><span class="tag ship">Shipped</span><span class="go">Docs</span></div></div></div>
+      <div class="pc"><div class="pic dots"><div class="mc"><s>$</s>POST /api/outcomes<span class="ok">201 · OF-130</span></div></div><div class="txt"><div class="line"><code>POST /api/outcomes</code> files an outcome from a script.</div><div class="meta"><span class="tag dev">API</span><span class="tag made">Example</span><span class="go">Docs</span></div></div></div>
+      <div class="pc"><div class="pic dots"><div class="mc"><s>$</s>of watch OF-112<span class="ok">line 2 · met · 4:05 PM</span></div></div><div class="txt"><div class="line"><code>of watch</code> prints each Done-when line as it changes.</div><div class="meta"><span class="tag dev">CLI</span><span class="tag made">Example</span><span class="go">Docs</span></div></div></div>
+      <div class="pc" style="grid-column: span 2"><div class="txt"><div class="eyebrow" style="margin-bottom:8px">FIXES · LINE ONLY</div>
+        <div class="line" style="color:#c9ccd2"><code>adapters.agent.base</code> written <code>origin/main</code> now settles a changelog conflict with no agent.</div>
+        <div class="line" style="color:#c9ccd2;margin-top:6px">A Done-when line no longer gains a copy of its key on every sync.</div>
+        <div class="meta"><span class="tag fix">Fixed</span><span class="tag ship">Shipped</span></div></div></div>
+    </div>
+  </div>
+</div></section>
+
+<!-- 3. Release toast on open -->
+<section class="screen" id="open-toast"><div class="win"><div class="bar"><div class="lights"><i></i><i></i><i></i></div>Outcome Factory</div>
+  <div class="body dots" data-board></div>
+  <div style="position:absolute;left:14px;bottom:14px;z-index:2;display:flex;align-items:center;gap:12px;background:var(--panel2);border:1px solid var(--line2);border-radius:10px;padding:8px 10px 8px 8px;box-shadow:0 12px 30px rgba(0,0,0,.5)">
+    <div class="thumb" style="width:92px;height:56px;border-radius:6px"><div data-m="q" style="transform:scale(.42)"></div></div>
+    <div><div style="font-weight:500">3 changes in 0.4.0</div><div style="color:var(--dim);font-size:12.5px">A failed run asks you first, and 2 more</div></div>
+    <span class="btn primary" style="margin-left:6px">See them</span><span style="color:var(--dim);font-size:16px;padding:0 4px">×</span>
+  </div>
+</div></section>
+
+<!-- 4. Card window on open -->
+<section class="screen" id="open-window"><div class="win shade"><div class="bar"><div class="lights"><i></i><i></i><i></i></div>Outcome Factory</div>
+  <div class="body dots" data-board></div></div>
+  <div class="modal" style="left:150px;top:150px;width:980px;padding:24px 26px">
+    <span class="x">×</span>
+    <div class="eyebrow">0.4.0 · DEC 10</div>
+    <div class="h1" style="font-size:24px;margin-top:4px">3 changes for you</div>
+    <div class="grid3" style="margin-top:18px">
+      <div class="pc sel"><div class="pic dots" data-m="q"></div><div class="txt"><div class="line">A failed run asks you first: try again with a note, or drop it.</div><div class="meta"><span class="tag">Added</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="p"></div><div class="txt"><div class="line">A choice in a question shows one picture for each screen.</div><div class="meta"><span class="tag">Added</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="w"></div><div class="txt"><div class="line">A Done-when line can wait for a number that comes with time.</div><div class="meta"><span class="tag">Added</span><span class="go">Show me</span></div></div></div>
+    </div>
+    <div style="display:flex;align-items:center;margin-top:18px;gap:8px">
+      <span style="color:var(--dim);font-size:13px">2 fixes and 3 developer changes are in the full list.</span>
+      <span class="btn" style="margin-left:auto">See all changes</span><span class="btn primary">Done</span>
+    </div>
+  </div>
+</section>
+
+<!-- 5. Mac notification -->
+<section class="screen" id="notification"><div class="win"><div class="bar"><div class="lights"><i></i><i></i><i></i></div>Outcome Factory</div>
+  <div class="body dots" data-board></div>
+  <div style="position:absolute;right:12px;top:10px;width:400px;z-index:3;background:rgba(48,49,54,.96);border:1px solid #44464c;border-radius:14px;padding:12px;display:flex;gap:10px;box-shadow:0 18px 40px rgba(0,0,0,.55)">
+    <div style="width:34px;height:34px;border-radius:8px;background:#111;display:flex;align-items:center;justify-content:center;flex:none" data-logo></div>
+    <div style="flex:1;min-width:0"><div style="display:flex"><b style="font-size:13px">Outcome Factory</b><span style="margin-left:auto;color:var(--dim);font-size:12px">now</span></div>
+      <div style="font-size:13px;font-weight:600;margin-top:1px">3 changes in 0.4.0</div>
+      <div style="font-size:12.5px;color:#d0d3d8">A failed run asks you first: try again with a note, or drop it.</div>
+      <div style="margin-top:8px"><span class="btn" style="background:#55575d;border-color:#55575d">See them</span></div></div>
+    <div class="thumb" style="width:76px;height:76px;flex:none"><div data-m="q" style="transform:scale(.36)"></div></div>
+  </div>
+</div></section>
+
+<!-- 6. What's new button with its preview -->
+<section class="screen" id="entry-button"><div class="win"><div class="bar"><div class="lights"><i></i><i></i><i></i></div>Outcome Factory</div>
+  <div class="body dots" data-board="whatsnew"></div>
+  <div style="position:absolute;right:12px;top:94px;width:340px;z-index:3;background:var(--panel);border:1px solid var(--line2);border-radius:10px;box-shadow:0 18px 40px rgba(0,0,0,.55);padding:12px">
+    <div style="display:flex;align-items:center"><b>0.4.0</b><span style="color:var(--dim);margin-left:8px;font-size:12.5px">Dec 10</span><span style="margin-left:auto;color:var(--amber);font-size:12.5px">See all</span></div>
+    <div style="display:flex;gap:10px;align-items:center;margin-top:10px"><div class="thumb" style="width:84px;height:52px;flex:none"><div data-m="q" style="transform:scale(.4)"></div></div><div style="font-size:12.5px">A failed run asks you first: try again with a note, or drop it.</div></div>
+    <div style="display:flex;gap:10px;align-items:center;margin-top:8px"><div class="thumb" style="width:84px;height:52px;flex:none"><div data-m="p" style="transform:scale(.45)"></div></div><div style="font-size:12.5px">A choice in a question shows one picture for each screen.</div></div>
+    <div style="display:flex;gap:10px;align-items:center;margin-top:8px"><div class="thumb" style="width:84px;height:52px;flex:none"><div data-m="w" style="transform:scale(.4)"></div></div><div style="font-size:12.5px">A Done-when line can wait for a number that comes with time.</div></div>
+  </div>
+</div></section>
+
+<!-- 7. App tab -->
+<section class="screen" id="tab-app"><div class="win"><div class="bar"><div class="lights"><i></i><i></i><i></i></div>Outcome Factory</div>
+  <div class="sheet" style="padding-top:18px">
+    <div style="display:flex;align-items:center;gap:14px"><span style="color:var(--dim)">‹ Outcomes</span><b style="font-size:20px">What's new</b>
+      <div style="margin-left:auto;display:flex;border:1px solid var(--line2);border-radius:8px;padding:3px"><span class="btn" style="border:0">App</span><span class="btn ghost" style="border:0">Developers</span></div></div>
+    <div style="margin-top:16px"><b>0.4.0</b> <span style="color:var(--dim)">· Dec 10</span></div>
+    <div class="grid4" style="margin-top:8px">
+      <div class="pc"><div class="pic dots" data-m="q"></div><div class="txt"><div class="line">A failed run asks you first: try again with a note, or drop it.</div><div class="meta"><span class="tag">Added</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="p"></div><div class="txt"><div class="line">A choice in a question shows one picture for each screen.</div><div class="meta"><span class="tag">Added</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="w"></div><div class="txt"><div class="line">A Done-when line can wait for a number that comes with time.</div><div class="meta"><span class="tag">Added</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="s"></div><div class="txt"><div class="line">Snooze a question until 9 AM tomorrow.</div><div class="meta"><span class="tag">Added</span><span class="go">Show me</span></div></div></div>
+    </div>
+    <div style="margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:9px 14px;display:flex;align-items:center;gap:8px;color:#c9ccd2;font-size:13px"><span class="tag fix">Fixed</span>2 fixes · Quitting no longer ends on “stopped with an error”, and 1 more<span style="margin-left:auto;color:var(--dim)">Show</span></div>
+    <div style="margin-top:16px"><b>0.3.54</b> <span style="color:var(--dim)">· Dec 9</span></div>
+    <div class="grid4" style="margin-top:8px">
+      <div class="pc"><div class="pic dots" data-m="g"></div><div class="txt"><div class="line">Work starts only when everything before it is done.</div><div class="meta"><span class="tag">Added</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="q"></div><div class="txt"><div class="line">Answer in the app. Tracker comments no longer change the work.</div><div class="meta"><span class="tag">Added</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="w"></div><div class="txt"><div class="line">Each outcome card shows the Claude hours it used.</div><div class="meta"><span class="tag">Added</span><span class="go">Show me</span></div></div></div>
+      <div class="pc"><div class="pic dots" data-m="d"></div><div class="txt"><div class="line">Drag a ticket into another work stream.</div><div class="meta"><span class="tag">Added</span><span class="go">Show me</span></div></div></div>
+    </div>
+  </div>
+</div></section>
+
+<!-- 8. Developers tab -->
+<section class="screen" id="tab-dev"><div class="win"><div class="bar"><div class="lights"><i></i><i></i><i></i></div>Outcome Factory</div>
+  <div class="sheet" style="padding-top:18px">
+    <div style="display:flex;align-items:center;gap:14px"><span style="color:var(--dim)">‹ Outcomes</span><b style="font-size:20px">What's new</b>
+      <div style="margin-left:auto;display:flex;border:1px solid var(--line2);border-radius:8px;padding:3px"><span class="btn ghost" style="border:0">App</span><span class="btn" style="border:0">Developers</span></div></div>
+    <div style="margin-top:16px"><b>0.4.0</b> <span style="color:var(--dim)">· Dec 10 · API 0.9.7</span></div>
+    <div class="grid4" style="margin-top:8px">
+      <div class="pc"><div class="pic dots"><div class="mc"><s>$</s>GET /api/stats<span class="ok">{ "totals": { "tickets": 214, … } }</span></div><span class="btn" style="position:absolute;right:8px;top:8px;font-size:11px;padding:2px 8px">Copy</span></div><div class="txt"><div class="line"><code>GET /api/stats</code> gives totals: tickets, outcomes, runs and alarms.</div><div class="meta"><span class="tag dev">API</span><span class="go">Docs</span></div></div></div>
+      <div class="pc"><div class="pic dots"><div class="mc"><s>"update":</s>{ "everyMinutes": 5 }</div><span class="btn" style="position:absolute;right:8px;top:8px;font-size:11px;padding:2px 8px">Copy</span></div><div class="txt"><div class="line"><code>update.everyMinutes</code> sets how often the engine looks for a release.</div><div class="meta"><span class="tag dev">Config</span><span class="go">Docs</span></div></div></div>
+      <div class="pc"><div class="pic dots"><div class="mc"><s>$</s>outcome-factory claude --check<span class="ok">signed in · kind: null</span></div><span class="btn" style="position:absolute;right:8px;top:8px;font-size:11px;padding:2px 8px">Copy</span></div><div class="txt"><div class="line"><code>claude --check</code> says if Claude is signed in, and why not.</div><div class="meta"><span class="tag dev">CLI</span><span class="go">Docs</span></div></div></div>
+      <div class="pc"><div class="pic dots"><div class="mc"><s>Kind:</s>feature</div><span class="btn" style="position:absolute;right:8px;top:8px;font-size:11px;padding:2px 8px">Copy</span></div><div class="txt"><div class="line">A pull request says its kind, and the release sets the version.</div><div class="meta"><span class="tag dev">Release</span><span class="go">Docs</span></div></div></div>
+    </div>
+    <div style="margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:9px 14px;display:flex;align-items:center;gap:8px;color:#c9ccd2;font-size:13px"><span class="tag fix">Fixed</span>3 fixes · A Done-when line no longer gains a copy of its key, and 2 more<span style="margin-left:auto;color:var(--dim)">Show</span></div>
+    <div style="margin-top:16px"><b>0.3.54</b> <span style="color:var(--dim)">· Dec 9 · API 0.9.6</span></div>
+    <div class="grid4" style="margin-top:8px">
+      <div class="pc"><div class="pic dots"><div class="mc"><s>$</s>POST /api/outcomes<span class="ok">201 · OF-130</span></div><span class="btn" style="position:absolute;right:8px;top:8px;font-size:11px;padding:2px 8px">Copy</span></div><div class="txt"><div class="line"><code>POST /api/outcomes</code> files an outcome from a script.</div><div class="meta"><span class="tag dev">API</span><span class="go">Docs</span></div></div></div>
+      <div class="pc"><div class="pic dots"><div class="mc"><s>$</s>GET /api/meters<span class="ok">{ "load": 0.42, "hot": false }</span></div><span class="btn" style="position:absolute;right:8px;top:8px;font-size:11px;padding:2px 8px">Copy</span></div><div class="txt"><div class="line"><code>GET /api/meters</code> gives the machine's load, memory and disk.</div><div class="meta"><span class="tag dev">API</span><span class="go">Docs</span></div></div></div>
+      <div class="pc"><div class="pic dots"><div class="mc"><s>$</s>of watch OF-112<span class="ok">line 2 · met · 4:05 PM</span></div><span class="btn" style="position:absolute;right:8px;top:8px;font-size:11px;padding:2px 8px">Copy</span></div><div class="txt"><div class="line"><code>of watch</code> prints each Done-when line as it changes.</div><div class="meta"><span class="tag dev">CLI</span><span class="go">Docs</span></div></div></div>
+      <div class="pc"><div class="pic dots"><div class="mc"><s>$</s>node scripts/check-filing.mjs<span class="ok">draft: ok</span></div><span class="btn" style="position:absolute;right:8px;top:8px;font-size:11px;padding:2px 8px">Copy</span></div><div class="txt"><div class="line"><code>check-filing.mjs --draft</code> checks Done-when lines before you file.</div><div class="meta"><span class="tag dev">CLI</span><span class="go">Docs</span></div></div></div>
+    </div>
+  </div>
+</div></section>
+
+<!-- 9. One note opened -->
+<section class="screen" id="note-open"><div class="win shade"><div class="bar"><div class="lights"><i></i><i></i><i></i></div>Outcome Factory</div><div class="body dots" data-board></div></div>
+  <div class="modal" style="left:240px;top:90px;width:800px;overflow:hidden">
+    <span class="x" style="z-index:2">×</span>
+    <div class="dots" style="height:330px;background-color:#111215;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:center"><div data-m="qbig"></div></div>
+    <div style="padding:20px 26px">
+      <div class="eyebrow">0.4.0 · DEC 10 · IN THE QUESTION BOX</div>
+      <div style="font-size:20px;font-weight:600;margin-top:6px">A failed run asks you first: try again with a note, or drop it.</div>
+      <div style="color:var(--dim);margin-top:8px;max-width:640px">A run that could not finish no longer cancels its ticket. Try again runs it once more with your note. Drop it stops the work and marks the ticket Canceled.</div>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:18px"><span class="btn primary">Show me in the app</span><span class="btn ghost">Read the docs</span>
+        <span style="margin-left:auto;color:var(--dim);font-size:13px">1 of 8</span><span class="btn">‹</span><span class="btn">›</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- 10. Show me: the spotlight on the real control -->
+<section class="screen" id="show-me"><div class="win"><div class="bar"><div class="lights"><i></i><i></i><i></i></div>Outcome Factory</div>
+  <div class="body dots" data-board></div>
+  <div style="position:absolute;inset:38px 0 0 0;background:rgba(0,0,0,.66);z-index:1"></div>
+  <div style="position:absolute;left:690px;top:150px;width:520px;z-index:2;background:var(--panel);border:1px solid var(--amber);border-radius:10px;padding:16px 18px;box-shadow:0 0 0 6px rgba(224,164,88,.12)">
+    <div class="id" style="color:var(--faint);font-size:11.5px;letter-spacing:.1em">OF-114</div>
+    <div style="font-size:15px;font-weight:500;margin-top:2px">The refund step could not finish. Run it again?</div>
+    <div style="color:var(--dim);font-size:12.5px;margin-top:6px">Its tests failed twice: a cancelled lesson refunded the wrong amount.</div>
+    <div style="border:1px solid #6b5230;background:#1f1a12;border-radius:8px;padding:10px 12px;margin-top:12px"><b>A · Try again</b> <span class="tag made" style="float:right;border-style:solid">Suggested</span><div style="color:var(--dim);font-size:12.5px">Runs it again with the note you add.</div></div>
+    <div style="border:1px solid var(--line2);border-radius:8px;padding:10px 12px;margin-top:8px"><b>B · Drop it</b><div style="color:var(--dim);font-size:12.5px">Stops it and marks the ticket Canceled.</div></div>
+    <div style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end"><span class="btn">Add note</span><span class="btn white">Send answer</span></div>
+  </div>
+  <div style="position:absolute;left:330px;top:200px;width:330px;z-index:2;background:var(--panel2);border:1px solid var(--line2);border-radius:10px;overflow:hidden;box-shadow:0 18px 40px rgba(0,0,0,.6)">
+    <div class="dots" style="height:96px;display:flex;align-items:center;justify-content:center;background-color:#111215;border-bottom:1px solid var(--line)"><div data-m="q" style="transform:scale(.8)"></div></div>
+    <div style="padding:12px 14px"><div class="eyebrow" style="color:var(--amber)">0.4.0</div><div style="font-weight:600;margin-top:2px">A failed run asks you first.</div><div style="color:var(--dim);font-size:13px;margin-top:4px">Add a note and pick Try again, or Drop it.</div>
+      <div style="display:flex;align-items:center;margin-top:12px"><span style="color:var(--dim);font-size:12.5px">1 of 3</span><span class="btn ghost" style="margin-left:auto">Skip</span><span class="btn primary" style="margin-left:6px">Next</span></div></div>
+    <div style="position:absolute;right:-8px;top:120px;width:14px;height:14px;background:var(--panel2);border-right:1px solid var(--line2);border-top:1px solid var(--line2);transform:rotate(45deg)"></div>
+  </div>
+</div></section>
+
+<!-- 11. Website: C's timeline with B's pictures -->
+<section class="screen" id="web-timeline"><div class="site">
+  <div class="nav" data-nav></div>
+  <div style="padding:6px 84px 0 230px">
+    <div class="big">What's new</div>
+    <div style="color:var(--dim);margin-top:10px;font-size:15px">Each change, a picture of it, and the place in the app where it lives.</div>
+  </div>
+  <div style="padding:26px 84px 0 104px">
+    <div class="rel"><div class="ver"><b>0.4.0</b><div>Dec 10, 2026</div></div><div class="rail"></div>
+      <div style="padding-left:18px">
+        <div class="wrow" style="padding-top:0"><div class="thumb dots"><div data-m="q"></div></div><div><div class="l">A failed run asks you first: try again with a note, or drop it.</div><div class="where">In the question box ›</div></div></div>
+        <div class="wrow"><div class="thumb dots"><div data-m="p"></div></div><div><div class="l">A choice in a question shows one picture for each screen.</div><div class="where">In the question box ›</div></div></div>
+        <div class="wrow"><div class="thumb dots"><div class="mc" style="transform:scale(.9)"><s>$</s>GET /api/stats</div></div><div><div class="l"><code>GET /api/stats</code> gives totals: tickets, outcomes, runs and alarms.</div><div class="where">API reference ›</div></div></div>
+        <div style="color:var(--dim);font-size:13.5px;padding:4px 0 18px 186px">2 fixes ›</div>
+      </div></div>
+    <div class="rel"><div class="ver"><b>0.3.54</b><div>Dec 9, 2026</div></div><div class="rail"></div>
+      <div style="padding-left:18px">
+        <div class="wrow" style="padding-top:0"><div class="thumb dots"><div data-m="g"></div></div><div><div class="l">Work starts only when everything before it is done.</div><div class="where">In the graph ›</div></div></div>
+      </div></div>
+  </div>
+</div></section>
+
+<!-- 12. Website: filter and developer rows -->
+<section class="screen" id="web-filter"><div class="site">
+  <div class="nav" data-nav></div>
+  <div style="padding:6px 84px 0 230px;display:flex;align-items:flex-end">
+    <div><div class="big">What's new</div><div style="color:var(--dim);margin-top:10px;font-size:15px">Each change, a picture of it, and the place in the app where it lives.</div></div>
+  </div>
+  <div style="padding:20px 84px 0 230px;display:flex;gap:8px;align-items:center"><span class="chip">All</span><span class="chip">App</span><span class="chip on">Developers</span><span style="margin-left:auto;color:var(--dim);font-size:13px">RSS feed ›</span></div>
+  <div style="padding:22px 84px 0 104px">
+    <div class="rel"><div class="ver"><b>0.4.0</b><div>Dec 10, 2026</div><div style="margin-top:4px">API 0.9.7</div></div><div class="rail"></div>
+      <div style="padding-left:18px">
+        <div class="wrow" style="padding-top:0"><div class="thumb dots"><div class="mc" style="transform:scale(.9)"><s>$</s>GET /api/stats</div></div><div><div class="l"><code>GET /api/stats</code> gives totals: tickets, outcomes, runs and alarms.</div><div class="where">API reference ›</div></div></div>
+        <div class="wrow"><div class="thumb dots"><div class="mc" style="transform:scale(.9)"><s>update.</s>everyMinutes: 5</div></div><div><div class="l"><code>update.everyMinutes</code> sets how often the engine looks for a release.</div><div class="where">Config reference ›</div></div></div>
+        <div class="wrow"><div class="thumb dots"><div class="mc" style="transform:scale(.8)"><s>$</s>claude --check</div></div><div><div class="l"><code>outcome-factory claude --check</code> says if Claude is signed in, and why not.</div><div class="where">CLI reference ›</div></div></div>
+      </div></div>
+    <div class="rel"><div class="ver"><b>0.3.54</b><div>Dec 9, 2026</div></div><div class="rail"></div>
+      <div style="padding-left:18px">
+        <div class="wrow" style="padding-top:0"><div class="thumb dots"><div class="mc" style="transform:scale(.9)"><s>$</s>POST /api/outcomes</div></div><div><div class="l"><code>POST /api/outcomes</code> files an outcome from a script.</div><div class="where">API reference ›</div></div></div>
+      </div></div>
+  </div>
+</div></section>
+
+<!-- 13. Website: one note's own page -->
+<section class="screen" id="web-note"><div class="site">
+  <div class="nav" data-nav></div>
+  <div style="padding:8px 230px 0">
+    <div style="color:var(--dim);font-size:13.5px">What's new › 0.4.0</div>
+    <div style="font-size:36px;font-weight:600;letter-spacing:-.02em;margin-top:10px;line-height:1.15">A failed run asks you first: try again with a note, or drop it.</div>
+    <div style="color:var(--dim);margin-top:8px">Dec 10, 2026 · In the question box</div>
+    <div class="dots" style="margin-top:22px;height:300px;border:1px solid var(--line);border-radius:12px;background-color:#0d0e10;display:flex;align-items:center;justify-content:center"><div data-m="qbig"></div></div>
+    <div style="color:#c9ccd2;margin-top:18px;font-size:15px;max-width:700px">A run that could not finish no longer cancels its ticket. Try again runs it once more with your note. Drop it stops the work and marks the ticket Canceled.</div>
+    <div style="display:flex;gap:10px;margin-top:18px;align-items:center"><span class="btn white" style="font-size:14px;padding:8px 14px">Download for Mac</span><span style="color:var(--dim);font-size:14px;margin-left:auto">‹ Previous change · Next change ›</span></div>
+  </div>
+</div></section>
+
+<script>
+const M = {
+  q: '<div class="mq"><div class="bar1"></div><div class="bs"><span>Try again</span><span>Drop it</span></div></div>',
+  qbig: '<div class="mq" style="transform:scale(1.7)"><div class="bar1"></div><div class="bs"><span>Try again</span><span>Drop it</span></div></div>',
+  g: '<div class="mg"><svg viewBox="0 0 210 72"><path d="M48 12 C80 12 90 36 118 36 M48 60 C80 60 90 36 118 36" stroke="#4a4d54" fill="none"/></svg><div class="n" style="top:1px"></div><div class="n" style="top:49px"></div><div class="t"></div></div>',
+  w: '<div class="mw"><div class="b" style="width:150px"></div><div class="b" style="width:100px"></div><div class="sq"><i class="f"></i><i class="f"></i><i class="a"></i><i></i><i></i></div><div class="v">54 of 60 fps · next look 2 h</div></div>',
+  p: '<div class="mp"><i></i><i></i><i></i></div>',
+  s: '<div class="ms"><div class="r"><b>Snooze until</b></div><div class="r"><span>In 1 h</span><span>5:05 PM</span></div><div class="r on"><span>Tomorrow</span><span>9:00 AM</span></div></div>',
+  d: '<div class="mg"><svg viewBox="0 0 210 72"><path d="M60 36 C90 36 100 36 118 36" stroke="#e0a458" stroke-dasharray="4 4" fill="none"/></svg><div class="n" style="top:25px;width:56px"></div><div class="t" style="border-style:dashed"></div></div>',
+};
+const LOGO = '<svg viewBox="0 0 40 20" fill="none" stroke="currentColor" stroke-width="3.4"><path d="M10 4a6 6 0 1 0 0 12c6 0 14-12 20-12a6 6 0 1 1 0 12C24 16 16 4 10 4z"/></svg>';
+document.querySelectorAll('[data-m]').forEach(e => { e.innerHTML = M[e.dataset.m]; });
+document.querySelectorAll('[data-logo]').forEach(e => { e.innerHTML = LOGO; e.style.color = '#e0a458'; e.firstChild.style.width = '22px'; });
+document.querySelectorAll('[data-nav]').forEach(e => { e.innerHTML = `<div class="logo">${LOGO}Outcome Factory<span class="alpha">Alpha</span></div><div class="links"><span>How it works</span><span>Demo</span><b>What's new</b><span>Open source</span><span style="color:var(--text)">Download</span></div>`; });
+document.querySelectorAll('[data-board]').forEach(e => {
+  const wn = e.dataset.board === 'whatsnew'
+    ? '<span class="btn ring">What\'s new <span class="badge">3</span></span>' : '';
+  e.innerHTML = `
+  <div class="summary"><b>All outcomes</b><div>3 outcomes · 9 of 17 tickets done · 1 running <span class="pill amber"><span class="d"></span>1 needs you</span></div></div>
+  <div class="toolbar">${wn}<span class="btn">All work streams ⌄</span><span class="btn">Pause all</span><span class="btn ghost">Find /</span><span class="btn ghost">Fit</span><span class="btn ghost">100%</span></div>
+  <div class="lane" style="top:120px">APPS</div>
+  <div class="ocard" style="top:108px"><div class="h"><div class="id">OF-112</div><div class="t">A paid app for booking piano lessons</div></div>
+    <div class="row">A parent books and pays in under a minute<i>Met at review</i></div>
+    <div class="row">A cancelled lesson refunds within a day<span class="pill amber" style="font-size:11px">1 question</span></div>
+    <div class="row">Teachers see the week on one screen<span class="box"></span></div></div>
+  <div class="ocard" style="top:108px;left:660px;width:300px"><div class="h"><div class="id">OF-121</div><div class="t">Win the first ten paying parents</div></div></div>
+  <div class="lane" style="top:400px">GAMES</div>
+  <div class="ocard" style="top:388px"><div class="h"><div class="id">OF-118</div><div class="t">A word game for the phone</div></div>
+    <div class="row">A new puzzle every day at midnight<i>Met at review</i></div>
+    <div class="row">Plays with the sound off<span class="box a"></span></div></div>`;
+});
+</script>
