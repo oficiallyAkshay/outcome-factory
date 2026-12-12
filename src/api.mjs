@@ -22,6 +22,7 @@ import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
 import { chat } from './chat.mjs';
+import { lineRow } from './db.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -81,7 +82,7 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
     entry: src('entries', r => ({ ...r, body: JSON.parse(r.body) })),
     // The stored sort key is sent as sort_key: `order` elsewhere is the position from 0 inside the lane.
     outcome: src('outcomes', ({ ord, ...r }) => ({ ...r, sort_key: ord })),
-    line: src('lines'),
+    line: src('lines', lineRow),
   };
   const BOARD = new Set(['ticket', 'run', 'outcome', 'line']);
   const moves = (k, d) => BOARD.has(k) || (k === 'entry' && (d.kind === 'question' || d.kind === 'answer' || d.kind === 'finding'));

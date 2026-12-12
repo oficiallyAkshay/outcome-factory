@@ -138,6 +138,7 @@ says `kind: "gate"`.
 | `agent.branchPrefix` | The prefix of each ticket's branch. Default `of/`: ticket `ABC-12` builds on `of/ABC-12`. |
 | `agent.base` | The branch each run starts from, fetched fresh. Default: the remote's default branch. `HEAD` keeps the local checkout. |
 | `agent.remote` | The remote to fetch from. Default `origin`. |
+| `agent.secretVaults` | The 1Password vaults a step's `secrets` may read from. Not set: none. |
 | `chat.webhook` | A webhook that gets one line per event. Or set `OF_CHAT_WEBHOOK`. |
 
 ## A runbook
@@ -168,6 +169,7 @@ says `kind: "gate"`.
 | `model`, `maxTurns`, `permissionMode` | For `agent`: override the config's value for this step. |
 | `silent` | For `agent`: seconds without output before the step fails. |
 | `promptBudget` | For `agent`: the most characters of input to send; the largest inputs are cut first. |
+| `secrets` | For `agent`: the 1Password items the run reads, each `{ "env", "vault", "item", "field" }`. The run gets each value as the variable `env`. It reads only these items, only from `agent.secretVaults`, with the service account token `OP_SERVICE_ACCOUNT_TOKEN` and no prompt. The engine masks each value in logs, comments, questions and pull requests, and refuses a push that holds one. |
 
 ## A workflow
 

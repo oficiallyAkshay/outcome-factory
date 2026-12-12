@@ -22,7 +22,7 @@
  "still":{"type":"string"},
  "motionFailed":{"type":"string","maxLength":500},
  "verdict":{"type":"string","enum":["met","more","ask","files","wait"]},
- "lines":{"type":"array","items":{"type":"object","required":["line"],"properties":{"line":{"type":"integer"},"result":{},"met":{"type":"boolean"},"next":{},"wakeOn":{},"value":{},"method":{},"evidence":{}}}},
+ "lines":{"type":"array","items":{"type":"object","required":["line"],"properties":{"line":{"type":"integer"},"result":{},"met":{"type":"boolean"},"next":{},"wakeOn":{},"value":{},"method":{},"evidence":{},"waits":{}}}},
  "tickets":{"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"body":{"type":["string","null"]},"blockedBy":{"type":"array","items":{"type":"string"}},"job":{"type":"string"},"kind":{"type":"string"},"line":{},"repo":{},"roles":{}}}},
  "files":{"type":"array","items":{"$ref":"plan#/$defs/node"}},
  "seen":{"type":"array","items":{"type":"object","properties":{"fingerprint":{},"measure":{},"title":{},"detail":{},"state":{}}}},
