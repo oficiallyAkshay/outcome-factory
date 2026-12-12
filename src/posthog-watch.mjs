@@ -87,13 +87,13 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
     if (r.event === 'app_fault' && (r.kind === 'engine_crash' || (r.kind === 'shown' && /(^|\.)showDown$/.test(r.function ?? '')))) { symptoms.push(r); continue; }
     if (r.event === 'app_fault' && r.kind === 'shown') {
       const msg = r.function ?? 'unknown';
-      sight(`app_fault:shown:${msg}`, () => ({ kind: 'shown', title: `Mac app shows an error: ${msg}`, cause: null, what: `The Mac app showed the error message of ${msg}${r.file ? ` (${r.file})` : ''}.` }), r);
+      sight(`app_fault:shown:${msg}`, () => ({ kind: 'shown', side: 'app', title: `Mac app shows an error: ${msg}`, cause: null, what: `The Mac app showed the error message of ${msg}${r.file ? ` (${r.file})` : ''}.` }), r);
       continue;
     }
     const place = causePlace(r, plan.detectOnly);
     const extra = r.kind === 'connect' && r.connector ? `:${r.connector}` : r.event === 'app_fault' && r.kind === 'onboarding' && r.step ? `:${r.step}` : '';
     const fp = place ? `${r.event}:${r.kind}:${place}${extra}` : `${r.event}:${r.kind}`;
-    sight(fp, () => ({ kind: r.kind, title: `${sender} ${r.kind}${place ? ` in ${r.function}` : ''}${extra ? ` (${extra.slice(1)})` : ''}`,
+    sight(fp, () => ({ kind: r.kind, side: r.event === 'app_fault' ? 'app' : 'engine', title: `${sender} ${r.kind}${place ? ` in ${r.function}` : ''}${extra ? ` (${extra.slice(1)})` : ''}`,
       cause: place ? { file: r.file, function: r.function, connector: r.kind === 'connect' ? r.connector : undefined } : null,
       what: `${sender} reported the fault kind ${r.kind}${place ? ` at ${r.file}, function ${r.function}` : r.file ? ` from ${r.file}${r.function ? ` (${r.function})` : ''}, a place that only detects it` : ''}.` }),
     r, PER_DAY.has(r.kind) ? `day:${r.install}:${dayOf(r.t)}` : undefined);
@@ -112,7 +112,7 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
       continue;
     }
     if (!starts.some(x => x.install === s.install && x.t > s.t) && !faults.some(x => x.install === s.install && x.t > s.t && x !== s)) continue; // not started again yet
-    const f = sight('app_fault:engine-death', () => ({ kind: 'engine death', title: 'The engine stopped on its own', cause: null,
+    const f = sight('app_fault:engine-death', () => ({ kind: 'engine death', side: 'engine', title: 'The engine stopped on its own', cause: null,
       what: 'The Mac app saw the engine end on its own (engine_crash), or showed that the engine is down, and no engine report names a cause.' }), s);
     // showDown adds impact only: its event is not counted in the measure.
     if (s.kind === 'shown' && !s.test) { f.events--; f.shown = (f.shown ?? 0) + 1; }
@@ -120,7 +120,7 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
 
   // Derived kinds, from usage events.
   const byInstall = ev => { const m = new Map(); for (const r of usage.filter(x => x.event === ev)) (m.get(r.install) ?? m.set(r.install, []).get(r.install)).push(r); return m; };
-  const derived = (fp, title, what) => () => ({ kind: fp.split(':')[1], title, cause: null, what, daily: true });
+  const derived = (fp, title, what) => () => ({ kind: fp.split(':')[1], side: fp.startsWith('onboarding') ? 'app' : 'engine', title, cause: null, what, daily: true });
   // A sighting of several rows is real when one of them is; it adds its real rows as events.
   const sightMany = (fp, make, rows, unit) => {
     const real = rows.filter(r => !r.test), lead = real[0] ?? rows[0];
@@ -166,8 +166,11 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
     const fix = f.cause
       ? `Fix: change ${f.cause.function} in ${f.cause.file}${f.cause.connector ? ` (the ${f.cause.connector} connector)` : ''} so this ${f.kind} no longer happens there.`
       : 'Fix: no cause place is reported. Reproduce it on the owner\'s factory first; its log and database name the place to change.';
-    const detail = [f.what, `Impact: ${impact.installs} install${impact.installs === 1 ? '' : 's'}, ${impact.events} event${impact.events === 1 ? '' : 's'} in ${plan.days} days${impact.tests ? ` (${impact.tests} test event${impact.tests === 1 ? '' : 's'} left out)` : ''}.`,
-      f.claimed ? `It also explains ${f.claimed} engine stop${f.claimed === 1 ? '' : 's'} the Mac app saw.` : null, fix].filter(Boolean).join('\n');
+    const { repos } = plan, app = f.cause ? repos.appPlaces.some(p => f.cause.file.startsWith(p)) : f.side === 'app';
+    // The kind, the fix and the impact are what the owner's question gives; the Repository line sends a fix ticket to its code place.
+    const detail = [`Fault kind: ${f.kind}.`, f.what, `Impact: ${impact.installs} install${impact.installs === 1 ? '' : 's'}, ${impact.events} event${impact.events === 1 ? '' : 's'} in ${plan.days} days${impact.tests ? ` (${impact.tests} test event${impact.tests === 1 ? '' : 's'} left out)` : ''}.`,
+      f.claimed ? `It also explains ${f.claimed} engine stop${f.claimed === 1 ? '' : 's'} the Mac app saw.` : null, fix,
+      `Repository: ${app ? repos.app : repos.engine}`].filter(Boolean).join('\n');
     return { fingerprint: f.fingerprint, measure, title: f.title, detail, state: f.state, impact };
   }).sort((a, b) => b.measure - a.measure || a.fingerprint.localeCompare(b.fingerprint));
 }
