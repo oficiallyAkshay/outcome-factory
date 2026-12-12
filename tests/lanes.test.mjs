@@ -413,3 +413,31 @@ test('a build whose ticket the tracker closed keeps running once it has a pull r
   release();
   await ctl.settle();
 });
+
+test('a config with no workstreams loads with one catch-all workstream, and an outcome filed into it runs', async () => {
+  for (const cfgText of [{}, { lanes: [] }]) {
+    const dir = mkdtempSync(join(tmpdir(), 'of-'));
+    const f = join(dir, 'outcome-factory.json');
+    writeFileSync(f, JSON.stringify(cfgText));
+    const cfg = loadConfig(f);
+    assert.deepEqual(cfg.lanes.map(l => [l.id, l.catchAll, l.slots]), [['main', true, 2]], JSON.stringify(cfgText));
+    const db = open(':memory:', { now: clock() });
+    db.upsertTicket(T('n-1', 'r'));
+    const c = createController(db, { ...cfg, runbooks, code });
+    assert.equal(await c.tick(), 1, 'the outcome runs in the default workstream');
+    assert.equal(db.runs()[0].lane, 'main');
+    await c.settle();
+    // The app's workstream switch and slot field reach the default too: it is written to the file then.
+    setLaneMode(f, 'main', 'off');
+    assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')).lanes, [{ id: 'main', catchAll: true, slots: 2, mode: 'off' }]);
+  }
+});
+
+test('a config with a workstream gets no default one beside it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-'));
+  const f = join(dir, 'outcome-factory.json');
+  writeFileSync(f, JSON.stringify({ lanes: [lane('x')] }));
+  assert.deepEqual(loadConfig(f).lanes.map(l => l.id), ['x']);
+  setLaneMode(f, 'x', 'off');
+  assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')).lanes.map(l => l.id), ['x']);
+});
