@@ -87,7 +87,10 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
     const walk = x => { if (x.repo && rules.repos.includes(x.repo)) near.add(x.repo); for (const k of idx.kids.get(x.id) ?? []) walk(k); };
     walk(top);
     const named = namedRepos(t, rules.repos);
-    const choices = [...new Set([...named, ...[...near].sort()])].slice(0, 3);
+    // With nothing named and nothing near, the repositories of the outcome's own work stream (never a question with Drop it alone).
+    const lane = L.lanes.find(l => l.id === B.route(top));
+    const streamRepos = (lane?.values ?? []).filter(r => rules.repos.includes(r));
+    const choices = [...new Set([...named, ...[...near].sort(), ...streamRepos])].slice(0, 3);
     todo.push(() => put(db, t.id, 'repo', '', {
       ...titleBody(`Which repository is "${t.title}" for?`, 'Which repository is this ticket for?', 'It has no repo label, so it cannot start. Pick one or type its name. A repo label added in the tracker also closes this question.'),
       choices: [...choices.map(label => ({ label, description: `The ticket gets the repo:${label} label and starts in ${label}.` })), { label: DROP, description: 'The ticket is cancelled and never starts.' }],
