@@ -378,6 +378,24 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.setStep(run, sid, 'done', { waitsOn: on });
           return { state: 'withdrawn', step: sid, on };
         }
+        // The work belongs in another repository: the ticket takes that repo label (here and in the tracker) and the run is withdrawn,
+        // so the ticket starts again there from that repository's main. Nothing is asked (owner, 2026-12-12: wrong-repo stops are a class).
+        if (e?.moved && step.kind === 'agent') {
+          const known = rules.repos ?? [];
+          const to = known.find(r => r.toLowerCase() === String(e.moved.repo ?? '').toLowerCase());
+          if (!to || to === ticket.repo) {
+            const why = !to ? `"${e.moved.repo ?? ''}" is not a repository this engine runs` : `the ticket is already in ${to}`;
+            if (db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `move-to:${run}:${sid}`, body: { text: `You ended with status moved, but ${why}. The repositories are: ${known.join(', ') || 'none'}. Give "repo" as one of them, or end with another status. Send the whole RESULT line again.` } })) continue;
+            return failStep(db, run, sid, Object.assign(new Error(`the agent moves the ticket and ${why}`), { kind: 'fatal' }), rules.classes);
+          }
+          const cur = db.ticket(ticket.id);
+          if (cur.source !== 'local') await adapters?.tracker?.setRepo?.(ticket.id, to);
+          db.upsertTicket({ id: ticket.id, source: cur.source, repo: to });
+          db.addEntry({ ticket: ticket.id, kind: 'note', key: `repo-label:${ticket.id}:${to}`, body: { text: `The ticket now has the repo:${to} label.` } });
+          db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved:${run}:${sid}`, body: { text: `Moved from ${ticket.repo ?? 'no repository'} to ${to}${e.moved.reason ? `: ${String(e.moved.reason).slice(0, 500)}` : ''}` } });
+          db.setStep(run, sid, 'done', { movedTo: to });
+          return { state: 'withdrawn', step: sid, moved: to };
+        }
         if (e?.blocked && e.question?.text) {
           const { files = [], attachments: kept = [], lost = [], ...q } = e.question;
           // A report is kept with its title. One that is named and cannot be kept goes back to the agent: a question without it is no review.
