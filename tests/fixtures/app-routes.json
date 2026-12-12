@@ -87,6 +87,10 @@
     },
     {
       "method": "POST",
+      "path": "/api/outcomes/{id}/chat"
+    },
+    {
+      "method": "POST",
       "path": "/api/planner"
     },
     {
