@@ -65,3 +65,14 @@ test('an unknown repository or the same one goes back once, then fails the step;
     assert.deepEqual(labeled, []);
   }
 });
+
+test('a move that names the repository by its GitHub name or folder takes the engine key for it', async () => {
+  const info = { engine: { github: 'acme/engine-core', path: '/src/engine-core' }, app: { github: 'acme/web', path: '/src/web' } };
+  for (const name of ['engine-core', 'acme/engine-core', 'https://github.com/acme/engine-core.git']) {
+    const { db, adapters } = world(() => moves(name));
+    db.startRun({ id: 'r2', ticket: 'T-1', job: 'build' });
+    const res = await runJob(db, { run: 'r2', runbook: { id: 'build', steps: [MAKE] }, ticket: db.ticket('T-1'), code: {}, waits: {}, adapters, rules: { repos: REPOS, repoInfo: info } });
+    assert.equal(res.moved, 'engine', name);
+    assert.equal(db.openQuestion('T-1'), null);
+  }
+});
