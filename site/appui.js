@@ -64,6 +64,11 @@
  *       q.kindLabel ("Pick one", "Pick several", "Answer")
  *   AppUI.questionItem({kind,title,age,outcome,state:'open'|'sent'|'answered',current}) -> {el, setState(s), setCurrent(b)}   the left-hand list item
  *   AppUI.toolbar({...}) same as cv.toolbar, standalone (position it yourself: .gfloat is position:absolute).
+ *   AppUI.windowStrip({title}) -> {el, title, setTitle(t)}   the app window's top strip (index.html header.tb in the Mac window)
+ *   AppUI.goalInput({label, step, prompt, send}) -> {el, field, button}   the new outcome page's first box (view.js .nw, form.nw-say.first);
+ *       field is the text box (a p, so a scene can type into it), button the send button (disabled until there is text)
+ *   AppUI.addWork({title, where, ideasLabel, ideas, pick, submit}) -> {el, field, typed, ideas, submit}   view.js addWorkHtml, the add box
+ *   AppUI.coach(text) -> {el, set(text)}   a pointer to the next step, drawn as the app's tip (card.css .oc-tip); position el yourself
  *
  * FACTS (from the app source, for scene authors)
  *   node width: outcome 420, ticket 212, start/portal chip 132 (graph.js CARD).  Ports: out at (x+w, y+20) for outcome cards, (x+w, y+13) for chips and tickets; in at (x, y+20).
@@ -155,6 +160,7 @@
       if (!cs.length) { loopOn = false; lastT = 0; return; }
       var dt = reduce() ? 0 : Math.min(0.05, lastT ? (now - lastT) / 1000 : 0.016); lastT = now;
       for (var i = 0; i < cs.length; i++) drawInfinity(cs[i], dt);
+      if (reduce()) { loopOn = false; lastT = 0; return; } // reduced motion: the icon is drawn once, still, and no loop runs
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
@@ -867,7 +873,50 @@
   }
   function stage(e) { e.classList.add('appui'); return e; }
 
+  // ---- the window strip (index.html header.tb; the three window buttons are the Mac window's own, in the bar's left padding) --
+  function windowStrip(o) {
+    o = o || {};
+    var h = el('div', 'appui in-app'), tb = el('header', 'tb'), win = el('span', 'tb-win'), title = el('span', 'tb-title', o.title || 'Outcome Factory');
+    win.setAttribute('aria-hidden', 'true'); for (var i = 0; i < 3; i++) win.appendChild(el('i'));
+    tb.appendChild(win); tb.appendChild(title); tb.appendChild(el('span', 'sp')); h.appendChild(tb);
+    return { el: h, title: title, setTitle: function (t) { title.textContent = t; } };
+  }
+  // ---- the goal input (view.js new outcome page: .nw with its top bar, the question, and form.nw-say.first) ----------------
+  function goalInput(o) {
+    o = o || {};
+    var h = el('div', 'appui'), nw = el('div', 'nw'), top = el('header', 'nw-top'), col = el('div', 'nw-col'), say = el('div', 'nw-say first');
+    top.appendChild(el('span', 'nw-crumb', o.label || 'New outcome')); top.appendChild(el('span', 'nw-step', o.step || 'Describe it'));
+    var field = el('p', 'inp'), go = el('button', 'btn sm acc'); go.type = 'button'; go.disabled = true;
+    go.appendChild(document.createTextNode((o.send || 'Start the intake') + ' ')); go.appendChild(el('kbd', null, '\u21a9'));
+    say.appendChild(field); say.appendChild(go);
+    col.appendChild(el('h1', null, o.prompt || 'What should be true when this is done?')); col.appendChild(say);
+    nw.appendChild(top); nw.appendChild(col); h.appendChild(nw);
+    return { el: h, field: field, button: go };
+  }
+  // ---- add work (view.js addWorkHtml: the box under "+ Add a ticket", with ideas below the text box) -----------------------
+  function addWork(o) {
+    o = o || {};
+    var h = el('div', 'appui'), box = el('div', 'qnode on addw'), nh = el('div', 'nh'), body = el('div', 'qbody');
+    box.dataset.kind = 'add';
+    nh.appendChild(el('span', 'nname', o.title || 'Add a ticket')); if (o.where) nh.appendChild(el('span', 'qwhere', o.where));
+    var x = el('button', 'qx', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); nh.appendChild(x);
+    var field = el('div', 'field'), typed = el('span', 'typed', o.text || ''); field.appendChild(typed); field.appendChild(el('span', 'caret'));
+    var ideas = el('div', 'ideas'); ideas.appendChild(el('span', 'ilbl2', o.ideasLabel || 'Ideas'));
+    (o.ideas || []).forEach(function (d) { var b = el('button', 'idea' + (d.key === o.pick ? ' pick' : ''), d.text); b.type = 'button'; b.dataset.k = d.key; ideas.appendChild(b); });
+    var sub = el('div', 'qsubmit'), go = el('button', 'qadd', o.submit || 'Add to the outcome'); go.type = 'button'; sub.appendChild(go);
+    body.appendChild(field); body.appendChild(ideas); body.appendChild(sub);
+    box.appendChild(nh); box.appendChild(body); h.appendChild(box);
+    return { el: h, field: field, typed: typed, ideas: ideas, submit: go };
+  }
+  // ---- coach: the next step to take, in the app's tip --------------------------------------------------------------------
+  function coach(text) {
+    var h = el('div', 'appui'), tip = el('span', 'oc-tip free'), n = el('span', 'n', text || '');
+    tip.appendChild(n); h.appendChild(tip);
+    return { el: h, set: function (t) { if (n.textContent !== t) n.textContent = t; } };
+  }
+
   window.AppUI = {
+    windowStrip: windowStrip, goalInput: goalInput, addWork: addWork, coach: coach,
     icon: icon, cell: cell, railCell: railCell, host: host, stage: stage,
     canvas: canvas, outcomeNode: outcomeNode, ticketCard: ticketCard, group: group, doneWhenList: doneWhenList,
     needsPanel: needsPanel, question: question, questionItem: questionItem, toolbar: toolbar, curveD: curveD

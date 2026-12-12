@@ -5,4 +5,3 @@
 .tm-chip { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px 0 8px; box-sizing: border-box; border: 1px solid #26241f; border-radius: 999px; background: #0f0f0f; font-size: 12px; color: #a9a59d; white-space: nowrap; cursor: default; }
 .tm-logo { display: block; width: 22px; height: 22px; flex: none; background: #d9d5cc; -webkit-mask: var(--m) center / 14px no-repeat; mask: var(--m) center / 14px no-repeat; }
 .tm-more { padding: 0 12px; border-style: dashed; color: #6f6b63; }
-@media (max-width: 900px) { .tm-name { display: none; } .tm-chip { padding: 0 5px; } .tm-more { padding: 0 12px; } }

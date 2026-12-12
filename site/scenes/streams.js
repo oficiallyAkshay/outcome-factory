@@ -65,7 +65,8 @@
     moved.forEach(function (n) { n.doneAt = 1e9; });
   }
   init();
-  var CAPS = [[.4, 3.2, 'One big thing, running.'], [3.2, 7.4, 'Start another. And another.'], [7.4, 10.9, 'Each one moves at its own pace.'], [10.9, 14.7, 'Add one any time.']];
+  // each caption says what the heading does not, and holds 3 s or more
+  var CAPS = [[0, 3.2, 'The demo goal is the first stream.'], [3.2, 7.4, 'Each stream is its own work graph.'], [7.4, 10.9, 'Each one moves at its own pace.'], [10.9, PERIOD, 'Add one any time. Side work moves into it.']];
   var card = root.closest('.fcard'), beatEl = null, beatTxt = null;
   function setBeat(txt) { // the caption lives in the card's header, under the heading; one change per beat
     if (!card || txt === beatTxt) return; beatTxt = txt;
@@ -94,6 +95,8 @@
 
     for (var l = 0; l < 5; l++) { // lane bands
       var tint = l < 4 ? ST[l].rgb : cWhite, a2 = l < 4 ? eo((t - ARR[l]) / .6) : eo((t - 12.2) / .8), c3 = (tint[0] | 0) + ',' + (tint[1] | 0) + ',' + (tint[2] | 0);
+      // a stream not started yet still has its place: an empty dashed slot, so the card is never half empty
+      if (a2 < 1) { ctx.globalAlpha = fade * (1 - a2); ctx.strokeStyle = 'rgba(242,239,233,.16)'; ctx.lineWidth = 1; ctx.setLineDash([5, 5]); rr(10.5, laneTop(l) + 2.5, W - 21, band - 5, 12); ctx.stroke(); ctx.setLineDash([]); }
       if (a2 <= 0) continue;
       ctx.globalAlpha = fade * a2; ctx.fillStyle = 'rgba(' + c3 + ',' + (l ? .045 : .07) + ')'; rr(10, laneTop(l) + 2, W - 20, band - 4, 12); ctx.fill();
       if (!l) { ctx.strokeStyle = 'rgba(' + c3 + ',.22)'; ctx.lineWidth = 1; ctx.stroke(); }

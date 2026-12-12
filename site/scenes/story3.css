@@ -1,8 +1,6 @@
 /* The demo on v3. The window holds the app's own canvas, toolbar, cards, question boxes and wires (appui kit, lifted from the web app),
    and a Learnings column built from the app's learnings view (web/learning.css). Every rule is scoped to .v3demo .story. */
 .v3demo .story .win { overflow: hidden; }
-.v3demo .story .titlebar { height: 28px; }
-.v3demo .story .titlebar .wtitle { color: #8a8f98; }
 .v3demo .story .wbody { display: flex; flex: 1; min-height: 0; }
 .v3demo .story .wbody > .appui-canvas { flex: 1; min-width: 0; height: auto; position: relative; }
 .v3demo .story .wbody .graph, .v3demo .story .wbody .gbody { height: 100%; }
@@ -41,25 +39,11 @@
 .v3demo .story .qnode.answered .op:not(.pick) { opacity: .45; }
 
 /* The add-work card. */
-.v3demo .story .qadd-card { position: absolute; left: 16px; top: 84px; width: 340px; z-index: 6; background: var(--surf); border: 1px solid var(--line3); border-radius: 8px; box-shadow: var(--shadow-lg); opacity: 0; transform: translateY(6px); pointer-events: none; transition: opacity .3s, transform .3s; }
+/* the add box is the app's own (appui addWork); here only where it sits and when it shows */
+.v3demo .story .qadd-card { position: absolute; left: 4px; top: 72px; z-index: 6; opacity: 0; transform: translateY(6px); pointer-events: none; transition: opacity .3s, transform .3s; }
 .v3demo .story .qadd-card.on { opacity: 1; transform: none; pointer-events: auto; }
-.v3demo .story .qadd-card .nh { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; border-bottom: 1px solid var(--line2); background: rgba(255,255,255,.04); border-radius: 8px 8px 0 0; }
-.v3demo .story .qadd-card .nname { font-weight: 590; color: var(--text); font-size: 13px; }
-.v3demo .story .qadd-card .qwhere { margin-left: auto; font-size: 12px; color: var(--muted); }
-.v3demo .story .qadd-card .qbody { display: grid; gap: 10px; padding: 12px; }
-.v3demo .story .qadd-card .field { min-height: 40px; padding: 8px 10px; border: 1px solid var(--line2); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.4; }
 .v3demo .story .qadd-card .typed { opacity: 0; transition: opacity .4s; }
 .v3demo .story .qadd-card.typed .typed { opacity: 1; }
-.v3demo .story .qadd-card .ideas { display: grid; gap: 4px; }
-.v3demo .story .qadd-card .ilbl2 { font-size: 12px; color: var(--faint); }
-.v3demo .story .qadd-card .idea { display: block; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 6px; font-size: 13px; color: var(--dim); cursor: pointer; }
-.v3demo .story .qadd-card .idea.pick { border-color: var(--acc-line); background: var(--acc-wash); color: var(--text); }
-.v3demo .story .qadd-card .prm { display: flex; gap: 10px; font-size: 12.5px; color: var(--muted); }
-.v3demo .story .qadd-card .prm .k { color: var(--faint); }
-.v3demo .story .qadd-card .qsubmit { display: flex; justify-content: flex-end; }
-.v3demo .story .qadd-card .qadd { display: inline-block; padding: 6px 12px; border-radius: 6px; background: var(--acc); color: var(--acc-ink); font-weight: 590; font-size: 13px; cursor: pointer; }
-.v3demo .story .qadd-card .qadd.pulse { box-shadow: 0 0 0 3px rgba(224,164,88,.45); }
-.v3demo .story .qadd-card .ideas.pulse { outline: 2px solid var(--acc); outline-offset: 2px; border-radius: 6px; }
 
 /* The Learnings column: the star of the right side. */
 .v3demo .story .inspector.lpanel { width: 360px; flex: none; padding: 0; gap: 0; background: var(--side, #0A0B0C); border-left: 1px solid var(--line, #23252A); overflow: hidden; }
@@ -128,12 +112,12 @@
 .v3demo .story .pick .psub { margin: 6px 0 14px; font-size: 15px; color: #a9a7a1; }
 .v3demo .story .pcards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
 .v3demo .story .pcard { display: flex; flex-direction: column; gap: 10px; text-align: left; font: inherit; color: #f2efe9; padding: 12px 14px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,.14); background: rgba(24,24,26,.96); cursor: pointer; box-shadow: 0 10px 30px rgba(0,0,0,.45); transition: border-color .15s, transform .15s, background .15s; }
-.v3demo .story .pcard:hover { border-color: #E0A458; transform: translateY(-2px); background: rgba(32,30,26,.98); }
+.v3demo .story .pcard:hover { border-color: var(--ln-4, rgba(242,239,233,.22)); transform: translateY(-2px); background: rgba(32,30,26,.98); }
 .v3demo .story .pcard .pr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .v3demo .story .pcard .pt { font-size: 16px; font-weight: 600; white-space: nowrap; }
 .v3demo .story .pcard .ptag { font-size: 12px; color: #a9a7a1; border: 1px solid rgba(255,255,255,.16); border-radius: 999px; padding: 2px 9px; }
 .v3demo .story .pcard .pg { font-size: 14px; line-height: 1.4; color: #cfccc5; }
-.v3demo .story .pcard .pgo { font-size: 14px; font-weight: 600; color: #E0A458; margin-top: 2px; }
+.v3demo .story .pcard .pgo { align-self: flex-start; margin-top: auto; }
 @media (max-width: 720px) { .v3demo .story .pcards { grid-template-columns: 1fr; } }
 .v3demo .story .stage .composer { z-index: 9; left: calc(50% - 180px); width: min(720px, calc(100% - 460px)); }
 
@@ -157,9 +141,6 @@
 .v3demo .story .onode .gn.ocn:not(.oc-keep) { opacity: 1; }
 
 /* The goal: one left-aligned flowing paragraph; the caret is inline, glued to the last word. */
-.v3demo .story .cfield { text-align: left; }
-.v3demo .story .cfield .caret { display: inline; width: 0; height: auto; background: none; border-left: 2px solid var(--amber); margin-left: 2px; vertical-align: baseline; }
-.v3demo .story .cfield .hl { display: inline; }
 
 /* A question's reasons sit inside the suggested option's own row, under its title. */
 .v3demo .story .qnode .opw .ot .why { margin: 6px 0 2px 0; }
@@ -167,8 +148,3 @@
 .v3demo .story .onode .port { display: none; }
 
 /* Demo steps are real buttons: they keep their look and take the keyboard. */
-.v3demo .story button.cstart, .v3demo .story button.idea, .v3demo .story button.qadd { font-family: inherit; line-height: inherit; }
-.v3demo .story button.cstart { border: 0; }
-.v3demo .story .qadd-card button.idea { width: 100%; text-align: left; background: transparent; }
-.v3demo .story .qadd-card button.idea.pick { background: var(--acc-wash); }
-.v3demo .story .qadd-card button.qadd { border: 0; }

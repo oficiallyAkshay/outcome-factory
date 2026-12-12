@@ -326,6 +326,29 @@
 .appui.appui .qbody .field { background:var(--bg); border:1px solid var(--line2); border-radius:var(--r-sm); padding:var(--s2) var(--s3); font-size:var(--t2); font-weight:400; color:var(--text); font-family:inherit; outline:none }
 .appui.appui .qbody .field:focus { border-color:var(--acc) }
 .appui.appui .qadd { margin-left:auto; font-size:var(--t3); font-weight:var(--w-med); height:var(--h-btn); padding:0 var(--s3); border-radius:var(--r-sm); background:var(--text); color:var(--bg); border:0; cursor:pointer; font-family:inherit }
+.appui.appui .ideas { display:flex; flex-direction:column; gap:var(--s1) }
+.appui.appui .ilbl2 { font-size:var(--t4); color:var(--muted) }
+.appui.appui .idea { text-align:left; font-size:var(--t3); color:var(--dim); padding:var(--s2) var(--s3); border-radius:var(--r-sm); background:var(--surf2); border:1px solid var(--line); cursor:pointer; font-family:inherit }
+.appui.appui .idea:hover { border-color:var(--line2) }
+.appui.appui .idea.pick { border-color:var(--text); color:var(--text) }
+.appui.appui .qsubmit { display:flex; align-items:center; justify-content:space-between; gap:var(--s3); font-size:var(--t4) }
+/* app.css: the window's top strip, and the text box */
+.appui.appui .tb { display:flex; align-items:center; gap:var(--s4); height:var(--bar); padding:0 var(--s4); background:var(--bg); min-width:0; -webkit-user-select:none; user-select:none }
+.appui.in-app .tb { padding-left:calc(var(--s6)*2 + var(--s2)) }
+.appui.appui .tb-title { font-weight:var(--w-med); font-size:var(--t3); color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.appui.appui .sp { flex:1 }
+.appui.appui .inp { width:100%; height:var(--h-inp); border:1px solid var(--edge); background:rgba(255,255,255,.025); border-radius:var(--r-sm); padding:0 var(--s3); font-size:var(--t3); color:var(--text) }
+/* new.css: the new outcome page */
+.appui.appui .nw { display:grid; grid-template-rows:auto minmax(0,1fr) auto; height:100%; min-height:0; background:var(--win) }
+.appui.appui .nw-top { display:flex; align-items:center; gap:var(--s3); padding:var(--s3) var(--s5); border-bottom:1px solid var(--line) }
+.appui.appui .nw-crumb { font-weight:500; color:var(--dim) }
+.appui.appui .nw-step { font-size:var(--t4); color:var(--faint); padding:var(--s0) var(--s2); border:1px solid var(--line2); border-radius:999px }
+.appui.appui .nw-col { max-width:680px; margin:0 auto; padding:var(--s6) var(--s5) var(--s6); display:flex; flex-direction:column; gap:var(--s4) }
+.appui.appui .nw-col > h1 { margin:0; font-size:24px; font-weight:500; letter-spacing:-.015em; line-height:1.3 }
+.appui.appui .nw-say { display:flex; gap:var(--s2); align-items:center; padding:var(--s1) var(--s1) var(--s1) var(--s3); border:1px solid var(--line2); border-radius:var(--r); background:var(--surf) }
+.appui.appui .nw-say .inp { flex:1; border:0; background:none; height:var(--h-inp); padding:0; outline:0 }
+.appui.appui .nw-say.first { padding:var(--s2) var(--s2) var(--s2) var(--s4) }
+.appui.appui .nw-say.first .inp { font-size:var(--t2); height:40px }
 .appui.appui .think { position:absolute; z-index:4; width:270px; transform:translate(-50%,-100%); background:var(--surf); border:1px solid var(--line2); border-radius:var(--r); padding:var(--s3); pointer-events:none; animation:ui-qin .3s ease-out }
 .appui.appui .tbtn { display:inline-flex; align-items:center; white-space:nowrap; font:inherit; font-size:var(--t4); color:var(--dim); height:var(--h-btn); padding:0 var(--s3); border-radius:var(--r-sm); background:var(--surf); border:1px solid var(--line2); cursor:pointer }
 .appui.appui .tbtn:hover { background:var(--surf2) }
@@ -681,6 +704,15 @@
 .appui.appui .oc.open:not(.done) .oc-rows:not(.kids), .appui.appui .oc.open.done .oc-rows { display:grid; position:static; box-shadow:none }
 .appui.appui .oc.compact:not(.run):not(.review):not(.open) .oc-rows:not(.kids) { display:none }
 .appui.no-nums .oc-tk.o { font-size:0 }
-.appui.appui .qadd.appui-pressed { transform:translateY(.5px); filter:brightness(.9) }
+.appui.appui .qadd.appui-pressed, .appui.appui .btn.appui-pressed { transform:translateY(.5px); filter:brightness(.9) }
+/* the Mac window's own three buttons, in the strip's left padding (the app leaves the room; the system draws them) */
+.appui.appui .tb-win { position:absolute; left:var(--s4); display:flex; gap:8px } .appui.appui .tb-win i { width:12px; height:12px; border-radius:50%; background:var(--line3) }
+.appui.in-app .tb { position:relative }
+/* a scene types a whole goal into the box: the text box is a p that grows to the lines it holds, with its caret */
+.appui.appui p.inp { height:auto; min-height:40px; margin:0; padding:var(--s2) 0; line-height:1.4 }
+.appui.appui .inp .caret, .appui.appui .field .caret { display:inline-block; width:0; height:1.1em; margin-left:2px; border-left:2px solid var(--acc); vertical-align:-.15em }
+/* the app's tip, free of a card: a scene places it beside the step it points to */
+.appui.appui .oc-tip.free { --tip-bg:var(--surf2); --tip-line:var(--line3); --tip-r:4px; --tip-shadow:0 6px 18px rgba(0,0,0,.5); --c-gap:var(--s2); --c-pad:var(--s3); position:static; visibility:visible; width:auto; white-space:nowrap }
+.appui.appui .oc-tip.free .n { font-size:var(--t3) }
 .appui.appui .qnode .qopts { max-height:none }
 .appui.appui .dwl > .dw { transition:border-color .15s }
