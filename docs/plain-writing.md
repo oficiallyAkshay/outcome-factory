@@ -23,6 +23,9 @@ the rule it breaks.
    a user can now do and names the thing it acts on: "Export a board as CSV", not "Improves your workflow.". The
    outcome review also fails a note that is vague in other words, and a motion that does not show the change.
 
+A feature's release note also follows the [release note guide](design/illustrations.md): its title, its sentence, its
+drawn picture and its walkthrough.
+
 ## The jargon list
 
 Write the plain word on the right.
