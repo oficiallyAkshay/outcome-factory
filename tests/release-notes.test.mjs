@@ -165,9 +165,24 @@ test('the release after v0.31.0 gives its untitled 0.31.0 entry and new app note
   assert.deepEqual(validate('notes', after31(without)).map(e => `${e.path}: ${e.message}`), ['$.entries[0].title: missing', '$.entries[1].title: missing']);
 });
 
+// The app note recorded after the frames note (app pull request 147), about What's new itself with a raster still: the guide
+// forbids a note about What's new, and release 0.32.0 stopped on its missing title.
+const whatsNew = { ref: 'refs/app-notes/20261212T183011Z-147', sha: '4e62', message: "Note: After an update, What's new shows each new feature as a large card with its picture, grouped by the day it shipped, and Show me walks you to it in the app.\n"
+  + 'Still: https://example.com/note-147-whats-new-cards.png\nMotion failed: no browser automation to record the walkthrough.\n' };
+
+test('the v0.32.0 release from the v0.31.0 feed and app notes 144 and 147 fits the schema, every entry titled, with no note about What\'s new', () => {
+  const notes = [frames, whatsNew], message = sha => notes.find(n => n.sha === sha).message;
+  const feed = buildRelease({ repo: 'o/r', version: '0.32.0', date: '2026-12-12', feed: published31,
+    appPulls: appNotes(notes, '2026-12-12T18:15:38Z', message) }).feed;
+  assert.deepEqual(validate('notes', feed), []);
+  assert.ok(feed.entries.every(e => e.title), 'every entry has a title');
+  assert.deepEqual(feed.entries.filter(e => /what's new/i.test(`${e.title} ${e.sentence}`)), [], 'no entry about What\'s new');
+  assert.deepEqual(feed.entries.filter(e => e.version === '0.32.0').map(e => e.title), ['Frame cards on the graph']);
+});
+
 test('every rewrite matches an entry of a published feed or a recorded app note, so none is a dead key', () => {
   const lines = [...published.entries.map(e => `${e.version} ${e.line}`), ...published31.entries.map(e => `${e.version} ${e.sentence}`),
-    `app 144 ${frames.message.split('\n')[0].slice('Note: '.length)}`];
+    ...[[144, frames], [147, whatsNew]].map(([n, a]) => `app ${n} ${a.message.split('\n')[0].slice('Note: '.length)}`)];
   for (const r of REWRITES) assert.ok(lines.includes(`${r.app === undefined ? r.version : `app ${r.app}`} ${r.line}`), `${r.version ?? r.app} "${r.line}"`);
   assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.29.6', date: '2026-12-13', feed: next }).feed, next, 'a feed already rewritten is carried as it is');
 });

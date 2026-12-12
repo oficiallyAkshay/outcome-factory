@@ -1,5 +1,7 @@
 {"about": "Rewrites of notes the feed carries over from older releases, applied by scripts/release-notes.mjs at release. Each is keyed by the entry's old line (its sentence once read in today's shape) and its version, or, for a new app note recorded with no title, its app pull request number (app). A rewrite with title and sentence replaces them; one with drop takes the entry out of the feed and says why. Written to docs/design/illustrations.md.",
  "rewrites": [
+  {"app": 147, "line": "After an update, What's new shows each new feature as a large card with its picture, grouped by the day it shipped, and Show me walks you to it in the app.",
+   "drop": "about What's new itself"},
   {"app": 144, "line": "You can put a named frame around cards on a work stream graph, then move it with its cards, resize it, drop cards in or out, and remove it.",
    "title": "Frame cards on the graph", "sentence": "Put a named frame around cards on a work stream graph, then move, resize or remove it, and drop cards in or out."},
   {"version": "0.31.0", "line": "You can now put a short note of up to 80 characters under any outcome card on a work stream graph, and edit it with a double-click.",
