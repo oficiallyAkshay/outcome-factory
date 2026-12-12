@@ -166,6 +166,7 @@ export async function readFixes(db, watcher, adapters) {
       let m = null;
       try { m = n ? await hub?.mergedIn?.(n) : null; } catch { m = null; }
       setFinding(db, watcher, f.fingerprint, { state: 'fixed', fixedIn: m?.version ?? m?.commit ?? (n ? `pull request ${n}` : null) });
+      mergedNow(db, watcher, f.fix);
     } else if (t?.stage === 'stopped') {
       const why = `The fix ticket ${f.fix} stopped: ${stopReason(db, f.fix)}.`;
       db.tx(() => { db.putFinding(watcher, { ...f, state: 'new', fix: null }); db.addEntry({ ticket: watcher, kind: 'note', key: `fixstop:${watcher}:${f.fix}`, body: { text: `${why} ${f.fingerprint} can be asked again.` } }); });
@@ -194,7 +195,7 @@ export async function revertFixes(db, watcher, reverts, adapters) {
       'Make the revert with git revert of that merge, and nothing else. It merges without the owner\'s yes.', `Finding: ${fp}`].join('\n');
     const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], start: true, key: `revert:${fix}` });
     db.addEntry({ ticket: watcher, kind: 'note', key: `reverted:${fix}`, body: { text: `${fp} is seen on a state that holds the fix ${fix}: ${id} reverts pull request ${n}, and ${fp} is asked again.` } });
-    made.push({ fingerprint: fp, fix, id });
+    made.push({ fingerprint: fp, fix, id, state });
   }
   return made;
 }
@@ -229,6 +230,11 @@ async function fileAnswers(db, adapters, owed) {
 
 // The findings whose fix is the ticket `fix`, as [watcher, finding] (each watcher that asked about a finding has an ASKED entry).
 const fixedBy = (db, fix) => [...new Set(db.keyed(ASKED).map(e => e.ticket))].flatMap(w => db.findings(w).filter(f => f.fix === fix).map(f => [w, f]));
+// A watch's fix ticket merges after the required checks with no owner yes, unless its pull request changes a screen the user sees:
+// then the standing look ruling holds and he sees it first (owner, 2026-12-12). A screen is a page, a view or a style of the web
+// site, the web app or the Mac app.
+export const SCREEN = /(^|\/)(site|web|mac|app|ui|pages|components|views|screens)\/|\.(swift|html?|css|scss|jsx|tsx|vue|svelte|xib|storyboard)$/i;
+export const isWatchFix = (db, id) => fixedBy(db, id).length > 0;
 const isVersion = s => version(s) !== null;
 
 // The pull request of the fix ticket `fix` merged: its finding is fixed, in the state that holds the merge (the released version that
@@ -238,18 +244,55 @@ export async function fixMerged(db, fix, hub, pr) {
   if (!open.length) return 0;
   const m = (await hub?.mergedIn?.(pr)) ?? null;
   const fixedIn = m?.version ?? m?.commit ?? null;
-  db.tx(() => { for (const [w, f] of open) setFinding(db, w, f.fingerprint, { state: 'fixed', fixedIn }); });
+  db.tx(() => { for (const [w, f] of open) { setFinding(db, w, f.fingerprint, { state: 'fixed', fixedIn }); mergedNow(db, w, fix); } });
   return open.length;
 }
 
-// Before a look's findings are kept: a fix that merged before its release names the merge commit; once a release holds that commit,
-// the finding names the version, so a look on that version or a later one finds it. A release that cannot be read changes nothing.
-export async function releasedFixes(db, watcher, hubFor) {
-  for (const f of db.findings(watcher).filter(x => x.state === 'fixed' && x.fixedIn && !isVersion(x.fixedIn) && x.fix)) {
+// Before a look's findings are kept, each merged fix is carried to a release (owner, 2026-12-12: a merged fix is in a release within
+// 24 hours). A fix that merged before its release names the merge commit; once a release holds that commit, the finding names the
+// version, so a look on that version or a later one finds it, and its stop window starts. A fix that no release holds yet starts one,
+// once (the host's release workflow, on the base branch). One still in no release `fixRelease` after its merge comes back to the
+// owner: the Map returned holds its fingerprint with what failed. A release that cannot be read changes nothing.
+export async function releasedFixes(db, watcher, hubFor, policy = DEFAULT_POLICY, now = db.now()) {
+  const why = new Map();
+  for (const f of db.findings(watcher).filter(x => x.state === 'fixed' && x.fixedIn && x.fix)) {
+    if (isVersion(f.fixedIn)) { releasedIn(db, watcher, f); continue; }
+    const hub = hubFor(db.ticket(f.fix) ?? { id: f.fix });
     let v = null;
-    try { v = await hubFor(db.ticket(f.fix) ?? { id: f.fix })?.releaseOf?.(f.fixedIn); } catch { v = null; }
-    if (v) db.putFinding(watcher, { ...f, fixedIn: v });
+    try { v = await hub?.releaseOf?.(f.fixedIn); } catch { v = null; }
+    if (v) { db.putFinding(watcher, { ...f, fixedIn: v }); releasedIn(db, watcher, { ...f, fixedIn: v }); continue; }
+    if (!db.entrySeq(`${MERGED}${watcher}:${f.fix}`)) mergedNow(db, watcher, f.fix);
+    const merged = db.keyed(`${MERGED}${watcher}:${f.fix}`)[0].at, started = db.keyed(`${STARTED}${watcher}:${f.fix}`)[0];
+    if (now - merged >= policy.fixRelease) {
+      const text = `The fix ${f.fix} merged (${f.fixedIn}), but no release holds it ${Math.round(policy.fixRelease / 3_600_000)} hours later: ${started ? `the release started at ${new Date(started.at).toISOString()} did not finish` : 'no release could be started'}.`;
+      db.tx(() => { db.putFinding(watcher, { ...f, state: 'new', fix: null }); db.addEntry({ ticket: watcher, kind: 'note', key: `fixunreleased:${watcher}:${f.fix}`, body: { text } }); });
+      why.set(f.fingerprint, text);
+    } else if (!started && typeof hub?.startRelease === 'function') {
+      try { await hub.startRelease(); } catch { continue; } // not started: the next look tries again, and the 24 hours still count
+      db.addEntry({ ticket: watcher, kind: 'note', key: `${STARTED}${watcher}:${f.fix}`, body: { text: `The fix ${f.fix} merged and no release holds it: a release is started.` } });
+    }
   }
+  return why;
+}
+const MERGED = 'fixmerged:', STARTED = 'fixrelstart:', RELEASED = 'fixrel:', HELD = 'fixheld:';
+const mergedNow = (db, watcher, fix) => db.addEntry({ ticket: watcher, kind: 'note', key: `${MERGED}${watcher}:${fix}`, body: { text: `The fix ${fix} merged.` } });
+// The first look that knows the version of a fix starts its stop window.
+const releasedIn = (db, watcher, f) => db.addEntry({ ticket: watcher, kind: 'note', key: `${RELEASED}${watcher}:${f.fingerprint}:${f.fixedIn}`, body: { text: `The fix ${f.fix} of ${f.fingerprint} is in ${f.fixedIn}.` } });
+
+// After a look's findings are kept: a fix whose finding no look saw on its version or a later one for the stop window since that
+// version came is confirmed, once, on the watcher and on the fix ticket. A finding seen there is no longer fixed (recordFindings).
+export async function heldFixes(db, watcher, adapters = {}, policy = DEFAULT_POLICY, now = db.now()) {
+  const held = [];
+  for (const f of db.findings(watcher).filter(x => x.state === 'fixed' && x.fix && isVersion(x.fixedIn))) {
+    const since = db.keyed(`${RELEASED}${watcher}:${f.fingerprint}:${f.fixedIn}`)[0]?.at;
+    const key = `${HELD}${watcher}:${f.fingerprint}:${f.fixedIn}`;
+    if (since == null || now - since < policy.fixStop || db.entrySeq(key)) continue;
+    const text = `${f.title ?? f.fingerprint} has not shown on ${f.fixedIn} or later for ${Math.round(policy.fixStop / 3_600_000)} hours: the fix ${f.fix} holds.`;
+    db.addEntry({ ticket: watcher, kind: 'note', key, body: { text } });
+    try { await adapters.tracker?.comment?.(f.fix, text, key); } catch { /* the note on the watcher is the record */ }
+    held.push(f.fingerprint);
+  }
+  return held;
 }
 
 // Stop watching: every finding question still open closes with no answer needed, and its finding is dropped. Fix tickets go on.

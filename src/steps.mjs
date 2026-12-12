@@ -16,7 +16,7 @@ import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
-import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, readFixes, revertFixes, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, SCREEN, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -27,7 +27,10 @@ const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.n
 // A pick of the pictured fixes to merge is that yes, so it is not asked a second time (pickedYes).
 async function ownerYes(db, run, ticket, outputs, n, adapters) {
   // A revert of a fix a watch still sees merges without his yes (owner, 2026-12-11).
-  if (!ticket.roles?.includes('owner-review') || ticket.roles.includes(REVERT)) return;
+  if (ticket.roles?.includes(REVERT)) return;
+  // A watch's fix asks him only when it changes a screen the user sees (src/watch.mjs SCREEN); a file list that cannot be read asks.
+  if (isWatchFix(db, ticket.id)) { if (!(await changesScreen(adapters, ticket, n))) return; }
+  else if (!ticket.roles?.includes('owner-review')) return;
   const approval = `merge:${ticket.id}:${n}`;
   const q = db.entries(ticket.id, 'question').findLast(e => e.body?.approval === approval);
   // A no with words is work to do, not a stop (ruling): the run goes back with them, and the next change is asked about again.
@@ -52,6 +55,12 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
     text: 'This change is for your look. Merge it?', body: `${ticket.title ?? ticket.id}`,
     choices: [{ label: 'Merge it', description: 'The change goes live as shown.' }, { label: 'Do not merge', description: 'With a note, the work goes back to be fixed. With no note, the run stops.' }],
     suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [], ...(kept.length ? { attachments: kept } : {}) } });
+}
+
+async function changesScreen(adapters, ticket, n) {
+  let files = null;
+  try { files = await (adapters.githubFor?.(ticket) ?? adapters.github)?.files?.(n); } catch { files = null; }
+  return !Array.isArray(files) || files.some(f => SCREEN.test(f));
 }
 
 const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
@@ -295,8 +304,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const reverts = [];
     // The fix tickets this watch filed, read first: a stopped one sets its finding back to new, with the reason (src/watch.mjs).
     const why = await readFixes(db, ticket.id, adapters);
-    // A fixed finding that names its merge commit names the version once a release holds it, before this look's findings are kept.
-    if (Array.isArray(r.seen) && r.seen.length) await releasedFixes(db, ticket.id, t => adapters.githubFor?.(t) ?? adapters.github);
+    // A fixed finding that names its merge commit names the version once a release holds it, before this look's findings are kept;
+    // a merged fix in no release starts one, and one still in none after a day is asked again with what failed (src/watch.mjs).
+    for (const [fp, text] of await releasedFixes(db, ticket.id, t => adapters.githubFor?.(t) ?? adapters.github, policy, now)) why.set(fp, text);
     db.tx(() => {
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy)) : db.lines(ticket.id);
       if (r.fixOutcome) nameFixOutcome(db, ticket.id, r.fixOutcome.trim());
@@ -306,9 +316,11 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
     });
     await tickMet(db, ticket, adapters);
+    // A look that reports what it saw confirms each fix whose finding it has not seen on the fix's version for the stop window.
+    if (Array.isArray(r.seen)) await heldFixes(db, ticket.id, adapters, policy, now);
     // Each finding due a question is asked on its own question ticket under the fix outcome (src/watch.mjs), never on this outcome.
     // A fix after which the finding still shows is reverted, and the finding is asked again; a stopped fix's finding is asked again.
-    for (const v of await revertFixes(db, ticket.id, reverts, adapters)) why.set(v.fingerprint, `The fix ${v.fix} did not hold: ${v.id} reverts it, with no merge question.`);
+    for (const v of await revertFixes(db, ticket.id, reverts, adapters)) why.set(v.fingerprint, `The fix ${v.fix} did not hold: ${v.id} reverts it, with no merge question.${v.state ? ` It still shows on ${v.state}, a version that holds the fix.` : ''}`);
     await askFindings(db, ticket.id, [...due, ...why.keys()], adapters, rules, why);
   }
   // The line states decide between met, more and wait: a line not met files work, and only for lines not at wait; ask and files stay.

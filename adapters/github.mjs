@@ -216,6 +216,10 @@ export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = 
       return { commit, version };
     },
     releaseOf,
+    // The paths a pull request changes: a watch's fix that changes a screen waits for the owner's look (src/steps.mjs).
+    async files(number) { return ((await json('pr', 'view', String(number), '--json', 'files'))?.files ?? []).map(f => f.path); },
+    // Start the release workflow on the base branch now: a watch's merged fix that no release holds yet (src/watch.mjs).
+    async startRelease({ workflow = 'release.yml' } = {}) { await gh('workflow', 'run', workflow, ...(baseName ? ['--ref', baseName] : [])); },
     async deleteBranch(branch) {
       try { await gh('api', '-X', 'DELETE', `${api}/git/refs/heads/${branch}`); }
       catch (e) { if (!/reference does not exist|HTTP 422|HTTP 404/i.test(String(e.message))) throw e; }

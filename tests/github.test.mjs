@@ -581,3 +581,11 @@ test('a merged pull request is held by its merge commit and the oldest version t
   assert.equal(await gh([['mergeCommit', { mergeCommit: null }]]).g.mergedIn(12), null);
   assert.equal(await gh([['/tags?', [{ name: 'v2.0.0' }]], ['/compare/', { status: 'behind' }]]).g.releaseOf('c0ffee'), null);
 });
+
+test('a pull request\'s changed paths are read, and the release workflow is started on the base branch', async () => {
+  const { g } = gh([['--json files', { files: [{ path: 'src/a.mjs' }, { path: 'mac/Pane.swift' }] }]]);
+  assert.deepEqual(await g.files(12), ['src/a.mjs', 'mac/Pane.swift']);
+  const based = gh([], { base: 'origin/main' });
+  await based.g.startRelease();
+  assert.ok(based.calls.includes('gh workflow run release.yml --ref main --repo o/r'), based.calls.join('\n'));
+});
