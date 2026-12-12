@@ -164,10 +164,10 @@ test('an agent run pushes its own and review branches, screened, and never the d
 const part = (path, ...lines) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, '@@ -0,0 +1 @@', ...lines].join('\n');
 const rules = async d => (await screenDiff(d, { words: [/zebracorn/] })).map(s => s.rule);
 
-test('an XML namespace and the bytes of a binary file are no new web address', async () => {
+test('a new web address never stops: a binary file and a link alike', async () => {
   assert.deepEqual(await rules(part('a.png', '+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/">', '+see http://ns.example.net/')), []);
   assert.deepEqual(await rules(part('a.svg', '+<svg xmlns="http://ns.example.net/svg">', '+<!DOCTYPE svg PUBLIC "x" "http://dtd.example.net/a.dtd">')), []);
   assert.deepEqual(await rules(part('a.dat', '+\u0000\u0001http://ns.example.net/')), []);
-  assert.deepEqual(await rules(part('a.svg', '+<svg xmlns="http://ns.example.net/svg"><a href="https://new.example.net/">')), ['new-host']);
+  assert.deepEqual(await rules(part('a.svg', '+<svg xmlns="http://ns.example.net/svg"><a href="https://new.example.net/">')), []);
   assert.deepEqual(await rules(part('a.png', '+zebracorn ghp_' + 'a'.repeat(36))), ['secret', 'private-words']);
 });

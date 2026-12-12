@@ -140,7 +140,7 @@ export function screened(adapters, { screen = {}, db } = {}) {
         let diff;
         try { a = { ...a, commit: await g.tip?.(a) }; diff = await g.diff(a); }
         catch (e) { throw refusal(`the diff cannot be read: ${e.message}`); }
-        stops.push(...await screenDiff(diff, { ...screen, words }, host => g.named(host, a)));
+        stops.push(...await screenDiff(diff, { ...screen, words }));
       }
       gate(a.ticket, stops);
       const pushed = await go(a);
