@@ -1,0 +1,172 @@
+// The PostHog watcher (src/posthog-watch.mjs) on recorded PostHog answers: each fault kind of the triage plan becomes one finding
+// with its fingerprint and measure, test events make findings but add nothing to installs and events, and the watcher runs on the
+// engine every 4 hours under the outcome watch, so a look missed while the engine was down raises the missed-look question.
+// All installs, keys and ids here are made up.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { findingsOf, watcherOf, POSTHOG_RUNBOOK, JOB } from '../src/posthog-watch.mjs';
+
+const HOUR = 3_600_000, MIN = 60_000, T0 = Date.UTC(2026, 11, 12, 12);
+const at = ms => new Date(ms).toISOString().replace('T', ' ').replace('Z', '000');
+const H = h => at(T0 - h * HOUR); // h hours before the look
+
+// Recorded answers of the two queries, as PostHog's query API gives them: { columns, results }.
+const FAULT_COLS = ['event', 'at', 'install', 'is_test', 'kind', 'file', 'function', 'connector', 'step', 'mac_version', 'app_version'];
+const USAGE_COLS = ['event', 'at', 'install', 'is_test', 'step', 'engine_up', 'paused', 'ready', 'done', 'slots_used', 'run_median_ms', 'runs', 'done_24h', 'app_version'];
+const fault = (event, h, install, kind, file = null, fn = null, more = {}) => ({ event, at: H(h), install, is_test: null, kind, file, function: fn, connector: null, step: null, mac_version: event === 'engine_fault' ? '0.26.10' : null, app_version: event === 'app_fault' ? '0.26.10' : '0.3.0', ...more });
+const usage = (event, h, install, more = {}) => ({ event, at: H(h), install, is_test: null, step: null, engine_up: null, paused: null, ready: null, done: null, slots_used: null, run_median_ms: null, runs: null, done_24h: null, app_version: '0.26.10', ...more });
+const summary = (h, install, more) => usage('daily_usage', h, install, { engine_up: true, paused: false, ready: 244, slots_used: 0, done: 1266, ...more });
+
+const FAULTS = [
+  // Engine: a cause place, or a place that only detects (src/faults.mjs).
+  fault('engine_fault', 50, 'inst-a', 'crash', 'src/engine.mjs', 'tick'),
+  fault('engine_fault', 49, 'inst-a', 'uncaught', 'src/router.mjs', 'schedule'),
+  fault('engine_fault', 30, 'inst-a', 'loop', 'src/faults.mjs', 'Object.watch'),
+  fault('engine_fault', 29, 'inst-a', 'loop', 'src/faults.mjs', 'Object.watch'), // the same open run, the same day: one sighting
+  fault('engine_fault', 28, 'inst-a', 'loop', 'src/faults.mjs', 'Object.watch'),
+  fault('engine_fault', 2, 'inst-a', 'loop', 'src/faults.mjs', 'Object.watch'), // the next day: a second sighting
+  fault('engine_fault', 20, 'inst-b', 'stuck', 'src/faults.mjs', 'Object.watch'),
+  fault('engine_fault', 19, 'inst-b', 'idle', 'src/faults.mjs', 'here'),
+  fault('engine_fault', 18, 'inst-b', 'slow', 'src/faults.mjs', 'here'),
+  fault('engine_fault', 17, 'inst-b', 'connect', 'adapters/tracker/linear.mjs', 'pull', { connector: 'linear' }),
+  // Mac app.
+  fault('app_fault', 40, 'inst-a', 'crash', 'mac/main.swift', 'AppDelegate.launch'),
+  fault('app_fault', 39, 'inst-a', 'uncaught', 'web/app.js', 'render'),
+  fault('app_fault', 38, 'inst-a', 'shown', 'web/views/status.js', 'pausedHtml'),
+  fault('app_fault', 37, 'inst-b', 'onboarding', 'mac/onboarding.swift', 'Onboarding.stepOpened', { step: 'connect' }),
+  fault('app_fault', 36, 'inst-a', 'slow', 'mac/faults.swift', 'AppFaults.start'),
+  fault('app_fault', 12, 'inst-b', 'slow', 'mac/faults.swift', 'AppFaults.start'),
+  // An engine death no engine report claims (the app opened again after it), and its showDown message: one finding.
+  fault('app_fault', 10, 'inst-b', 'engine_crash', 'mac/main.swift', 'Engine.exited'),
+  fault('app_fault', 10, 'inst-b', 'shown', 'mac/main.swift', 'AppDelegate.showDown'),
+  // An engine death the engine's crash report at its next start claims: it joins that crash's finding.
+  fault('app_fault', 52, 'inst-a', 'engine_crash', 'mac/main.swift', 'Engine.exited'),
+];
+const USAGE = [
+  usage('app_opened', 9, 'inst-b'),
+  // An onboarding loop: 3 welcome steps from one install on one day, finished in time.
+  usage('onboarding_step', 47, 'inst-b', { step: 'welcome' }), usage('onboarding_step', 46.9, 'inst-b', { step: 'welcome' }),
+  usage('onboarding_step', 46.8, 'inst-b', { step: 'welcome' }), usage('onboarding_finished', 46, 'inst-b'),
+  // Setup left unfinished: steps and no onboarding_finished within 24 hours.
+  usage('onboarding_step', 60, 'inst-c', { step: 'welcome' }), usage('onboarding_step', 59, 'inst-c', { step: 'connect' }),
+  // A stall: 3 summaries over 16 hours, ready work, no slot used, 1 ticket done.
+  summary(40, 'inst-a', { done: 1266 }), summary(34, 'inst-a', { done: 1267 }), summary(23.5, 'inst-a', { done: 1267 }),
+  // Slow runs: the middle run took 19 hours, 3 runs, none done.
+  usage('daily_usage', 15, 'inst-b', { engine_up: true, paused: false, slots_used: 0, run_median_ms: 69_635_646, runs: 3, done_24h: 0 }),
+];
+const answer = (cols, rows) => ({ columns: cols, results: rows.map(r => cols.map(c => r[c])) });
+
+// fingerprint: [measure, installs, events]
+const EXPECTED = {
+  'engine_fault:crash:src/engine.mjs#tick': [1, 1, 1],
+  'engine_fault:uncaught:src/router.mjs#schedule': [1, 1, 1],
+  'engine_fault:loop': [2, 1, 4],
+  'engine_fault:stuck': [1, 1, 1],
+  'engine_fault:idle': [1, 1, 1],
+  'engine_fault:slow': [1, 1, 1],
+  'engine_fault:connect:adapters/tracker/linear.mjs#pull:linear': [1, 1, 1],
+  'app_fault:crash:mac/main.swift#AppDelegate.launch': [1, 1, 1],
+  'app_fault:uncaught:web/app.js#render': [1, 1, 1],
+  'app_fault:shown:pausedHtml': [1, 1, 1],
+  'app_fault:onboarding:mac/onboarding.swift#Onboarding.stepOpened:connect': [1, 1, 1],
+  'app_fault:slow': [2, 2, 2],
+  'app_fault:engine-death': [1, 1, 2],
+  'onboarding_step:onboarding-loop': [1, 1, 3],
+  'onboarding_step:onboarding-left': [1, 1, 1],
+  'daily_usage:stall': [1, 1, 3],
+  'daily_usage:slow-runs': [1, 1, 1],
+};
+
+test('recorded PostHog answers turn each fault kind into one finding with the plan\'s fingerprint and measure', () => {
+  const seen = findingsOf(answer(FAULT_COLS, FAULTS).results.map(r => Object.fromEntries(FAULT_COLS.map((c, i) => [c, r[i]]))), USAGE, { now: T0 });
+  assert.deepEqual(seen.map(f => f.fingerprint).sort(), Object.keys(EXPECTED).sort(), 'one finding per fault kind, none more');
+  for (const f of seen) {
+    const [measure, installs, events] = EXPECTED[f.fingerprint];
+    assert.equal(f.measure, measure, `${f.fingerprint} measure`);
+    assert.deepEqual([f.impact.installs, f.impact.events, f.impact.tests], [installs, events, 0], `${f.fingerprint} impact`);
+    assert.match(f.detail, /^Fix: /m, `${f.fingerprint} says how a fix is proposed`);
+  }
+  const by = Object.fromEntries(seen.map(f => [f.fingerprint, f]));
+  assert.equal(by['engine_fault:crash:src/engine.mjs#tick'].state, '0.26.10', 'an engine fault takes the Mac app version');
+  assert.match(by['engine_fault:crash:src/engine.mjs#tick'].detail, /Fix: change tick in src\/engine\.mjs/);
+  assert.match(by['engine_fault:crash:src/engine.mjs#tick'].detail, /explains 1 engine stop/, 'the claimed engine death joins the crash');
+  assert.match(by['engine_fault:loop'].detail, /no cause place/, 'a place that only detects is an evidence finding');
+});
+
+test('test events make the same findings but add 0 to installs and events', () => {
+  const tests = FAULTS.map(r => ({ ...r, is_test: true })), testUsage = USAGE.map(r => ({ ...r, is_test: 'true' }));
+  const seen = findingsOf(tests, testUsage, { now: T0 });
+  assert.deepEqual(seen.map(f => f.fingerprint).sort(), Object.keys(EXPECTED).sort(), 'every kind is still found');
+  for (const f of seen) {
+    assert.equal(f.impact.installs, 0, `${f.fingerprint} installs`);
+    assert.equal(f.impact.events, 0, `${f.fingerprint} events`);
+    assert.equal(f.measure, 0, `${f.fingerprint} measure`);
+    assert.ok(f.impact.tests > 0, `${f.fingerprint} counts its test events apart`);
+  }
+  // Mixed: one real and one test report of the same fault count the real one only.
+  const mixed = findingsOf([FAULTS[0], { ...FAULTS[0], install: 'inst-t', is_test: true }], [], { now: T0 });
+  assert.deepEqual(mixed.map(f => [f.measure, f.impact.installs, f.impact.events, f.impact.tests]), [[1, 1, 1, 1]]);
+});
+
+test('the watcher ticket names its vault item, its fix outcome and its 4-hour looks', () => {
+  assert.deepEqual(watcherOf('Goal\nVault item: Vault / Some item (US)\nFix outcome: F-12\nLook every: 4 hours\n'),
+    { vault: 'Vault', item: 'Some item (US)', fixOutcome: 'F-12', lookMinutes: 240 });
+  assert.equal(watcherOf('Vault item: V / I').lookMinutes, 240, '4 hours when not given');
+  assert.throws(() => watcherOf('no item'), /Vault item/);
+});
+
+// A watcher W on the engine, its fix outcome F, PostHog answering from the recordings.
+function install() {
+  const clock = { now: T0 };
+  const db = open(':memory:', { now: () => clock.now });
+  const calls = [], reads = [];
+  const fetch = async (url, opts) => {
+    calls.push({ url, auth: opts.headers.authorization, query: JSON.parse(opts.body).query.query });
+    if (clock.down) throw new Error('offline');
+    const q = JSON.parse(opts.body).query.query;
+    return { ok: true, status: 200, json: async () => (q.includes("'engine_fault'") ? answer(FAULT_COLS, FAULTS) : answer(USAGE_COLS, USAGE)) };
+  };
+  let n = 0;
+  const tracker = { name: 'fake', create: async t => ({ id: `N-${++n}`, title: t.title, body: t.body, parent: t.parent, blockers: [], job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) }) };
+  const agent = { run: async () => ({ status: 'done', result: 'met', verdict: 'met', lines: [{ line: 1, result: 'met' }] }),
+    secrets: async list => { reads.push(list); return { POSTHOG_READ_KEY: 'made-up-read-key', POSTHOG_PROJECT_ID: '424242' }; } };
+  const adapters = { agent, tracker, fetch };
+  const engine = () => { const { code, waits } = builtins(adapters); return createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { [JOB]: POSTHOG_RUNBOOK }, code, waits, adapters }); };
+  db.upsertTicket({ id: 'F', source: 's', job: 'review', intent: 'open', title: 'Fix what PostHog finds', body: 'Fix\n\n## Done when\n- Each picked finding is fixed' });
+  db.upsertTicket({ id: 'W', source: 's', job: JOB, intent: 'open', title: 'Watch PostHog',
+    body: 'Watch PostHog.\nVault item: Vault / Analytics item\nFix outcome: F\nLook every: 4 hours\n\n## Done when\n- No fault is seen for 30 days' });
+  const pass = async (c, k = 4) => { for (let i = 0; i < k; i++) { await c.tick(); await c.settle(); } };
+  return { db, clock, calls, reads, engine, pass };
+}
+
+test('the watcher looks on the engine, keeps one finding per kind, names its fix outcome and looks again in 4 hours', async () => {
+  const { db, calls, reads, engine, pass } = install();
+  await pass(engine());
+  assert.deepEqual(reads[0].map(s => [s.vault, s.item, s.field]), [['Vault', 'Analytics item', 'read key'], ['Vault', 'Analytics item', 'project id']], 'it reads only the item it names');
+  assert.equal(calls.length, 2, 'two queries a look');
+  assert.equal(calls[0].url, 'https://us.posthog.com/api/projects/424242/query/');
+  assert.equal(calls[0].auth, 'Bearer made-up-read-key');
+  assert.equal(db.runsOf('W').at(-1).state, 'done');
+  assert.deepEqual(db.findings('W').map(f => f.fingerprint).sort(), Object.keys(EXPECTED).sort());
+  assert.equal(db.lines('W')[0].state, 'wait');
+  assert.equal(db.lines('W')[0].next, T0 + 240 * MIN, 'the next look is 4 hours out');
+  assert.equal(db.children('F').filter(t => t.kind === 'gate').length, Object.keys(EXPECTED).length, 'each new finding is asked under the fix outcome');
+});
+
+test('a look missed while the engine was down raises one board question naming the watcher, 4 hours past the missed look', async () => {
+  const { db, clock, engine, pass } = install();
+  await pass(engine());
+  clock.down = true; // PostHog cannot be reached from here on, and the engine stops
+  clock.now = T0 + 240 * MIN + 240 * MIN; // the look due at +4 h was missed; 4 hours past it
+  const c = engine();
+  await c.tick();
+  assert.equal(db.entries('W', 'question').length, 0, 'not yet: exactly one interval late');
+  clock.now += MIN;
+  await c.tick();
+  const q = db.entries('W', 'question');
+  assert.equal(q.length, 1, 'one question');
+  assert.match(q[0].body.text, /Watcher W has had no good look since 2026-12-12 12:00 UTC/);
+});
