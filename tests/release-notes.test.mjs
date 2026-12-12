@@ -2,10 +2,11 @@
 // put at the top of the release text, and added on top of the one notes feed. A patch release adds nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { buildRelease, appNotes, REWRITES } from '../scripts/release-notes.mjs';
+import { existsSync, readFileSync } from 'node:fs';
+import { buildRelease, appNotes, rewritten, REWRITES } from '../scripts/release-notes.mjs';
 import { titleFaults, noteFaults, DEVELOPER } from '../scripts/plain-note.mjs';
 import { validate, SCHEMAS } from '../src/schema.mjs';
+import { currentNote } from '../src/update.mjs';
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 const pulls = [
@@ -186,3 +187,38 @@ test('every rewrite matches an entry of a published feed or a recorded app note,
   for (const r of REWRITES) assert.ok(lines.includes(`${r.app === undefined ? r.version : `app ${r.app}`} ${r.line}`), `${r.version ?? r.app} "${r.line}"`);
   assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.29.6', date: '2026-12-13', feed: next }).feed, next, 'a feed already rewritten is carried as it is');
 });
+
+// The five benchmark notes of 0.12 to 0.20 (docs/design/illustrations/notes.json): a rewrite gives each its drawn picture
+// and walkthrough steps, and the release uploads each picture as its own asset.
+const bench = JSON.parse(read('docs/design/illustrations/notes.json'));
+
+test('a rewrite can set a picture and steps, and the entry gains both, its picture uploaded as a release asset', () => {
+  const steps = [{ target: '#x', text: 'Open it.', until: 'click' }];
+  const rewrites = [{ version: '0.4.0', line: 'Older power', picture: 'docs/design/illustrations/jira.svg', steps }];
+  assert.deepEqual(rewritten(currentNote(old.entries[0]), rewrites),
+    { version: '0.4.0', date: '2026-12-09', title: 'Use older power', sentence: 'Older power', picture: 'docs/design/illustrations/jira.svg', steps });
+  const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', feed: old, rewrites });
+  assert.deepEqual(r.feed.entries[0], { ...carried[0], picture: 'https://github.com/o/r/releases/download/v0.5.0/note-0.4.0-jira.svg', steps });
+  assert.deepEqual(r.assets, [{ path: 'docs/design/illustrations/jira.svg', name: 'note-0.4.0-jira.svg' }]);
+  assert.deepEqual(validate('notes', r.feed), []);
+});
+
+for (const version of ['0.32.0', '0.31.1'])
+  test(`the ${version} release from the v0.31.0 feed gives the five benchmark notes of 0.12 to 0.20 their SVG picture and steps, each an uploaded asset`, () => {
+    const r = buildRelease({ repo: 'o/r', version, date: '2026-12-12', feed: published31, exists: existsSync });
+    assert.deepEqual(validate('notes', r.feed), []);
+    const drawn = r.feed.entries.filter(e => atLeast(e.version, '0.12.0') && !atLeast(e.version, '0.21.0') && e.picture);
+    assert.deepEqual(drawn.map(e => e.version), ['0.18.0', '0.18.0', '0.15.0', '0.13.0', '0.12.0']);
+    for (const e of drawn) {
+      const file = /\/note-[\d.]+-([\w-]+\.svg)$/.exec(e.picture)?.[1];
+      assert.ok(e.picture.startsWith(`https://github.com/o/r/releases/download/v${version}/note-${e.version}-`), e.picture);
+      const b = bench.find(n => n.picture === file);
+      assert.ok(b, `${e.title}: ${e.picture} is a benchmark picture`);
+      assert.deepEqual(e.steps, b.steps, `${e.title} walks the benchmark steps`);
+      const asset = r.assets.find(a => e.picture.endsWith(`/${a.name}`));
+      assert.deepEqual(asset, { path: `docs/design/illustrations/${file}`, name: `note-${e.version}-${file}` });
+      assert.ok(existsSync(new URL(`../${asset.path}`, import.meta.url)), asset.path);
+    }
+    assert.deepEqual(r.assets.length, 5);
+    assert.deepEqual(new Set(drawn.map(e => e.picture.split('/').pop().replace(/^note-[\d.]+-/, ''))), new Set(bench.map(n => n.picture)));
+  });
