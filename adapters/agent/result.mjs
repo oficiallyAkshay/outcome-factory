@@ -35,6 +35,12 @@ export function parseResult(text) {
   const r = parseObject(body) ?? parseObject(rest) ?? parseObject(rest.replace(/\r?\n/g, '\\n')) ?? parseObject(rest.replace(/\r?\n/g, ' '));
   if (r === undefined) throw new Error(`RESULT line starts with { but is not valid JSON: ${body.slice(0, 200)}`);
   const kept = Object.fromEntries(Object.entries(r).filter(([k]) => k in SCHEMAS.result.properties));
+  // A list of texts given as one text is that list with one item: OSS-2579 asked the owner "This keeps breaking" for
+  // "lessons": "..." (2026-12-12). An empty text is no item.
+  for (const [k, v] of Object.entries(kept)) {
+    const p = SCHEMAS.result.properties[k];
+    if (typeof v === 'string' && p?.type === 'array' && p.items?.type === 'string') kept[k] = v.trim() ? [v] : [];
+  }
   assertValid('result', kept);
   return { ...kept, result: kept.result ?? '' };
 }
