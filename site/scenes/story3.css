@@ -165,3 +165,10 @@
 .v3demo .story .qnode .opw .ot .why { margin: 6px 0 2px 0; }
 
 .v3demo .story .onode .port { display: none; }
+
+/* Demo steps are real buttons: they keep their look and take the keyboard. */
+.v3demo .story button.cstart, .v3demo .story button.idea, .v3demo .story button.qadd { font-family: inherit; line-height: inherit; }
+.v3demo .story button.cstart { border: 0; }
+.v3demo .story .qadd-card button.idea { width: 100%; text-align: left; background: transparent; }
+.v3demo .story .qadd-card button.idea.pick { background: var(--acc-wash); }
+.v3demo .story .qadd-card button.qadd { border: 0; }
