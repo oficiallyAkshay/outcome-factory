@@ -507,3 +507,10 @@ test('a RESULT object broken over several lines, or with a raw line break in a s
   assert.match(parseResult(raw).result, /first line\nsecond line/);
   assert.throws(() => parseResult('RESULT: {"status":"done","result":'), /not valid JSON/);
 });
+
+test('a list of texts given as one text is read as a list of one', () => {
+  const r = parseResult('RESULT: {"status":"done","result":"ok","lessons":"Run the build before the tests.","commands":""}');
+  assert.deepEqual(r.lessons, ['Run the build before the tests.']);
+  assert.deepEqual(r.commands, []);
+  assert.throws(() => parseResult('RESULT: {"status":"done","lessons":7}'), /lessons/);
+});
