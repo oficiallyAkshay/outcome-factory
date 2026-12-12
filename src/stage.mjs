@@ -73,7 +73,8 @@ export function stageFacts(raw, ids = null) {
       r.end_reason='keep_open' keepOpen, r.end_reason='withdrawn' withdrawn
     FROM runs r WHERE r.rowid IN (SELECT max(rowid) FROM runs WHERE state IN ('done','failed','cancelled') AND job IS NOT 'report' ${only} GROUP BY ticket)`).all(...args))
     of(r.ticket).last = { ...r, keepOpen: !!r.keepOpen, withdrawn: !!r.withdrawn };
-  for (const q of openQuestionRows(raw, ids)) of(q.ticket).asked = true;
+  // A watcher's missed-look alarm (src/watch.mjs) holds no work: its looks go on, and a good one closes it.
+  for (const q of openQuestionRows(raw, ids)) if (!JSON.parse(q.body)?.missed) of(q.ticket).asked = true;
   return facts;
 }
 

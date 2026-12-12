@@ -10,7 +10,7 @@ import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns } from './router.mjs';
-import { watchDue } from './watch.mjs';
+import { watchDue, holdsWork, missedLooks, missedDue } from './watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, settleClosedAsks } from './questions.mjs';
@@ -383,6 +383,8 @@ export function createController(db, cfg) {
     try { keyLines(db, { parentJob: adapters.tracker?.parentJob }); await bound(sendKeys(db, adapters.tracker)); } catch (e) { log(`line keys not written: ${e.message ?? e}`); }
     if (stopping) return 0;
     if (db.now() < pausedUntil()) return 0;
+    // A watcher whose look is missed, also while the engine was down (the first tick is at start), asks the owner once per gap.
+    try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy })); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
     db.setCapacityUntil(null);
     const wall = db.now(), m = mono();
     if (lastWall != null && (wall - lastWall) - (m - lastMono) > clockJump) {
@@ -438,7 +440,7 @@ export function createController(db, cfg) {
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it
     const dead = new Map(); // run id -> [ticket, why]: a run to go on that no plan will ever pick
     for (const r of db.runsIn('waiting')) {
-      if (db.openQuestion(r.ticket) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
+      if (holdsWork(db, r.ticket) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       if (held?.output?.kind === 'transient') outage = true;
       // No step left to wait on (a redo after failed checks): the run goes back to agent work, which needs a slot.
@@ -574,10 +576,13 @@ export function createController(db, cfg) {
     // A watched outcome's next look (src/watch.mjs) starts a review with no event to wake the loop.
     const watch = paused || idle ? null : watchDue(db);
     if (watch != null) at.push(watch);
+    // A watcher's look that counts as missed raises its alarm on this timer (src/watch.mjs), with no event to wake the loop.
+    const missed = paused || idle ? null : missedDue(db, now, { ...DEFAULT_POLICY, ...policy });
+    if (missed != null) at.push(missed);
     let wanted;
     const moves = mover();
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
-      if (db.openQuestion(r.ticket) || !moves(r)) continue;
+      if (holdsWork(db, r.ticket) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
       if (!held && !(wanted ??= new Set(ideal(db, inMode('live')).map(p => p.ticket.id))).has(r.ticket)) continue;
       if (waitsOnJoin(db, held?.output)) continue;

@@ -3,7 +3,7 @@
 // that a pool runs, which runs in that pool. Inside a lane, free slots go by outcome order; one outcome waits on
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
 import { modeOf } from './lanes.mjs';
-import { watchHold } from './watch.mjs';
+import { watchHold, holdsWork } from './watch.mjs';
 import { signOf } from './sign.mjs';
 
 export { signOf };
@@ -80,7 +80,7 @@ export function holdReason(db, t, ctx) {
   // A child that reads Done but has an open question is open work: the tracker showing back a Done the engine pushed before it took
   // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
   // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
-  const asked = id => (ctx ? ctx.asked.has(id) : db.openQuestion(id) !== null);
+  const asked = id => (ctx ? ctx.asked.has(id) : holdsWork(db, id));
   const n = kids.filter(k => openKid(k, asked)).length;
   if (n && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}`, n };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
@@ -280,7 +280,7 @@ function planState(db, L, { fresh = false } = {}) {
   const inc = new Set(fresh ? [...working, ...db.runsIn('interrupted', 'waiting').filter(r => r.state === 'interrupted' || !db.waitingStep(r.id))].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)) : []);
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
-  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.openQuestionIds()), watched: db.watched(), signs: new Map() };
+  const ctx = { byId: new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), signs: new Map() };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.kids = new Map();
@@ -329,7 +329,7 @@ export function explainer(db, L, { paused = false } = {}) {
       const back = db.runsOf(t.id).some(r => r.state === 'waiting' && !db.waitingStep(r.id)) && !db.runsOf(t.id).some(r => r.state === 'running');
       return back ? `not running: ${holdReason(db, { ...t, stage: 'ready' })?.text ?? 'waits for a free slot to go on'}` : 'running now';
     }
-    if (db.openQuestion(t.id)) return 'Waits for your answer';
+    if (holdsWork(db, t.id)) return 'Waits for your answer';
     const hold = holdReason(db, t);
     if (hold && hold.code !== 'blocked') return hold.text;
     const cycle = cycleOf(byId ??= new Map(db.tickets().map(x => [x.id, x])), t.id);

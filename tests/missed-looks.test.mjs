@@ -1,0 +1,137 @@
+// The missed-look alarm of the outcome watch (src/watch.mjs): when a watcher's look is late by more than one look interval, because
+// no look started (the engine was down) or its looks keep failing, the engine asks one question on the watcher that names it and its
+// last good look. It asks once per gap, holds no look, and the next good look closes it.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { missedLooks } from '../src/watch.mjs';
+import { explainer } from '../src/router.mjs';
+import { layoutOf } from '../src/lanes.mjs';
+
+const REVIEW = { id: 'review', steps: [
+  { id: 'children', kind: 'code', run: 'outcome.children' },
+  { id: 'review', kind: 'agent', index: '/review.md', retries: 1 },
+  { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
+const LANES = [{ id: 'l', catchAll: true, slots: 2 }];
+const MIN = 60_000, T0 = Date.UTC(2026, 11, 10, 12);
+const LAST = '2026-12-10 12:00 UTC';
+
+const wait = next => ({ status: 'done', result: 'watching', verdict: 'wait', lines: [{ line: 1, result: 'wait', next, value: '1 of 4', method: 'count the lines by state' }] });
+
+// A watcher on a clock the test moves; `look` gives each look's answer (or throws), and a new controller is a new engine start.
+function install() {
+  const clock = { now: T0 };
+  const db = open(':memory:', { now: () => clock.now });
+  const state = { look: () => wait(60) };
+  const adapters = { agent: { run: async () => state.look() }, tracker: { name: 'fake', create: async () => { throw new Error('no filing'); } } };
+  const engine = () => { const { code, waits } = builtins(adapters); return createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW }, code, waits, adapters }); };
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: 'Goal\n\n## Done when\n- Outcome G-7 meets all its lines' });
+  const questions = () => db.entries('G', 'question');
+  const pass = async (c, n = 4) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } };
+  return { db, clock, state, engine, questions, pass };
+}
+
+test('a look overdue by more than one interval raises exactly one question naming the watcher and its last look', async () => {
+  const { db, clock, engine, questions, pass } = install();
+  const c = engine();
+  await pass(c);
+  assert.equal(db.lines('G')[0].next, T0 + 60 * MIN, 'the first look set the next one, one interval out');
+  assert.equal(c.nextDue(), 60 * MIN, 'the timer wakes for the next look first');
+  clock.now = T0 + 120 * MIN; // the next look is overdue by exactly one interval: no alarm yet
+  assert.equal(await missedLooks(db), 0);
+  assert.equal(questions().length, 0);
+  clock.now = T0 + 121 * MIN;
+  assert.equal(await missedLooks(db), 1, 'overdue by more than one interval');
+  assert.equal(await missedLooks(db), 0, 'a second check in the same gap asks nothing');
+  clock.now = T0 + 300 * MIN;
+  assert.equal(await missedLooks(db), 0, 'nor a later one');
+  const q = questions();
+  assert.equal(q.length, 1, 'exactly one question');
+  assert.match(q[0].body.text, /Watcher G/);
+  assert.match(q[0].body.text, new RegExp(LAST));
+  assert.match(q[0].body.body, /no look has started/);
+  assert.equal(db.openQuestion('G').round, 1);
+  assert.equal(db.ticket('G').stage, 'ready', 'the alarm holds no look');
+  assert.notEqual(explainer(db, layoutOf(LANES, 2, []))(db.ticket('G')), 'Waits for your answer', 'the board does not read it as waiting for him');
+});
+
+test('the timer wakes for the alarm and one tick raises it', async () => {
+  const { db, clock, state, engine, questions, pass } = install();
+  const c = engine();
+  await pass(c);
+  // Every look from here hangs: it never ends, so no good look comes.
+  state.look = () => new Promise(() => {});
+  clock.now = T0 + 60 * MIN;
+  await c.tick();
+  assert.equal(c.nextDue(), 60 * MIN + 1, 'the next deadline is the alarm, one interval after the look fell due');
+  clock.now = T0 + 121 * MIN;
+  await c.tick();
+  assert.equal(questions().length, 1);
+  assert.match(questions()[0].body.text, /Watcher G has had no good look since 2026-12-10 12:00 UTC/);
+  await c.tick();
+  assert.equal(questions().length, 1, 'once per gap, not once per check');
+});
+
+test('at engine start a last look older than two intervals raises the same alarm, and the good look that follows closes it', async () => {
+  const { db, clock, engine, questions, pass } = install();
+  await pass(engine());
+  // The engine was down past two intervals; a new controller is the engine starting again.
+  clock.now = T0 + 150 * MIN;
+  const c = engine();
+  await c.tick();
+  const q = questions();
+  assert.equal(q.length, 1, 'the first tick at start raises it');
+  assert.match(q[0].body.text, /Watcher G has had no good look since 2026-12-10 12:00 UTC/);
+  assert.equal(q[0].body.missed, T0);
+  await c.settle();
+  await pass(c);
+  assert.equal(db.runsOf('G').length, 2, 'the look ran with the alarm open');
+  assert.equal(db.openQuestion('G'), null, 'the good look closed the alarm');
+  assert.equal(questions().length, 1);
+});
+
+test('looks that keep failing for more than one interval raise the alarm, and a good look clears it', async () => {
+  const { db, clock, state, engine, questions, pass } = install();
+  const c = engine();
+  await pass(c);
+  // From the next look on, the agent is down: each look fails and waits to try again a minute later.
+  state.look = () => { throw Object.assign(new Error('the agent service is down'), { retryAt: clock.now + MIN }); };
+  clock.now = T0 + 60 * MIN;
+  await pass(c);
+  assert.equal(db.runsOf('G').length, 2, 'the look started');
+  assert.equal(db.runsOf('G')[1].state, 'waiting', 'and fails, waiting to try again');
+  for (const m of [90, 120]) { clock.now = T0 + m * MIN; await pass(c); }
+  assert.equal(questions().length, 0, 'failing for one interval is not yet an alarm');
+  clock.now = T0 + 122 * MIN;
+  await pass(c);
+  const q = questions();
+  assert.equal(q.length, 1, 'failing for more than one interval raises it');
+  assert.match(q[0].body.text, /Watcher G has had no good look since 2026-12-10 12:00 UTC/);
+  assert.match(q[0].body.body, /its looks since then have failed/);
+  clock.now = T0 + 130 * MIN;
+  await pass(c);
+  assert.equal(questions().length, 1, 'still one question while the looks fail');
+  assert.equal(db.runsOf('G')[1].state, 'waiting', 'the alarm does not stop the failing look from trying again');
+  // The agent is back: the next try is a good look, and it clears the alarm.
+  state.look = () => wait(60);
+  clock.now = T0 + 132 * MIN;
+  await pass(c);
+  assert.equal(db.runsOf('G')[1].state, 'done', 'the look succeeded');
+  assert.equal(db.openQuestion('G'), null, 'the good look cleared the alarm');
+  assert.equal(db.ticket('G').stage, 'ready');
+});
+
+test('another question on the watcher replaces an open alarm', async () => {
+  const { db, clock, engine, questions, pass } = install();
+  await pass(engine());
+  clock.now = T0 + 121 * MIN;
+  await missedLooks(db);
+  const { ask } = await import('../src/questions.mjs');
+  const round = ask(db, 'G', { text: 'Is the billing fixed?', choices: [{ label: 'Billing fixed', description: 'Work starts again.' }], suggestion: 'Fix it', evidence: 'refused', quoted: true });
+  assert.equal(round, 2, 'a new question, not the alarm round');
+  assert.equal(db.openQuestion('G').round, 2);
+  assert.equal(questions().length, 2);
+  assert.equal(await missedLooks(db), 0, 'the same gap is not asked again');
+});
