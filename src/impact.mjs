@@ -15,9 +15,21 @@ async function getJson(fetchFn, url, signal) {
   return r.json();
 }
 
-// npm: metric downloads (default; the from..to days, else the last week) or version (the latest).
+// What each source kind can read again: its metrics, the first one the default when a measure names none. schemas/report.json
+// allows exactly these (a test holds the two equal), so the engine never saves a measure it cannot read again.
+export const READS = {
+  npm: ['downloads', 'version', 'distTags'],
+  github: ['stars', 'forks', 'releases', 'mergedPullRequests'],
+  runlog: ['runs', 'done', 'failed', 'minutes'],
+  engine: ['children', 'done', 'stopped', 'open'],
+};
+
+// npm: metric downloads (default; the from..to days, else the last week), version (the latest), or distTags (the count of
+// dist-tags other than latest).
 export const npmReader = (fetchFn = fetch) => async ({ ref, metric = 'downloads', from, to }, { signal } = {}) => {
-  if (metric === 'version') return need((await getJson(fetchFn, `https://registry.npmjs.org/${ref.replace('/', '%2f')}/latest`, signal)).version, 'version');
+  const pkg = ref.replace('/', '%2f');
+  if (metric === 'version') return need((await getJson(fetchFn, `https://registry.npmjs.org/${pkg}/latest`, signal)).version, 'version');
+  if (metric === 'distTags') return Object.keys(need(await getJson(fetchFn, `https://registry.npmjs.org/-/package/${pkg}/dist-tags`, signal), 'dist-tags')).filter(t => t !== 'latest').length;
   if (metric !== 'downloads') throw new Error(`npm has no metric ${metric}`);
   const span = from ? `${day(from)}:${day(to ?? new Date().toISOString())}` : 'last-week';
   return need((await getJson(fetchFn, `https://api.npmjs.org/downloads/point/${span}/${ref}`, signal)).downloads, 'downloads');
@@ -59,7 +71,18 @@ export const runlogReader = db => async ({ ref, metric = 'runs', from, to }) => 
   throw new Error(`the run log has no metric ${metric}`);
 };
 
-export const liveReaders = ({ db, fetchFn = fetch, run = exec } = {}) => ({ npm: npmReader(fetchFn), github: githubReader(run), runlog: runlogReader(db) });
+// The engine's own tickets: the child tickets of ticket `ref`, counted from the database. metric children (default: all of
+// them), done, stopped, or open (neither done nor stopped).
+export const engineReader = db => async ({ ref, metric = 'children' }) => {
+  if (!db.ticket(ref)) throw new Error(`the engine has no ticket ${ref}`);
+  const kids = db.children(ref);
+  if (metric === 'children') return kids.length;
+  if (metric === 'done' || metric === 'stopped') return kids.filter(k => k.stage === metric).length;
+  if (metric === 'open') return kids.filter(k => k.stage !== 'done' && k.stage !== 'stopped').length;
+  throw new Error(`the engine has no metric ${metric}`);
+};
+
+export const liveReaders = ({ db, fetchFn = fetch, run = exec } = {}) => ({ npm: npmReader(fetchFn), github: githubReader(run), runlog: runlogReader(db), engine: engineReader(db) });
 
 // The report with every impact measure read now, all sources at once. A measure whose source kind has no reader
 // keeps its saved value and is marked stale, so the owner sees it was not read again.
