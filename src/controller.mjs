@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork } from './router.mjs';
+import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone } from './router.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings } from './watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -246,7 +246,8 @@ export function createController(db, cfg) {
   // Running work matches the owner's order at once: a build a fresh plan does not pick (its outcome must now wait on a
   // blocker, or work placed higher takes its slot) is withdrawn. Its worktree keeps its commits, its ticket is ready again,
   // and its next run carries on from that branch. The tracker stopping the ticket stops it for good. Kept: a run with a pull
-  // request (it merges), and an outcome's own run while only its open children hold it. A waiting run holds no slot.
+  // request (it merges), an outcome's own run while only its open children hold it, and a run whose agent work is over (agentDone).
+  // A waiting run holds no slot.
   function withdraw() {
     const keep = new Set(ideal(db, inMode('live')).map(p => p.ticket.id));
     const checking = checkingRuns(db);
@@ -255,7 +256,7 @@ export function createController(db, cfg) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null) || keep.has(t.id)) continue;
       const own = r.job === FILING_JOB || r.job === REPORT_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
-      if (moves(r) && (db.pr(r.id) !== null || own)) continue;
+      if (moves(r) && (db.pr(r.id) !== null || own || agentDone(db, r))) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn' })) continue;
