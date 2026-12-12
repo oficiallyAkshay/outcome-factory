@@ -122,9 +122,20 @@ const asText = x => {
   return all.length ? all.join(': ') : x;
 };
 const mendList = (o, k) => { if (o && Array.isArray(o[k])) o[k] = o[k].map(asText); };
+// Shape slips that lose nothing when mended, each sent back at least once in a day (2026-12-12): a pull request's `merged` given as
+// true or false (it is a time; the flag says nothing the list does not), a changed file or a repository given as a bare text, and
+// a timeline item that names its `event` with no `text`.
+const mendShapes = r => {
+  const c = r?.changed;
+  for (const p of Array.isArray(c?.pullRequests) ? c.pullRequests : []) if (p && typeof p.merged === 'boolean') delete p.merged;
+  if (c && Array.isArray(c.files)) c.files = c.files.map(f => (typeof f === 'string' && f.trim() ? { path: f.trim(), what: 'Changed.' } : f));
+  if (Array.isArray(r?.repos)) r.repos = r.repos.map(x => (typeof x === 'string' && x.trim() ? { name: x.trim(), what: x.trim() } : x));
+  for (const t of Array.isArray(r?.timeline) ? r.timeline : []) if (t && t.text == null && typeof t.event === 'string') { t.text = t.event; delete t.event; }
+};
 export function mendTexts(r) {
   mendList(r, 'done'); mendList(r, 'left');
   for (const l of Array.isArray(r?.lines) ? r.lines : []) mendList(l, 'changes');
+  mendShapes(r);
   return r;
 }
 
