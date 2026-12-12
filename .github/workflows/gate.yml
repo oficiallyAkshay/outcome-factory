@@ -40,9 +40,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { ref: '${{ github.event.pull_request.base.sha }}' }
+      # The latest notes feed, so a title it already holds is refused; no release or no feed yet checks against none.
+      - run: curl -fsSL -o "$RUNNER_TEMP/notes.json" "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/notes.json" || echo "no notes feed yet"
       - run: if [ -f scripts/pr-kind.mjs ]; then node scripts/pr-kind.mjs; else echo "the base has no kind check yet"; fi
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
+          NOTES_FEED: ${{ runner.temp }}/notes.json
   # One stable check name for branch rules and auto-merge, whatever the matrix holds.
   gate:
     if: always()

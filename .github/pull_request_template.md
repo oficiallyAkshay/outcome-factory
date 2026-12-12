@@ -8,9 +8,12 @@ Kind: fix
 
 <!-- A feature also needs its note (the release reads it from here); a fix needs nothing. Write the lines without the
 comment marks:
-Note: <the new power, in one plain sentence: docs/plain-writing.md and docs/design/illustrations.md>
+Title: <2 to 6 words on what the user can now do>
+Note: <one plain sentence on what the user can now do: docs/plain-writing.md and docs/design/illustrations.md>
 Motion: <a .gif, .mp4, .webm or .mov of it working, committed under .github/notes/ or a link>
 or, when the motion failed:
 Still: <a .png, .jpg or .webp of it>
 Motion failed: <the reason>
+or, for a change only a developer feels (it stays in docs/changelog.md):
+No note: <why>
 -->
