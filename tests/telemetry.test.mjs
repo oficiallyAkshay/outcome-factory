@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ALLOWLIST, buildEvent, readConsent, send } from '../src/telemetry.mjs';
+import { ALLOWLIST, buildEvent, consentFile, readConsent, send } from '../src/telemetry.mjs';
 
 const ID = '3f1c2a9e-6b7d-4c1e-9a2f-0e8d7c6b5a41';
 const opts = { installId: ID, version: '0.3.0', os: '22.13.0', isTest: true };
@@ -98,4 +98,13 @@ test('with usage on, the event goes to PostHog with the install id from the cons
   assert.equal((await send('run_failed', {}, { consentFile: file, key: '', fetch: none })).sent, 0, 'no key, no send');
   assert.equal(none.calls.length, 0);
   await assert.rejects(send('run_failed', { title: 'x' }, { consentFile: file, key: 'phc_test', fetch: fakeFetch() }), /not on the telemetry allowlist/);
+});
+
+test('a PostHog fault or refusal is reported, never thrown, and the default consent file sits in the engine home', async () => {
+  const file = consent('on2.json', JSON.stringify({ usage: true, install_id: ID }));
+  const down = async () => { throw new Error('offline'); };
+  assert.deepEqual(await send('engine_started', {}, { consentFile: file, key: 'phc_test', fetch: down }), { sent: 0, error: 'offline' });
+  const no = async () => ({ ok: false, status: 401 });
+  assert.equal((await send('engine_started', {}, { consentFile: file, key: 'phc_test', fetch: no })).error, 'PostHog answered 401');
+  assert.equal(consentFile('/h'), join('/h', 'consent.json'));
 });
