@@ -1,0 +1,16 @@
+{
+  "about": "The PostHog watcher (src/posthog-watch.mjs): how far back each look reads, how often it looks, and the limits of the kinds it derives from usage events. Places that only detect, time or catch a fault are no cause place: a report from one is an evidence finding.",
+  "host": "https://us.posthog.com",
+  "days": 7,
+  "lookMinutes": 240,
+  "fields": { "key": "read key", "project": "project id" },
+  "detectOnly": [
+    { "file": "src/faults.mjs", "summary": "the fault code itself: the loop, stuck, idle and slow detectors" },
+    { "file": "bin/of.mjs", "function": "serve", "summary": "the uncaught handlers and the tick timer of the engine" },
+    { "file": "mac/faults.swift", "summary": "the Mac app's fault code: the main-thread timer and the crash marker" }
+  ],
+  "onboardingLoop": { "welcomes": 3, "summary": "This many welcome steps from one install on one UTC day." },
+  "onboardingLeft": { "hours": 24, "summary": "Setup steps with no onboarding_finished within this many hours of the first step." },
+  "stall": { "summaries": 3, "hours": 12, "doneUpBy": 1, "summary": "This many daily summaries in a row over this many hours: engine up, not paused, ready work, no slot used, done up by at most doneUpBy." },
+  "slowRuns": { "medianMinutes": 60, "runs": 3, "summary": "A daily summary whose middle run is over this many minutes, of at least this many runs, with no ticket done in 24 hours." }
+}

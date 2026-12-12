@@ -118,6 +118,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     name: preset,
     branchPrefix,
     limitMs,
+    // A code step's own vault read (the PostHog watcher): the same guard as an agent step's `secrets`, and the values are masked.
+    secrets: list => secretEnv(list, { vaults: cfg.secretVaults ?? [], reader: secretReader }),
     async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], lessons = [], merges = [], signal }) {
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches. Only this session's git sees it.
