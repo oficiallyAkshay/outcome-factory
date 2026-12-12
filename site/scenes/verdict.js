@@ -150,12 +150,12 @@
       S.words[0] = 'Passed'; n.setLine(0, 'met'); evShow(0, 'met', 'Evidence.', ST.ev1);
       if (!await Z(1800)) return;
       // line 2: not passed, and why
-      evHide(); n.setReviewStep('Reading line 2'); scanTo(1); bc('Line two.');
+      evHide(); n.setReviewStep('Reading line 2'); scanTo(1); bc('Line two has a gap.');
       if (!await Z(850)) return;
       S.words[1] = 'Not passed'; S.sync(); evShow(1, 'gap', 'Why.', ST.why2);
       if (!await Z(1900)) return;
       // line 3: not passed, and why
-      evHide(); n.setReviewStep('Reading line 3'); scanTo(2); bc('Line three.');
+      evHide(); n.setReviewStep('Reading line 3'); scanTo(2); bc('So does line three.');
       if (!await Z(850)) return;
       S.words[2] = 'Not passed'; S.sync(); evShow(2, 'gap', 'Why.', ST.why3);
       if (!await Z(1900)) return;

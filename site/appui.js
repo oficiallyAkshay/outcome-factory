@@ -656,17 +656,17 @@
     var sum = el('div', 'gsum'); title.appendChild(sum);
     var bar = el('div', 'gfloat gcam gbar'); bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', 'Graph tools');
     var ws = o.workstream || { label: 'All workstreams', count: 8 };
-    var sm = el('div', 'wsdd'), summ = el('div', 'tbtn');
-    summ.appendChild(document.createTextNode(ws.label)); summ.appendChild(el('span', 'wn', String(ws.count))); summ.appendChild(icon('chevron-down', 14)); sm.appendChild(summ); bar.appendChild(sm);
-    var pause = el('button', 'tbtn wspz', 'Pause all workstreams'); pause.type = 'button'; bar.appendChild(pause);
+    var sm = el('div', 'wsdd'), summ = el('div', 'tbtn off');
+    summ.appendChild(document.createTextNode(ws.label + ' ')); summ.appendChild(el('span', 'wn', String(ws.count))); summ.appendChild(icon('chevron-down', 14)); sm.appendChild(summ); bar.appendChild(sm);
+    var pause = el('button', 'tbtn wspz', 'Pause all workstreams'); pause.type = 'button'; pause.disabled = true; bar.appendChild(pause);
     var sw = function (label, on) { var b = el('button', 'gsw'); b.type = 'button'; b.setAttribute('role', 'switch'); b.setAttribute('aria-checked', String(!!on)); var i = el('i'); i.setAttribute('aria-hidden', 'true'); b.appendChild(i); b.appendChild(el('span', null, label)); return b; };
     var nums = sw('Order numbers', true); bar.appendChild(nums);
     var vs = function () { var i = el('i', 'vsep'); i.setAttribute('aria-hidden', 'true'); return i; };
     bar.appendChild(vs());
-    var find = el('button', 'tbtn', 'Find '); find.type = 'button'; find.appendChild(el('kbd', null, '/')); bar.appendChild(find);
-    var fit = el('button', 'tbtn', 'Fit '); fit.type = 'button'; fit.appendChild(el('kbd', null, '0')); bar.appendChild(fit);
+    var find = el('button', 'tbtn', 'Find'); find.type = 'button'; find.disabled = true; bar.appendChild(find);
+    var fit = el('button', 'tbtn', 'Fit'); fit.type = 'button'; fit.disabled = true; bar.appendChild(fit);
     var z = el('span', 'gz', '100%'); bar.appendChild(z); bar.appendChild(vs());
-    var garr = el('span', 'garr'), gi = el('div', 'garr-in'); gi.appendChild(sw('Move cards', false)); garr.appendChild(gi); bar.appendChild(garr);
+    var garr = el('span', 'garr'), gi = el('div', 'garr-in'); var mv = sw('Move cards', false); mv.disabled = true; gi.appendChild(mv); garr.appendChild(gi); bar.appendChild(garr);
     var needBtn = null, bits = [];
     t.setBits = function (b) {
       bits = b; clear(sum);
@@ -677,7 +677,7 @@
     t.setNeeds = function (n) {
       if (needBtn && needBtn.parentNode) needBtn.parentNode.removeChild(needBtn);
       needBtn = null;
-      if (n) { needBtn = el('button', 'gneed'); needBtn.type = 'button'; var i = el('i'); i.setAttribute('aria-hidden', 'true'); needBtn.appendChild(i); needBtn.appendChild(el('span', null, n + ' ' + (n === 1 ? 'needs' : 'need') + ' you')); needBtn.appendChild(el('kbd', null, 'n')); sum.appendChild(needBtn); pop(needBtn); }
+      if (n) { needBtn = el('button', 'gneed'); needBtn.type = 'button'; var i = el('i'); i.setAttribute('aria-hidden', 'true'); needBtn.appendChild(i); needBtn.appendChild(el('span', null, n + ' ' + (n === 1 ? 'needs' : 'need') + ' you')); sum.appendChild(needBtn); pop(needBtn); }
       return t;
     };
     t.setZoom = function (pct) { z.textContent = Math.round(pct) + '%'; return t; };
