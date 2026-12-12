@@ -173,3 +173,15 @@ test('a look missed while the engine was down raises one board question naming t
   assert.equal(q.length, 1, 'one question');
   assert.match(q[0].body.text, /Watcher W has had no good look since 2026-12-12 12:00 UTC/);
 });
+
+test('the routed agent of a factory with repositories reads the watcher\'s vault item, under the same vault guard', async () => {
+  const { routedAgent } = await import('../src/engine.mjs');
+  const agent = routedAgent({ site: { path: '/nowhere', github: 'o/site' } }, { secretVaults: ['Allowed'], env: go => go({}) });
+  assert.equal(typeof agent.secrets, 'function', 'a code step such as posthog.look reads its vault item through the routed agent');
+  const item = vault => [{ env: 'POSTHOG_READ_KEY', vault, item: 'PostHog', field: 'read key' }];
+  await assert.rejects(agent.secrets(item('Other')), /which the config does not allow/);
+  const was = process.env.OP_SERVICE_ACCOUNT_TOKEN;
+  delete process.env.OP_SERVICE_ACCOUNT_TOKEN;
+  try { await assert.rejects(agent.secrets(item('Allowed')), /no 1Password service account token is set/); }
+  finally { if (was !== undefined) process.env.OP_SERVICE_ACCOUNT_TOKEN = was; }
+});

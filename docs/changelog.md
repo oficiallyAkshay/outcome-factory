@@ -2,6 +2,7 @@
 
 ## Next
 
+- The PostHog watcher's look now reads its vault item on a factory that lists repositories. Before, the look stopped with "the agent adapter cannot read vault items", so no finding was kept and no question was asked.
 - A new outcome the review files names what it waits on (`after`), from the work stream's open outcomes in graph order (`queue` in the filing context). They become its blockers, and a new top outcome sits right behind the last of them on the graph, not at the top of the tree.
 - Each new PostHog finding asks the owner one question that gives its fault kind, its proposed fix and its impact as real installs and events. Fix it files one fix ticket under the fix outcome, in `outcome-factory-app` when the code place is the Mac app or its web pages, else in `outcome-factory-engine`. Skip keeps the installs and events of that moment: the finding is asked again only when either count reaches twice that value. A finding with no impact still comes back at twice its measure. The work database gains the `impact` and `skipImpact` columns of `watch_findings` when it opens.
 - `docs/design/illustrations.md` is the release note guide: the title and sentence, the drawn picture, the What's new page, the walkthrough and the checks a note passes. Its worked examples are the five benchmark pictures, as SVG files in `docs/design/illustrations/`. The plain-writing guide, the pull request template and the outcome review's feature note rule point to it.

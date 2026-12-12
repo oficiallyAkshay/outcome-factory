@@ -204,6 +204,7 @@ export function routedAgent(repos, cfg) {
       for (const a of Object.values(made)) await a.finish?.(ctx);
     },
     limitMs: step => cliAgent(cfg).limitMs(step),
+    secrets: list => cliAgent(cfg).secrets(list), // a code step's own vault read (the PostHog watcher's look)
     interpret: (...x) => cliAgent(cfg).interpret?.(...x),
     reply: (...x) => cliAgent(cfg).reply?.(...x),
     complete: (...x) => cliAgent(cfg).complete?.(...x),
