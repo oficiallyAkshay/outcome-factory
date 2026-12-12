@@ -1049,7 +1049,7 @@ function story3() {
   // The chooser: shown over the skeleton before anything starts.
   const track = el('div', 'ptrack');
   const pick = el('div', 'pick');
-  pick.append(el('h2', 'ph', 'Pick something to build.'), el('p', 'psub', 'Three real runs. You answer the questions.'));
+  pick.append(el('h2', 'ph', 'Pick something to build.'), el('p', 'psub', 'Three stories. You answer the questions.'));
   const pcards = el('div', 'pcards');
   Object.values(STORIES).forEach((v) => {
     const b = el('button', 'pcard'); b.type = 'button'; b.dataset.k = v.ikey;

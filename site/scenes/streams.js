@@ -65,7 +65,7 @@
     moved.forEach(function (n) { n.doneAt = 1e9; });
   }
   init();
-  var CAPS = [[.4, 3.2, 'One big thing, running.'], [3.2, 7.4, 'Start another. And another.'], [7.4, 10.9, 'Every stream runs at once.'], [10.9, 14.7, 'Add one any time.']];
+  var CAPS = [[.4, 3.2, 'One big thing, running.'], [3.2, 7.4, 'Start another. And another.'], [7.4, 10.9, 'Each one moves at its own pace.'], [10.9, 14.7, 'Add one any time.']];
   var card = root.closest('.fcard'), beatEl = null, beatTxt = null;
   function setBeat(txt) { // the caption lives in the card's header, under the heading; one change per beat
     if (!card || txt === beatTxt) return; beatTxt = txt;

@@ -425,6 +425,11 @@
 .appui.appui .wsdd > summary { list-style:none; display:inline-flex; align-items:center; gap:var(--s2); cursor:pointer; font-weight:var(--w-med); color:var(--text) }
 .appui.appui .wsdd > summary::-webkit-details-marker { display:none }
 .appui.appui .wsdd .wn { font:var(--t4) var(--mono); color:var(--muted) }
+.appui.appui .wsdd .tbtn { gap:var(--s2) }
+/* The demo wires only some toolbar controls; the rest show as not clickable. */
+.appui.appui .gfloat .tbtn.off { cursor:default }
+.appui.appui .gfloat .tbtn.off:hover { background:var(--surf) }
+.appui.appui .gfloat [disabled] { opacity:.45; cursor:default; pointer-events:none }
 .appui.appui .graph .gn.waiting::after, .appui.appui .graph.home .gn.waiting::after { animation:none !important; display:none }
 .appui.appui .gneed i { animation:none !important; box-shadow:none }
 .appui.appui .gn.portal { overflow:visible }
