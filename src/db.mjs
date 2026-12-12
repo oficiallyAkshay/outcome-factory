@@ -112,6 +112,8 @@ function addExtras(db) {
   if (!has('runs', 'act')) db.exec('ALTER TABLE runs ADD COLUMN act TEXT');
   if (!has('runs', 'act_at')) db.exec('ALTER TABLE runs ADD COLUMN act_at INTEGER');
   db.exec('CREATE TABLE IF NOT EXISTS question_views (ticket TEXT NOT NULL, round INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (ticket, round))');
+  // The done report of each outcome (schemas/report.json): one row per outcome, the newest written wins.
+  db.exec(`CREATE TABLE IF NOT EXISTS reports (outcome TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('full','short')), at TEXT NOT NULL, body TEXT NOT NULL)`);
 }
 // The outcome watch (src/watch.mjs): a line may be at wait, and carries its method, next look, wake events and date. A CHECK cannot
 // change in place, so the table is rebuilt with its index and triggers; each line's date comes from its text, else 30 days from now.
@@ -244,7 +246,8 @@ function migrate(db, path) {
     // The extras are added without a new schema number (an older build then still opens the database and ignores the column): a database at this
     // number that lacks one takes it here, under one write lock.
     const cols = db.prepare('PRAGMA table_info(tickets)').all().map(x => x.name);
-    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers')) {
+    const reports = db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='reports'`).get();
+    if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !reports) {
       db.exec('BEGIN IMMEDIATE');
       try { addExtras(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
     }
@@ -848,6 +851,17 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     lessonsFor: t => st(`SELECT * FROM lessons WHERE status='kept' AND scope IN ('all', ?, ?) ORDER BY at, id`)
       .all(`repo:${t.repo ?? ''}`, `board:${t.team ?? t.source ?? ''}`).map(l => ({ ...l, runs: JSON.parse(l.runs) })),
+    // A done report is checked against schemas/report.json before it is saved; one that does not fit throws with each reason
+    // (e.errors) and nothing is written. It is read back exactly as it was given.
+    saveReport(r) {
+      assertValid('report', r);
+      st('INSERT INTO reports (outcome,kind,at,body) VALUES (?,?,?,?) ON CONFLICT(outcome) DO UPDATE SET kind=excluded.kind, at=excluded.at, body=excluded.body')
+        .run(r.outcome, r.kind, r.at, JSON.stringify(r));
+      changed('report');
+      return api.report(r.outcome);
+    },
+    report: outcome => { const r = st('SELECT body FROM reports WHERE outcome=?').get(outcome); return r ? JSON.parse(r.body) : null; },
+    reports: () => st('SELECT body FROM reports ORDER BY at DESC, outcome').all().map(r => JSON.parse(r.body)),
     kv(name, value) {
       if (value === undefined) return st('SELECT value FROM intake WHERE name=?').get(name)?.value ?? null;
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
