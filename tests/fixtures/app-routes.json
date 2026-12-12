@@ -38,6 +38,10 @@
     },
     {
       "method": "GET",
+      "path": "/api/statuses"
+    },
+    {
+      "method": "GET",
       "path": "/api/stream"
     },
     {
@@ -96,6 +100,10 @@
     {
       "method": "PUT",
       "path": "/api/outcomes/{id}/place"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/statuses"
     }
   ]
 }
