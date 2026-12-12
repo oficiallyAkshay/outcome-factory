@@ -1,0 +1,53 @@
+// The ticket the engine files for a not met line with no ticket (the second miss) takes its repository from the tickets that served
+// that line last, and is never sent back to the review: the agent cannot change a ticket only the engine wrote. OSS-2399 looped on
+// "1 new ticket names no repository" for a line whose done tickets sat in two repositories (2026-12-12).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+
+const REVIEW = { id: 'review', steps: [
+  { id: 'children', kind: 'code', run: 'outcome.children' },
+  { id: 'review', kind: 'agent', index: '/review.md' },
+  { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 3 }] };
+const notMet = line => ({ line, result: 'not met', value: 'none', evidence: 'the proof is not in yet' });
+const hold = { status: 'blocked', result: 'Which way?', choices: [{ label: 'A', description: 'a' }], suggestion: 'A', evidence: 'e' };
+
+function world() {
+  const db = open(':memory:');
+  let reviews = 0;
+  const agent = (db, { ticket }) => {
+    if (ticket.id !== 'G') return hold;
+    reviews++;
+    // Every line not met, and no ticket filed: the work for both lines is already done.
+    return { status: 'done', result: 'all filed', verdict: 'more', lines: [notMet(1), notMet(2)], tickets: [] };
+  };
+  const adapters = { tracker: local({ db }), agent: { run: a => agent(db, a) } };
+  const { code, waits } = builtins(adapters, { repos: ['engine', 'app'] });
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW, build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] } }, code, waits, adapters });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first\n- second' });
+  // Line 1 was served in two repositories, the app last; line 2 never had a ticket with a repository.
+  db.upsertTicket({ id: 'K1', source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'engine', line: 1 });
+  db.upsertTicket({ id: 'K2', source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'app', line: 1 });
+  return { db, c, reviews: () => reviews };
+}
+
+test('a line ticket the engine files takes the repository its line used last, and the review is not sent back for it', async () => {
+  const { db, c, reviews } = world();
+  await c.tick(); await c.settle();
+  const said = db.entries('G', 'instruction').map(e => e.body.text).join('\n');
+  assert.doesNotMatch(said, /names no repository|needs "repo"/, 'no send-back for tickets the engine wrote');
+  const made = db.children('G').filter(k => !['K1', 'K2'].includes(k.id)).slice(0, 2);
+  assert.deepEqual(made.map(k => [[k.line].flat()[0], k.repo ?? null]), [[1, 'app'], [2, null]]);
+  assert.equal(reviews(), 1, 'one review run filed both');
+});
+
+test('a review that files nothing gives no second ticket to a line whose ticket is still open', async () => {
+  const { db, c } = world();
+  db.upsertTicket({ id: 'K3', source: 's', parent: 'G', job: 'build', intent: 'open', repo: 'engine', line: 2 });
+  await c.tick(); await c.settle();
+  const made = db.children('G').filter(k => !['K1', 'K2', 'K3'].includes(k.id));
+  assert.deepEqual(made.map(k => [k.line].flat()[0]), [1], 'line 2 waits for K3');
+});

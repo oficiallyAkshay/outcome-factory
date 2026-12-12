@@ -239,3 +239,14 @@ test('the repository a ticket names first leads its repository question', () => 
   const t = { title: 'The homepage scene', body: 'Repository: outcome-factory-engine, site/\n\n* The Footfall footer takes its colours from the page.' };
   assert.deepEqual(namedRepos(t, ['footfall', 'outcome-factory-app', 'outcome-factory-engine']), ['outcome-factory-engine', 'footfall']);
 });
+
+// OSS-2427 was asked "Which repository" with Drop it as its only choice: nothing in it or beside it named one (2026-12-12).
+// With nothing named and nothing near, the question offers the repositories of the outcome's work stream.
+test('with nothing named or near, the repository question offers the work stream\'s repositories', async () => {
+  const S = layoutOf([{ id: 'oss', key: 'repo', values: ['web', 'api'], slots: 3, mode: 'live', outcomes: ['O'] }], 3, []);
+  const db = board(['O', null, { job: 'review' }], ['O-1', 'O', { title: 'Make the restart gentle' }]);
+  await unstick(db, S, {}, rules);
+  const q = db.openQuestion('O-1')?.body;
+  assert.ok(q, 'it is asked');
+  assert.deepEqual(q.choices.map(c => c.label).filter(l => l !== 'Drop it').sort(), ['api', 'web']);
+});

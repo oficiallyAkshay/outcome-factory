@@ -52,4 +52,4 @@ Draw a wire from the blocker to the waiting ticket.
    `PUT /api/tickets/<id>/line` with `{"line": 1}`.
 2. A new top-level outcome needs no listing: the engine reads it on its next pull. List it in a work stream's `outcomes` only to
    put it in that stream instead of the one its `repo:` label picks.
-3. Check: `node scripts/check-filing.mjs <outcome id>`. Fix every line it prints.
+3. Check: `node scripts/check-filing.mjs <outcome id>`. Fix every line it prints. `--board` checks the whole board: every open outcome with tickets, and every open work ticket outside one.
