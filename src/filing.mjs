@@ -15,7 +15,7 @@ import { doneWhenDetail } from './stage.mjs';
 
 export const AUDIT_PREFERENCE = {
   source: 'audit-pick', shape: 'per-repo',
-  rule: "Audit picks (the owner's pick is his approval: the heads and tickets start). When the config names a compound fix outcome (`filing.compound`), file into it: never a new top outcome. A repository that has a child outcome under it gets the tickets there and its Done-when lines extended; a new repository gets a new child \"Fix <Repo> findings\" with its repository label. Without a compound, file one top outcome \"Fix the findings of <the source outcome in short>\" BESIDE the source outcome (the source's parent, none when the source is top level; never under the source, and the source is not blocked by it). Under it file one child outcome per repository named exactly \"Fix <Repo> findings\" (the repository's display name as its audit ticket names it, for example \"Fix Trashpanda findings\"), holding that repository's fix tickets. Later picks of the same source extend the same top outcome (set `reuse` to it, it is in `candidates`) and the same repository outcome: a repository already present gets new tickets under its existing outcome.",
+  rule: "Audit picks (the owner's pick is his approval: the heads and tickets start). When the config names a compound fix outcome (`filing.compound`), file into it: never a new top outcome. A repository that has a child outcome under it gets the tickets there and its Done-when lines extended; a new repository gets a new child \"Fix <Repo> findings\" with its repository label. Without a compound, file one outcome INSIDE the source outcome, tied to its fix line: \"<Repo> Fixes (<date>)\" for an audit round \"<Repo> Audit (<date>)\", else \"Fix the findings of <the source outcome in short>\". Under it file one child outcome per repository named exactly \"Fix <Repo> findings\" (the repository's display name as its audit ticket names it, for example \"Fix Trashpanda findings\"), holding that repository's fix tickets. Later picks of the same source extend the same top outcome (set `reuse` to it, it is in `candidates`) and the same repository outcome: a repository already present gets new tickets under its existing outcome.",
 };
 // The consolidation rules (owner, 2026-12-09), ported from the triage and audit runbooks: a picked finding is not always one ticket.
 export const CONSOLIDATION_PREFERENCES = [
@@ -100,6 +100,19 @@ export function reuseRefusal(db, id, { allowed, skip = [] } = {}) {
 // ---- The plan ----------------------------------------------------------------------------------------------------------
 // Schema, then the rules a schema cannot say: depth, size, one key per sibling, `needs` naming earlier siblings, a root that
 // holds children. Returns { errors: [text] }.
+// A head's Done-when line is what the owner reads on the card (owner, 2026-12-12: "why is the done when lines copy still so
+// garbage"): a short plain title, then at most one sentence of detail after a line break. A check (a command, a path, a URL, a
+// count to match) belongs in a ticket's `done`, never in a head's line.
+export const LINE_WORDS = 8;
+const CODE = /`|https?:\/\/|\b(?:curl|grep|npx|shasum|jq)\b|\s--?[a-z][\w-]*\b|(?:^|\s)(?:[\w.-]+\/)+[\w.-]+/i;
+export function lineFault(l) {
+  const [title = '', ...rest] = String(l ?? '').split('\n'), t = title.trim(), detail = rest.join(' ').trim();
+  const words = t.split(/\s+/).filter(Boolean).length;
+  if (words > LINE_WORDS) return `the line title "${t.slice(0, 60)}" has ${words} words; give a short plain title of at most ${LINE_WORDS} words (2 to 5 is best), then a line break and one sentence of detail`;
+  if (CODE.test(t) || CODE.test(detail)) return `the line "${t.slice(0, 60)}" holds a command, path, URL or file name; say in plain words what the owner sees, and put the check in a ticket's \`done\``;
+  return null;
+}
+
 export function planErrors(plan, { root = true } = {}) {
   const errors = validate('plan', plan).map(e => `${e.path}: ${e.message}`);
   if (errors.length) return errors;
@@ -116,6 +129,7 @@ export function planErrors(plan, { root = true } = {}) {
       walk(c, depth + 1, `${at}.children[${i}]`);
     }
     if (node.children?.length === 0) errors.push(`${at}: children is empty`);
+    if (node.children?.length) for (const [i, l] of (node.lines ?? []).entries()) { const why = lineFault(l); if (why) errors.push(`${at}.lines[${i}]: ${why}`); }
   };
   if (root && !plan.children?.length) errors.push('$: the plan has no children');
   walk(plan, 1, '$');
@@ -165,7 +179,18 @@ export function shortOf(title) {
   t = t.split(/\s+(?:on|for|in|across|every|each|of all)\s+/i)[0].trim();
   return (t || text(title)).slice(0, 80);
 }
-export const FIX_TOP = /^fix the findings of /i;
+export const FIX_TOP = /^fix the findings of |\sFixes \(/i;
+// The fix outcome's title (owner, 2026-12-12): a round "Widgetry Audit (Dec 12)" gets "Widgetry Fixes (Dec 12)"; an older round
+// "Widgetry: audit and fix, week of 2026-12-07" gets "Widgetry Fixes (Dec 7)". Any other source keeps "Fix the findings of <short>".
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export function fixTitle(source) {
+  const t = text(source).replace(/\s*\[[^\]]*\]\s*$/, '').trim();
+  const m = t.match(/^(.+?) Audit \(([^)]+)\)$/);
+  if (m) return `${m[1]} Fixes (${m[2]})`;
+  const w = t.match(/^(.+?): audit and fix, week of (\d{4})-(\d{2})-(\d{2})$/i);
+  if (w) return `${w[1]} Fixes (${MON[Number(w[3]) - 1]} ${Number(w[4])})`;
+  return `Fix the findings of ${shortOf(t)}`;
+}
 const display = (repo, names) => names?.[repo] ?? (repo ? repo.charAt(0).toUpperCase() + repo.slice(1) : null);
 // A repository's display name as its audit ticket names it: the words before the first colon of the audit's title.
 export function namesOf(picks) {
@@ -177,13 +202,15 @@ export function namesOf(picks) {
 // per-repo (the audit-pick preference): the owner's picked fixes, filed as one top outcome "Fix the findings of <source in short>" with
 // one child outcome per repository, "Fix <Repo> findings" (owner, 2026-12-09). Findings with no repository at all stay flat under the top.
 export function picksPlan({ auditTitle, sourceTitle = null, findings, prefs = DEFAULT_PREFERENCES, why = null, names = null }) {
-  const title = `Fix the findings of ${shortOf(sourceTitle ?? auditTitle)}`;
+  const title = fixTitle(sourceTitle ?? auditTitle);
   const merged = mergeFindings(findings);
   const n = findings.length;
   const goal = why ?? `The owner picked ${n} finding${n === 1 ? '' : 's'} of ${auditTitle} to fix. Each ticket below fixes one or more of them; this outcome is done when every one is fixed.`;
   const leaf = (f, i) => ({ key: f.key, title: f.title, body: f.body ?? '', ...(f.done?.length ? { done: f.done } : {}), ...(f.repo ? { repo: f.repo } : {}), covers: f.covers, line: 1 });
   const repos = [...new Set(merged.map(f => f.repo ?? null))];
-  if (shapeOf(prefs) !== 'per-repo' || repos.every(r => r === null)) return { title, goal, lines: ['Every picked finding is fixed'], covers: findings.map(f => f.key), children: merged.map(leaf) };
+  // A round of one repository needs no repository layer: "Widgetry Fixes (Dec 12)" holds its tickets itself.
+  const round = / Fixes \(/.test(title) && repos.length === 1;
+  if (round || shapeOf(prefs) !== 'per-repo' || repos.every(r => r === null)) return { title, goal, lines: [round ? 'Picked findings fixed\nEvery finding you picked from this round is fixed and merged.' : 'Every picked finding is fixed'], ...(round && repos[0] ? { repo: repos[0] } : {}), covers: findings.map(f => f.key), children: merged.map(leaf) };
   const groups = repos.map(repo => ({ repo, items: merged.filter(f => (f.repo ?? null) === repo) }));
   return { title, goal, lines: groups.map(g => `Every picked finding in ${display(g.repo, names) ?? 'the audited repository'} is fixed`), covers: findings.map(f => f.key),
     children: groups.map((g, gi) => ({ key: `repo-${slug(g.repo ?? 'none')}`, title: g.repo ? `Fix ${display(g.repo, names)} findings` : `Fix ${shortOf(auditTitle)} findings`, goal: `The picked findings of ${auditTitle} that belong to ${display(g.repo, names) ?? 'the audited repository'}. This outcome is done when every one is fixed.`,
@@ -193,7 +220,7 @@ export function picksPlan({ auditTitle, sourceTitle = null, findings, prefs = DE
 // A plan the review's agent made for picks gets the same names (owner, 2026-12-09): the top head "Fix the findings of ...", every
 // head that has a repository "Fix <Repo> findings". Only titles change.
 export function namePicksPlan(plan, { sourceTitle, names = null }) {
-  const top = FIX_TOP.test(text(plan.title)) ? plan.title : `Fix the findings of ${shortOf(sourceTitle)}`;
+  const top = FIX_TOP.test(text(plan.title)) ? plan.title : fixTitle(sourceTitle);
   const kids = (plan.children ?? []).map(c => (Array.isArray(c.children) && c.children.length && c.repo ? { ...c, title: `Fix ${display(c.repo, names)} findings` } : c));
   return { ...plan, title: top, children: kids };
 }
@@ -209,8 +236,11 @@ export function picksTarget(rules, db, source) {
   }
   const id = rules?.filing?.compound, t = id ? db.ticket(id) : null;
   if (t && open(t)) return { into: id, beside: false };
-  return { into: fixOutcomeFor(db, source), beside: true };
+  // With no compound, the fixes go inside the outcome that holds the audit, on its fix line (owner, 2026-12-12: a round is "audit
+  // and fix, week of ..."; fixes filed beside it, or at the top of the tree, were misplaced). `inside` asks the caller for that line.
+  return { into: fixOutcomeFor(db, source), beside: false, inside: true };
 }
+
 
 // The outcome an earlier filing from this source made beside it, still open: later picks extend it, found by the stored need link
 // from the source, never by title.
@@ -219,7 +249,7 @@ export function fixOutcomeFor(db, source) {
   if (!t) return null;
   for (const e of db.entries(source, 'need')) {
     const id = e.body?.outcome, o = id ? db.ticket(id) : null;
-    if (o && open(o) && (o.parent ?? null) === (t.parent ?? null) && id !== source) return id;
+    if (o && open(o) && ((o.parent ?? null) === source || (o.parent ?? null) === (t.parent ?? null)) && id !== source) return id;
   }
   return null;
 }

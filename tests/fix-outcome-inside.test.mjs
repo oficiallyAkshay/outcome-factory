@@ -1,6 +1,6 @@
-// The owner's picks are filed as a fixing goal BESIDE the outcome that asked for them (owner, 2026-12-09): the top outcome is "Fix the
-// findings of <source in short>" with the source's parent (none for a top-level source), one child outcome per repository named
-// "Fix <Repo> findings", and fix tickets that start (To Do). A later pick of the same source extends the same outcomes.
+// The owner's picks are filed as a fixing goal INSIDE the outcome that asked for them, on its fix line (owner, 2026-12-12; this
+// replaces "beside" of 2026-12-09): "Fix the findings of <source in short>", or "<Repo> Fixes (<date>)" for an audit round, one child
+// outcome per repository named "Fix <Repo> findings", and fix tickets that start (To Do). A later pick of the same source extends the same outcomes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -8,7 +8,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { answer } from '../src/questions.mjs';
-import { FILING_RUNBOOK, picksPlan, shortOf, namePicksPlan } from '../src/filing.mjs';
+import { FILING_RUNBOOK, picksPlan, shortOf, namePicksPlan, fixTitle } from '../src/filing.mjs';
 import { withKey } from '../src/stage.mjs';
 const bare = t => withKey(t); // a filed title carries its line's key; these asserts read the words
 
@@ -44,23 +44,35 @@ async function pick(db, c, id, text) {
 }
 const fixTop = db => db.tickets().find(t => /^Fix the findings of /.test(bare(t.title) ?? ''));
 
-test('filed picks sit beside the source outcome, never under it, and the source is not blocked by them', async () => {
+test('filed picks sit inside the source outcome, on a fix line it gains, and the source is not blocked by them', async () => {
   const { db, c } = world();
   await c.tick();
   await pick(db, c, 'A1', 'a-leak');
   const top = fixTop(db);
   assert.ok(top, 'the fixing outcome exists');
-  assert.equal(top.parent ?? null, null, 'a top-level source: the fixing outcome has no parent');
-  assert.ok(!db.children('TOP').some(t => t.id === top.id), 'not a child of the source');
+  assert.equal(top.parent, 'TOP', 'a child of the source');
+  assert.equal(top.line, 2, 'on the fix line, after the source\'s one line');
+  assert.match(db.ticket('TOP').body, /- Picked fixes landed \[picked-fixes-landed\]\n {6}The findings you picked/, 'the fix line is a short title with one sentence below');
   assert.deepEqual(db.ticket('TOP').blockers, [], 'the source is not blocked');
   assert.notEqual(db.ticket('TOP').stage, 'done');
 });
 
-test('a source with a parent has its fixing outcome under that same parent', async () => {
+test('a source with a parent still holds its fixing outcome itself', async () => {
   const { db, c } = world('PROG');
   await c.tick();
   await pick(db, c, 'A1', 'a-leak');
-  assert.equal(fixTop(db).parent, 'PROG');
+  assert.equal(fixTop(db).parent, 'TOP');
+});
+
+test('an audit round names its fix outcome "<Repo> Fixes (<date>)"; a round of one repository has no repository layer', () => {
+  assert.equal(fixTitle('Widgetry Audit (Dec 12) [rounds-keep-running]'), 'Widgetry Fixes (Dec 12)');
+  assert.equal(fixTitle('Widgetry: audit and fix, week of 2026-12-07'), 'Widgetry Fixes (Dec 7)');
+  assert.equal(fixTitle('Parent: run the full weekly audit again on every repository'), 'Fix the findings of the full weekly audit again');
+  const p = picksPlan({ auditTitle: 'Deep audit of Widgetry', sourceTitle: 'Widgetry Audit (Dec 12)', findings: [F('a', 'widgetry'), F('b', 'widgetry')] });
+  assert.equal(p.title, 'Widgetry Fixes (Dec 12)');
+  assert.equal(p.children.length, 2, 'the tickets sit straight under the fix outcome');
+  assert.equal(p.repo, 'widgetry');
+  assert.equal(namePicksPlan({ title: 'Widgetry Fixes (Dec 12)', children: [] }, { sourceTitle: 'x' }).title, 'Widgetry Fixes (Dec 12)', 'a Fixes title is kept');
 });
 
 test('later picks of the same source extend the same top outcome, and a repository already present gets the new ticket under its outcome', async () => {

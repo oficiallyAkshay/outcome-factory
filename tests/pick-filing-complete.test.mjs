@@ -29,7 +29,7 @@ function setup({ findings = FINDINGS, headBody = HEAD_BODY, rules = {}, repo = '
   // The owner's picks wait for the conductor's outcome review; one that gives no plan files them by the engine's fallback.
   const go = async () => { const r = await runJob(db, { run: 'OF-2#1', runbook: RB, ticket: db.ticket('OF-2'), adapters, code, rules }); await settle(db, adapters, rules, 'OF-1'); return r; };
   const pick = async text => { await go(); answer(db, 'OF-2', { round: db.openQuestion('OF-2').round, text }); return go(); };
-  // The fix outcome sits beside the conductor (here a top-level ticket): "Fix the findings of ..." > "Fix <Repo> findings" > the fix tickets.
+  // The fix outcome sits inside the conductor, on its fix line (here a top-level ticket): "Fix the findings of ..." > "Fix <Repo> findings" > the fix tickets.
   const heads = () => db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? ''));
   const repos = () => heads().flatMap(h => db.children(h.id));
   return { db, go, pick, heads, repos, filed: () => repos().flatMap(h => db.children(h.id)) };
@@ -51,25 +51,25 @@ test('a filed pick body holds a Done-when section from the finding, else the fal
   assert.deepEqual(doneWhenDetail(by['The repository has no SECURITY.md'].body).map(l => l.text), ['The problem described above no longer occurs, and a check proves it']);
 });
 
-test('picks are filed as a fixing outcome beside the conductor, one repository outcome under it, each ticket serving a line of that', async () => {
+test('picks are filed as a fixing outcome inside the conductor, one repository outcome under it, each ticket serving a line of that', async () => {
   const { pick, filed, heads, repos } = setup();
   await pick('leakgate-ci-x; no-security-policy');
   assert.equal(heads().length, 1, 'one top outcome, not loose siblings');
   const [h] = heads();
-  assert.equal(h.parent ?? null, null, 'beside the conductor (a top-level one): no parent');
+  assert.ok(h.parent, 'inside the conductor');
   assert.equal(h.job, 'review', 'the head runs the outcome review');
   assert.equal(h.intent, 'open', 'the head is To Do too');
-  assert.equal(h.line ?? null, null, 'it serves no line of the conductor');
+  assert.ok(h.line, 'it serves the conductor\'s fix line');
   assert.deepEqual(repos().map(r => [bare(r.title), r.parent, r.repo]), [['Fix Ensemble findings', h.id, 'ensemble']]);
   const [r] = repos();
   assert.deepEqual(doneWhenDetail(r.body).map(l => bare(l.text)), ['Every picked finding in Ensemble is fixed']);
   assert.deepEqual(filed().map(t => [bare(t.title), t.parent, t.line]), [['The leak check does not run in CI', r.id, 1], ['The repository has no SECURITY.md', r.id, 1]]);
 });
 
-test('the fixing outcome serves no line of the conductor, whatever line the finding names', async () => {
+test('the fixing outcome serves the conductor\'s fix line, whatever line the finding names', async () => {
   const { pick, heads } = setup({ findings: [{ ...FINDINGS[0], line: 9 }], headBody: 'Head.\n\n## Done when\n- One only\n' });
   await pick('leakgate-ci-x');
-  assert.equal(heads()[0].line ?? null, null);
+  assert.equal(heads()[0].line, 2, 'a fix line is added after the one line');
 });
 
 test('the repository label of a finding is filed when the repository is in the config', async () => {

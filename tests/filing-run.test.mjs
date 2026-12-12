@@ -54,8 +54,7 @@ test('an outcome with one answered audit and one audit still waiting files the a
   assert.ok(db.openQuestion('A2'), 'the sibling audit still waits for its answer');
   const head = db.tickets().find(t => /^Fix the findings of /.test(t.title ?? ''));
   assert.ok(head, 'filed as the fixing outcome');
-  assert.equal(head.parent ?? null, null, 'beside the holding outcome, never under it');
-  assert.ok(!db.children('TOP').some(t => t.id === head.id));
+  assert.equal(head.parent, 'TOP', 'inside the holding outcome, on its fix line');
   assert.deepEqual(db.children(head.id).map(t => bare(t.title)), ['Close the key leak and the open port']);
   assert.deepEqual(db.entries(db.children(head.id)[0].id, 'covers')[0].body.keys, ['a-leak', 'b-port'], 'the ticket records the picks it covers');
   assert.equal(db.entries('A1', 'need').length, 1, 'the pick is marked filed');
