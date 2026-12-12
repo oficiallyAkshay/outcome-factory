@@ -248,6 +248,6 @@ test('scheduler: --every above the timer ceiling is refused', async () => {
 });
 
 test('schema: a tracker kind the engine cannot build is refused, and every default limit can be set', () => {
-  assert.ok(errs('config', { adapters: { tracker: { kind: 'jira' } } }).length > 0);
+  assert.ok(errs('config', { adapters: { tracker: { kind: 'trello' } } }).length > 0);
   assert.deepEqual(errs('config', { adapters: { tracker: { kind: 'local' } }, limits: { sweepLookbackHours: 48 } }), []);
 });

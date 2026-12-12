@@ -49,26 +49,28 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', skipTitles =
 // One HTTP door to the tracker with its rate limit. A rate limit never sleeps the caller (the loop or a job): the call
 // fails at once with the retry time, kept here, and every call before that time fails the same way without going out.
 // When the budget is nearly gone the retry time is the reset; on a rate-limit answer it is the reset, else `waitMs`.
-// `resetScale` turns the reset header into milliseconds (GitHub sends seconds).
+// `resetScale` turns the reset header into milliseconds (GitHub sends seconds); `resetOf(value)` reads another shape (Jira: an
+// ISO time). A REST tracker passes `{ path, method }` per call: the path is added to `url`, and a call with no body sends none.
+// An error carries the answer's HTTP `status`.
 export function limitedClient({ name, url, headers = {}, fetchImpl = fetch, now = Date.now, minRemaining = 5, waitMs = 60_000, timeoutMs = 30_000,
-  remainingHeader, resetHeader, resetScale = 1, isLimited = r => r.status === 429, errorsOf = () => null }) {
+  remainingHeader, resetHeader, resetScale = 1, resetOf = v => Number(v) * resetScale, isLimited = r => r.status === 429, errorsOf = () => null }) {
   const limit = { remaining: null, reset: null, retryAt: null };
   const limited = () => Object.assign(new Error(`${name}: rate limit, retry at ${new Date(limit.retryAt).toISOString()}`), { retryAt: limit.retryAt });
-  return async function request(body) {
+  return async function request(body, { path = '', method = 'POST' } = {}) {
     if (limit.retryAt > now()) throw limited();
     if (limit.remaining !== null && limit.remaining < minRemaining && limit.reset > now()) { limit.retryAt = limit.reset; throw limited(); }
     // the timeout: a half-open connection must not stall the loop
-    const r = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+    const r = await fetchImpl(url + path, { method, headers: { 'content-type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(timeoutMs) });
     if (r.headers?.get) {
       const rem = r.headers.get(remainingHeader), reset = r.headers.get(resetHeader);
       if (rem !== null) limit.remaining = Number(rem);
-      if (reset !== null) limit.reset = Number(reset) * resetScale;
+      if (reset !== null) limit.reset = resetOf(reset);
     }
     const j = await r.json().catch(() => ({}));
     if (isLimited(r, j)) { limit.remaining = 0; limit.retryAt = limit.reset > now() ? limit.reset : now() + waitMs; throw limited(); }
     const errors = errorsOf(j);
-    if (errors) throw new Error(`${name}: ${errors.join('; ')}`);
-    if (r.ok === false) throw new Error(`${name}: HTTP ${r.status}`);
+    if (errors) throw Object.assign(new Error(`${name}: ${errors.join('; ')}`), { status: r.status });
+    if (r.ok === false) throw Object.assign(new Error(`${name}: HTTP ${r.status}`), { status: r.status });
     return j;
   };
 }

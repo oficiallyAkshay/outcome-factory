@@ -93,7 +93,7 @@ Use it when:
 
 - You have more goals than hours, and each one takes many steps over days.
 - You want work to keep going while you sleep, and to wait for you only where your call matters.
-- Your code is on GitHub. Your goals can stay in the engine's own board, in Linear, or in GitHub Issues ([setup](docs/github-issues.md)).
+- Your code is on GitHub. Your goals can stay in the engine's own board, in Linear, in GitHub Issues ([setup](docs/github-issues.md)), or in Jira (alpha, [setup](docs/jira.md)).
 
 Look elsewhere when:
 
@@ -106,7 +106,7 @@ On a Mac, the app is all you need. From a terminal, it needs Node 22.13 or newer
 
 | | Outcome Factory | [smtg-ai/claude-squad](https://github.com/smtg-ai/claude-squad) | [BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban) |
 | --- | --- | --- | --- |
-| Work tracker | Own board, Linear or GitHub Issues | None | Own board |
+| Work tracker | Own board, Linear, GitHub Issues or Jira | None | Own board |
 | Unattended runs | ✅ | Experimental | ❌ |
 | Resume after a crash | ✅ | ❌ | ❌ |
 | Questions to you | Chat | ❌ | ❌ |
