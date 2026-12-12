@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.9",
+    "version": "0.9.10",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2519,6 +2519,35 @@
           "400": { "description": "Not a mode.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No lane or pool with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "409": { "description": "The engine runs with no config file.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/outcomes/{id}/chat": {
+      "post": {
+        "summary": "The Chat tab of an outcome, answered as an AI SDK UI message stream (protocol v1). Each request starts a fresh agent session with the outcome's read context: its goal, Done-when lines with their states, tickets, pull requests, runs, alarms, review verdicts and done report. It answers with a text part. It may file one ticket (a fileTicket tool part) or one outcome (a fileOutcome tool part) under this outcome, through the engine's own filing path; the tool-output-available part gives the filed id. It changes nothing else.",
+        "security": [{ "bearer": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The outcome id." }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["messages"],
+                "properties": {
+                  "messages": { "type": "array", "description": "The chat so far as AI SDK UI messages ({ id, role, parts }). At least one user message. The same last user message sent again files nothing more.", "items": { "type": "object" } }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "A UI message stream: server-sent events of JSON chunks (start, text-start, text-delta, text-end, tool-input-available, tool-output-available or tool-output-error, finish, or error), then data: [DONE].", "content": { "text/event-stream": { "schema": { "type": "string" } } } },
+          "400": { "description": "No user message.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No outcome with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "501": { "description": "No agent configured.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "504": { "description": "The agent did not answer before the deadline." },
+          "429": { "description": "Too many model or process calls are running." }
         }
       }
     },

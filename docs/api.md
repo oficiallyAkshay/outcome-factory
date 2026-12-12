@@ -5,7 +5,7 @@ The full contract is in [openapi.json](openapi.json) (OpenAPI 3.1). A test check
 
 ## Deadlines
 
-Routes that call a model or start a process (`/api/planner`, `/api/planner/stream`, `/api/integrations`, `/api/integrations/:id/install`, `/api/roles`) have a deadline and an in-flight limit. They answer `504` when the deadline passes and `429` (with `retry-after`) when four of the same class (model calls, or process routes) are already running; one class cannot take the other's slots. The work stops when the client leaves or the deadline passes. `/api/planner/stream` sends its `200` only once the answer is ready.
+Routes that call a model or start a process (`/api/planner`, `/api/planner/stream`, `/api/outcomes/:id/chat`, `/api/integrations`, `/api/integrations/:id/install`, `/api/roles`) have a deadline and an in-flight limit. They answer `504` when the deadline passes and `429` (with `retry-after`) when four of the same class (model calls, or process routes) are already running; one class cannot take the other's slots. The work stops when the client leaves or the deadline passes. `/api/planner/stream` and `/api/outcomes/:id/chat` send their `200` only once the answer is ready.
 
 ## Stage
 
