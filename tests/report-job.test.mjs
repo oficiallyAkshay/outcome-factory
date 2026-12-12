@@ -206,3 +206,27 @@ test('report missing lists the closed outcomes with no report since a date in th
     assert.throws(() => of('report', 'missing', '--since', 'soon'), e => /--since soon: give a date/.test(e.stderr));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('report runs that wait on the owner do not stop the other reports', async () => {
+  const db = open(':memory:');
+  const agent = { run: async ({ ticket, step }) => {
+    if (step.id !== 'report') return { status: 'done', result: 'met', verdict: 'met', lines: [] };
+    if (ticket.id !== 'G3') return { status: 'blocked', result: 'Which measure?', suggestion: 'npm', evidence: 'two sources' };
+    return { status: 'done', result: 'written', report: short(ticket.id) };
+  } };
+  const adapters = { agent };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 6 }], slots: 6, runbooks: { review: REVIEW, build: BUILD, report: REPORT_RUNBOOK }, code, waits, adapters });
+  await c.tick();
+  for (const id of ['G1', 'G2']) db.upsertTicket({ id, source: 's', title: id, body: BODY, job: 'review', intent: 'open' });
+  await c.tick(); await c.settle();
+  for (const id of ['G1', 'G2']) db.upsertTicket({ id, source: 's', intent: 'cancelled' });
+  assert.ok(await drive(c, db, () => ['G1', 'G2'].every(id => db.runsOf(id).some(x => x.job === REPORT_JOB && x.state === 'waiting'))), 'both report runs wait on the owner');
+  console.log('DBG0', JSON.stringify(db.openRuns().map(r => [r.id, r.state, r.end_reason])));
+  db.upsertTicket({ id: 'G3', source: 's', title: 'G3', body: BODY, job: 'review', intent: 'open' });
+  await c.tick(); await c.settle(); console.log('DBG1', JSON.stringify(db.runs ? db.openRuns().map(r => [r.id, r.state]) : 0), JSON.stringify(db.runsOf('G1').map(r=>[r.job,r.state,r.end_reason])));
+  await c.tick(); await c.settle();
+  db.upsertTicket({ id: 'G3', source: 's', intent: 'cancelled' });
+  const got = await drive(c, db, () => db.report('G3')); console.log('DBG', JSON.stringify(db.openRuns().map(r => [r.id, r.state])), JSON.stringify(db.runsOf('G3').map(r=>[r.job,r.state])));
+  assert.ok(got, 'the third outcome still gets its report');
+});

@@ -520,7 +520,8 @@ export function createController(db, cfg) {
     return n;
   }
 
-  // An outcome that closed gets its done report (src/report.mjs): one run at a time for an outcome, at most MAX_REPORTS at once.
+  // An outcome that closed gets its done report (src/report.mjs): one run at a time for an outcome, at most MAX_REPORTS at work at
+  // once. A report run that waits on the owner does not count: two of them would stop every other report (a backfill of 80 did).
   const MAX_REPORTS = 2;
   function startReports() {
     if (!runbooks[REPORT_JOB]) return 0;

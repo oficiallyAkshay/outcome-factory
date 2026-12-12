@@ -2,6 +2,8 @@
 //   RESULT: {"status":"done"|"blocked"|"failed"|"waiting","result":"<short result>", ...fields of schemas/result.json}
 // The line is checked against that schema; a field it does not list is dropped, never passed on to a step's output.
 // A plain-text line (RESULT: <short result>) that does not start with { is read as status done; a line that starts with { must parse. The last RESULT line counts.
+// A long nested line (a done report) sometimes ends with one or two closing brackets too many: the object before them is read when
+// nothing but those brackets follows it. Any other fault still refuses the line.
 import { SCHEMAS, assertValid } from '../../src/schema.mjs';
 
 export const CONTRACT = 'End with one line: RESULT: {"status":"done"|"blocked"|"failed"|"waiting","result":"<short result>"} ' +
@@ -12,13 +14,23 @@ export const CONTRACT = 'End with one line: RESULT: {"status":"done"|"blocked"|"
   'A research or plan result goes to the owner as a report document, never as a repository change: write it in Markdown at ".report/<short-name>.md" in your folder, do not commit it, and name that path in "attachments" ("question.attachments" in an outcome review). The question that carries it offers 2 to 4 concrete ways to apply it, each {"label","description"} with its effort and its impact, one of them the "suggestion", and one of them keeping the report and building nothing. A revised plan keeps its file name and says in "change" what changed, in one line: the engine numbers it v2, v3 and names that version in the question. Build notes of a plan go beside it as "<plan name>.build-notes.md". A plan holds only the strategy and the architecture: the goal, the target state, how the parts fit and how data flows between them (diagrams carry it), and the decisions. It holds no build steps, file lists, tests or task breakdown. A plan reaches the owner only after three review rounds in a row, each by a fresh reviewer, find no major fault in its strategy or architecture: fix every major before the next round, and end the plan with a table of the rounds. When the ticket or its outcome says no repository change, do not commit or push anything: end with "noChange": true, and no pull request is opened. ' +
   'A change you commit names its pull request\'s kind in "prKind": "feature" when it gives an app user or a developer using the public API more power, "fix" for fixes and internal work; the release sets the version from it. A feature also gives its note: "note" (the new power, in one line) and "motion" (the path of a .gif, .mp4, .webm or .mov of it working, committed under .github/notes/), or, when the motion failed, "still" (a .png, .jpg or .webp there) and "motionFailed" (the reason); the gate check fails a feature pull request without them.';
 
+function parseObject(body) {
+  for (let s = body, extra = 0; extra <= 2; extra++) {
+    try { return JSON.parse(s); } catch {}
+    const m = /^([\s\S]*)[}\]]\s*$/.exec(s);
+    if (!m) return undefined;
+    s = m[1];
+  }
+  return undefined;
+}
+
 export function parseResult(text) {
   const line = String(text).split('\n').filter(l => /^\s*RESULT:/.test(l)).at(-1);
   if (line === undefined) throw new Error('agent gave no RESULT line');
   const body = line.replace(/^\s*RESULT:\s*/, '').trim();
   if (!body.startsWith('{')) return { status: 'done', result: body };
-  let r;
-  try { r = JSON.parse(body); } catch { throw new Error(`RESULT line starts with { but is not valid JSON: ${body.slice(0, 200)}`); }
+  const r = parseObject(body);
+  if (r === undefined) throw new Error(`RESULT line starts with { but is not valid JSON: ${body.slice(0, 200)}`);
   const kept = Object.fromEntries(Object.entries(r).filter(([k]) => k in SCHEMAS.result.properties));
   assertValid('result', kept);
   return { ...kept, result: kept.result ?? '' };
