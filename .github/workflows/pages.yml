@@ -71,7 +71,7 @@ jobs:
             scenes/polish3.css scenes/story3.css scenes/streams.css scenes/tools3.css scenes/v3.css scenes/verdict.css \
             scenes/workgraph.css \
             scenes/asking.js scenes/ff3.js scenes/kinds3.js scenes/nochat.js scenes/streams.js scenes/tools3.js \
-            scenes/v3.js scenes/verdict.js scenes/workgraph.js \
+            scenes/verdict.js scenes/workgraph.js \
             footfall/core/*.js footfall/widget/*.js \
             assets/og.jpg assets/pixel.png assets/game-s.jpg assets/sketch-s.jpg assets/world/hero-*.jpg \
             assets/logos/*.svg assets/inter/* \
