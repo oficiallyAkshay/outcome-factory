@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildRelease, appNotes } from '../scripts/release-notes.mjs';
+import { buildRelease, appNotes, REWRITES } from '../scripts/release-notes.mjs';
+import { titleFaults, noteFaults, DEVELOPER } from '../scripts/plain-note.mjs';
 import { validate, SCHEMAS } from '../src/schema.mjs';
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
@@ -15,10 +16,10 @@ const pulls = [
   { number: 193, merged_at: '2026-12-11T04:00:00Z', body: 'Kind: feature' }, // merged before the notes rule: no note, no entry
 ];
 const appPulls = [{ number: 40, merged_at: '2026-12-11T06:30:00Z', body: 'Kind: feature\nTitle: Pick a theme\nNote: Pick a theme\nMotion: https://example.com/theme.mp4' }];
-const old = { entries: [{ version: '0.4.0', date: '2026-12-09', line: 'Older power', audience: 'app', media: { kind: 'none' } },
+const old = { entries: [{ version: '0.4.0', date: '2026-12-09', title: 'Use older power', line: 'Older power', audience: 'app', media: { kind: 'none' } },
   { version: '0.3.0', date: '2026-12-01', title: 'See a still', line: 'An older still', media: { kind: 'still', url: 'https://example.com/old.png' } },
   { version: '0.2.0', date: '2026-11-20', title: 'See a motion', line: 'An older motion', media: { kind: 'motion', url: 'https://example.com/old.gif' } }] };
-const carried = [{ version: '0.4.0', date: '2026-12-09', sentence: 'Older power' },
+const carried = [{ version: '0.4.0', date: '2026-12-09', title: 'Use older power', sentence: 'Older power' },
   { version: '0.3.0', date: '2026-12-01', title: 'See a still', sentence: 'An older still', picture: 'https://example.com/old.png' },
   { version: '0.2.0', date: '2026-11-20', title: 'See a motion', sentence: 'An older motion' }];
 
@@ -109,4 +110,44 @@ test('the release workflow writes the notes and feed and puts them in the releas
   assert.match(wf, /node scripts\/release-notes\.mjs --repo "\$GITHUB_REPOSITORY" --version "\$ver" "\$\{tagv\[@\]\}"/);
   assert.match(wf, /gh release create "\$v" [^\n]*notes\.json notes-assets\/\*[^\n]*--notes-file release-notes\.md --generate-notes/);
   assert.match(wf, /'scripts\/release-notes\.mjs'/);
+});
+
+test('the schema requires a title on every feed entry', () => {
+  const { title, ...untitled } = carried[1];
+  assert.ok(validate('notes', { entries: [untitled] }).some(e => e.path === '$.entries[0].title'), 'an entry with no title is refused');
+});
+
+// The next feed built from a copy of the published v0.29.4 feed plus scripts/note-rewrites.json.
+const published = JSON.parse(read('tests/fixtures/notes-v0.29.4.json'));
+const next = buildRelease({ repo: 'o/r', version: '0.29.5', date: '2026-12-12', feed: published }).feed;
+const atLeast = (v, min) => { const [a, b] = v.split('.').map(Number), [c, d] = min.split('.').map(Number); return a > c || (a === c && b >= d); };
+
+test('every carried note from 0.12.0 on has a title and one sentence that pass the plain-writing rules', () => {
+  assert.deepEqual(validate('notes', next), []);
+  const recent = next.entries.filter(e => atLeast(e.version, '0.12.0'));
+  assert.ok(recent.length >= 10, `${recent.length} entries from 0.12.0 on`);
+  for (const e of recent) {
+    assert.ok(e.title, `${e.version} "${e.sentence}" has a title`);
+    assert.deepEqual(titleFaults(e.title), [], `${e.version} title "${e.title}"`);
+    assert.deepEqual(noteFaults(e.sentence), [], `${e.version} sentence "${e.sentence}"`);
+  }
+});
+
+test('the built feed holds each feature once and no note about What\'s new, the changelog or the notes feed', () => {
+  const key = s => s.toLowerCase();
+  const titles = next.entries.map(e => key(e.title));
+  assert.equal(new Set(titles).size, titles.length, `repeated titles: ${titles}`);
+  for (const feature of [/chat tab/i, /done report/i, /settings > statuses|tracker's statuses/i])
+    assert.equal(next.entries.filter(e => feature.test(`${e.title} ${e.sentence}`)).length, 1, `one note for ${feature}`);
+  for (const e of next.entries) {
+    assert.doesNotMatch(`${e.title} ${e.sentence}`, /changelog|what['’]?s new|what is new|notes feed|release notes|\/api\//i, `${e.version} "${e.sentence}"`);
+    assert.doesNotMatch(e.sentence, DEVELOPER, `${e.version} "${e.sentence}" is felt only by a developer`);
+  }
+  assert.ok(next.entries.some(e => e.version === '0.18.0' && /Chat tab/.test(e.sentence)), 'a repeat merges into its oldest entry');
+});
+
+test('every rewrite matches an entry of the published feed, so none is a dead key', () => {
+  const lines = published.entries.map(e => `${e.version} ${e.line}`);
+  for (const r of REWRITES) assert.ok(lines.includes(`${r.version} ${r.line}`), `${r.version} "${r.line}"`);
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.29.6', date: '2026-12-13', feed: next }).feed, next, 'a feed already rewritten is carried as it is');
 });

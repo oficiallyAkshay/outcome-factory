@@ -2801,10 +2801,10 @@
         "parameters": [{ "name": "since", "in": "query", "required": false, "description": "A version such as 1.4.0 (a leading v is allowed): only entries of newer versions come back. Without it, every entry.", "schema": { "type": "string", "pattern": "^v?\\d+\\.\\d+\\.\\d+$" } }],
         "responses": {
           "200": { "description": "The entries, newest first. Empty when there is no release or the release has no feed.", "content": { "application/json": { "schema": { "type": "object", "required": ["entries"], "properties": {
-            "entries": { "type": "array", "items": { "type": "object", "required": ["version", "date", "sentence"], "properties": {
+            "entries": { "type": "array", "items": { "type": "object", "required": ["version", "date", "title", "sentence"], "properties": {
               "version": { "type": "string", "description": "The release that first shipped the change." },
               "date": { "type": "string", "description": "The release date, YYYY-MM-DD." },
-              "title": { "type": "string", "description": "2 to 6 words on what the user can now do. Absent on a note from before titles." },
+              "title": { "type": "string", "description": "2 to 6 words on what the user can now do." },
               "sentence": { "type": "string", "description": "The note: one sentence on what the user can now do." },
               "picture": { "type": "string", "description": "An https link to the note's drawn picture (an .svg, or the still of an older note). It never moves. Absent when the note has none." },
               "steps": { "type": "array", "description": "The in-app walkthrough, in order. Absent when the note has none.", "items": { "type": "object", "required": ["target", "text"], "properties": {

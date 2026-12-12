@@ -175,7 +175,7 @@ test('while npm installs, the serving process keeps running its timers', async (
 });
 
 test('the notes feed is read from the newest release, in today\'s shape (no audience, line as sentence, still as picture), checked against its schema, and cut to the versions after since, newest first', async () => {
-  const e = (version, line, audience = 'app') => ({ version, date: '2026-12-10', line, audience, media: { kind: 'none' } });
+  const e = (version, line, audience = 'app') => ({ version, date: '2026-12-10', title: `Use ${line}`, line, audience, media: { kind: 'none' } });
   const feed = { entries: [e('0.10.0', 'Export a board as CSV'), e('0.10.0', 'Serve notes', 'developer'), e('0.9.0', 'Pick a lane'), e('0.2.0', 'Old')] };
   let asked = null;
   const got = await notesFeed({ repo: 'o/r', fetchImpl: async url => (asked = url, { ok: true, status: 200, json: async () => feed }) });
@@ -195,5 +195,6 @@ test('the notes feed is read from the newest release, in today\'s shape (no audi
   assert.equal(await notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: false, status: 404 }) }), null, 'no release or no feed');
   await assert.rejects(notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: false, status: 500 }) }), /500/);
   await assert.rejects(notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ entries: [{ line: 'x' }] }) }) }), /schema/);
-  await assert.rejects(notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ entries: [{ version: '0.3.0', date: '2026-12-01', sentence: 'x', steps: [{ text: 'no target' }] }] }) }) }), /schema/);
+  await assert.rejects(notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ entries: [{ version: '0.3.0', date: '2026-12-01', title: 'T', sentence: 'x', steps: [{ text: 'no target' }] }] }) }) }), /schema/);
+  await assert.rejects(notesFeed({ repo: 'o/r', fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ entries: [{ version: '0.3.0', date: '2026-12-01', sentence: 'x' }] }) }) }), /title missing/, 'an entry with no title');
 });
