@@ -9,7 +9,9 @@
 //   - the drawing leaves room on the dot grid on every edge but at most one, where it may bleed off;
 //   - text in a drawing is at least 10 px on the smallest card;
 //   - every card in a row is the same height;
-//   - each walkthrough step's control exists in the app (docs/design/app-controls.html).
+//   - each walkthrough step's control exists in the app (docs/design/app-controls.html);
+//   - each step that asks the user to do something moves on by itself: its until is an action the app reports
+//     (docs/design/app-actions.json).
 // The page follows the guide's Page part: cards two across above 900 px and one across below, the picture area 16 by 9.6.
 // No owner looks at it: the gate check fails the pull request on any fault, and a note that passes merges.
 // Usage (the gate check): PR_BODY="<body>" HEAD_DIR=<the pull request's files> [CHROME=<path>] node scripts/note-check.mjs
@@ -31,6 +33,13 @@ export function benchmarks() {
   return JSON.parse(read('docs/design/illustrations/notes.json'))
     .map(n => ({ ...n, svg: read(`docs/design/illustrations/${n.picture}`), benchmark: true }));
 }
+
+// The actions the app's walkthrough reports, and the first words of a step that asks for one.
+export function appActions() {
+  return JSON.parse(read('docs/design/app-actions.json'));
+}
+// True when a step's text asks the user to do something: its first word is one of the asks.
+export const asks = (text, { asks: words } = appActions()) => words.includes(String(text ?? '').trim().split(/[\s,.:;!]+/)[0].toLowerCase());
 
 // A picture's faults that its bytes show: not an svg at all (a raster or a recording under an .svg name), or an svg that
 // holds a raster, a recording or a script.
@@ -145,8 +154,18 @@ function measure() {
     }
   }
   const ctl = document.getElementById('app-controls');
-  const steps = JSON.parse(document.body.dataset.steps || '[]');
-  return { cards: out, missing: steps.filter(t => { try { return !ctl.querySelector(t); } catch { return true; } }) };
+  // Steps are targets, or { target, until }. A click moves on when the target marks a listed control; any other until when
+  // it marks a listed part that shows.
+  const steps = JSON.parse(document.body.dataset.steps || '[]').map(s => (typeof s === 'string' ? { target: s } : s));
+  const actions = JSON.parse(document.body.dataset.actions || '[]');
+  const all = sel => { try { return [...ctl.querySelectorAll(sel)]; } catch { return []; } };
+  const meets = (sel, others) => all(sel).some(el => others.some(o => o && all(o).includes(el)));
+  const reported = s => (s.until === 'click' ? meets(s.target, actions.map(a => a.control)) : meets(s.until, actions.map(a => a.shows)));
+  return {
+    cards: out,
+    missing: [...new Set(steps.filter(s => !all(s.target).length).map(s => s.target))],
+    unreported: steps.filter(s => s.until && !reported(s)).map(s => JSON.stringify([s.target, s.until])),
+  };
 }
 
 // The faults of one card's facts at one width, as sentences.
@@ -177,11 +196,11 @@ export function chromePath(env = process.env) {
 }
 
 // Headless Chrome driven over its debugging socket (Node's own WebSocket): load the page, then read measure() at each width.
-export async function render(html, steps, { chrome = chromePath(), widths = WIDTHS } = {}) {
+export async function render(html, steps, { chrome = chromePath(), widths = WIDTHS, actions = appActions().actions } = {}) {
   if (!chrome) throw new Error('no Chrome found: set CHROME to its path');
   const dir = mkdtempSync(join(tmpdir(), 'note-check-'));
   const file = join(dir, 'page.html');
-  writeFileSync(file, html.replace('<body>', `<body data-steps="${esc(JSON.stringify(steps))}">`));
+  writeFileSync(file, html.replace('<body>', `<body data-steps="${esc(JSON.stringify(steps))}" data-actions="${esc(JSON.stringify(actions))}">`));
   // Ubuntu 24.04 runners refuse Chrome's own sandbox; the page is a local file with the picture's scripts taken out.
   const flags = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', '--remote-debugging-port=0',
     `--user-data-dir=${join(dir, 'profile')}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), 'about:blank'];
@@ -233,7 +252,7 @@ export async function render(html, steps, { chrome = chromePath(), widths = WIDT
 // { title, sentence, svg, steps }; the benchmark notes are drawn beside them and held to the same checks.
 export async function check(notes, opts = {}) {
   const all = [...notes, ...(opts.benchmarks ?? benchmarks())];
-  const faults = new Set();
+  const faults = new Set(), acts = appActions();
   const say = (n, text) => faults.add(`${n.title || 'The note'}: ${text}`);
   for (const n of all) {
     if (!n.title) say(n, 'the note has no title');
@@ -241,15 +260,22 @@ export async function check(notes, opts = {}) {
     if (!n.svg) say(n, 'the note has no picture');
     if (!n.steps?.length) say(n, 'the note has no walkthrough steps');
     for (const f of n.svg ? sourceFaults(n.svg) : []) say(n, f);
+    for (const s of n.steps ?? []) if (!s.until && asks(s.text, acts))
+      say(n, `the step "${s.text}" asks the user to do something but has no until: add "until": "click" (the app moves on when its control is clicked) or "until": "<a part that shows>", from the actions in docs/design/app-actions.json`);
   }
-  const targets = [...new Set(all.flatMap(n => (n.steps ?? []).map(s => s.target)))];
-  const seen = await render(page(all), targets, opts);
-  for (const [width, { cards, missing }] of Object.entries(seen)) {
+  const steps = all.flatMap(n => (n.steps ?? []).map(({ target, until }) => ({ target, until })));
+  const seen = await render(page(all), steps, { actions: acts.actions, ...opts });
+  for (const [width, { cards, missing, unreported }] of Object.entries(seen)) {
     for (const f of cards) for (const text of cardFaults(f, width)) say(all[f.i], text);
     const rows = Map.groupBy(cards, c => c.top);
     for (const row of rows.values()) if (Math.max(...row.map(c => c.height)) - Math.min(...row.map(c => c.height)) > 1)
       faults.add(`At ${width} px the cards in a row differ in height (${row.map(c => Math.round(c.height)).join(' and ')} px): every card in a row is the same height`);
-    for (const n of all) for (const s of n.steps ?? []) if (missing.includes(s.target)) say(n, `the step "${s.text}" marks "${s.target}", which is no control of the app (docs/design/app-controls.html)`);
+    for (const n of all) for (const s of n.steps ?? []) {
+      if (missing.includes(s.target)) say(n, `the step "${s.text}" marks "${s.target}", which is no control of the app (docs/design/app-controls.html)`);
+      else if (s.until && unreported.includes(JSON.stringify([s.target, s.until]))) say(n, s.until === 'click'
+        ? `the step "${s.text}" waits for a click on "${s.target}", which is no control the app reports a click on: mark a control that docs/design/app-actions.json lists, or add the action there`
+        : `the step "${s.text}" waits for "${s.until}", which is no action the app reports: use "click" on a control that docs/design/app-actions.json lists, or a part that it lists as shown`);
+    }
   }
   return [...faults];
 }
