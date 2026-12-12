@@ -15,7 +15,8 @@ import { OWED_INTENT } from '../src/stage.mjs';
 
 const REQUIRED = { name: 'string', stage: 'string', maintainer: 'string', parentJob: 'string', defaultJob: 'string', pull: 'function', comment: 'function', create: 'function' };
 const OPTIONAL = { pollSeconds: 'number', push: 'function', webhook: 'function', hook: 'object', toTicket: 'function', roles: 'function',
-  block: 'function', unblock: 'function', setRepo: 'function', updateBody: 'function', setTitle: 'function', tick: 'function', moveTo: 'function', read: 'function', include: 'function', forDb: 'function', repoFallback: 'function' };
+  block: 'function', unblock: 'function', setRepo: 'function', updateBody: 'function', setTitle: 'function', tick: 'function', moveTo: 'function', read: 'function', include: 'function', forDb: 'function', repoFallback: 'function',
+  map: 'object', statuses: 'function' }; // map: the live status map (core.mjs statusMap); statuses(): the tracker's statuses, for the statuses screen
 
 // A fake Linear: one in-memory team answering the GraphQL calls the adapter makes, with real-shaped rate-limit headers.
 function fakeLinear() {

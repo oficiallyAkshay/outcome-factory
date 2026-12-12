@@ -12,7 +12,8 @@ import { totals } from './totals.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
 import { VERSION, notesSince } from './update.mjs';
-import { settings, saveSettings, saveLanes, setLaneMode } from './config.mjs';
+import { settings, saveSettings, saveLanes, setLaneMode, saveStates } from './config.mjs';
+import { statusView } from '../adapters/tracker/core.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
@@ -32,7 +33,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.8';
+const API_VERSION = '0.9.9';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -163,7 +164,13 @@ function parseUrl(target) {
 }
 
 export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, meters = {}, guard = {}, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
-  const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
+  const tracker = trackerOpt ?? hookOpts?.tracker ?? null;
+  const statusesOf = async () => {
+    if (!tracker?.statuses || !tracker.map) throw httpError(501, 'this tracker has no statuses to map');
+    let all;
+    try { all = await tracker.statuses(); } catch (e) { throw httpError(502, `the tracker did not list its statuses: ${String(e.message ?? e).slice(0, 160)}`); }
+    return { tracker: tracker.name, ...statusView(tracker.map, all) };
+  }; // the tracker that owns the tickets: it writes the blocks the graph asks for
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
@@ -425,6 +432,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       L = saveLanes(configFile, await body(req));
       watcher.config();
       json(res, 200, laneView());
+    } },
+    // The statuses screen: what each tracker status means to the engine, and where each write goes. A save stores only the
+    // overrides and takes effect at once (the adapter's map is set again; the push and the next pull read it).
+    { method: 'GET', path: '/api/statuses', handler: async ({ res }) => json(res, 200, await statusesOf()) },
+    { method: 'PUT', path: '/api/statuses', handler: async ({ req, res }) => {
+      if (!tracker?.map) throw httpError(501, 'this tracker has no statuses to map');
+      if (!configFile) throw httpError(409, 'no config file');
+      tracker.map.set(saveStates(configFile, await body(req)));
+      json(res, 200, await statusesOf());
     } },
     { method: 'POST', path: '/api/lanes/:id', handler: async ({ params, req, res }) => {
       const { mode } = await body(req);

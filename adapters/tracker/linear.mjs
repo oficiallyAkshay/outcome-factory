@@ -3,7 +3,7 @@
 // The interface every tracker adapter follows is in README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, ROLE_HOST } from '../../src/roles.mjs';
-import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, writeOnce, outcomeScope, pullChanged, wholeEvery, pushStages, isBacklog } from './core.mjs';
+import { stableId as idOf, statusMap, statusKey, ticketRules, limitedClient, writeOnce, outcomeScope, pullChanged, wholeEvery, pushStages, isBacklog, pickStatus } from './core.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -17,10 +17,7 @@ export const MARKER = '[outcome-factory]';
 const DEFAULT_STATES = { in: { Triage: 'held', Backlog: 'held', Duplicate: 'stopped',
   unstarted: 'open', started: 'open', completed: 'done', canceled: 'stopped', duplicate: 'stopped', backlog: 'held', triage: 'held' },
   out: { ready: 'Todo', running: 'In Progress', done: 'Done', stopped: 'Canceled' } };
-// A write by a name the team lacks picks a state of the same Linear type, first in the team's order, never one whose
-// name holds a ticket (Triage, blocked, review, waiting, hold): a ticket filed there would sit for ever.
-const TYPE_OF = { todo: 'unstarted', inprogress: 'started', done: 'completed', canceled: 'canceled', cancelled: 'canceled', backlog: 'backlog' };
-const UNSAFE = /triage|block|review|wait|hold|pause/i;
+// A write by a name the team lacks goes to the one state of the same Linear type; two that fit are asked, never guessed (core.mjs pickStatus).
 
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch,
@@ -74,15 +71,12 @@ export function linear({
     if (!id) throw new Error(`linear: no team ${key}`);
     return id;
   }
-  async function stateId(name, key = teams[0]) {
-    const all = teamStates[key] ??= (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type position}}}`, { team: key })).workflowStates.nodes;
-    const type = TYPE_OF[statusKey(name)];
-    return (all.find(s => s.name === name) ?? all.find(s => statusKey(s.name) === statusKey(name))
-      ?? (type && all.filter(s => s.type === type && !UNSAFE.test(s.name)).sort((a, b) => (a.position ?? 0) - (b.position ?? 0))[0]))?.id;
-  }
+  const statesOf = async (key, fresh = false) => (fresh || !teamStates[key] ? (teamStates[key] = (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type position}}}`, { team: key })).workflowStates.nodes.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))) : teamStates[key]);
+  const stateId = async (name, key = teams[0]) => pickStatus(await statesOf(key), name, key)?.id;
 
   const api = {
     include: ids => scope.include(ids),
+    map, statuses: async () => (await Promise.all(teams.map(async k => (await statesOf(k, true)).map(({ name, type }) => ({ name, type, team: k }))))).flat(), // the statuses screen reads them fresh
     name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob, repoFallback: id => teamRepos[teamOfId(id)] ?? null,
     toTicket(i) {
       const blocks = i.inverseRelations.nodes.filter(r => r.type === 'blocks'), blockers = blocks.map(r => r.issue.identifier), closedBlockers = blocks.filter(r => ['completed', 'canceled'].includes(r.issue.state?.type)).map(r => r.issue.identifier); // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)

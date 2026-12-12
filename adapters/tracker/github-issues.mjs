@@ -16,6 +16,8 @@ export const MARKER = '[outcome-factory]';
 const DEFAULT_STATES = { in: { ready: 'open', backlog: 'held', completed: 'done', canceled: 'stopped' },
   out: { ready: 'Ready', running: null, done: 'Closed', stopped: 'Not planned' } };
 
+const STATUSES = [['Ready', 'ready'], ['Open', 'backlog'], ['Closed', 'completed'], ['Not planned', 'canceled'], ['Duplicate', 'canceled']].map(([name, type]) => ({ name, type }));
+
 export function githubIssues({
   apiKey = process.env.GITHUB_TOKEN, repo, team = 'GH', // repo: "owner/name"; team: the ticket id prefix (GH-12 is issue 12)
   fetchImpl = fetch, readyLabel = 'ready',
@@ -154,6 +156,7 @@ export function githubIssues({
       if (!labelsOf(i).includes(`repo:${r}`)) await addLabels(i.id, [`repo:${r}`]);
     },
     // A move to one of the five statuses. Ready reopens and adds the label; Open reopens and takes it off; the others close with their reason.
+    map, statuses: async () => STATUSES,
     async moveTo(id, status) {
       const want = statusKey(status), i = await issue(id);
       if (!i) return false;

@@ -19,15 +19,57 @@ export const stableId = key => { const h = createHash('sha256').update(key).dige
 // `out` maps an engine stage to a tracker status name; null writes nothing.
 export const statusKey = name => String(name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 export function statusMap(defaults, overrides = {}) {
-  const map = { in: { ...defaults.in, ...overrides.in }, out: { ...defaults.out, ...overrides.out } };
   // Backlog is parked, not stopped: nobody started the ticket, so no config may map it to a stop (a stopped ticket reads as
   // failed or cancelled and can be refiled). A mapping to an open or ready intent stays; a stop or cancel becomes held.
-  const layers = [overrides.in ?? {}, defaults.in].map(m => new Map(Object.entries(m).map(([k, v]) => [statusKey(k), /^backlog$/i.test(k) && ['stopped', 'cancelled'].includes(v) ? 'held' : v])));
+  let layers = [];
   const look = s => { for (const m of layers) { const v = m.get(statusKey(s?.name)) ?? m.get(statusKey(s?.type)); if (v !== undefined) return v; } };
-  const stageOf = s => look(s);
-  const intentOf = stage => (!stage || stage === 'new' ? 'held' : intentOfStage(stage));
-  const unmapped = s => (s && look(s) === undefined ? String(s.name ?? s.type ?? '') || null : null);
-  return { ...map, stageOf, intentOf, unmapped };
+  const self = {
+    defaults,
+    stageOf: s => look(s),
+    intentOf: stage => (!stage || stage === 'new' ? 'held' : intentOfStage(stage)),
+    unmapped: s => (s && look(s) === undefined ? String(s.name ?? s.type ?? '') || null : null),
+    // New overrides take effect at once, with no restart: the push reads `out` and each pull reads `stageOf` again.
+    set(o = {}) {
+      self.overrides = { in: { ...o.in }, out: { ...o.out } };
+      self.in = { ...defaults.in, ...o.in }; self.out = { ...defaults.out, ...o.out };
+      layers = [o.in ?? {}, defaults.in].map(m => new Map(Object.entries(m).map(([k, v]) => [statusKey(k), /^backlog$/i.test(k) && ['stopped', 'cancelled'].includes(v) ? 'held' : v])));
+      return self;
+    },
+  };
+  return self.set(overrides);
+}
+
+// The status a write by `name` goes to: the one of that name, else the one status of the same type, never one whose name holds a
+// ticket (Triage, blocked, review, waiting, hold): a ticket filed there would sit for ever. Two or more of the type fit: the write
+// is never guessed; it throws with `fits`, and the owner picks one (Settings > Statuses sets states.out). None: undefined.
+const TYPE_OF = { todo: 'unstarted', inprogress: 'started', done: 'completed', canceled: 'canceled', cancelled: 'canceled', backlog: 'backlog' };
+const UNSAFE = /triage|block|review|wait|hold|pause/i;
+export const fitsOf = (all, name) => {
+  const same = all.find(s => s.name === name) ?? all.find(s => statusKey(s.name) === statusKey(name)), type = TYPE_OF[statusKey(name)];
+  return same ? [same] : type ? all.filter(s => s.type === type && !UNSAFE.test(s.name)) : [];
+};
+export function pickStatus(all, name, scope = '') {
+  const fits = fitsOf(all, name);
+  if (fits.length > 1) throw Object.assign(new Error(`${scope ? `team ${scope}: ` : ''}"${name}" fits ${fits.map(s => s.name).join(' and ')}. Pick one in Settings > Statuses.`), { kind: 'fatal', fits: fits.map(s => s.name) });
+  return fits[0];
+}
+
+// The statuses screen (GET /api/statuses): each tracker status with what it means to the engine (open, held, closed,
+// cancelled, or null when nothing maps it), its meaning with no override (`default`) and whether the owner set it (`own`);
+// then each write (an engine stage) with the status it goes to and, by team, the statuses that fit it. `all`: [{ name, type, team? }].
+export const WRITES = ['ready', 'running', 'waiting', 'done', 'stopped'];
+export function statusView(map, all) {
+  const bare = statusMap(map.defaults), own = new Set(Object.keys(map.overrides.in).map(statusKey));
+  const meaning = (m, s) => { const st = m.stageOf(s); return st === undefined ? null : m.intentOf(st); };
+  const teams = [...new Set(all.map(s => s.team ?? ''))];
+  return {
+    statuses: all.map(s => ({ name: s.name, type: s.type ?? null, ...(s.team ? { team: s.team } : {}), means: meaning(map, s), default: meaning(bare, s), own: own.has(statusKey(s.name)) })),
+    writes: WRITES.map(stage => {
+      const status = map.out[stage] ?? null;
+      return { stage, status, default: map.defaults.out[stage] ?? null, own: stage in map.overrides.out,
+        fits: Object.fromEntries(teams.map(t => [t, status == null ? [] : fitsOf(all.filter(s => (s.team ?? '') === t), status).map(s => s.name)])) };
+    }),
+  };
 }
 
 // Job, gate and skip rules from labels and titles, the same for every tracker.
@@ -204,7 +246,7 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
   };
   const held = id => reads.get(id) ?? db.ticket(id)?.intent;
   const owe = id => { if (db.kv(`${owed}${id}`) === null) db.kv(`${owed}${id}`, 1); };
-  // Returns false when the write waits behind a stop sign (it stays owed).
+  // Returns false when the write waits (behind a stop sign, or for the owner's pick of a status): it stays owed.
   const move = async (id, status, owned = false) => {
     const now = read ? await read(id) : null;
     if (now && held(id) && now.intent !== held(id)) {
@@ -213,7 +255,10 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
       return true;
     }
     if (statusKey(status) !== statusKey(out.done) && ((db.ticket(id) && signOf(db.ticket(id), x => db.ticket(x), x => db.children(x))) || (!owned && await inBacklog?.(id)))) { if (!owned) owe(id); return false; }
-    if (!await moveTo(id, status)) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${scopeOf(id)}:${status}`, body: { error: `${name}: team ${scopeOf(id)} has no workflow state "${status}": map it in states.out` } });
+    let took;
+    // Two statuses fit the write: the owner is asked once (a finding) and the write stays owed until one is picked.
+    try { took = await moveTo(id, status); } catch (e) { if (!e.fits) throw e; db.addEntry({ ticket: id, kind: 'finding', key: `fits:${scopeOf(id)}:${status}`, body: { error: `${name}: ${e.message}` } }); owe(id); return false; }
+    if (!took) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${scopeOf(id)}:${status}`, body: { error: `${name}: team ${scopeOf(id)} has no workflow state "${status}": map it in states.out` } });
     else if (read) apply(id, await read(id));
     return true;
   };

@@ -30,7 +30,8 @@ only what is its tracker's own.
      `since`, or of the items `ids` names) and `visit(item, since, mark)` (the item's events, or `null` to leave it out).
      Optional `linked(from)` returns `{ ids, newest }`: items changed in a way the read position cannot see (Linear: an
      issue whose link changed). `wholeEvery(ms)` says when a pull reads everything: at start, then every `ms`.
-   - `statusMap(defaults, config.states)`: your status defaults with the config's overrides layered over them.
+   - `statusMap(defaults, config.states)`: your status defaults with the config's overrides layered over them; `set(states)` swaps the overrides live.
+     `pickStatus(all, name)` finds the status a write goes to: the one of that name, else the one of its type; two that fit throw with `fits`, so the owner picks one and nothing is guessed.
      `stageOf(status)` and `intentOf(stage)` translate a tracker status to the engine's words: open, held, closed, cancelled.
      `unmapped(status)` names a status nothing maps; send it as the ticket's `unmapped` field and the engine asks about it once.
    - `ticketRules`: the job, gate and skip rules from labels and titles.
@@ -84,6 +85,8 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `moveTo(ticketId, status)` | no | Moves the ticket to a tracker status; `false` when the tracker has none of that name. |
 | `read(ticketId)` | no | Reads one ticket now, as `toTicket` maps it; `null` when there is none. The push reads a ticket before and after each status write. |
 | `include(outcomeIds)` | no | Adds outcomes to a scoped install's `outcomes` at once, with no restart. |
+| `map` | no | The live status map, `statusMap(defaults, states)`. `PUT /api/statuses` calls `map.set(overrides)`, so a save takes effect with no restart: read `map.out` and `map.stageOf` at each use, never copy them. |
+| `statuses()` | no | The tracker's statuses, `[{ name, type, team? }]`, read fresh, for the statuses screen (`GET /api/statuses`). |
 | `forDb(db)` | no | The same adapter over another database handle (the local board, for a job's fenced handle). |
 
 `tests/tracker-contract.test.mjs` refuses any other member.
@@ -174,8 +177,9 @@ By type, `unstarted` and `started` are open, `completed` is done, `canceled` and
 `backlog` and `triage` are held. `states.out` defaults to `ready -> Todo`, `running -> In Progress`, `done -> Done`
 and `stopped -> Canceled`. The engine needs no state of its own: a wait on the owner is an open question, and a
 wait on another ticket is a blocked-by link (you may still map `waiting` to a state such as `In Review`). A default
-name the team does not use ("Todo" on a team with "To Do") matches by name first, then picks the team's first state
-of that type (unstarted, started, completed, canceled, backlog) whose name never holds a ticket: never Triage, and
-never a state named blocked, review, waiting or hold. With no match the engine records one finding for the team
+name the team does not use ("Todo" on a team with "To Do") matches by name first, then the team's one state of that
+type (unstarted, started, completed, canceled, backlog) whose name never holds a ticket: never Triage, and never a
+state named blocked, review, waiting or hold. Two such states fit: the write is not guessed; the owner picks one in
+Settings > Statuses (`GET /api/statuses`). With no match the engine records one finding for the team
 and state and sends no move; filing approved work then fails rather than land in a state that holds it. A stopped issue sits in Canceled, so moving it back to an open state restarts it.
 The first full pull skips canceled issues; later pulls carry them so a cancel reaches the engine.

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.8",
+    "version": "0.9.9",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -578,6 +578,140 @@
         "type": "string",
         "enum": ["live", "off"],
         "description": "live: the engine starts work. off: it starts nothing."
+      },
+      "Statuses": {
+        "type": "object",
+        "required": [
+          "tracker",
+          "statuses",
+          "writes"
+        ],
+        "properties": {
+          "tracker": {
+            "type": "string"
+          },
+          "statuses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "means",
+                "default",
+                "own"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "team": {
+                  "type": "string"
+                },
+                "means": {
+                  "enum": [
+                    "open",
+                    "held",
+                    "closed",
+                    "cancelled",
+                    null
+                  ]
+                },
+                "default": {
+                  "enum": [
+                    "open",
+                    "held",
+                    "closed",
+                    "cancelled",
+                    null
+                  ]
+                },
+                "own": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "writes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "stage",
+                "status",
+                "default",
+                "own",
+                "fits"
+              ],
+              "properties": {
+                "stage": {
+                  "enum": [
+                    "ready",
+                    "running",
+                    "waiting",
+                    "done",
+                    "stopped"
+                  ]
+                },
+                "status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "default": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "own": {
+                  "type": "boolean"
+                },
+                "fits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "StatusesInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "in": {
+            "type": "object",
+            "additionalProperties": {
+              "enum": [
+                "open",
+                "held",
+                "closed",
+                "cancelled"
+              ]
+            }
+          },
+          "out": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
       },
       "LanesInput": {
         "type": "object",
@@ -2110,6 +2244,68 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/statuses": {
+      "get": {
+        "summary": "Each tracker status with what it means to the engine (open, held, closed, cancelled, or null when nothing maps it), from the config, the adapter's defaults and the tracker's categories; then each write (an engine stage) with the status it goes to and, by team, the statuses that fit it. Two or more fit: the write is asked, never guessed.",
+        "responses": {
+          "200": {
+            "description": "The statuses and writes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Statuses"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The tracker has no statuses to map (the local board)."
+          },
+          "502": {
+            "description": "The tracker did not list its statuses."
+          }
+        }
+      },
+      "put": {
+        "summary": "Save the status overrides (adapters.tracker.states) and apply them at once, with no restart. The body holds only the overrides; a status or write left out takes the adapter's default.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatusesInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The statuses and writes after the save.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Statuses"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A meaning or a write the engine does not know."
+          },
+          "409": {
+            "description": "No config file, or no outside tracker in it."
+          },
+          "501": {
+            "description": "The tracker has no statuses to map."
           }
         }
       }
