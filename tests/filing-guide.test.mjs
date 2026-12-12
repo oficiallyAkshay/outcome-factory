@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { doneWhenDetail } from '../src/stage.mjs';
+import { statusMap } from '../adapters/tracker/core.mjs';
 import { problems, draftProblems } from '../scripts/check-filing.mjs';
 
 const script = fileURLToPath(new URL('../scripts/check-filing.mjs', import.meta.url));
@@ -26,6 +27,15 @@ test('the guide examples pass the checker', () => {
 test('the checker names a missing ticket, label and line', () => {
   const found = problems(head, [{ ...child('A-2', null), labels: [] }]).join('\n');
   for (const want of ['line 1 has no ticket', 'one repo: label', 'must serve one line']) assert.ok(found.includes(want), want);
+});
+
+// A child read as the tracker adapter reads it: Linear's Backlog maps to held, its Todo (type unstarted) to open.
+const tracker = statusMap({ in: { Backlog: 'held', backlog: 'held', unstarted: 'open' }, out: {} });
+const filedIn = (state, type) => ({ ...child('A-3', 2), intent: tracker.intentOf(tracker.stageOf({ name: state, type })) });
+
+test('a child filed in Backlog fails the check, and the same child in Todo passes', () => {
+  assert.notDeepEqual(problems(head, [child('A-2', 1), filedIn('Backlog', 'backlog')]), []);
+  assert.deepEqual(problems(head, [child('A-2', 1), filedIn('Todo', 'unstarted')]), []);
 });
 
 test('an outcome filed with no ticket passes', () => {

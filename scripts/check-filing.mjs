@@ -45,6 +45,8 @@ export function problems(head, children) {
     if (live.length && !live.some(c => served(c).includes(i + 1))) say(head.id, `line ${i + 1} has no ticket`);
   });
   for (const c of live.filter(c => OPEN.includes(c.intent) && !/^\s*parent:/i.test(c.title))) {
+    // A child filed in a tracker state the engine does not run (Backlog, Triage, an unmapped one) is held: it never starts.
+    if (c.intent === 'held') say(c.id, `is held${c.unmapped ? ` in "${c.unmapped}"` : ''}, a state the engine never runs: move it to Todo`);
     if (labelsOf(c).length !== 1) say(c.id, `needs one repo: label, has ${labelsOf(c).length}`);
     else if (!c.job) say(c.id, 'the engine will not run it: is the repository in the config?');
     if (served(c).length !== 1) say(c.id, `must serve one line, serves ${served(c).length}`);
