@@ -166,14 +166,11 @@ export function backfillPickLabels(db) {
   for (const r of db.raw.prepare(`SELECT ticket, round FROM entries WHERE kind='question' AND body LIKE '%"picks"%'`).all()) {
     const open = db.openQuestion(r.ticket);
     if (!open || open.round !== r.round || !Array.isArray(open.body.picks) || !open.body.picks.length) continue;
-    const OLD = /(things?)\.(?: Pick each one to file as a ticket, or pick none\.| Pick the ones to fix; the review groups them into tickets\. Or pick none\.)$/; // the older wordings
-    const oldText = OLD.test(open.body.text ?? '');
     // A description cut short by the earlier clip (it ends in "...") is stored again in full from the pick's own text.
     const cut = (open.body.choices ?? []).some(c => /\.\.\.$/.test(c?.description ?? '') && open.body.picks.some(p => (p.text ?? '').length > (c.description ?? '').length - 3 && String(p.text).startsWith(String(c.description).slice(0, -3))));
-    if (open.body.picks.every(p => p.label) && !oldText && !cut) continue;
+    if (open.body.picks.every(p => p.label) && !cut) continue;
     const view = pickQuestion(open.body.picks);
-    const text = oldText ? open.body.text.replace(OLD, '$1 to fix. Pick the ones to fix, or pick none.') : open.body.text;
-    db.setQuestionView(r.ticket, r.round, { ...(db.questionView(r.ticket, r.round) ?? {}), text, choices: view.choices, suggestion: view.suggestion, evidence: view.evidence, picks: view.picks });
+    db.setQuestionView(r.ticket, r.round, { ...(db.questionView(r.ticket, r.round) ?? {}), text: open.body.text, choices: view.choices, suggestion: view.suggestion, evidence: view.evidence, picks: view.picks });
     made++;
   }
   return made;

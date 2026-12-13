@@ -21,7 +21,7 @@ const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.i
   && w.events.every(e => typeof e === 'string' && e) && (w.ticket === undefined || (typeof w.ticket === 'string' && !!w.ticket));
 
 // The faults of a review's answer shape, one plain sentence each; empty when it holds. A line answers with `result` (met, wait or
-// not met; an older `met` true or false still counts); a wait also gives the minutes to its next look, the value now and the method.
+// not met); a wait also gives the minutes to its next look, the value now and the method.
 // A line not met may give "waits": the other lines of the outcome it waits on (count: how many it has), or "owner".
 export function shapeFaults(r, count = Infinity) {
   const out = [];
@@ -30,7 +30,7 @@ export function shapeFaults(r, count = Infinity) {
     const other = n => Number.isInteger(n) && n >= 1 && n <= count && n !== l?.line;
     if (l?.waits !== undefined && l.waits !== 'owner' && !(Array.isArray(l.waits) && l.waits.length && l.waits.every(other)))
       out.push(`${at} has "waits" ${JSON.stringify(l.waits)}: give the numbers of the other lines it waits on, or "owner"`);
-    if (l?.result === undefined) { if (typeof l?.met !== 'boolean') out.push(`${at} has no "result": give met, wait or not met`); continue; }
+    if (l?.result === undefined) { out.push(`${at} has no "result": give met, wait or not met`); continue; }
     if (!RESULTS.includes(l.result)) { out.push(`${at} has "result" ${JSON.stringify(l.result)}: give met, wait or not met`); continue; }
     if (l.result !== 'wait') continue;
     if (!(typeof l.next === 'number' && l.next > 0)) out.push(`${at} waits with no "next": the minutes until the next look`);
@@ -313,7 +313,7 @@ function closeFindingQuestions(db, watcher, tracker) {
 // with no date (the owner stopped watching it) cannot wait: it is not met.
 export function judgedRows(r, lines, now, policy = DEFAULT_POLICY) {
   return r.lines.map(l => {
-    const state = l.result ?? (l.met ? 'met' : 'not met');
+    const state = l.result;
     const row = { line: l.line, state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: l.waits ?? null };
     if (state !== 'wait') return row;
     const due = lines.find(x => x.line === l.line)?.due;

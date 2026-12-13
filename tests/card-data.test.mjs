@@ -26,7 +26,7 @@ test('a ticket the review writes stores the Done-when line it serves, and the ch
     const adapters = tracker === 'local' ? { tracker: local({ db }) }
       : tracker === 'fake' ? { tracker: { name: 'fake', create: async t => ({ id: `N-${++n}`, title: t.title, parent: t.parent, outcome: t.parent, job: 'build' }) } } : {};
     const { code } = builtins(adapters);
-    const review = { verdict: 'more', result: 'r', lines: [{ line: 1, met: false }, { line: 2, met: false }],
+    const review = { verdict: 'more', result: 'r', lines: [{ line: 1, result: 'not met' }, { line: 2, result: 'not met' }],
       tickets: [{ title: 'Do one', body: 'b', line: 1 }, { title: 'Do two', body: 'b', line: 2, blockedBy: ['#1'] }, { title: 'Chore', body: 'b' }] };
     const out = await code['outcome.apply']({ db, run: 'G-1#1', ticket: db.ticket('G-1'), step: {}, outputs: { review } });
     assert.deepEqual(out.made.map(id => db.ticket(id).line), [1, 2, null], `tracker ${tracker}`);

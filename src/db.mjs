@@ -283,6 +283,22 @@ function migrate(db, path) {
   if (copy) prune(snapDir(path));
 }
 
+// A stored review result from before Done-when verdicts had one spelling gave each line `met` true or false: it is rewritten once
+// to `result` (met or not met), so no reader and no agent that reads old results meets the boolean. A meta mark records that it ran.
+function verdictResults(db) {
+  if (db.prepare(`SELECT 1 FROM meta WHERE key='verdicts'`).get()) return;
+  db.exec('BEGIN IMMEDIATE'); // a throw here closes the database in open(), which drops the transaction
+  const set = db.prepare('UPDATE steps SET output=? WHERE run=? AND id=?');
+  for (const s of db.prepare(`SELECT run, id, output FROM steps WHERE output LIKE '%"met":%'`).all()) {
+    const o = JSON.parse(s.output);
+    if (!Array.isArray(o?.lines) || !o.lines.some(l => typeof l?.met === 'boolean')) continue;
+    o.lines = o.lines.map(l => { if (typeof l?.met !== 'boolean') return l; const { met, ...rest } = l; return { ...rest, result: rest.result ?? (met ? 'met' : 'not met') }; });
+    set.run(JSON.stringify(o), s.run, s.id);
+  }
+  db.prepare(`INSERT OR IGNORE INTO meta (key,value) VALUES ('verdicts','result')`).run();
+  db.exec('COMMIT');
+}
+
 const WAKES = new Set(['event', 'run', 'ticket']);
 
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, log = m => console.error(m) } = {}) {
@@ -295,6 +311,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   try {
     if (path !== ':memory:') { checkWhole(db, path, existed); db.exec('PRAGMA journal_mode=WAL'); }
     migrate(db, path !== ':memory:' ? path : null);
+    verdictResults(db);
   } catch (e) { try { db.close(); } catch {} throw e; }
   const cache = new Map();
   const st = sql => {
@@ -615,13 +632,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         changed('line');
       });
     },
-    // verdicts: { line, state (met, wait or not met; an older `met` boolean still counts), value, evidence, method, for a wait
+    // verdicts: { line, state (met, wait or not met), value, evidence, method, for a wait
     // its next look and wake events, and for a line not met its wait reason (the line numbers it waits on, or "owner") }.
     // A method left out keeps the line's last one, so the next look counts the same way.
     judgeLines(outcome, run, verdicts) {
       api.tx(() => {
         for (const v of verdicts) {
-          const state = v.state ?? (v.met ? 'met' : 'not met'), text = x => (x == null ? null : String(x));
+          const state = v.state, text = x => (x == null ? null : String(x));
           const r = st('UPDATE lines SET state=?, value=?, evidence=?, method=coalesce(?, method), next=?, wake=?, waits=?, run=?, at=? WHERE outcome=? AND line=?')
             .run(state, text(v.value), text(v.evidence), text(v.method), state === 'wait' ? v.next : null, state === 'wait' ? v.wake ?? null : null,
               state === 'not met' ? waitsText(v.waits) : null, run, now(), outcome, v.line);

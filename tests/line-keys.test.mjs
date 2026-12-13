@@ -94,7 +94,7 @@ test('lines with no key get one written to the tracker, and ties that exist toda
   outcome(db, 'Goal.\n\n## Done when\n- [ ] Linear wins\n- Rebuilt database recovers ties\n  How it is checked.\n');
   db.upsertTicket({ id: 'C-1', source: 'linear', parent: 'G', title: 'Old tie', job: 'build', intent: 'open', line: 2 });
   db.upsertTicket({ id: 'C-2', source: 'linear', parent: 'G', title: 'Never tied', job: 'build', intent: 'open' });
-  db.judgeLines('G', 'r1', [{ line: 1, met: true }]);
+  db.judgeLines('G', 'r1', [{ line: 1, state: 'met' }]);
   keyLines(db);
   const g = db.ticket('G');
   assert.deepEqual(doneWhenDetail(g.body).map(l => [l.text, l.key, l.detail]), [['Linear wins', 'linear-wins', null], ['Rebuilt database recovers ties', 'rebuilt-database', 'How it is checked.']]);

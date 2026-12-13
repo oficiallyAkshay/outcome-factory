@@ -24,6 +24,7 @@ import { update, updateHours, notesFeed, notePicture, VERSION } from '../src/upd
 import { running, lock, claim, release, newToken, isStopping, markStopping } from '../src/claim.mjs';
 import { learn } from '../src/lessons.mjs';
 import { reportsMissing } from '../src/report.mjs';
+import { syncInstructions, flagText } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { settleStrays } from '../src/strays.mjs';
@@ -136,6 +137,7 @@ const commands = {
     cfg.adapters.tracker = process.env.LINEAR_API_KEY && team ? { kind: 'linear', team, parentJob: 'review' } : { kind: 'local' };
     if (Object.keys(repos).length) { cfg.adapters.repos = repos; cfg.adapters.github = { repo: Object.values(repos)[0].github }; }
     writeFileSync(file, `${JSON.stringify(cfg, null, 2)}\n`);
+    syncInstructions({ base: target, state: join(dirname(resolve(target, cfg.db ?? 'state/work.db')), 'instructions.json') }); // the record a later release compares with
     console.log(`config written to ${target} (board: ${cfg.adapters.tracker.kind})`);
     if (!Object.keys(repos).length) console.log('next: run init again with --repo <path to a GitHub clone>, or set adapters.repos by hand');
     console.log(`start it: cd ${target} && outcome-factory serve; then type a goal: outcome-factory goal "<what and when it is done>"`);
@@ -228,6 +230,11 @@ const commands = {
     const planted = plantedKinds(); // test builds only: OF_PLANT_FAULTS fires each named fault kind once, as a test report
     if (planted.length) plantFaults(planted, { log: m => console.error(m) }).then(() => console.log(`planted faults: ${planted.join(', ')}`), e => console.error(`planted faults: ${e.message}`));
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
+    try { // the board's copies of the shipped instructions take a release's new lines, or flag an edited copy (src/instructions.mjs)
+      const { added, flagged } = syncInstructions({ base: b.cfg.base, state: join(dirname(b.cfg.db), 'instructions.json') });
+      for (const a of added) console.log(new Date().toISOString(), `instructions: ${a.file} took ${a.lines.length} new shipped line(s)`);
+      if (flagged.length) fault(b.db, 'instructions', flagText(flagged)); else healed(b.db, 'instructions');
+    } catch (e) { console.error(`instructions: ${e.message}`); }
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const api = createApi(b.db, { token, meters: b.cfg.meters, guard: b.cfg.guard, lanes: b.cfg.lanes, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
