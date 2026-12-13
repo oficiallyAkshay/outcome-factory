@@ -145,7 +145,7 @@ test('an outbound-screen stop on a pick raises its own question and does not fai
   const q = db.openQuestion('OSS-2');
   assert.ok(q?.body.screen, 'the screen question is open');
   assert.equal((await filed()).length, 0);
-  answer(db, 'OSS-2', { round: q.round, choice: 'Approve', text: '' });
+  answer(db, 'OSS-2', { round: q.round, choice: 'Send them', text: '' });
   assert.equal((await go()).state, 'done');
   assert.equal((await filed()).length, 1);
 });
