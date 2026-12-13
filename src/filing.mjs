@@ -180,15 +180,12 @@ export function shortOf(title) {
   return (t || text(title)).slice(0, 80);
 }
 export const FIX_TOP = /^fix the findings of |\sFixes \(/i;
-// The fix outcome's title (owner, 2026-12-12): a round "Widgetry Audit (Dec 12)" gets "Widgetry Fixes (Dec 12)"; an older round
-// "Widgetry: audit and fix, week of 2026-12-07" gets "Widgetry Fixes (Dec 7)". Any other source keeps "Fix the findings of <short>".
-const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// The fix outcome's title (owner, 2026-12-12): a round "Widgetry Audit (Dec 12)" gets "Widgetry Fixes (Dec 12)". Any other source
+// keeps "Fix the findings of <short>".
 export function fixTitle(source) {
   const t = text(source).replace(/\s*\[[^\]]*\]\s*$/, '').trim();
   const m = t.match(/^(.+?) Audit \(([^)]+)\)$/);
   if (m) return `${m[1]} Fixes (${m[2]})`;
-  const w = t.match(/^(.+?): audit and fix, week of (\d{4})-(\d{2})-(\d{2})$/i);
-  if (w) return `${w[1]} Fixes (${MON[Number(w[3]) - 1]} ${Number(w[4])})`;
   return `Fix the findings of ${shortOf(t)}`;
 }
 const display = (repo, names) => names?.[repo] ?? (repo ? repo.charAt(0).toUpperCase() + repo.slice(1) : null);
@@ -242,8 +239,8 @@ export function picksTarget(rules, db, source, picks = []) {
   if (t && open(t)) return { into: id, beside: false };
   const line = pickLine(db, source, picks);
   if (line) return { into: null, beside: false, under: source, line };
-  // With no line the pick serves, the fixes go inside the open outcome that holds the audit, on its fix line (owner, 2026-12-12: a
-  // round is "audit and fix, week of ..."). `inside` asks the caller for that line. Only a closed source gets its fix outcome beside it.
+  // With no line the pick serves, the fixes go inside the open outcome that holds the audit, on its fix line (owner, 2026-12-12).
+  // `inside` asks the caller for that line. Only a closed source gets its fix outcome beside it.
   if (open(db.ticket(source))) return { into: fixOutcomeFor(db, source), beside: false, inside: true };
   return { into: fixOutcomeFor(db, source), beside: true };
 }
