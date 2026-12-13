@@ -55,7 +55,7 @@ export function holdReason(db, t, ctx) {
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
   if (!t.job) return { code: 'nojob', text: 'no job is set' };
-  if (!t.repo && (ctx ? ctx.noRepo.has(t.id) : db.keyed(NO_REPO(t.id)).length)) return { code: 'norepo', text: NO_REPO_TEXT };
+  if (!t.repo && (ctx?.noRepo ? ctx.noRepo.has(t.id) : db.keyed(NO_REPO(t.id)).length)) return { code: 'norepo', text: NO_REPO_TEXT };
   const get = id => (ctx ? ctx.byId.get(id) : db.ticket(id));
   const memo = ctx ? (ctx.behind ??= new Map()) : new Map();
   // The ticket and the outcomes above it: work behind a finished blocker never holds on these.
