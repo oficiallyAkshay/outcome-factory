@@ -193,7 +193,7 @@ export async function revertFixes(db, watcher, reverts, adapters) {
     if (!t?.parent || !n) continue;
     const body = [`Revert pull request ${n}${merged && merged !== `pull request ${n}` ? ` (merge commit ${merged})` : ''}, the fix of ${fix}: the watch of ${watcher} still sees ${fp}${state ? ` on ${state}` : ''}, a state that holds the fix.`,
       'Make the revert with git revert of that merge, and nothing else. It merges without the owner\'s yes.', `Finding: ${fp}`].join('\n');
-    const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], start: true, key: `revert:${fix}` });
+    const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], key: `revert:${fix}` });
     db.addEntry({ ticket: watcher, kind: 'note', key: `reverted:${fix}`, body: { text: `${fp} is seen on a state that holds the fix ${fix}: ${id} reverts pull request ${n}, and ${fp} is asked again.` } });
     made.push({ fingerprint: fp, fix, id, state });
   }
@@ -221,7 +221,7 @@ async function fileAnswers(db, adapters, owed) {
     if (r.choice === SKIP) setFinding(db, e.ticket, fp, { state: 'skipped' });
     else {
       const body = [f.detail, `Measure when asked: ${f.measure}.`, r.words ? `The owner wrote: ${r.words}` : null, `Found by the watch of ${e.ticket}.`, `Finding: ${fp}`].filter(Boolean).join('\n');
-      const fix = await fileChild(db, adapters, outcome, { title: `Fix: ${f.title ?? fp}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', start: true, key: `fix:${ask}` });
+      const fix = await fileChild(db, adapters, outcome, { title: `Fix: ${f.title ?? fp}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', key: `fix:${ask}` });
       setFinding(db, e.ticket, fp, { state: 'fixing', fix });
     }
     db.tx(() => { db.setIntent(ask, 'closed', adapters.tracker?.name); db.addEntry({ ticket: e.ticket, kind: 'note', key: done, body: { text: `The owner answered ${r.choice ?? 'in words'} on ${fp}.` } }); });

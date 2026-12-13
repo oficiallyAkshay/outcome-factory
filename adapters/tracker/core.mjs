@@ -211,6 +211,16 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
 // A stop sign is the Backlog state (by type or name). Triage, whatever its type, and every unmapped state hold a ticket but are no sign.
 export const isBacklog = s => !/triage/i.test(s?.name ?? '') && (s?.type === 'backlog' || /^backlog$/i.test(s?.name ?? ''));
 
+// Only the owner parks (owner, 2026-12-13): a ticket filed under another straight into Backlog, by an agent's call that named no
+// status, was never moved there, so it goes to the ready status. One he moved there stays, and so does one made before
+// `<name>:unpark-from` (the first pull that knew this rule). `moved()` asks the tracker whether its status ever changed.
+export async function unpark({ db, name, issue, map, moveTo, moved }) {
+  const from = db?.kv(`${name}:unpark-from`), ready = map.out.ready ?? 'Todo';
+  if (!from || !issue.parent || !(issue.createdAt >= from) || !isBacklog(issue.state) || map.intentOf(map.stageOf(issue.state)) !== 'held') return issue;
+  if (await moved() || !await moveTo(issue.identifier, ready)) return issue;
+  return { ...issue, state: { name: ready, type: 'unstarted' } };
+}
+
 // Sends the engine's stage changes since the last push back to the tracker: a move to `out[stage]`, and for a stop
 // (which no status shows) a comment with its reason, one per ticket and stop kind. The push position is `<name>:pushed`.
 // `moveTo(id, status)` returns false when the tracker has no such status; `statusOf(id)` reads the status now.

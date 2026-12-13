@@ -103,7 +103,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     if (!head) {
       const repos = [...new Set(planLeaves(n).map(c => c.repo).filter(Boolean))];
       head = await fileChild(db, adapters, parentId, { key: headKey, title: text(n.title), body: headBody(n.goal ?? n.why, lines), job: adapters.tracker?.parentJob ?? 'review',
-        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, ...(after.length ? { blockers: after } : {}), start: true, ...(top && beside ? { under } : {}) });
+        repo: n.repo ?? (repos.length === 1 ? repos[0] : null), ...(!n.repo && repos.length > 1 ? { noRepo: true } : {}) /* leaves in several repos: the head belongs to none, never to its parent's */, line: Number.isInteger(serve) && serve >= 1 ? serve : null, ...(after.length ? { blockers: after } : {}), ...(top && beside ? { under } : {}) });
     }
     all.push(head);
     // The head's own Done-when lines are the ones a child can serve; a reused head may hold the same line at another number.
@@ -121,7 +121,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
       if (isHeadNode(c)) ids[ck] = (await fileHead(c, head, line, false, reusedHeads.has(head))).head;
       else {
         ids[ck] = await fileChild(db, adapters, head, { key: c.K, title: text(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}`, repo: c.repo ?? null, line,
-          blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}), start: true });
+          blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}) });
         all.push(ids[ck]);
         if (c.covers?.length) db.addEntry({ ticket: ids[ck], kind: 'covers', key: `covers:${ids[ck]}`, body: { keys: c.covers, source } }); // "these 3 picks became 1 ticket"
       }
@@ -168,7 +168,7 @@ export async function filePicksUnder(db, adapters, rules, holder, leaves, { key,
     const audits = [...new Set(keys.map(k => from.get(k)?.ticket).filter(Boolean))].filter(live);
     const same = fixes.filter(f => f.repo === repo && paths.some(x => f.paths.includes(x))).map(f => f.id);
     const id = await fileChild(db, adapters, holder, { key: `${key}:${keyOf(c, i)}`, title: readable(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}`, ...(repo ? { repo } : {}), line: serve,
-      blockers: [...new Set([...audits, ...same])], job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}), start: true });
+      blockers: [...new Set([...audits, ...same])], job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}) });
     if (keys.length && !db.entries(id, 'covers').length) db.addEntry({ ticket: id, kind: 'covers', key: `covers:${id}`, body: { keys, source: audit ?? holder } });
     filed.push(...keys.map(k => ({ key: k, source: audit ?? holder, id })));
     fixes.push({ id, repo, paths });

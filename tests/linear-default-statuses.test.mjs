@@ -46,7 +46,7 @@ test('filing on a team with "To Do" and a custom "Triage" lands in "To Do", what
   ]) {
     const f = fake(states);
     const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
-    await t.create({ title: 'x', teamFrom: 'T-1', key: 'k1', start: true });
+    await t.create({ title: 'x', teamFrom: 'T-1', key: 'k1' });
     const want = states.find(s => s.name === 'To Do' || s.name === 'Ready').id;
     assert.equal(f.calls.find(c => /issueCreate/.test(c.query)).variables.input.stateId, want);
     // moveTo 'Todo' (the default out.ready) picks the same state.
@@ -58,7 +58,7 @@ test('filing on a team with "To Do" and a custom "Triage" lands in "To Do", what
 test('a team whose only unstarted state holds tickets is refused, never filed into it', async () => {
   const f = fake([{ id: 's-tri', name: 'Triage', type: 'unstarted', position: 0 }]);
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
-  await assert.rejects(t.create({ title: 'x', teamFrom: 'T-1', key: 'k1', start: true }), /no To Do state/);
+  await assert.rejects(t.create({ title: 'x', teamFrom: 'T-1', key: 'k1' }), /no To Do state/);
   assert.equal(await t.moveTo('T-1', 'Todo'), false);
 });
 

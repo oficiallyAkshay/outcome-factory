@@ -145,6 +145,7 @@ test('Linear: a parent gets parentJob, and create makes an issue under its paren
     calls.push(body);
     let data;
     if (/teams\(/.test(body.query)) data = { teams: { nodes: [{ id: 'team-uuid' }] } };
+    else if (/workflowStates/.test(body.query)) data = { workflowStates: { nodes: [{ id: 'st-todo', name: 'Todo', type: 'unstarted' }] } };
     else if (/issueCreate/.test(body.query)) data = { issueCreate: { issue: { id: 'uuid-new', identifier: 'T-9' } } };
     else if (/issueRelationCreate/.test(body.query)) data = { issueRelationCreate: { success: true } };
     else if (/issue\(id/.test(body.query)) data = { issue: body.variables.id === 'T-9' ? node : { id: `uuid-${body.variables.id}` } };
@@ -157,7 +158,7 @@ test('Linear: a parent gets parentJob, and create makes an issue under its paren
   const create = calls.find(c => /issueCreate/.test(c.query));
   const { id, ...input } = create.variables.input;
   assert.match(id, /^[0-9a-f-]{36}$/);
-  assert.deepEqual(input, { teamId: 'team-uuid', title: 'A', description: 'b', parentId: 'uuid-T-1' });
+  assert.deepEqual(input, { teamId: 'team-uuid', title: 'A', stateId: 'st-todo', description: 'b', parentId: 'uuid-T-1' });
   const rel = calls.find(c => /issueRelationCreate/.test(c.query));
   assert.deepEqual({ a: rel.variables.a, b: rel.variables.b }, { a: 'uuid-T-2', b: 'uuid-new' });
 });

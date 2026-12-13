@@ -107,18 +107,16 @@ export function jira({
         onCommit() { if (full) whole.done(); },
       });
     },
-    // create files an issue: a sub-task under a task, or an issue of `issueType` under an epic. With no `backlog` it is moved
-    // out of a Backlog first status, so it starts as a Linear ticket filed in Todo does; with `backlog` it is moved into Backlog.
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work', backlog = false, repo: tRepo = null, roles = [] }) {
+    // create files an issue: a sub-task under a task, or an issue of `issueType` under an epic. It is moved
+    // out of a Backlog first status, so it starts as a Linear ticket filed in Todo does.
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work', repo: tRepo = null, roles = [] }) {
       const labels = [...(kind !== 'gate' && job && job !== defaultJob ? [`job:${job}`] : []), ...(kind === 'gate' && gateLabels.length ? [gateLabels[0]] : []),
         ...(tRepo && kind !== 'gate' ? [`repo:${tRepo}`] : []), ...(kind !== 'gate' ? roles.map(r => `role:${r}`) : [])];
       const sub = parent && ((await must(parent)).fields.issuetype?.hierarchyLevel ?? 0) === 0;
       const { key } = await post('/issue', { fields: { project: { key: team }, issuetype: { name: sub ? subtaskType : issueType }, summary: title,
         ...(body ? { description: toAdf(body) } : {}), ...(labels.length ? { labels } : {}), ...(parent ? { parent: { key: parent } } : {}) } });
       for (const b of blockers) await api.block(b, key);
-      const parked = isBacklog(stateOf(await must(key)));
-      if (backlog && !parked && !await api.moveTo(key, 'Backlog')) throw new Error(`jira: ${team} has no Backlog status to file ${key} in`);
-      if (!backlog && parked) await api.moveTo(key, map.out.ready ?? DEFAULT_STATES.out.ready);
+      if (isBacklog(stateOf(await must(key)))) await api.moveTo(key, map.out.ready ?? DEFAULT_STATES.out.ready);
       return { ...api.toTicket(await must(key)), ...(job ? { job } : {}), ...(kind === 'gate' ? { kind, job: null } : {}) };
     },
     // Put a block: issue `blocked` is blocked by `blocker` (a repeat changes nothing). The link's inward issue is the one that blocks.
