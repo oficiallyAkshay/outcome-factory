@@ -54,7 +54,7 @@ test('a secret value is masked in the run log, a commit message, a ticket commen
   assert.equal(mask(`job r1: agent stopped with ${VALUE}`), `job r1: agent stopped with ${MASK}`);
   // The ticket comment and the pull request body leave masked.
   const said = [], opened = [], pushed = [];
-  const hub = { diff: async () => `\0Engine <e@x>\nEngine <e@x>\nUse key ${VALUE}\n\0\0\ndiff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -0,0 +1 @@\n+const a = 1;`,
+  const hub = { diff: async () => `\0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nEngine <e@x>\nEngine <e@x>\nUse key ${VALUE}\n\0\0\ndiff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -0,0 +1 @@\n+const a = 1;`,
     push: async a => { pushed.push(a.branch); return a.branch; }, release: async a => a.notes, openPr: async a => { opened.push(a); return 'https://github.com/o/r/pull/1'; } };
   const out = screened({ tracker: { comment: async (t, text) => { said.push(text); } }, github: hub }, { screen: {}, db });
   await out.tracker.comment('T-1', `The key is ${VALUE}.`, 'k1');

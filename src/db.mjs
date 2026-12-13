@@ -233,7 +233,8 @@ function checkWhole(db, path, existed) {
 }
 
 // The step-by-step chain that v0.3.1 to v0.3.5 shipped ended at 33. Such a database has the tables already: it takes the
-// columns that chain lacked and this build's triggers in place of its own, and then carries this build's number.
+// columns that chain lacked and this build's triggers in place of its own, and then carries this build's number. Those releases
+// are still public with their package and app, so an install of one still writes 33 to 36 and updates to this build.
 const RELEASED = 33, RELEASED_LAST = 36; // a database an older build took on to 36 (paused, act, question_views) is released too
 const isReleased = v => v >= RELEASED && v <= RELEASED_LAST;
 function fromReleased(db) {
@@ -692,9 +693,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       st('INSERT INTO question_views (ticket, round, body, at) VALUES (?,?,?,?) ON CONFLICT(ticket, round) DO UPDATE SET body=excluded.body, at=excluded.at').run(ticket, round, JSON.stringify(view), now());
       changed('entry');
     },
-    // Every question without a view, with its ticket's title: what a backfill reads.
-    questionsWithoutView: () => st(`SELECT e.ticket, e.round, e.body, t.title FROM entries e LEFT JOIN tickets t ON t.id=e.ticket
-      WHERE e.kind='question' AND NOT EXISTS (SELECT 1 FROM question_views v WHERE v.ticket=e.ticket AND v.round=e.round)`).all().map(r => ({ ...r, body: JSON.parse(r.body) })),
     entrySeq: key => (key === undefined ? st('SELECT COALESCE(MAX(rowid),0) m FROM entries').get().m : st('SELECT rowid FROM entries WHERE key=?').get(key)?.rowid ?? 0),
     entriesAfter: (seq, { ticket = null, kind = null, source = null } = {}) => st(`SELECT e.rowid seq, e.key, e.ticket, e.kind, e.body FROM entries e WHERE e.rowid > ?1 AND (?2 IS NULL OR e.ticket=?2) AND (?3 IS NULL OR e.kind=?3)
       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t WHERE t.id=e.ticket AND t.source=?4)) ORDER BY e.rowid`).all(seq, ticket, kind, source).map(r => ({ ...r, body: JSON.parse(r.body) })),
@@ -845,7 +843,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'questionsWithoutView', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'outcome', 'outcomes', 'tickets', 'lines', 'watched', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'kvKeys', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'entriesAfter', 'filedOutcomes', 'event', 'eventSeen', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close']);

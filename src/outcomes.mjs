@@ -45,8 +45,9 @@ export function isOutcomeHead(t, runbooks = {}) {
   return !t.job || (Object.keys(runbooks).length > 0 && !(t.job in runbooks));
 }
 
-// Every Done-when line of an open outcome carries a key, and a child tied before keys existed gets its line's key in its title,
-// once (a later hand edit that takes it off is his). Both are stored at once and sent to the tracker by sendKeys.
+// Every Done-when line of an open outcome carries a key, and a child tied before its line had a key gets that key in its title,
+// once (a later hand edit that takes it off is his). src/child.mjs still files such a child: one filed with a line under an outcome
+// whose lines have no keys yet keeps the line and a title with no key. Both are stored at once and sent to the tracker by sendKeys.
 export function keyLines(db, { parentJob = REVIEW_JOB } = {}) {
   const all = db.tickets(), parents = new Set(all.map(t => t.parent).filter(Boolean));
   for (const t of all) {

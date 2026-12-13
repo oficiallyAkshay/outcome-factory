@@ -1,8 +1,8 @@
 // Audit findings go to the owner as a pick. When an agent step ends with findings, the step does not finish: it opens one
 // multi-pick question (one option per finding, "None of these", "Something else") and waits. The owner's answer files the
 // picked findings as Backlog tickets under the ticket's conductor, and only then does the step end (owner, 2026-12-09).
-// Findings come from the result's `findings` list ({ key, title, problem, evidence, done, line, repo }); the older comment form
-// "Four findings for the owner to pick: (1) name: text (2) name: text" is read when there is no list.
+// Findings come from the result's `findings` list ({ key, title, problem, evidence, done, line, repo }); the comment form
+// "Four findings for the owner to pick: (1) name: text (2) name: text", which agents still write, is read when there is no list.
 import { fileTree } from './outcome-file.mjs';
 import { picksPlan, preferencesFor } from './filing.mjs';
 import { screenChildren } from './child.mjs';
@@ -24,9 +24,9 @@ export const clip = (s, n) => {
   return `${(at > 0 ? head.slice(0, at) : head).replace(/[\s,;:]+$/, '')}...`;
 };
 
-// Older results list their findings in free forms: "(1) name: text", "1. Title. Current: ...", "1 Title: ...". The loose reader
-// takes a numbered list that runs 1, 2, 3... with each number after a sentence start. Only the repair of finished tickets uses it:
-// a live step must carry a findings list, or the phrase "for the owner to pick:" with "(n) name: text" items.
+// A result that skips the `findings` list gives its findings in free forms: "(1) name: text", "1. Title. Current: ...", "1 Title: ...".
+// Agents still write them, so the loose reader stays: it takes a numbered list that runs 1, 2, 3... with each number after a sentence
+// start. The last step of a job that must ask the owner reads with it (src/runner.mjs), and so does the repair of finished tickets.
 const TAIL = /\s*(?:Lessons:|Fails:|Fails first|Recommendation:|Full list|CI time:|Tests:|No code changed|Nothing (?:is )?filed|RESULT:)[\s\S]*$/;
 function looseFindings(text) {
   const t = String(text ?? '');

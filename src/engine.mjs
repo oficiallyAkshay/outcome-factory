@@ -15,7 +15,7 @@ import { github } from '../adapters/github.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize } from './screen.mjs';
 import { mask } from './secrets.mjs';
-import { cleared, backfillQuestionViews, settleMergeAsks, settleRepicks, settleClosedAsks } from './questions.mjs';
+import { cleared, settleMergeAsks, settleRepicks, settleClosedAsks } from './questions.mjs';
 import { backfillPickLabels } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
@@ -30,8 +30,6 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const co = cfg.companions ?? {};
   // Every lesson writer is held to the screen's word list, read at each check.
   db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen?.wordsFile) });
-  // A question stored in the older wording gets its plain view at start (the entry itself never changes).
-  if (db?.questionsWithoutView) backfillQuestionViews(db, { words: () => privateWords(cfg.screen?.wordsFile) });
   if (db?.raw) backfillPickLabels(db);
   if (db?.raw) settleMergeAsks(db); // a merge question his earlier pick already answered closes, and its run goes on
   if (db?.raw) settleRepicks(db); // a pick he already made in the same review is not asked again
