@@ -48,6 +48,7 @@ test('Linear create writes the role record link for a ticket filed with roles', 
     let data;
     if (/teams\(/.test(q)) data = { teams: { nodes: [{ id: 'team-1' }] } };
     else if (/issueLabels\(/.test(q)) data = { issueLabels: { nodes: [{ id: `label-${v.n}` }] } };
+    else if (/workflowStates/.test(q)) data = { workflowStates: { nodes: [{ id: 'st-todo', name: 'Todo', type: 'unstarted' }] } };
     else if (/attachmentCreate/.test(q)) data = { attachmentCreate: { success: true } };
     else if (/issueCreate/.test(q)) data = { issueCreate: { issue: { id: v.input.id, identifier: 'OSS-9' } } };
     else if (/issue\(id:\$id\)\{id\}/.test(q)) data = { issue: { id: `uuid-${v.id}` } };

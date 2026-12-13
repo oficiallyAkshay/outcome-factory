@@ -199,7 +199,7 @@ for (const A of ADAPTERS) {
   it('a pull translates tracker statuses to open, held, closed and cancelled, and a stored read position sends no repeat', async () => {
     const h = A.make(), parent = await h.parent();
     const ids = [];
-    for (const k of ['a', 'b', 'c', 'd']) ids.push((await h.adapter.create({ title: k, parent, key: `k:${k}`, start: true })).id);
+    for (const k of ['a', 'b', 'c', 'd']) ids.push((await h.adapter.create({ title: k, parent, key: `k:${k}` })).id);
     (await h.adapter.pull(h.db)).commit();
     h.api.setStatus(ids[1], A.S.parked); h.api.setStatus(ids[2], A.S.done); h.api.setStatus(ids[3], A.S.cancelled);
     const evs = await h.adapter.pull(h.db);
@@ -227,7 +227,7 @@ for (const A of ADAPTERS) {
 
   it('a push moves the ticket to the status its stage maps to, once', async () => {
     const h = A.make(), parent = await h.parent();
-    const a = await h.adapter.create({ title: 'A', parent, key: 'k:a', start: true });
+    const a = await h.adapter.create({ title: 'A', parent, key: 'k:a' });
     h.db.upsertTicket({ id: a.id, source: A.name, job: 'build' });
     h.db.addEntry({ ticket: a.id, kind: 'stage', body: { stage: 'done' } });
     assert.equal(await h.adapter.push(h.db), 1);
@@ -241,7 +241,7 @@ for (const A of ADAPTERS) {
 
   it('every status write is followed by a read of that ticket, and only that read changes its intent', async () => {
     const h = A.make(), parent = await h.parent();
-    const a = await h.adapter.create({ title: 'A', parent, key: 'k:a', start: true });
+    const a = await h.adapter.create({ title: 'A', parent, key: 'k:a' });
     h.db.upsertTicket({ id: a.id, source: A.name, job: 'build', intent: 'open' });
     h.db.addEntry({ ticket: a.id, kind: 'stage', body: { stage: 'done' } });
     const from = h.api.calls.length;
@@ -255,7 +255,7 @@ for (const A of ADAPTERS) {
 
   it('a status the owner set since the last read is kept: the engine writes nothing over it', async () => {
     const h = A.make(), parent = await h.parent();
-    const a = await h.adapter.create({ title: 'A', parent, key: 'k:a', start: true });
+    const a = await h.adapter.create({ title: 'A', parent, key: 'k:a' });
     h.db.upsertTicket({ id: a.id, source: A.name, job: 'build', intent: 'open' });
     h.api.setStatus(a.id, A.S.cancelled); // the owner, during the run
     h.db.addEntry({ ticket: a.id, kind: 'stage', body: { stage: 'done' } });
@@ -269,8 +269,8 @@ for (const A of ADAPTERS) {
 
   it('an intent the engine wants for a tracker ticket (a gate it closes, a restart) is written and read back, never set', async () => {
     const h = A.make(), parent = await h.parent();
-    const g = await h.adapter.create({ title: 'Round check', parent, key: 'k:g', start: true });
-    const c = await h.adapter.create({ title: 'C', parent, key: 'k:c', start: true });
+    const g = await h.adapter.create({ title: 'Round check', parent, key: 'k:g' });
+    const c = await h.adapter.create({ title: 'C', parent, key: 'k:c' });
     h.db.upsertTicket({ id: parent, source: A.name, job: 'review' });
     h.db.upsertTicket({ id: g.id, source: A.name, parent, kind: 'gate', intent: 'open' });
     h.api.setStatus(c.id, A.S.cancelled);
@@ -304,7 +304,7 @@ for (const A of ADAPTERS) {
 
   it('a done ticket taken back for picks reopens in the tracker first; an owed write that fails stays owed with an alarm', async () => {
     const h = A.make(), parent = await h.parent();
-    const d = await h.adapter.create({ title: 'D', parent, key: 'k:d', start: true });
+    const d = await h.adapter.create({ title: 'D', parent, key: 'k:d' });
     h.api.setStatus(d.id, A.S.done);
     h.db.upsertTicket({ id: d.id, source: A.name, job: 'build', intent: 'closed' });
     assert.equal(h.db.reopenDone(d.id, A.name), true);

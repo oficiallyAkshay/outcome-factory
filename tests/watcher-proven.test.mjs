@@ -60,7 +60,7 @@ const tracker = { name: 'fake', create: async t => { sent.push(['ticket', t.titl
 let pr = 40;
 const github = {
   tip: async () => 'c0ffee1',
-  diff: async a => `\0Engine <e@x>\nEngine <e@x>\nFix ${a.ticket}\n\0\0\ndiff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -0,0 +1 @@\n+const a = 1;`,
+  diff: async a => `\0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nEngine <e@x>\nEngine <e@x>\nFix ${a.ticket}\n\0\0\ndiff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -0,0 +1 @@\n+const a = 1;`,
   push: async a => { sent.push(['push', a.branch]); return a.branch; },
   openPr: async a => { sent.push(['pull request', a.title, a.body]); return `https://github.com/o/r/pull/${++pr}`; },
   mergedIn: async () => ({ commit: 'c0ffee1', version: null }),

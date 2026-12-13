@@ -243,14 +243,15 @@ every override away. 400 for an unknown key or write, 409 with no config file or
 
 Each work stream's graph keeps its layout in the engine's database, for display only: the planner, the router and the tracker
 sync never read it, and it is never written to the tracker. `GET /api/streams/:id/layout` answers `{ stream, cards, frames, notes }`,
-each a map by item id: a card (keyed by outcome id) is `{ x, y, w, h }`, a frame `{ title, x, y, w, h, members }` (`members`: the
-outcome ids of its cards), a note (keyed by the outcome id of its card) `{ text, w, h }`. `PUT /api/streams/:id/layout/:kind/:item`
+each a map by item id: a card (keyed by outcome id) is `{ x, y, w, h }`, a frame `{ title, x, y, w, h, members, size }` (`members`: the
+outcome ids of its cards), a note (keyed by the outcome id of its card) `{ text, w, h, size }`. `size` is the text size of the frame
+title or the note, one of `S`, `M`, `L` or `XL`; a write may leave it out, and a missing size reads as `M`. `PUT /api/streams/:id/layout/:kind/:item`
 writes one item (`kind` is `cards`, `frames` or `notes`) and `DELETE` on the same path takes it away; both answer the whole layout.
 The last write of an item wins, and writes to other items are kept. A write that breaks a frame rule is refused with `409`
 `layout_refused` and nothing is written: two frames overlap, a card is in two frames, a frame is narrower or lower than its cards
 take together, or a note is over 80 characters. Its `details` holds `problems` (`{ rule, item, message }`, `rule` being `overlap`,
 `two_frames`, `too_small` or `note_too_long`) and `layout`, the stored layout, which the client loads in place of its own. An
-unknown work stream is `404`; an unknown kind or a wrong field is `400`.
+unknown work stream is `404`; an unknown kind, a wrong field or a size outside `S`, `M`, `L` and `XL` is `400`.
 
 ## Questions
 

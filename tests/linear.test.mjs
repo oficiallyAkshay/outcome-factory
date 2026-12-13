@@ -386,6 +386,7 @@ test('a tracker create retried with the same key files one issue and one link', 
     const { query, variables: v } = JSON.parse(init.body);
     let data, errors;
     if (/teams\(/.test(query)) data = { teams: { nodes: [{ id: 'team-uuid' }] } };
+    else if (/workflowStates/.test(query)) data = { workflowStates: { nodes: [{ id: 'st-todo', name: 'Todo', type: 'unstarted' }] } };
     else if (/issueCreate/.test(query)) {
       if (made.has(v.input.id)) errors = [{ message: 'duplicate id' }];
       else { made.set(v.input.id, { ...issue(`T-${made.size + 2}`), id: v.input.id }); if (lost) { lost = false; errors = [{ message: 'socket hang up' }]; } else data = { issueCreate: { issue: made.get(v.input.id) } }; }
@@ -433,4 +434,21 @@ test('an archived Linear issue is pulled and becomes a cancelled ticket', async 
 test('a Linear ticket carries the names of its labels', () => {
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}) });
   assert.deepEqual(t.toTicket(issue('T-9', { labels: { nodes: [{ name: 'bug' }, { name: 'repo:web' }] } })).labels, ['bug', 'repo:web']);
+});
+
+test('a child an agent filed straight into Backlog moves to To Do; one the owner moved there stays parked', async () => {
+  const at = '2026-12-14T00:00:00.000Z', backlog = { name: 'Backlog', type: 'backlog' };
+  const child = (id, over = {}) => issue(id, { parent: { identifier: 'T-1' }, state: backlog, createdAt: at, updatedAt: at, ...over });
+  const issues = [child('T-2'), child('T-3'), child('T-4', { createdAt: '2026-12-01T00:00:00.000Z' }), issue('T-5', { state: backlog, createdAt: at })];
+  const f = fakeLinear({ issues, states: [{ id: 's-b', name: 'Backlog', type: 'backlog' }, { id: 's-t', name: 'Todo', type: 'unstarted' }] });
+  const moves = [];
+  const fetchImpl = async (url, init) => {
+    const { query, variables } = JSON.parse(init.body);
+    if (/history\(/.test(query)) return new Response(JSON.stringify({ data: { issue: { history: { nodes: variables.id === 'uuid-T-3' ? [{ fromState: { id: 's-t' } }] : [{ fromState: null }] } } } }));
+    if (/issueUpdate/.test(query)) moves.push(variables);
+    return f.fetchImpl(url, init);
+  };
+  const evs = await linear({ apiKey: 'k', team: 'T', fetchImpl, now: () => Date.parse('2026-12-13T00:00:00.000Z') }).pull(open());
+  assert.deepEqual(moves, [{ i: 'T-2', s: 's-t' }]);
+  assert.deepEqual(Object.fromEntries(evs.map(e => [e.ticket, e.payload.intent])), { 'T-2': 'open', 'T-3': 'held', 'T-4': 'held', 'T-5': 'held' });
 });

@@ -81,7 +81,7 @@ export async function fileCall(db, { tracker, rules = {} }, outcome, { tool, inp
   if (tool === 'fileTicket') {
     const body = `${input.body}\n\n${doneSection(input.done)}`.trim();
     screenChildren(db, rules.screen, outcome, [{ title: input.title, body }]);
-    const id = await fileChild(db, adapters, outcome, { key, title: input.title, body, job: tracker.defaultJob ?? 'build', start: true });
+    const id = await fileChild(db, adapters, outcome, { key, title: input.title, body, job: tracker.defaultJob ?? 'build' });
     return { id };
   }
   // fileOutcome, the only other tool cleanChat lets through.

@@ -77,7 +77,7 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `webhook(url, secret)` | no | Registers a webhook with the tracker. `serve` calls it when webhooks are set up. |
 | `hook` | no | The webhook door at `/hooks/<name>`: `{ name, signature(headers), event(body, { db, headers, now }) }`. `signature` names the header that carries the body's HMAC; `event` turns one signed body into one event, `null` (ignored) or `{ refuse }` (a replay). |
 | `toTicket(item)` | no | Maps one tracker item to an engine ticket. Exported so tests and tools can use it. |
-| `create({ title, body, parent, blockers, job, kind, key, backlog, repo })` | yes | Files a ticket under an outcome. `kind: 'gate'` files a gate. `backlog: true` files it in the Backlog state (a tracker with none refuses: the ticket would start). `repo` names its repository (Linear: the `repo:<name>` label). |
+| `create({ title, body, parent, blockers, job, kind, key, repo })` | yes | Files a ticket under an outcome. `kind: 'gate'` files a gate. A filed ticket always starts in To Do, never in Backlog: only the owner parks. `repo` names its repository (Linear: the `repo:<name>` label). |
 | `roles(ticketId)` | no | The roles of a ticket, as a list of names. A ticket with `audit-pick` or `owner-review` sends its findings to the owner as a pick before they are filed. Linear reads them from the role-record link attachments; the local board reads `role:` labels. A read that fails throws. |
 | `setRepo(ticketId, repo)` | no | Records the repository the engine took for a ticket (Linear: the `repo:<name>` label, any other `repo:` label removed). |
 | `block(blocker, blocked)` | no | Makes `blocker` block `blocked`; a repeat changes nothing. |

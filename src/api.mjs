@@ -5,7 +5,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { schedule, explainer, board, usage, workingRuns, outcomeKey } from './router.mjs';
 import { layoutOf, modeOf, MODES } from './lanes.mjs';
-import { writeItem } from './layout.mjs';
+import { readLayout, writeItem } from './layout.mjs';
 import { createHooks, trackerHealth, readRaw } from './intake.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
 import { planGoal, REVIEW_JOB } from './outcomes.mjs';
@@ -523,7 +523,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     } },
     // A work stream graph's display layout (src/layout.mjs): read whole, written one card, frame or note at a time. A write that breaks a
     // frame rule is 409 layout_refused, carrying the stored layout for the client to load.
-    { method: 'GET', path: '/api/streams/:id/layout', handler: ({ params, res }) => json(res, 200, { stream: streamOf(params.id), ...db.layout(params.id) }) },
+    { method: 'GET', path: '/api/streams/:id/layout', handler: ({ params, res }) => json(res, 200, { stream: streamOf(params.id), ...readLayout(db, params.id) }) },
     { method: 'PUT', path: '/api/streams/:id/layout/:kind/:item', handler: async ({ params, req, res }) => {
       const item = await body(req);
       json(res, 200, { stream: streamOf(params.id), ...writeItem(db, params.id, params.kind, params.item, item) });

@@ -42,8 +42,9 @@ function changes(diff) {
     if (line.startsWith('\0\0')) { msg = 0; continue; }
     if (line.startsWith('\0')) {
       path = null; hunk = false; msg = 1; line = line.slice(1);
-      if (/^[0-9a-f]{40,64}$/.test(line)) { commit = line; continue; }
-      commit = null; msg = 3; // no id: an older reader's text, the message alone
+      // Both readers (logArgs, here and in adapters/github.mjs) put the id first: text without it is not read as clean.
+      if (!/^[0-9a-f]{40,64}$/.test(line)) throw refusal('the diff names a commit without its id');
+      commit = line; continue;
     }
     if (msg) { push({ path: msg === 1 ? '(commit author)' : msg === 2 ? '(commit committer)' : '(commit message)', sign: 'm', text: line }); if (msg < 3) msg++; continue; }
     if (line.startsWith('diff ')) hunk = false;

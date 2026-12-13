@@ -28,9 +28,11 @@
             "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 } } } },
           "frames": { "type": "object", "additionalProperties": { "type": "object", "additionalProperties": false, "required": ["title", "x", "y", "w", "h", "members"],
             "properties": { "title": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 },
-              "members": { "type": "array", "items": { "type": "string" }, "description": "The outcome ids of the cards in the frame." } } } },
+              "members": { "type": "array", "items": { "type": "string" }, "description": "The outcome ids of the cards in the frame." },
+              "size": { "type": "string", "enum": ["S", "M", "L", "XL"], "default": "M", "description": "The text size of the frame title. A write may leave it out; a missing size reads as M, and any other value is a 400." } } } },
           "notes": { "type": "object", "description": "Keyed by the outcome id of the card the note is on.", "additionalProperties": { "type": "object", "additionalProperties": false, "required": ["text", "w", "h"],
-            "properties": { "text": { "type": "string", "maxLength": 80 }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 } } } }
+            "properties": { "text": { "type": "string", "maxLength": 80 }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 },
+              "size": { "type": "string", "enum": ["S", "M", "L", "XL"], "default": "M", "description": "The text size of the note. A write may leave it out; a missing size reads as M, and any other value is a 400." } } } }
         }
       },
       "Error": {
@@ -2686,7 +2688,7 @@
         },
         "responses": {
           "200": { "description": "The work stream's whole layout after the write.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Layout" } } } },
-          "400": { "description": "An unknown kind, or an item with a field missing, of the wrong type or unknown.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "400": { "description": "An unknown kind, or an item with a field missing, of the wrong type or unknown, or a size outside S, M, L and XL.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No work stream with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "409": { "description": "The write breaks a frame rule (layout_refused): frames overlap, a card is in two frames, a frame is smaller than its cards, or a note is over 80 characters. Nothing is written; details.problems lists each break ({ rule, item, message }) and details.layout is the stored layout, which the client loads in place of its own.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
