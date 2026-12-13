@@ -10,8 +10,10 @@ export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
 const INTENTS = ['open', 'held', 'closed', 'cancelled'];
 const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
 
-// An intent passes through; a stage name (an older config states a ticket by stage) maps by intentOfStage. A word that is
-// neither (a typo) is held, never the most permissive intent: a held ticket is not built.
+// An intent passes through; a stage name maps by intentOfStage. Stored tickets hold only intents, but the tracker status maps
+// still write stage names (adapters/tracker/*.mjs DEFAULT_STATES map completed to 'done', canceled to 'stopped', and a saved
+// `states.in` override may say 'ready'), and their reader is this one (adapters/tracker/core.mjs), so the stage branch stays.
+// A word that is neither (a typo) is held, never the most permissive intent: a held ticket is not built.
 export const intentOf = v => (INTENTS.includes(v) ? v : STAGES.includes(v) ? intentOfStage(v) : 'held');
 
 // Only a read of the tracker sets a tracker ticket's intent. An intent the engine wants for one (a gate its outcome closes, a

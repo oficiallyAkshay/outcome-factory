@@ -110,7 +110,7 @@ const plainText = t => String(t ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ')
 // Why an agent's question is settled before it is asked, as sentences the agent can act on; [] when it may be asked. answered: the
 // ticket's answered questions (src/questions.mjs, answeredAsks). An answer with words of its own changed something, so a question
 // after it is a new one.
-export function settledFaults({ text, choices = [], multi = false, command = null, commands = null } = {}, answered = []) {
+export function settledFaults({ text, choices = [], multi = false, commands = null } = {}, answered = []) {
   const asked = thingsOf(choices);
   const same = answered.findLast(p => {
     if (p.words) return false;
@@ -119,7 +119,7 @@ export function settledFaults({ text, choices = [], multi = false, command = nul
     return p.texts.some(t => plainText(t) === plainText(text)) && asked.every(t => had.includes(t));
   });
   const faults = same ? [`the owner already answered this in round ${same.round}: ${same.said}`] : [];
-  if ([text, command, ...(commands ?? [])].some(t => OWNED.some(p => p.test(String(t ?? '')))))
+  if ([text, ...(commands ?? [])].some(t => OWNED.some(p => p.test(String(t ?? '')))))
     faults.push(`it asks leave to push, post, open a pull request or merge, which no answer changes${answered.length ? ` (the owner's last answer: ${answered.at(-1).said})` : ''}`);
   return faults;
 }
