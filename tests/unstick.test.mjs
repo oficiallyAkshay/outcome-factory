@@ -250,3 +250,25 @@ test('with nothing named or near, the repository question offers the work stream
   assert.ok(q, 'it is asked');
   assert.deepEqual(q.choices.map(c => c.label).filter(l => l !== 'Drop it').sort(), ['api', 'web']);
 });
+
+// A ticket that arrives with no repo label is parked by a flag of its own, not only by the question (2026-12-12: tickets with no
+// repository looped). The question is asked after other owed tracker writes; one that hangs left the ticket free to start with no
+// repository. The flag is written once, holds it before any ask, names the missing field, and a repository lifts it.
+test('a ticket with no repository at intake gets one flag that names the field, no run and no send-back, even before it is asked', async () => {
+  const db = board(['O', null, { job: 'review' }], ['P', null, { job: 'review', repo: 'web' }], ['P-1', 'P', { repo: 'web' }], ['P-2', 'P', { repo: 'web', blockers: ['P-1'] }]);
+  fail(db, 'P-1');
+  await unstick(db, L, {}, rules);
+  answer(db, 'P-2', { round: 1, choice: 'Drop the blocker' });
+  db.upsertTicket({ id: 'O-1', parent: 'O', source: 'local', title: 'O-1', job: 'build', blockers: [] }); // arrives now, with no repo label
+  db.raw.prepare("UPDATE tickets SET source='linear' WHERE id='P-2'").run();
+  const hung = { tracker: { unblock: () => new Promise(() => {}) } }; // an owed tracker write that never answers
+  unstick(db, L, hung, rules);
+  unstick(db, L, hung, rules);
+  assert.equal(db.openQuestion('O-1'), null, 'not asked yet');
+  assert.ok(!schedule(db, L).some(p => p.ticket.id === 'O-1'), 'it starts no run');
+  assert.equal(db.keyed('norepo:O-1:').length, 1, 'one flag');
+  assert.match(explainer(db, L)(db.ticket('O-1')), /repo: label/);
+  assert.equal(db.entries('O-1', 'instruction').length, 0, 'no send-back');
+  db.upsertTicket({ id: 'O-1', source: 'local', repo: 'api' });
+  assert.ok(schedule(db, L).some(p => p.ticket.id === 'O-1'), 'a repository lifts the flag');
+});

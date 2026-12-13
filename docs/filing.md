@@ -44,6 +44,10 @@ Draw a wire from the blocker to the waiting ticket.
 - One ticket, one repository, one outcome line. Split anything else.
 - Order is a "blocked by" link, never a sentence in the text. Two tickets that touch the same code are linked.
 - File it in the To Do status so it starts. Backlog parks it.
+- In this repository a Claude Code hook (`.claude/settings.json`) checks a session's tracker save of a new ticket under an
+  outcome: one `repo:` label, the state Todo or In Progress, and its line's key in the title, such as `[waits-are-visible]`.
+  A save that misses one is not saved, and the hook names the field.
+- A work ticket that reaches the engine with no repository is parked: it starts no run until it has one.
 - Before filing, look for an open ticket that already does the work.
 
 ## After filing

@@ -1,11 +1,14 @@
 // Checks filed outcomes against docs/filing.md, as the running engine reads them: node scripts/check-filing.mjs <id>...
 // Draft mode checks an unfiled outcome's text, from a file or stdin (-): node scripts/check-filing.mjs --draft <file>
 // Board mode checks every open outcome that has a Done-when list, and every open work ticket outside one: node scripts/check-filing.mjs --board
+// Save mode is a Claude Code PreToolUse hook (.claude/settings.json): a tracker save of a new ticket under an outcome that misses a
+// field exits 2 and names it, so the save never happens: node scripts/check-filing.mjs --save, the tool call on stdin.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { doneWhenDetail } from '../src/stage.mjs';
+import { doneWhenDetail, tieOf } from '../src/stage.mjs';
+import { statusKey } from '../adapters/tracker/core.mjs';
 
 const OPEN = ['open', 'held'];
 const labelsOf = t => (t.labels ?? []).filter(l => l.startsWith('repo:'));
@@ -64,7 +67,46 @@ export function looseProblems(t) {
   return out;
 }
 
+// The tracker states the engine runs with Linear's default map (adapters/tracker/linear.mjs): Todo and In Progress. Backlog, Triage
+// and a state given by no name park a ticket, where it never starts.
+const RUN_STATES = ['todo', 'inprogress'];
+
+// The rules a new ticket under an outcome meets when it is saved, as the checks above apply them once it is filed: one repo: label,
+// a start state the engine runs, and a title that ties it to one Done-when line. save: the tracker tool's input ({ id, parentId,
+// title, state, labels }); lines: the outcome's Done-when lines ({ line, key }), null when they could not be read (no line rule then).
+// An edit (an id), a ticket under no outcome and an outcome of its own are not checked. Each problem is { field, text }.
+export function saveProblems(save, lines = null) {
+  if (!save?.parentId || save.id || /^\s*parent:/i.test(save.title ?? '')) return [];
+  const out = [];
+  const repos = labelsOf({ labels: (save.labels ?? []).map(String) });
+  if (repos.length !== 1) out.push({ field: 'repository', text: `needs one repo: label, has ${repos.length}` });
+  if (!RUN_STATES.includes(statusKey(save.state))) out.push({ field: 'state', text: `${save.state ? `"${save.state}" is` : 'no state given is'} a state the engine never runs: give state "Todo"` });
+  const tie = tieOf(save.title, lines ?? []);
+  if (tie.flag) out.push({ field: 'line', text: `the title ${{ none: 'names no', unknown: 'names an unknown', several: 'names more than one' }[tie.flag]} Done-when line key of ${save.parentId}: end it with one of ${lines.filter(l => l.key).map(l => `[${l.key}]`).join(', ')}` });
+  return out;
+}
+
+const engine = () => JSON.parse(readFileSync(join(homedir(), '.outcome-factory/engine.json'), 'utf8'));
+
+// The hook: a save that misses a field exits 2 with each field on stderr, which Claude Code shows the session in place of the save.
+// The outcome's lines come from the engine; with no engine to read, the other rules still apply.
+async function checkSave() {
+  const { tool_name: tool, tool_input: save } = JSON.parse(readFileSync(0, 'utf8') || '{}');
+  if (!/(save|create)_issue$/.test(tool ?? '')) return;
+  let lines = null;
+  if (save?.parentId) try {
+    const { url, token } = engine();
+    const r = await fetch(new URL(`/api/tickets/${encodeURIComponent(save.parentId)}`, url), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
+    if (r.ok) lines = doneWhenDetail((await r.json()).body).map((l, i) => ({ ...l, line: i + 1 }));
+  } catch { /* no engine: no line rule */ }
+  const found = saveProblems(save, lines);
+  if (!found.length) return;
+  console.error(`Not saved: this ticket under ${save.parentId} misses what the engine needs to run it (docs/filing.md).\n${found.map(p => `${p.field}: ${p.text}`).join('\n')}`);
+  process.exitCode = 2;
+}
+
 async function main(ids) {
+  if (ids[0] === '--save') return checkSave();
   if (ids[0] === '--draft') {
     if (!ids[1]) throw new Error('give a draft file, or - for stdin');
     const found = draftProblems(readFileSync(ids[1] === '-' ? 0 : ids[1], 'utf8'));
@@ -73,7 +115,7 @@ async function main(ids) {
     return;
   }
   if (!ids.length) throw new Error('give at least one outcome id, --draft <file> or --board');
-  const { url, token } = JSON.parse(readFileSync(join(homedir(), '.outcome-factory/engine.json'), 'utf8'));
+  const { url, token } = engine();
   const get = async path => {
     const r = await fetch(new URL(path, url), { headers: { authorization: `Bearer ${token}` } });
     if (!r.ok) throw new Error(`${path}: ${r.status} (a new ticket can take a few seconds to be read)`);
