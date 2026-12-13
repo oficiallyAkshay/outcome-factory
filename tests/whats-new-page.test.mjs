@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validate } from '../src/schema.mjs';
-import { ordered, render } from '../site/whats-new.js';
+import { local, ordered, render } from '../site/whats-new.js';
 
 const feed = JSON.parse(readFileSync(new URL('./fixtures/notes-feed.json', import.meta.url), 'utf8'));
 const rows = html => [...html.matchAll(/<li class="wn-row"[^>]*>.*?<\/li>/gs)].map(m => m[0]);
@@ -55,4 +55,23 @@ test('each note shows its title and sentence, with no App or Developers split an
   const page = [readFileSync(new URL('../site/whats-new.js', import.meta.url), 'utf8'), readFileSync(new URL('../site/whats-new.html', import.meta.url), 'utf8'),
     readFileSync(new URL('../site/whats-new.css', import.meta.url), 'utf8'), html, older].join('\n');
   for (const word of [/In the app/, /For developers/, /\bDevelopers?\b/, /\bAdded\b/, /audience/, /wn-where/]) assert.doesNotMatch(page, word);
+});
+
+test('a release picture shows from the copy the deploy puts beside the page, since GitHub serves release files as downloads', () => {
+  const url = 'https://github.com/owner/repo/releases/download/v0.33.0/note-0.32.0-undo.svg';
+  assert.equal(local(url), 'notes/v0.33.0/note-0.32.0-undo.svg');
+  assert.match(render({ entries: [{ version: '0.32.0', date: '2026-12-12', sentence: 'x', picture: url }] }),
+    /<img class="wn-media" src="notes\/v0\.33\.0\/note-0\.32\.0-undo\.svg"/);
+  assert.equal(local('https://github.com/o/r/releases/download/app/note-149-text-sizes.svg'), 'notes/app/note-149-text-sizes.svg');
+  // Any other address is linked as it is; a name the deploy would not copy is never turned into a path.
+  assert.equal(local('https://example.com/notes/retry.svg'), 'https://example.com/notes/retry.svg');
+  assert.equal(local('https://github.com/o/r/releases/download/v1/a b.svg'), 'https://github.com/o/r/releases/download/v1/a b.svg');
+  // The deploy copies exactly the files the page links: both use the same address rule.
+  const page = readFileSync(new URL('../site/whats-new.js', import.meta.url), 'utf8');
+  const deploy = readFileSync(new URL('../.github/workflows/pages.yml', import.meta.url), 'utf8');
+  const rule = /\/\^https:\\\/\\\/github\\\.com[^\n]*?\$\//;
+  assert.ok(rule.exec(page) && rule.exec(deploy), 'both name the rule');
+  assert.equal(rule.exec(deploy)[0], rule.exec(page)[0]);
+  assert.match(deploy, /--dir "site\/notes\/\$tag"/);
+  assert.match(deploy, /if \[ -d notes \]; then cp -R notes \.\.\/_site\/; fi/);
 });
