@@ -416,7 +416,7 @@ test('every openapi operation needs the bearer token unless it says security: []
   const spec = JSON.parse(readFileSync(`${root}docs/openapi.json`, 'utf8'));
   assert.deepEqual(spec.security, [{ bearer: [] }]);
   const open = Object.entries(spec.paths).flatMap(([p, ops]) => Object.entries(ops).filter(([, o]) => Array.isArray(o.security) && !o.security.length).map(([m]) => `${m.toUpperCase()} ${p}`)).sort();
-  assert.deepEqual(open, ['GET /api/blobs/{hash}', 'GET /api/version', 'POST /hooks/github', 'POST /hooks/linear']);
+  assert.deepEqual(open, ['GET /api/blobs/{hash}', 'GET /api/notes/pictures/{tag}/{name}', 'GET /api/version', 'POST /hooks/github', 'POST /hooks/linear']);
 });
 
 test('a typed answer is recorded through the answer route with no agent in between', async () => {
@@ -1201,6 +1201,49 @@ test('GET /api/notes serves the feed entries newer than since, newest first, eac
   const bare = await serve(open());
   assert.equal((await fetch(`${bare.base}/api/notes`)).status, 409);
   bare.srv.close();
+});
+
+test('GET /api/notes/pictures/:tag/:name serves a release picture as an svg with no token, reads it once, and refuses a name that is no svg or bytes that are no svg', async () => {
+  const files = { 'a.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>', 'b.svg': '<html><script>1</script></html>' };
+  const reads = [];
+  const picture = async (tag, name) => {
+    reads.push(`${tag}/${name}`);
+    if (!(name in files)) throw Object.assign(new Error('missing'), { status: 404 });
+    if (!files[name].startsWith('<svg')) throw Object.assign(new Error('the picture is no svg'), { status: 502 });
+    return Buffer.from(files[name]);
+  };
+  const updates = { status: async () => ({}), run: async () => ({}), setAuto: () => true, notes: async () => ({ entries: [] }), picture };
+  const { srv, base } = await serve(open(), { updates, token: 'tok' });
+  try {
+    const r = await fetch(`${base}/api/notes/pictures/v0.32.4/a.svg`);
+    assert.equal(r.status, 200, 'an <img> sends no token');
+    assert.equal(r.headers.get('content-type'), 'image/svg+xml');
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(r.headers.get('content-security-policy'), /sandbox/);
+    assert.equal(await r.text(), files['a.svg']);
+    assert.equal((await fetch(`${base}/api/notes/pictures/v0.32.4/a.svg`)).status, 200);
+    assert.deepEqual(reads, ['v0.32.4/a.svg'], 'the second call is served from memory');
+    assert.equal((await fetch(`${base}/api/notes/pictures/v0.32.4/a.png`)).status, 400);
+    assert.equal((await fetch(`${base}/api/notes/pictures/..%2F..%2Fx/a.svg`)).status, 400);
+    assert.equal((await fetch(`${base}/api/notes/pictures/v0.32.4/b.svg`)).status, 502);
+    assert.equal((await fetch(`${base}/api/notes/pictures/v0.32.4/c.svg`)).status, 404);
+    assert.equal((await fetch(`${base}/api/notes`)).status, 401, 'the feed itself still needs the token');
+  } finally { srv.close(); }
+  const bare = await serve(open());
+  assert.equal((await fetch(`${bare.base}/api/notes/pictures/app/a.svg`)).status, 409);
+  bare.srv.close();
+});
+
+test('notePicture reads a release file and refuses one that is no svg or too large', async () => {
+  const { notePicture, PICTURE_MAX } = await import('../src/update.mjs');
+  let asked;
+  const answer = (body, status = 200) => async url => { asked = url; return new Response(body, { status }); };
+  const svg = '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"/>';
+  assert.equal(String(await notePicture('app', 'n.svg', { repo: 'o/r', fetchImpl: answer(svg) })), svg);
+  assert.equal(asked, 'https://github.com/o/r/releases/download/app/n.svg');
+  await assert.rejects(notePicture('app', 'n.svg', { repo: 'o/r', fetchImpl: answer('<html></html>') }), /no svg/);
+  await assert.rejects(notePicture('app', 'n.svg', { repo: 'o/r', fetchImpl: answer(`<svg>${' '.repeat(PICTURE_MAX)}</svg>`) }), /512 KB/);
+  await assert.rejects(notePicture('app', 'n.svg', { repo: 'o/r', fetchImpl: answer('', 404) }), e => e.status === 404);
 });
 
 test('GET /api/tickets/:id/ci reads the pull request a ticket made and its checks; no pull request answers null; no GitHub is 501', async () => {

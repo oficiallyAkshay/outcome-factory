@@ -234,6 +234,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     const t = db.ticket(id);
     return t && ctx.isHead(t) ? outcomeKey(t) : null;
   };
+  const pictures = new Map(); // note pictures read from the release, by tag/name (GET /api/notes/pictures/:tag/:name)
   const updater = () => { if (!updates) throw httpError(409, 'this engine has no updater'); return updates; };
 
   const streamOf = id => { if (!L.lanes.some(l => l.id === id)) throw httpError(404, 'no work stream'); return id; };
@@ -249,6 +250,24 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       let feed;
       try { feed = await updater().notes(); } catch (e) { if (e.apiError) throw e; throw httpError(502, `the notes feed could not be read: ${e.message ?? e}`); }
       json(res, 200, { entries: notesSince(feed, since) });
+    } },
+    // A note's picture (a release file the feed links), served as an svg so the What's new page draws it: GitHub serves it as
+    // octet-stream, which no browser draws in an <img>. Open like a blob, so an <img> needs no token; it reads only the
+    // repository's own release files. Kept in memory (at most 64), as a release file does not change; a sandbox CSP stops any script.
+    { method: 'GET', path: '/api/notes/pictures/:tag/:name', handler: async ({ params, res }) => {
+      const { tag, name } = params;
+      if (!/^[\w.-]{1,64}$/.test(tag) || /^\.+$/.test(tag) || !/^[\w.-]{1,200}\.svg$/.test(name)) throw httpError(400, 'a picture is a release tag and an .svg file name');
+      const key = `${tag}/${name}`;
+      let data = pictures.get(key);
+      if (!data) {
+        const read = updater().picture;
+        if (!read) throw httpError(409, 'this engine cannot read note pictures');
+        try { data = await read(tag, name); } catch (e) { throw e.apiError ? e : httpError(e.status === 404 ? 404 : 502, `the picture could not be read: ${e.message ?? e}`); }
+        if (pictures.size >= 64) pictures.delete(pictures.keys().next().value);
+        pictures.set(key, data);
+      }
+      res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox" });
+      res.end(data);
     } },
     { method: 'PUT', path: '/api/update/auto', handler: async ({ req, res }) => {
       const { auto } = await body(req);
@@ -716,6 +735,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
       p = url.pathname;
       if (p.startsWith('/hooks/') && req.method === 'POST') return await hooks(req, res, p.slice(7));
       const blob = req.method === 'GET' && /^\/api\/blobs\/[^/]+$/.test(p); // its SHA-256 is the capability: a link in a comment or an <img> works, on the public address too
+      const picture = req.method === 'GET' && /^\/api\/notes\/pictures\/[^/]+\/[^/]+$/.test(p); // a public release file: an <img> on the What's new page needs no token
       if (!blob && !LOOPBACK_HOST.test(req.headers.host ?? '')) return fail(res, httpError(403, 'host not allowed'));
       if (p.startsWith('/api/')) {
         const origin = allowOrigin(req.headers.origin, req.headers.host);
@@ -738,10 +758,10 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
         if (!hit) return fail(res, httpError(405, 'method not allowed'), { allow: matches.map(x => x.r.method).join(', ') });
         // A write from a page on another origin is refused, not only unanswered: CORS hides the reply, the request would still run.
         if (req.method !== 'GET' && req.headers.origin && !origin) return fail(res, httpError(403, 'origin not allowed'));
-        // With a token set, every /api/ route needs it, reads included; only the version probe and a blob are open.
+        // With a token set, every /api/ route needs it, reads included; only the version probe, a blob and a note's picture are open.
         const sent = Buffer.from(String(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : '')));
         const want = Buffer.from(`Bearer ${token}`);
-        if (token && !(blob || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
+        if (token && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         const guard = guards.get(`${hit.r.method} ${hit.r.path}`);
         return await (guard ? guarded(guard, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params }));

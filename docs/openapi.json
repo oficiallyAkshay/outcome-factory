@@ -2797,6 +2797,84 @@
         }
       }
     },
+    "/api/notes/pictures/{tag}/{name}": {
+      "get": {
+        "security": [],
+        "summary": "A note's drawn picture, a file of the repository's release that the notes feed links, served as image/svg+xml so a page can draw it in an <img> (GitHub serves release files as octet-stream). Needs no token. Kept in memory once read.",
+        "parameters": [
+          {
+            "name": "tag",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w.-]{1,64}$"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w.-]{1,200}\\.svg$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The svg, at most 512 KB.",
+            "content": {
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The tag or name is not a release tag and an .svg file name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The release has no such file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This engine has no updater, so it reads no release.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The file could not be read, is larger than 512 KB or is no svg.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/notes": {
       "get": {
         "summary": "What is new: the notes feed of the newest release, app and engine notes, newest first. With since, only the entries of versions newer than it, so the app shows what is new since it was last opened. A good read is kept 5 minutes.",
