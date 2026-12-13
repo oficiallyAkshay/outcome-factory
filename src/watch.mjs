@@ -132,14 +132,19 @@ export function fixHold(db, id) {
   return by ? { text: `Stays open while ${by} watches: it files its findings here` } : null;
 }
 
-// Ask the owner about each due finding. A finding stays new, and is asked at a later look, while no open fix outcome is known.
+// Ask the owner about each due finding, and about each finding still new: a look that ended before it asked (withdrawn or killed in
+// its apply step) left it new, and it is asked at the next look even when that look does not see it. A finding stays new, and is
+// asked at a later look, while no open fix outcome is known. Each finding is set asked as soon as its question is out, so a look that
+// ends part way leaves the rest new; one whose question is still open is set asked again with no second question.
 // why: a Map of fingerprint to the reason it is asked again (its fix failed, or its fix was reverted), said first in the question.
 export async function askFindings(db, watcher, due, adapters, rules, why = new Map()) {
   const into = fixOutcomeOf(db, watcher);
-  if (!due.length || !live(db.ticket(into))) return [];
+  const all = new Set([...due, ...db.findings(watcher).filter(f => f.state === 'new').map(f => f.fingerprint)]);
+  if (!all.size || !live(db.ticket(into))) return [];
   const asked = [];
-  for (const fp of new Set(due)) {
+  for (const fp of all) {
     const f = db.findings(watcher).find(x => x.fingerprint === fp);
+    if (!why.has(fp) && db.keyed(`${ASKED}${watcher}:`).some(e => e.body.fingerprint === fp && db.openQuestion(e.body.ask))) { askedFindings(db, watcher, [fp]); asked.push(fp); continue; }
     const name = f.title ?? fp;
     const body = [why.get(fp), `The watch of ${watcher} found this${f.seen ? ` on ${f.seen}` : ''}.`, f.detail, `Measure now: ${f.measure}.`, `Finding: ${fp}`].filter(Boolean).join('\n');
     const id = await fileChild(db, adapters, into, { title: `Fix or skip: ${name}`.slice(0, 200), body, kind: 'gate', key: `finding:${watcher}:${fp}:${f.looks}${why.has(fp) ? ':again' : ''}` });
@@ -147,10 +152,12 @@ export async function askFindings(db, watcher, due, adapters, rules, why = new M
       evidence: [`${watcher} saw ${fp} on ${f.looks} look${f.looks > 1 ? 's' : ''}, measure ${f.measure}`],
       choices: [{ label: FIX_IT, description: `One fix ticket is filed under ${into}. ${watcher} keeps watching.` },
         { label: SKIP, description: f.impact ? `No ticket. You are asked again only when the installs (${f.impact.installs}) or the events (${f.impact.events}) double.` : 'No ticket. You are asked again only when the measure doubles.' }] }, adapters, rules);
-    db.addEntry({ ticket: watcher, kind: 'watchfix', key: `${ASKED}${watcher}:${id}`, body: { text: `Asked the owner about ${fp} on ${id}.`, fingerprint: fp, ask: id, outcome: into } });
+    db.tx(() => {
+      db.addEntry({ ticket: watcher, kind: 'watchfix', key: `${ASKED}${watcher}:${id}`, body: { text: `Asked the owner about ${fp} on ${id}.`, fingerprint: fp, ask: id, outcome: into } });
+      askedFindings(db, watcher, [fp]);
+    });
     asked.push(fp);
   }
-  askedFindings(db, watcher, asked);
   return asked;
 }
 

@@ -21,6 +21,7 @@ import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport } from './report.mjs';
+import { JOB as WATCH_JOB } from './posthog-watch.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT } from './error-kind.mjs';
 
 // The four answers to a status question, and the meaning each saves for the status (adapters/tracker/core.mjs statusMap).
@@ -307,8 +308,9 @@ export function createController(db, cfg) {
   // Running work matches the owner's order at once: a build a fresh plan does not pick (its outcome must now wait on a
   // blocker, or work placed higher takes its slot) is withdrawn. Its worktree keeps its commits, its ticket is ready again,
   // and its next run carries on from that branch. The tracker stopping the ticket stops it for good. Kept: a run with a pull
-  // request (it merges), an outcome's own run while only its open children hold it, and a run whose agent work is over (agentDone).
-  // A waiting run holds no slot.
+  // request (it merges), an outcome's own run while only its open children hold it, a run whose agent work is over (agentDone), and
+  // a watcher's look: its apply step judges the line at wait, the watch then holds the ticket, and a withdraw there left the look's
+  // findings unasked (live, 2026-12-13: 20 of 21). A waiting run holds no slot.
   function withdraw() {
     const keep = new Set(ideal(db, inMode('live')).map(p => p.ticket.id));
     const checking = checkingRuns(db);
@@ -316,7 +318,7 @@ export function createController(db, cfg) {
     for (const r of db.runsIn('running', 'interrupted')) {
       const t = db.ticket(r.ticket);
       if (!t || checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null) || keep.has(t.id)) continue;
-      const own = r.job === FILING_JOB || r.job === REPORT_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
+      const own = r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids');
       if (moves(r) && (db.pr(r.id) !== null || own || agentDone(db, r))) continue;
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
@@ -533,6 +535,7 @@ export function createController(db, cfg) {
     } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
     // The owner's answers on watch findings file their fix tickets before the picks (src/watch.mjs).
     try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
+    if (!room) started += startLooks();
     const picks = schedule(db, heated(layoutOf(lanes, slots, pools)), { busy: load?.busy || !!room || outage });
     for (const { ticket, lane } of picks) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
@@ -572,6 +575,26 @@ export function createController(db, cfg) {
       if (!began) continue;
       log(`${holder} filing run ${runId}: an audit's approved picks wait`);
       launch(runId); n++; working++;
+    }
+    return n;
+  }
+
+  // A watcher's look that is due (src/watch.mjs: its next look, set by the last look that judged its line) starts at once, beside the
+  // slots, like a filing or report run: a short code run, which a full queue must not push past its next look. A look withdrawn or
+  // cancelled before its apply judged the line keeps the earlier next look, so the next one starts on this tick. Only a watcher that
+  // has looked once: its first look takes a slot like any start.
+  function startLooks() {
+    if (!runbooks[WATCH_JOB]) return 0;
+    const busy = new Set(db.openRuns().map(r => r.ticket));
+    let n = 0, route;
+    for (const id of db.watched().keys()) {
+      const t = db.ticket(id);
+      if (!t || t.job !== WATCH_JOB || t.intent !== 'open' || busy.has(id) || holdReason(db, t)) continue;
+      route ??= board(db, layoutOf(lanes, slots, pools)).route;
+      const runId = `${id}#${db.now()}-${++seq}`;
+      if (!db.startRun({ id: runId, ticket: id, job: WATCH_JOB, lane: route(t) ?? t.lane ?? null, ttl, owner, runbook: runbookOf(WATCH_JOB) })) continue;
+      log(`${id} look ${runId}: its next look is due`);
+      launch(runId); n++;
     }
     return n;
   }
