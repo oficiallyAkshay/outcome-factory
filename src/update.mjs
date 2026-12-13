@@ -58,6 +58,21 @@ export async function notesFeed({ repo = REPO, fetchImpl = fetch } = {}) {
   return feed;
 }
 
+// A note's drawn picture, a file of one of the repository's releases (tag, name), as its bytes. GitHub serves a release file as
+// application/octet-stream, and a browser draws no svg under that type, so the engine reads it and serves it as an svg
+// (GET /api/notes/pictures/:tag/:name). Only a file that starts as an svg and is at most 512 KB is kept; anything else throws.
+export const PICTURE_MAX = 512 * 1024;
+const SVG_START = /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE[^>]*>\s*)?<svg[\s>]/i;
+export async function notePicture(tag, name, { repo = REPO, fetchImpl = fetch } = {}) {
+  if (!repo) throw new Error('this engine has no release repository');
+  const res = await fetchImpl(`https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw Object.assign(new Error(`the picture answer was ${res.status}`), { status: res.status === 404 ? 404 : 502 });
+  const data = Buffer.from(await res.arrayBuffer());
+  if (data.length > PICTURE_MAX) throw Object.assign(new Error('the picture is larger than 512 KB'), { status: 502 });
+  if (!SVG_START.test(data.toString('utf8', 0, 4096))) throw Object.assign(new Error('the picture is no svg'), { status: 502 });
+  return data;
+}
+
 // One feed entry in today's shape ({ version, date, title, sentence, picture, steps }). An entry of an older feed drops its
 // audience (the notes have no App or Developer split), its line becomes its sentence, and its still becomes its picture; its
 // motion is dropped, as a picture never moves (docs/design/illustrations.md).

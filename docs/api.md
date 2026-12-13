@@ -204,6 +204,11 @@ The app keeps the version it last showed and sends it as `since`, so it shows wh
 the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
 or no feed answers an empty list; a `since` that is not a version is `400`, a failed read `502`, an engine with no updater `409`.
 
+`GET /api/notes/pictures/:tag/:name` answers one note's drawn picture, a file of the repository's release `tag` that a feed
+entry's `picture` links, as `image/svg+xml`. GitHub serves release files as octet-stream, which no browser draws in an `<img>`, so the
+app shows each picture through this route. It needs no token, reads only the repository's own release files, refuses a name that is no
+`.svg`, a file over 512 KB or one that is no svg (502), and keeps each picture in memory once read.
+
 ## Engine restart
 
 `POST /api/engine/restart` answers `202 { restarting: true }`, then runs the same restart an update runs: running jobs are
