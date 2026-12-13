@@ -12,7 +12,7 @@
 // note on the What's new page and holds it to the guide's checks.
 // The gate check fails a feature without them, or with a title or note that breaks the checked rules of
 // docs/plain-writing.md (scripts/plain-note.mjs), such as a title the notes feed already holds. A feature only a developer
-// feels gives no note: one line "No note: <why>" in place of all of them (it stays in docs/changelog.md). A fix needs nothing.
+// feels gives no note: one line "No note: <why>" in place of all of them (its only record is its changelog entry, a file in docs/changes/). A fix needs nothing.
 // Usage (the gate check): PR_BODY="<body>" [NOTES_FEED=<the latest notes.json>] node scripts/pr-kind.mjs
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';

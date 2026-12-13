@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { SCHEMAS } from '../src/schema.mjs';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const BODY = 'Ship it.\n\n## Done when\n- [ ] The page loads\n- [ ] The log is clean';
 
 test('no prompt or schema the engine gives an agent names a boolean met', () => {

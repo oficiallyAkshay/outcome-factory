@@ -12,6 +12,6 @@ Title: <2 to 6 words on what the user can now do>
 Note: <one plain sentence on what the user can now do: docs/plain-writing.md and docs/design/illustrations.md>
 Picture: <a drawn .svg of it, committed under .github/notes/ or a link: docs/design/illustrations.md>
 Steps: [{"target": "<the control>", "text": "<what the step says>", "until": "<the action that moves it on, optional>"}]
-or, for a change only a developer feels (it stays in docs/changelog.md):
+or, for a change only a developer feels (it gets only its changelog entry, a file in docs/changes/):
 No note: <why>
 -->
