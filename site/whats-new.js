@@ -2,7 +2,7 @@
 // The look is the owner's pick (docs/design/notes-whats-new.md, screen 11): a vertical timeline, version and date on the
 // left rail, one row per note with its picture on the left and its title and sentence on the right. Every note in the feed
 // is a new power a user feels, so no note is grouped by who feels it and none carries a tag (docs/design/illustrations.md).
-// The deploy (.github/workflows/pages.yml) puts the latest release's notes.json beside this page. Each row is the feed
+// The deploy (.github/workflows/pages.yml) puts the latest release's notes.json beside this page, with the pictures it links. Each row is the feed
 // entry's title, sentence and picture, the same note the app shows; the site holds no notes of its own. A picture is drawn
 // and never moves (docs/design/illustrations.md), so reduced motion changes nothing here.
 // render() takes data and returns markup, so a test builds the page from a fixture feed (tests/whats-new-page.test.mjs).
@@ -20,8 +20,15 @@ const line = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
 export const ordered = feed =>
   (feed?.entries ?? []).map((e, i) => [e, i]).sort(([a, i], [b, j]) => newer(a.version, b.version) || i - j).map(([e]) => e);
 
-// The picture of one note: the drawn picture the feed links (it never moves); a note with none gets none.
-export const picture = url => /^https:\/\//.test(url ?? '') ? `<img class="wn-media" src="${esc(url)}" alt="" loading="lazy" decoding="async">` : '';
+// A release file comes back from GitHub as application/octet-stream with no CORS headers, so no browser draws it in an <img>.
+// The deploy copies each release picture the feed links to notes/<tag>/<file> beside this page; the page links that copy.
+// The file name rule matches the deploy's (.github/workflows/pages.yml), which skips any other name.
+const RELEASE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/([\w.-]+)\/([\w.-]+)$/;
+export const local = url => { const m = RELEASE.exec(url ?? ''); return m ? `notes/${m[1]}/${m[2]}` : url; };
+
+// The picture of one note: the drawn picture the feed links (it never moves), from the site's copy of a release file; a note
+// with none gets none.
+export const picture = url => /^https:\/\//.test(url ?? '') ? `<img class="wn-media" src="${esc(local(url))}" alt="" loading="lazy" decoding="async">` : '';
 
 // The page's timeline: one block per version, one row per note.
 export function render(feed) {
