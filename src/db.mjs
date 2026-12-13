@@ -288,6 +288,9 @@ function migrate(db, path) {
 function verdictResults(db) {
   if (db.prepare(`SELECT 1 FROM meta WHERE key='verdicts'`).get()) return;
   db.exec('BEGIN IMMEDIATE'); // a throw here closes the database in open(), which drops the transaction
+  // Most of these steps belong to ended runs, which the steps_run_open_update trigger keeps from changing: this one rewrite of the
+  // record's spelling lifts it inside the transaction and puts it back before the commit (0.32.5 stopped at start on it).
+  db.exec('DROP TRIGGER IF EXISTS steps_run_open_update');
   const set = db.prepare('UPDATE steps SET output=? WHERE run=? AND id=?');
   for (const s of db.prepare(`SELECT run, id, output FROM steps WHERE output LIKE '%"met":%'`).all()) {
     const o = JSON.parse(s.output);
@@ -295,6 +298,7 @@ function verdictResults(db) {
     o.lines = o.lines.map(l => { if (typeof l?.met !== 'boolean') return l; const { met, ...rest } = l; return { ...rest, result: rest.result ?? (met ? 'met' : 'not met') }; });
     set.run(JSON.stringify(o), s.run, s.id);
   }
+  db.exec(ABORT('steps_run_open_update', 'UPDATE', 'steps', RUN_ENDED, STEP_OPEN));
   db.prepare(`INSERT OR IGNORE INTO meta (key,value) VALUES ('verdicts','result')`).run();
   db.exec('COMMIT');
 }
