@@ -44,3 +44,24 @@ test('stored step results with a met boolean are converted to result once, when 
   assert.equal(db.runSteps('G#1')[1].output.result, 'said "met": in its text');
   db.close();
 });
+
+test('the conversion also rewrites a step of an ended run, and an ended run stays closed to writes after it', () => {
+  // 0.32.5 stopped at start on the owner's board: most old review steps belong to ended runs, which a trigger keeps from changing.
+  const path = join(mkdtempSync(join(tmpdir(), 'verdicts-')), 'of.db');
+  let db = open(path);
+  db.upsertTicket({ id: 'G', source: 't', title: 'g', intent: 'open' });
+  db.startRun({ id: 'G#1', ticket: 'G', job: 'review' });
+  db.setStep('G#1', 'review', 'done', { status: 'done', lines: [{ line: 1, met: true }] });
+  db.moveRun('G#1', ['running'], 'done');
+  db.close();
+  const raw = new DatabaseSync(path);
+  raw.exec(`DELETE FROM meta WHERE key='verdicts'`);
+  assert.equal(raw.prepare(`SELECT state FROM runs WHERE id='G#1'`).get().state, 'done');
+  raw.close();
+  db = open(path);
+  assert.deepEqual(db.runSteps('G#1')[0].output.lines, [{ line: 1, result: 'met' }]);
+  db.close();
+  const after = new DatabaseSync(path);
+  assert.throws(() => after.exec(`UPDATE steps SET output='{}' WHERE run='G#1'`), /a step is written only while its run is open/);
+  after.close();
+});
