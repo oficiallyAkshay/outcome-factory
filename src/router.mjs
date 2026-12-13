@@ -332,7 +332,7 @@ export function holdContext(db, all = db.tickets()) {
   return ctx;
 }
 
-const SIDE_JOBS = new Set(['filing', 'report']); // FILING_JOB and REPORT_JOB (src/filing.mjs, src/report.mjs import this file)
+const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch']); // FILING_JOB, REPORT_JOB and the watcher's look (src/filing.mjs, src/report.mjs import this file; src/posthog-watch.mjs JOB)
 
 // resuming: the tickets of waiting runs that ask the start plan for a free slot (fits); they compete like running work.
 function planState(db, L, { fresh = false, resuming = new Set() } = {}) {
