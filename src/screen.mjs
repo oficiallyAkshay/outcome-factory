@@ -1,6 +1,7 @@
 // The outbound screen (rule 5): before the engine pushes or writes anything public, it reads what would leave.
 // A pure module: text and paths in, stops out. A diff stops on a protected path (a rename, a mode change, a binary
-// or a symlink counts, by its old and new path), too many removed lines, an added credential, or a private word;
+// or a symlink counts, by its old and new path), an added credential, or a private word;
+// removed lines never stop (owner, 2026-12-13: a deletion is the agent's work, not a leak);
 // a new web address alone never stops (owner, 2026-12-12: a deny list, not an allow list): a private address goes in the
 // private word list; a public text stops on a private word. A stop is approved once for its exact
 // lines (a hash), so a new diff needs a new approval. When unsure (an unreadable word list, a diff that cannot be
@@ -14,8 +15,6 @@ export const KEY_SHAPES = [/\b(sk|ghp|gho|lin_api|xox[bp])[_-][A-Za-z0-9]{16,}/,
 // Both screens read this one git log. The agent writes this repository's refs and config, so nothing it can set may change the read: no replace refs or grafts, fixed prefixes and encoding.
 // Each commit opens with its id, then its author and committer lines, then its message, so a stop names the commit and field it hit.
 export const logArgs = () => ['--no-replace-objects', '-c', 'core.quotePath=false', 'log', '-p', '--root', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--src-prefix=a/', '--dst-prefix=b/', '--encoding=UTF-8', '--format=%x00%H%n%an <%ae>%n%cn <%ce>%n%B%n%x00%x00'];
-
-const MAX_DELETIONS = 150; // net removed lines a change may carry without an approval
 
 // One regular expression a line, from a file kept outside the repository. A file that is set but unreadable throws, so the screen refuses.
 export function privateWords(file) {
@@ -71,14 +70,12 @@ function changes(diff) {
 
 // Returns [{ rule, lines }].
 // held: a test for a value the engine read as a secret (src/secrets.mjs); an added line or a commit message that holds one stops (secret-value).
-export async function screenDiff(diff, { protected: protect = [], maxDeletions = MAX_DELETIONS, words = [], held = () => false } = {}) {
+export async function screenDiff(diff, { protected: protect = [], words = [], held = () => false } = {}) {
   const { lines, paths } = changes(diff), stops = [];
   const add = (rule, hit) => hit.length && stops.push({ rule, lines: hit });
   const globs = protect.map(glob), guarded = p => globs.some(g => g.test(p));
   // A protected path stops whatever changed in it; a file with no changed line (a rename, a mode change, a binary) is named by its path.
   add('protected', [...lines.filter(l => guarded(l.path)), ...paths.filter(p => guarded(p) && !lines.some(l => l.path === p)).map(p => ({ path: p, sign: '', text: '(changed)' }))]);
-  const removed = lines.filter(l => l.sign === '-');
-  if (removed.length - (lines.length - removed.length) > maxDeletions) add('deletions', removed);
   add('secret', lines.filter(l => l.sign === '+' && KEY_SHAPES.some(p => p.test(l.text))));
   add('secret-value', lines.filter(l => l.sign !== '-' && held(l.text)));
   const hit = s => words.some(w => w.test(s));
@@ -127,7 +124,7 @@ export function screenState(screen = {}) {
   let words;
   try { words = screen.wordsFile ? `${privateWords(screen.wordsFile).length} private word patterns` : 'no private word list set, so private words are not screened'; }
   catch (e) { return { ok: false, detail: e.message }; }
-  return { ok: true, detail: `${words}; ${screen.protected?.length ?? 0} protected paths, deletion cap ${screen.maxDeletions ?? MAX_DELETIONS}` };
+  return { ok: true, detail: `${words}; ${screen.protected?.length ?? 0} protected paths` };
 }
 
 // Run before a repository goes public. With no word list it refuses: an empty answer would mean clean.

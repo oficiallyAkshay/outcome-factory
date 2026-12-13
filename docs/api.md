@@ -238,14 +238,15 @@ every override away. 400 for an unknown key or write, 409 with no config file or
 
 Each work stream's graph keeps its layout in the engine's database, for display only: the planner, the router and the tracker
 sync never read it, and it is never written to the tracker. `GET /api/streams/:id/layout` answers `{ stream, cards, frames, notes }`,
-each a map by item id: a card (keyed by outcome id) is `{ x, y, w, h }`, a frame `{ title, x, y, w, h, members }` (`members`: the
-outcome ids of its cards), a note (keyed by the outcome id of its card) `{ text, w, h }`. `PUT /api/streams/:id/layout/:kind/:item`
+each a map by item id: a card (keyed by outcome id) is `{ x, y, w, h }`, a frame `{ title, x, y, w, h, members, size }` (`members`: the
+outcome ids of its cards), a note (keyed by the outcome id of its card) `{ text, w, h, size }`. `size` is the text size of the frame
+title or the note, one of `S`, `M`, `L` or `XL`; a write may leave it out, and a missing size reads as `M`. `PUT /api/streams/:id/layout/:kind/:item`
 writes one item (`kind` is `cards`, `frames` or `notes`) and `DELETE` on the same path takes it away; both answer the whole layout.
 The last write of an item wins, and writes to other items are kept. A write that breaks a frame rule is refused with `409`
 `layout_refused` and nothing is written: two frames overlap, a card is in two frames, a frame is narrower or lower than its cards
 take together, or a note is over 80 characters. Its `details` holds `problems` (`{ rule, item, message }`, `rule` being `overlap`,
 `two_frames`, `too_small` or `note_too_long`) and `layout`, the stored layout, which the client loads in place of its own. An
-unknown work stream is `404`; an unknown kind or a wrong field is `400`.
+unknown work stream is `404`; an unknown kind, a wrong field or a size outside `S`, `M`, `L` and `XL` is `400`.
 
 ## Questions
 
@@ -258,12 +259,14 @@ A question entry's `body` is a typed record:
 ```
 
 A question from the outbound screen also holds `screen`: the hash of the exact lines it stopped, with choices
-`Approve` and `Refuse`. Before the engine pushes a branch it screens the branch's diff (protected paths, more net
-removed lines than the cap, a host the base never named, a private word); before it writes a branch name, a pull
+`Send them` (the lines go out as they are), `Take them out` (the agent deletes them from the change and sends it again)
+and `Stop` (nothing goes out; the run ends). A question stored before 2026-12-13 keeps its labels `Approve`, `Remove the lines`
+and `Refuse`, with the same meanings. Before the engine pushes a branch it screens the branch's diff (protected paths,
+an added credential, a private word; removed lines never stop it); before it writes a branch name, a pull
 request title or body, a comment or a ticket's text it screens that text for private words. The question names
-the rule and, for a private word, only the place. `Approve` lets those exact lines through, on this run and later
-ones; a changed line asks again. `Refuse` ends the step as `refused` with the reason. Settings, in the config's
-`screen`: `protected` (path globs, none by default), `maxDeletions` (150), `hosts` (hosts that are never new) and
+the rule and, for a private word, only the place. `Send them` lets those exact lines through, on this run and later
+ones; a changed line asks again. `Stop` ends the step as `refused` with the reason. Settings, in the config's
+`screen`: `protected` (path globs, none by default), `maxDeletions` (still read, and ignored), `hosts` (hosts that are never new) and
 `wordsFile` (a private word list, one regular expression a line, kept outside every repository; a file set but
 unreadable refuses) and `status` (a commit status context, such as `public-scan`, that the screen posts as `success` on the pushed head once it passed, for a repository rule that requires it; not set posts none) and `tracker` (false: the tracker is private, so its comments are not screened for private words). `outcome-factory screen history <repo>` names each commit of a repository whose message,
 added lines or file names hold a private word, before the repository goes public.

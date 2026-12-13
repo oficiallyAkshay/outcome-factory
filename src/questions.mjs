@@ -320,7 +320,7 @@ export function pickedYes(db, run, ticket) {
   const questions = db.entries(ticket, 'question');
   // An Approve of the outbound screen lets lines out; it decides nothing about the change.
   const last = db.entries(ticket, 'answer').map(a => ({ a, q: questions.findLast(x => x.round === a.round) }))
-    .filter(({ a, q }) => q && !(q.body.screen && choiceOf(q.body, a.body) === APPROVE)).at(-1);
+    .filter(({ a, q }) => q && !(q.body.screen && GO.includes(choiceOf(q.body, a.body)))).at(-1);
   if (started == null || !last) return null;
   const { a, q } = last, body = q.body;
   // `picks`: an audit's pick files new tickets; it is not about this change.
@@ -505,35 +505,42 @@ export function giveInstructions(db, ticket, run, step, keys) {
 
 // A stop of the outbound screen passes only with an Approve of this exact key. A private word is never quoted in the
 // question, nor a file name that may hold one.
-export const APPROVE = 'Approve', REFUSE = 'Refuse', REMOVE = 'Remove the lines';
+// The three answers say what happens to the stopped lines (owner, 2026-12-13: "Approve" next to "Remove the lines" read both ways).
+// A question stored before then holds the old labels, which keep their meaning.
+export const APPROVE = 'Send them', REMOVE = 'Take them out', REFUSE = 'Stop';
+export const OLD_LABELS = { approve: 'Approve', remove: 'Remove the lines', refuse: 'Refuse' };
+const GO = [APPROVE, OLD_LABELS.approve], TAKE_OUT = [REMOVE, OLD_LABELS.remove];
+const SAYS = { approve: 'These lines go out in the change as they are.', remove: 'The agent deletes these lines from the change and sends it again.', refuse: 'Nothing goes out. This run ends.' };
+export const SCREEN_CHOICES = [{ label: APPROVE, description: SAYS.approve }, { label: REMOVE, description: SAYS.remove }, { label: REFUSE, description: SAYS.refuse }];
 export function cleared(db, ticket, stops) {
   if (!stops.length) return;
   const key = approvalKey(stops);
   const q = db.entries(ticket, 'question').findLast(e => e.body?.screen === key);
   const reason = stops.map(s => `${s.rule} (${s.lines.length} ${s.lines.length === 1 ? 'line' : 'lines'})`).join(', ');
-  const r = ruling(db, ticket, q, [APPROVE]);
+  const r = ruling(db, ticket, q, GO);
   if (r?.go) return;
   if (r) {
-    const remove = r.choice === REMOVE;
+    const remove = TAKE_OUT.includes(r.choice);
     const error = refusal(`${reason}; ${remove ? 'the owner chose to remove the stopped lines: take them out of the change and send it again' : 'the owner refused'}${r.words ? `. The owner wrote: ${r.words}` : ''}`);
-    if ((remove || r.words) && !r.sent) throw sendBack(error, ticket, q.round, r, `The outbound screen stopped the change: ${reason}. Take the stopped lines out of it.`);
+    // Words alone are passed on as he wrote them: they are never read as taking the lines out (OSS-2598: "deletion approved" was).
+    if ((remove || r.words) && !r.sent) throw sendBack(error, ticket, q.round, r, `The outbound screen stopped the change: ${reason}.${remove ? ' Take the stopped lines out of it.' : ''}`);
     throw error;
   }
   // Plain words, short lines: what stopped and how much, then at most 5 stopped lines cut to 100 characters. A private word is
   // named (the owner wants it, 2026-12-09); a credential line is never quoted.
   const show = l => (KEY_SHAPES.some(p => p.test(l.text)) ? `${l.path} adds a line that looks like a credential` : `${l.path} ${l.sign}${String(l.text).replace(/\s+/g, ' ').slice(0, 100)}`);
   const quote = s => s.rule === 'private-words' ? s.lines.map(l => { const w = (l.found ?? []).map(x => `"${x}"`).join(', '); return l.sign === 'text' ? `the ${l.path} holds a private word${w ? `: ${w}` : ''}` : `${l.path} holds a private word${w ? `: ${w}` : ''}`; })
-    : s.rule === 'deletions' ? [`${s.lines.length} removed lines`] : s.lines.map(show);
+    : s.lines.map(show);
   const all = [...new Set(stops.flatMap(quote))];
   const body = [`The outbound screen stopped it: ${reason}.`, ...all.slice(0, 5), ...(all.length > 5 ? [`And ${all.length - 5} more.`] : [])].join('\n');
-  throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, choices: [{ label: APPROVE, description: 'Let these lines go out.' }, { label: REMOVE, description: 'Take the stopped lines out and send the change again.' }, { label: REFUSE, description: 'Keep them in. This run stops.' }], screen: key, class: 'security', suggestion: REMOVE, evidence: `the screen's rules that stopped it: ${reason}` } });
+  throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, choices: SCREEN_CHOICES, screen: key, class: 'security', suggestion: REMOVE, evidence: `the screen's rules that stopped it: ${reason}` } });
 }
 
 // ---- Plain wording for stored questions ------------------------------------------------------------------------------
 // A question entry is a decision record and never changes. The plain wording a reader sees is its view (question_views):
 // written with the question when the engine can, and by this backfill for a question stored in the older wording.
 // An outbound-screen stop becomes: "Let this change go out? The outbound screen stopped it: <reason>." and its lines (a
-// private word is named when the screen can find it again in the ticket's title), with Approve, Remove the lines, Refuse.
+// private word is named when the screen can find it again in the ticket's title), with the old labels Approve, Remove the lines, Refuse.
 export function plainScreenView(body, { title = '', words = [] } = {}) {
   const m = String(body?.text ?? '').match(/^(?:Let this change go out\? )?The outbound screen stopped (?:this change|it): (.+?)\.?(?:\n|$)/);
   if (!m) return null;
@@ -542,8 +549,9 @@ export function plainScreenView(body, { title = '', words = [] } = {}) {
   const lines = rest.map(l => (/^the title holds a private word$/.test(l) && named.length ? `the title holds a private word: ${named.map(w => `"${w}"`).join(', ')}` : l));
   return {
     text: [`Let this change go out? The outbound screen stopped it: ${m[1]}.`, ...lines].join('\n'),
-    choices: [{ label: APPROVE, description: 'Let these lines go out.' }, { label: REMOVE, description: 'Take the stopped lines out and send the change again.' }, { label: REFUSE, description: 'Keep them in. This run stops.' }],
-    suggestion: REMOVE,
+    // Its stored choices keep the old labels, so the view does too: an answer must name a stored choice.
+    choices: [{ label: OLD_LABELS.approve, description: SAYS.approve }, { label: OLD_LABELS.remove, description: SAYS.remove }, { label: OLD_LABELS.refuse, description: SAYS.refuse }],
+    suggestion: OLD_LABELS.remove,
   };
 }
 
