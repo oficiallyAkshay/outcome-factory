@@ -39,7 +39,7 @@ test('positions, frames, notes and sizes are read back unchanged after the engin
   db = open(path);
   ({ srv, base } = await serve(db));
   try {
-    assert.deepEqual(await read(base), { stream: 'main', cards: { 'G-1': CARD, 'G-2': { x: 500, y: 0, w: 120.5, h: 60 } }, frames: { f1: FRAME }, notes: { 'G-1': NOTE } });
+    assert.deepEqual(await read(base), { stream: 'main', cards: { 'G-1': CARD, 'G-2': { x: 500, y: 0, w: 120.5, h: 60 } }, frames: { f1: { ...FRAME, size: 'M' } }, notes: { 'G-1': { ...NOTE, size: 'M' } } });
     assert.equal((await send(base, 'DELETE', '/notes/G-1')).status, 200);
     assert.deepEqual((await read(base)).notes, {});
   } finally { await new Promise(r => srv.close(r)); db.close(); }
@@ -55,7 +55,7 @@ test('two clients writing different items both keep theirs; two writes to one it
     assert.equal((await send(base, 'PUT', '/notes/G-1', { ...NOTE, text: 'second' })).status, 200);
     const got = await read(base);
     assert.deepEqual(got.cards, { 'G-1': CARD, 'G-2': { ...CARD, x: 600 } });
-    assert.deepEqual(got.notes, { 'G-1': { ...NOTE, text: 'second' } });
+    assert.deepEqual(got.notes, { 'G-1': { ...NOTE, text: 'second', size: 'M' } });
   } finally { srv.close(); }
 });
 
@@ -87,6 +87,32 @@ test('each frame-rule break is refused with the stored layout, and nothing is wr
     assert.equal((await send(base, 'PUT', '/cards/G-1', { x: 1 })).status, 400, 'a card with fields missing is a 400');
     assert.equal((await send(base, 'PUT', '/pins/G-1', CARD)).status, 400, 'an unknown kind is a 400');
     assert.equal((await fetch(`${base}/api/streams/nope/layout`)).status, 404, 'an unknown work stream is a 404');
+  } finally { srv.close(); }
+});
+
+test('a frame and a note keep a text size of S, M, L or XL, a missing size reads as M, and any other size is a 400', async () => {
+  const db = open();
+  const { srv, base } = await serve(db);
+  try {
+    for (const size of ['S', 'M', 'L', 'XL']) {
+      const f = await send(base, 'PUT', '/frames/f1', { ...FRAME, size });
+      assert.equal(f.status, 200, size);
+      assert.equal((await f.json()).frames.f1.size, size, 'the write answers the stored size');
+      assert.equal((await send(base, 'PUT', '/notes/G-1', { ...NOTE, size })).status, 200, size);
+      const got = await read(base);
+      assert.deepEqual([got.frames.f1, got.notes['G-1']], [{ ...FRAME, size }, { ...NOTE, size }], size);
+    }
+    assert.equal((await send(base, 'PUT', '/frames/f1', FRAME)).status, 200);
+    assert.equal((await read(base)).frames.f1.size, 'M', 'a frame with no size reads as M');
+    const stored = await read(base);
+    for (const [p, b] of [['/frames/f1', { ...FRAME, size: 'XXL' }], ['/notes/G-1', { ...NOTE, size: 's' }], ['/notes/G-1', { ...NOTE, size: 2 }], ['/notes/G-1', { ...NOTE, size: null }]]) {
+      const r = await send(base, 'PUT', p, b);
+      const e = await r.json();
+      assert.equal(r.status, 400, `${p} ${JSON.stringify(b.size)}: ${JSON.stringify(e)}`);
+      assert.deepEqual(e.details, ['size']);
+    }
+    assert.equal((await send(base, 'PUT', '/cards/G-1', { ...CARD, size: 'L' })).status, 400, 'a card has no text size');
+    assert.deepEqual(await read(base), stored, 'a refused size writes nothing');
   } finally { srv.close(); }
 });
 

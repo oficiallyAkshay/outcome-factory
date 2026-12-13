@@ -1,10 +1,14 @@
 // The layout of a work stream's graph, for display only: where each card sits and its size, the frames that group cards
-// (title, bounds, member outcome ids) and a short note on a card. The planner, the router and the tracker sync never read it,
+// (title, bounds, member outcome ids) and a short note on a card; a frame title and a note carry a text size, S, M, L or XL (M when
+// none is stored). The planner, the router and the tracker sync never read it,
 // and it is never written to the tracker. Each item is written alone; the last write of an item wins.
 import { httpError } from './http-error.mjs';
 
 export const KINDS = ['cards', 'frames', 'notes'];
 export const NOTE_MAX = 80;
+export const SIZES = ['S', 'M', 'L', 'XL'];
+export const SIZE_DEFAULT = 'M';
+const textSize = v => SIZES.includes(v);
 const num = v => typeof v === 'number' && Number.isFinite(v);
 const size = v => num(v) && v > 0;
 const SHAPES = {
@@ -12,16 +16,32 @@ const SHAPES = {
   frames: { title: v => typeof v === 'string', x: num, y: num, w: size, h: size, members: v => Array.isArray(v) && v.every(m => typeof m === 'string' && m) },
   notes: { text: v => typeof v === 'string', w: size, h: size },
 };
+// Fields an item may leave out; when it holds one, it must be of its type.
+const OPTIONAL = { cards: {}, frames: { size: textSize }, notes: { size: textSize } };
 
 // The fields an item of this kind must hold, each of its type; a missing, wrong or unknown field is a 400.
 export function checkItem(kind, item) {
   const shape = SHAPES[kind];
   if (!shape) throw httpError(400, `kind must be one of ${KINDS.join(', ')}`);
   if (!item || typeof item !== 'object' || Array.isArray(item)) throw httpError(400, `a ${kind.slice(0, -1)} is an object`);
-  const bad = [...Object.keys(shape).filter(k => !shape[k](item[k])), ...Object.keys(item).filter(k => !(k in shape)).map(k => `${k} (unknown)`)];
-  if (bad.length) throw httpError(400, `a ${kind.slice(0, -1)} needs ${Object.keys(shape).join(', ')}; wrong: ${bad.join(', ')}`, { details: bad });
+  const opt = OPTIONAL[kind];
+  const bad = [...Object.keys(shape).filter(k => !shape[k](item[k])), ...Object.keys(opt).filter(k => k in item && !opt[k](item[k])),
+    ...Object.keys(item).filter(k => !(k in shape) && !(k in opt)).map(k => `${k} (unknown)`)];
+  if (bad.length) {
+    const may = Object.keys(opt).length ? `; it may hold ${Object.keys(opt).join(', ')} (${SIZES.join(', ')})` : '';
+    throw httpError(400, `a ${kind.slice(0, -1)} needs ${Object.keys(shape).join(', ')}${may}; wrong: ${bad.join(', ')}`, { details: bad });
+  }
   return item;
 }
+
+// A layout as the API answers it: each frame and note with its text size, M where none is stored.
+export function withSizes({ cards = {}, frames = {}, notes = {} }) {
+  const sized = m => Object.fromEntries(Object.entries(m).map(([id, v]) => [id, { ...v, size: v.size ?? SIZE_DEFAULT }]));
+  return { cards, frames: sized(frames), notes: sized(notes) };
+}
+
+// The stored layout of a work stream, as the API answers it.
+export const readLayout = (db, stream) => withSizes(db.layout(stream));
 
 const box = r => ({ x1: r.x, y1: r.y, x2: r.x + r.w, y2: r.y + r.h });
 const overlaps = (a, b) => { const p = box(a), q = box(b); return p.x1 < q.x2 && q.x1 < p.x2 && p.y1 < q.y2 && q.y1 < p.y2; };
@@ -62,8 +82,8 @@ export function writeItem(db, stream, kind, id, item) {
     const next = { ...now, [kind]: { ...now[kind] } };
     if (item === null) delete next[kind][id]; else next[kind][id] = item;
     const problems = layoutProblems(next);
-    if (problems.length) throw httpError(409, problems.map(p => p.message).join('; '), { code: 'layout_refused', details: { problems, layout: now } });
+    if (problems.length) throw httpError(409, problems.map(p => p.message).join('; '), { code: 'layout_refused', details: { problems, layout: withSizes(now) } });
     db.setLayoutItem(stream, kind, id, item);
-    return next;
+    return withSizes(next);
   });
 }
