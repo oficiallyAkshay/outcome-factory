@@ -231,7 +231,8 @@ const commands = {
     if (planted.length) plantFaults(planted, { log: m => console.error(m) }).then(() => console.log(`planted faults: ${planted.join(', ')}`), e => console.error(`planted faults: ${e.message}`));
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
     try { // the board's copies of the shipped instructions take a release's new lines, or flag an edited copy (src/instructions.mjs)
-      const { added, flagged } = syncInstructions({ base: b.cfg.base, state: join(dirname(b.cfg.db), 'instructions.json') });
+      const { added, flagged, replaced } = syncInstructions({ base: b.cfg.base, state: join(dirname(b.cfg.db), 'instructions.json') });
+      for (const r of replaced) console.log(new Date().toISOString(), `instructions: ${r.file} had ${r.lines.length} retired line(s) rewritten to the current form`);
       for (const a of added) console.log(new Date().toISOString(), `instructions: ${a.file} took ${a.lines.length} new shipped line(s)`);
       if (flagged.length) fault(b.db, 'instructions', flagText(flagged)); else healed(b.db, 'instructions');
     } catch (e) { console.error(`instructions: ${e.message}`); }
