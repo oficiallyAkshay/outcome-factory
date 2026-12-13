@@ -23,13 +23,13 @@ const V2 = '# Review\n\n- File picks under the outcome.\n- Put them in blocking 
 
 test('a copy never edited gets the new shipped lines, each after the line it follows in the shipped file', () => {
   const s = setup({ copy: V1, shipped: V1 });
-  assert.deepEqual(s.run(), { added: [], flagged: [] });
+  assert.deepEqual(s.run(), { added: [], flagged: [], replaced: [] });
   s.release(V2);
   const r = s.run();
   assert.equal(s.read(), V2);
   assert.deepEqual(r.added, [{ file: 'index/review.md', lines: ['- Put them in blocking order.', '- Done-when lines stay short.'] }]);
   assert.deepEqual(r.flagged, []);
-  assert.deepEqual(s.run(), { added: [], flagged: [] }, 'a second start changes nothing');
+  assert.deepEqual(s.run(), { added: [], flagged: [], replaced: [] }, 'a second start changes nothing');
 });
 
 test('a board made before the record existed: a copy with only shipped lines counts as never edited', () => {
@@ -57,7 +57,7 @@ test('an edited copy keeps its own line untouched and is flagged with the new sh
 
 test('an edited board met for the first time is recorded, not flagged: lines it left out on purpose are not new', () => {
   const s = setup({ copy: '# Mine\n- Only my lines.\n', shipped: V1 });
-  assert.deepEqual(s.run(), { added: [], flagged: [] });
+  assert.deepEqual(s.run(), { added: [], flagged: [], replaced: [] });
   s.release(V2);
   assert.deepEqual(s.run().flagged, [{ file: 'index/review.md', lines: ['- Put them in blocking order.', '- Done-when lines stay short.'] }]);
 });
@@ -69,11 +69,28 @@ test('a line only in the copy stays when an unedited copy takes new lines; a shi
   s.run();
   assert.equal(s.read(), '# Review\n\n- File picks under the outcome.\n- One line each.\n- A new rule.\n');
   const none = setup({ copy: null, shipped: V1 });
-  assert.deepEqual(none.run(), { added: [], flagged: [] });
+  assert.deepEqual(none.run(), { added: [], flagged: [], replaced: [] });
   assert.equal(existsSync(join(none.base, 'index', 'review.md')), false);
 });
 
 test('mergeLines puts a line with no earlier shipped neighbour at the top and keeps the last newline', () => {
   assert.equal(mergeLines('b\n', 'a\nb\n', ['a']), 'a\nb\n');
   assert.equal(mergeLines('a\n', 'a\nb\n', ['b']), 'a\nb\n');
+});
+
+test('a retired verdict line is rewritten to the current shipped form, also in an edited copy, and the record keeps the change', () => {
+  const old = '   RESULT: {"status":"done","verdict":"met"|"more","lines":[{"line":1,"met":true|false,"value":"<what you measured>"}]}';
+  const now = '   RESULT: {"status":"done","verdict":"met"|"more","lines":[{"line":1,"result":"met"|"wait"|"not met","value":"<what you measured>"}]}';
+  const ship = `# Review\n\n- My verdict:\n${now}\n- One line each.\n`;
+  const s = setup({ copy: ship, shipped: ship });
+  s.run();
+  const mine = `# Review\n\n- My own rule for this board.\n- My verdict:\n${old}\n- One line each.\n`;
+  s.write(mine);
+  const r = s.run();
+  assert.equal(s.read(), mine.replace(old, now), 'only the retired line changes; the owner\'s own line stays');
+  assert.deepEqual(r.replaced, [{ file: 'index/review.md', lines: [{ from: old, to: now }] }]);
+  assert.deepEqual(r.flagged, [], 'the current form is not flagged as a missing line');
+  assert.deepEqual(JSON.parse(readFileSync(s.state, 'utf8'))['review.md'].replaced, [{ from: old, to: now }]);
+  assert.deepEqual(s.run().replaced, [], 'a second start changes nothing');
+  assert.equal(s.read(), mine.replace(old, now));
 });
