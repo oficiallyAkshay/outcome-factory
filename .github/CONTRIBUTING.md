@@ -35,7 +35,7 @@ The HTTP API is in [docs/api.md](../docs/api.md), with the full contract in [doc
 
 1. Branch from main.
 2. `npm test` must pass, and `node scripts/leak-scan.mjs` must print a clean scan.
-3. Open a pull request with one line `Kind: feature` (it gives an app user or a developer using the public API more power) or `Kind: fix` (fixes and internal work). The `gate` check must be green before it merges; it fails a pull request with no kind. A feature also needs its note: `Title: <2 to 6 words>`, `Note: <one sentence>`, `Picture: <a drawn .svg>` and `Steps: <its walkthrough>` (see [the release guide](../docs/guides/release.md)). The gate draws the note on the What's new page at 1440, 1000 and 700 px and holds it to the checks of [the release note guide](../docs/design/illustrations.md).
+3. Open a pull request with one line `Kind: feature` (it gives an app user or a developer using the public API more power) or `Kind: fix` (fixes and internal work). The `gate` check must be green before it merges; it fails a pull request with no kind. A feature also needs its note: `Title: <2 to 6 words>`, `Note: <one sentence>`, `Picture: <a drawn .svg>` and `Steps: <its walkthrough>` (see [the release guide](../docs/guides/release.md)). The gate draws the note on the What's new page at 1440, 1000 and 700 px and holds it to the checks of [the release note guide](../docs/design/illustrations.md). Its changelog entry is its own file in [docs/changes](../docs/changes/README.md), never a line in `docs/changelog.md`: two open pull requests then never conflict on it.
 
 ## Repository workflows
 
