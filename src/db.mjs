@@ -366,9 +366,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
   let held = [];
   const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch(kind)));
-  // What a question asks and the state it asks on. A step row reset for a redo is left out; an agent step's row counts each time it
+  // What a question asks (its words, outbound-screen key and attached files) and the state it asks on. A step row reset for a redo is left out; an agent step's row counts each time it
   // runs (every step's row when the run keeps no runbook), any other step's only once it is done, so a step that fails again the same way is no change.
-  const questionState = (ticket, q) => createHash('sha256').update([faultOf(q.text), faultOf(q.body), ...Object.values(st('SELECT title, body FROM tickets WHERE id=?').get(ticket) ?? {}),
+  const questionState = (ticket, q) => createHash('sha256').update([faultOf(q.text), faultOf(q.body), q.screen, ...(q.attachments ?? []).map(a => a?.hash ?? a), ...Object.values(st('SELECT title, body FROM tickets WHERE id=?').get(ticket) ?? {}),
     ...st('SELECT id FROM runs WHERE ticket=? ORDER BY rowid').all(ticket).flatMap(({ id }) => {
       const rb = api.runbookOf(id), agent = sid => { const [b, s] = sid.split('>').at(-1).split('/'); return !rb || (b === rb.id ? rb : rb.children?.[b])?.steps?.find(x => x.id === s)?.kind === 'agent'; };
       return api.runSteps(id).filter(s => s.state !== 'redo').map(s => `${id}/${s.id}:${s.state === 'done'}${agent(s.id) ? `@${s.change}` : ''}`);

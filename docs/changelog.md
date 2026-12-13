@@ -2,7 +2,6 @@
 
 ## Next
 
-- The engine no longer asks the owner the same question again while nothing changed. Every question goes through one writer, the store's own write. It does not write a question that repeats the ticket's last one when three things hold: he answered it with one of its choices and no words, the words are the same, and the state is the same. The state is the ticket's text, which of its steps are done, and each agent round. A step that fails the same way after his "Try again" now waits with one alarm and no new question. A change to the ticket, or an agent round, lets it ask again. An answer in his own words may still bring the question back once. Each question is posted once, while it is open.
 New entries are files, one for each change, in [changes/](changes/). Two pull requests that each add an entry then touch no common line, so they merge one after the other with no conflict. [changes/README.md](changes/README.md) tells how to write one. The list below is closed: `tests/changelog-entries.test.mjs` fails a pull request that adds a line to it.
 
 - The What's new page draws each note's picture again. Every card showed a broken image: the pictures are release files, and GitHub serves them as octet-stream, which no browser draws. The engine's new `GET /api/notes/pictures/:tag/:name` reads the release's svg and serves it as `image/svg+xml`, with no token, and the app loads each picture through it.
