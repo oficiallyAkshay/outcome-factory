@@ -26,7 +26,7 @@
  "picture":{"type":"string"},
  "steps":{"type":"array","items":{"type":"object"}},
  "verdict":{"type":"string","enum":["met","more","ask","files","wait"]},
- "lines":{"type":"array","items":{"type":"object","required":["line"],"properties":{"line":{"type":"integer"},"result":{},"met":{"type":"boolean"},"next":{},"wakeOn":{},"value":{},"method":{},"evidence":{},"waits":{}}}},
+ "lines":{"type":"array","items":{"type":"object","required":["line"],"properties":{"line":{"type":"integer"},"result":{},"next":{},"wakeOn":{},"value":{},"method":{},"evidence":{},"waits":{}}}},
  "tickets":{"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"body":{"type":["string","null"]},"blockedBy":{"type":"array","items":{"type":"string"}},"job":{"type":"string"},"kind":{"type":"string"},"line":{},"repo":{},"roles":{},"covers":{"type":"array","items":{"type":"string"}}}}},
  "files":{"type":"array","items":{"$ref":"plan#/$defs/node"}},
  "fixOutcome":{"type":"string","description":"The outcome a watch files its findings under (src/watch.mjs)."},

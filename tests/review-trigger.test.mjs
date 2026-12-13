@@ -56,7 +56,7 @@ function outcomeWorld(reviews) {
     agent: { run: async ({ ticket, step }) => {
       if (step.id === 'make') return { status: 'done', result: FINDINGS };
       reviews.push(ticket.id);
-      return { status: 'done', result: 'every line met', verdict: 'met', lines: db.lines(ticket.id).map(l => ({ line: l.line, met: true, value: 'ok', evidence: 'e' })) };
+      return { status: 'done', result: 'every line met', verdict: 'met', lines: db.lines(ticket.id).map(l => ({ line: l.line, result: 'met', value: 'ok', evidence: 'e' })) };
     } },
   };
   const { code, waits } = builtins(adapters);
@@ -92,7 +92,7 @@ test('an answer to the outcome review\'s own question starts the review again', 
   const adapters = { tracker: local({ db }), agent: { run: async ({ ticket }) => {
     asked++;
     return asked === 1 ? { status: 'done', result: 'a call for the owner', verdict: 'ask', question: { text: 'Keep going?', choices: ['Yes', 'No'], suggestion: 'Yes', evidence: ['e'] } }
-      : { status: 'done', result: 'met', verdict: 'met', lines: db.lines(ticket.id).map(l => ({ line: l.line, met: true })) };
+      : { status: 'done', result: 'met', verdict: 'met', lines: db.lines(ticket.id).map(l => ({ line: l.line, result: 'met' })) };
   } } };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
@@ -113,8 +113,8 @@ test('a "more" verdict with no ticket files one ticket for each line that is not
   let n = 0;
   const adapters = { tracker: local({ db }), agent: { run: async ({ ticket }) => {
     n++;
-    if (n === 1) return { status: 'done', result: 'two lines are missing', verdict: 'more', lines: [{ line: 1, met: true, value: 'ok' }, { line: 2, met: false, value: '0 of 3', evidence: 'no merged work' }, { line: 3, met: false, value: 'none', evidence: 'page gives 404' }] };
-    return { status: 'done', result: 'met', verdict: 'met', lines: db.lines(ticket.id).map(l => ({ line: l.line, met: true })) };
+    if (n === 1) return { status: 'done', result: 'two lines are missing', verdict: 'more', lines: [{ line: 1, result: 'met', value: 'ok' }, { line: 2, result: 'not met', value: '0 of 3', evidence: 'no merged work' }, { line: 3, result: 'not met', value: 'none', evidence: 'page gives 404' }] };
+    return { status: 'done', result: 'met', verdict: 'met', lines: db.lines(ticket.id).map(l => ({ line: l.line, result: 'met' })) };
   } } };
   const { code, waits } = builtins(adapters);
   code.report = () => 'r';
@@ -133,7 +133,7 @@ test('a "more" verdict with no ticket files one ticket for each line that is not
 
 test('a "more" verdict with every line met and no ticket asks the owner instead of failing the review, when the runbook has no redo', async () => {
   const db = open(':memory:');
-  const adapters = { tracker: local({ db }), agent: { run: async ({ ticket }) => ({ status: 'done', result: 'I think more is needed but cannot say what', verdict: 'more', lines: db.lines(ticket.id).map(l => ({ line: l.line, met: true })) }) } };
+  const adapters = { tracker: local({ db }), agent: { run: async ({ ticket }) => ({ status: 'done', result: 'I think more is needed but cannot say what', verdict: 'more', lines: db.lines(ticket.id).map(l => ({ line: l.line, result: 'met' })) }) } };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first' });
