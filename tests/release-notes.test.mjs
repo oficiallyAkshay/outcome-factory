@@ -298,3 +298,20 @@ test('the release after v0.32.1 applies each rewrite to a note already rewritten
   // Every note the feed keeps walks the user to its control: none is left with no picture or no steps (0.9.0's stop sign was).
   for (const e of r.feed.entries) assert.ok(e.picture && e.steps?.length, `${e.version} ${e.title} has a picture and steps`);
 });
+
+// The notes before 0.12.0 in the published v0.32.1 feed: the next release keeps only 0.9.0's stop sign (0.11.0, about What's
+// new, and 0.7.0, a route, are cut), with a title, one sentence, a drawn SVG picture and steps, and no motion or still.
+test('the release after v0.32.1 gives every note before 0.12.0 a title, sentence, drawn picture and steps, and no motion or still', () => {
+  const r = buildRelease({ repo: 'o/r', version: '0.32.2', date: '2026-12-13', feed: published321, exists: existsSync });
+  const old = r.feed.entries.filter(e => !atLeast(e.version, '0.12.0'));
+  assert.deepEqual(old.map(e => [e.version, e.title]), [['0.9.0', 'Stop work at an outcome']]);
+  for (const e of old) {
+    assert.deepEqual(titleFaults(e.title), [], `${e.version} title "${e.title}"`);
+    assert.deepEqual(noteFaults(e.sentence), [], `${e.version} sentence "${e.sentence}"`);
+    assert.match(e.picture, /^https:\/\/github\.com\/o\/r\/releases\/download\/v0\.32\.2\/note-[\d.]+-[\w.-]+\.svg$/, `${e.version} has a drawn picture`);
+    assert.ok(e.steps?.length, `${e.version} has walkthrough steps`);
+    assert.ok(!('motion' in e) && !('still' in e), `${e.version} has no motion or still`);
+  }
+  for (const f of ['stop-sign.gif', 'whats-new-page.png', 'whats-new-route.gif'])
+    assert.ok(!existsSync(`.github/notes/${f}`), `the old ${f} is gone`);
+});
