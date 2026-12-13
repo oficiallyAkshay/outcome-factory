@@ -34,7 +34,7 @@ const world = (steps, { act = () => ({ status: 'done', result: 'x' }), hub = {},
 const diff = ['diff --git a/deploy/a.conf b/deploy/a.conf', '--- a/deploy/a.conf', '+++ b/deploy/a.conf', '@@ -1 +1 @@', '+a = 1'].join('\n');
 const stopped = () => world([MAKE, { id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-1' } }], { hub: { diff: async () => diff, named: async () => true, push: async () => 'of/T-1' }, screen: { protected: ['deploy/**'] } });
 
-for (const [name, body] of [['Refuse with words', { choice: 'Refuse', text: 'Keep the old value.' }], ['words that name no choice', { text: 'Keep the old value.' }], ['Remove the lines with words', { choice: 'Remove the lines', text: 'Keep the old value.' }]]) {
+for (const [name, body] of [['Stop with words', { choice: 'Stop', text: 'Keep the old value.' }], ['words that name no choice', { text: 'Keep the old value.' }], ['Take them out with words', { choice: 'Take them out', text: 'Keep the old value.' }]]) {
   test(`an outbound screen answer, ${name}, sends the work back with the words`, async () => {
     const { go, told, reply } = stopped();
     await go();
@@ -42,6 +42,8 @@ for (const [name, body] of [['Refuse with words', { choice: 'Refuse', text: 'Kee
     assert.equal((await go()).redo, 'make');
     await go();
     assert.match(told.at(-1), /Keep the old value/);
+    // Only a pick of taking the lines out tells the agent to take them out: words alone are passed on as written (OSS-2598).
+    assert.equal(/Take the stopped lines out/.test(told.at(-1)), body.choice === 'Take them out');
   });
 }
 
