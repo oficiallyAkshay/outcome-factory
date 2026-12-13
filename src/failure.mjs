@@ -4,11 +4,9 @@
 // here: they keep waiting (src/runner.mjs, holdTransient). The same break on several tickets makes one question; the other
 // runs wait on it and take its answer.
 import { ask, titleBody, post, choiceOf, wordsOf } from './questions.mjs';
+import { faultOf } from './stage.mjs';
 
 export const TRY = 'Try again', DROP = 'Drop it';
-
-// One fault, whatever ticket, run or count it names: the text with its numbers and ids taken out.
-export const faultOf = error => String(error ?? '').toLowerCase().replace(/\b[a-z][a-z0-9]*-\d+\b/g, '<id>').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 300);
 
 export function failureQuestion({ error, failed }) {
   if (failed) return {
@@ -54,17 +52,19 @@ export async function askFailure(db, { ticket, run, sid, error, kind, class: cls
   const made = db.tx(() => {
     const joins = failed ? null : sameBreak(db, ticket, failure.fault);
     if (joins) { db.setStep(run, sid, 'waiting', { failure, joins }); return { joins }; }
-    const before = db.openQuestion(ticket);
     const round = ask(db, ticket, { classes: rules.classes, ...failureQuestion(failure) });
+    // He answered this failure on this state: the step holds with no question until an agent round or another change (the store).
+    if (db.entries(ticket, 'answer').some(a => a.round === round)) return { repeat: round };
     db.setStep(run, sid, 'waiting', { failure, asked: round });
-    return { round, fresh: !before };
+    return { round };
   });
+  if (made.repeat) return holdFailure(db, { ticket, run, sid, error, kind, class: cls, failed }, `it failed the same way after your answer to question ${made.repeat}, and nothing changed since. Edit the ticket to ask again, or cancel it`);
   try { db.clearAlarm(`engine:ask:${run}`); } catch {} // the question is stored: an alarm that it could not be goes
   if (made.joins) {
     db.addEntry({ ticket, kind: 'note', key: `joins:${run}:${sid}:${made.joins.ticket}:${made.joins.round}`, body: { text: `The same fault stopped ${made.joins.ticket}. This ticket waits on question ${made.joins.round} there and takes its answer.` } });
     return { state: 'waiting', step: sid, joins: made.joins };
   }
-  if (made.fresh) await post(db, ticket, made.round, adapters, { base: rules.base });
+  await post(db, ticket, made.round, adapters, { base: rules.base });
   return { state: 'waiting', step: sid, asked: made.round };
 }
 

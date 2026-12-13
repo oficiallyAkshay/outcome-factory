@@ -6,7 +6,7 @@ import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSyn
 import { basename, dirname, join } from 'node:path';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
-import { stageOf, stageFacts, openQuestionRows, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
+import { faultOf, stageOf, stageFacts, openQuestionRows, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
 import { dueOf } from './due.mjs';
@@ -366,6 +366,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
   let held = [];
   const changed = kind => (depth ? held.push(kind) : (bus.emit('change', kind), touch(kind)));
+  // What a question asks (its words, outbound-screen key and attached files) and the state it asks on. A step row reset for a redo is left out; an agent step's row counts each time it
+  // runs (every step's row when the run keeps no runbook), any other step's only once it is done, so a step that fails again the same way is no change.
+  const questionState = (ticket, q) => createHash('sha256').update([faultOf(q.text), faultOf(q.body), q.screen, ...(q.attachments ?? []).map(a => a?.hash ?? a), ...Object.values(st('SELECT title, body FROM tickets WHERE id=?').get(ticket) ?? {}),
+    ...st('SELECT id FROM runs WHERE ticket=? ORDER BY rowid').all(ticket).flatMap(({ id }) => {
+      const rb = api.runbookOf(id), agent = sid => { const [b, s] = sid.split('>').at(-1).split('/'); return !rb || (b === rb.id ? rb : rb.children?.[b])?.steps?.find(x => x.id === s)?.kind === 'agent'; };
+      return api.runSteps(id).filter(s => s.state !== 'redo').map(s => `${id}/${s.id}:${s.state === 'done'}${agent(s.id) ? `@${s.change}` : ''}`);
+    })].join('\n')).digest('hex');
   // An entry's body, parsed; a question's has its view (question_views) laid over text, choices and suggestion.
   const viewed = r => { const b = JSON.parse(r.body); if (r.kind !== 'question') return b; const v = st('SELECT body FROM question_views WHERE ticket=? AND round=?').get(r.ticket, r.round); return v ? { ...b, ...JSON.parse(v.body) } : b; };
   // line: one whole number, or a list of them (a ticket may serve several Done-when lines), stored as the number or 'a,b,c'.
@@ -660,8 +667,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const bad = validate(shape, e.body);
       if (bad.length) throw Object.assign(new Error(`invalid ${e.kind} entry body: ${bad.map(x => `${x.path}: ${x.message}`).join('; ')}`), { errors: bad });
       const key = e.key ?? `${e.ticket}:${e.kind}:${e.round ?? 0}:${JSON.stringify(e.body)}`;
+      // The one writer of an owner question (src/questions.mjs, ask, writes through here). A question that repeats the ticket's last one,
+      // which he answered with one of its choices and no words, on the same state is not written: the state is the words, the ticket's
+      // text, which of its steps are done, and each agent round (owner, 2026-12-10: a ticket was asked five times in three minutes).
+      const sig = e.kind === 'question' && questionState(e.ticket, e.body), was = sig && st(`SELECT q.round, q.body, a.body answer FROM entries q
+        LEFT JOIN entries a ON a.ticket=q.ticket AND a.kind='answer' AND a.round=q.round WHERE q.ticket=? AND q.kind='question' ORDER BY q.round DESC LIMIT 1`).get(e.ticket);
+      const said = was?.answer && JSON.parse(was.answer);
+      if (said && !said.text?.trim() && api.kv(`question-state:${e.ticket}`) === `${was.round} ${sig}` && JSON.parse(was.body).choices?.some(c => c.label === said.choice)) return false;
       const r = st('INSERT OR IGNORE INTO entries (key,ticket,kind,round,body,at) VALUES (?,?,?,?,?,?)')
         .run(key, e.ticket, e.kind, e.round ?? null, JSON.stringify(e.body), now());
+      if (r.changes === 1 && sig) api.kv(`question-state:${e.ticket}`, `${e.round} ${sig}`);
       if (r.changes === 1) changed('entry');
       return r.changes === 1;
     },

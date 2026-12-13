@@ -73,7 +73,8 @@ export function titled(q) {
   return { ...q, text: at >= 0 ? parts[at] : ANSWER_BELOW, asked: whole, ...(body ? { body } : {}) };
 }
 
-// A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and returns the open round.
+// A bare ask, with no recommendation or no evidence, is refused. While one is open, a new ask adds nothing and returns the open round;
+// a repeat of the one he answered, on the same state, adds nothing and returns that answered round (the store refuses it, src/db.mjs).
 // cap: the question an outcome asks at its review round cap; its answer starts the round count again.
 // screen: the approval key of an outbound screen stop; its answer approves those lines only.
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
@@ -104,22 +105,24 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(detail ? { body: detail } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` });
+    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(detail ? { body: detail } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
     db.refreshStage(ticket);
     return round;
   });
 }
 
-export async function raise(db, ticket, q, { tracker, chat } = {}, { base = '', classes } = {}) {
-  const before = db.openQuestion(ticket);
+export async function raise(db, ticket, q, adapters = {}, { base = '', classes } = {}) {
   const round = ask(db, ticket, { classes, ...q });
-  if (!before) await post(db, ticket, round, { tracker, chat }, { base });
+  await post(db, ticket, round, adapters, { base });
   return round;
 }
 
-// Post a question that was just asked to the tracker and the chat. A failed post is owed, and repost sends it again.
+// Post a question that was just asked to the tracker and the chat, once, while it is open: an ask that returned a round it did not
+// write (the open one, or the answered one it repeats) posts nothing. A failed post is owed, and repost sends it again.
 export async function post(db, ticket, round, { tracker, chat } = {}, { base = '' } = {}) {
-  const text = questionText(ticket, round, db.openQuestion(ticket).body, base);
+  const q = db.openQuestion(ticket);
+  if (q?.round !== round || !db.addEntry({ ticket, kind: 'note', round, key: `qp:${ticket}:${round}`, body: { posted: 'asked' } })) return;
+  const text = questionText(ticket, round, q.body, base);
   await Promise.allSettled([
     toTracker(db, ticket, round, { tracker, base }),
     chat?.post?.(`${ticket}: ${text}`),
