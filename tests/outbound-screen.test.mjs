@@ -38,23 +38,20 @@ test('outbound-screen-protected-path-stops-the-push', async () => {
   assert.equal(e.blocked, true);
   assert.match(e.question.body, /protected/);
   assert.match(e.question.body, /deploy\/keys\.conf \+a = 1/);
-  assert.deepEqual(e.question.choices.map(c => c.label), ['Approve', 'Remove the lines', 'Refuse']);
+  assert.deepEqual(e.question.choices.map(c => c.label), ['Send them', 'Take them out', 'Stop']);
+  assert.deepEqual(e.question.choices.map(c => c.description), ['These lines go out in the change as they are.', 'The agent deletes these lines from the change and sends it again.', 'Nothing goes out. This run ends.']);
   assert.deepEqual(hub.pushed, []);
   // The generic default protects nothing.
   await push(hub);
   assert.deepEqual(hub.pushed, ['of/T-1']);
 });
 
-test('outbound-screen-deletion-cap-stops-the-push', async () => {
-  const removed = Array.from({ length: 151 }, (_, i) => `-line ${i}`);
-  const e = await stopOf(push(hubWith(diffOf('a.js', removed))));
-  assert.match(e.question.body, /deletions \(151 lines\)/);
-  assert.match(e.question.body, /151 removed lines/);
-  // At the cap, or under a raised cap, it goes.
-  const ok = hubWith(diffOf('a.js', removed.slice(1)));
-  await push(ok);
-  await push(hubWith(diffOf('a.js', removed)), { maxDeletions: 200 });
-  assert.deepEqual(ok.pushed, ['of/T-1']);
+test('outbound-screen-removed-lines-never-stop-the-push', async () => {
+  // A deletion is the agent's work, not a leak (owner, 2026-12-13): 991 removed lines stopped OSS-2598.
+  const hub = hubWith(diffOf('a.js', Array.from({ length: 991 }, (_, i) => `-line ${i}`)));
+  await push(hub);
+  await push(hub, { maxDeletions: 10 }); // an older config's cap is read and ignored
+  assert.deepEqual(hub.pushed, ['of/T-1', 'of/T-1']);
 });
 
 test('outbound-screen-a-new-web-address-never-stops-the-push', async () => {
@@ -193,7 +190,7 @@ test('outbound-screen-approval-is-bound-to-the-changed-lines', async () => {
   assert.equal(r1.state, 'waiting');
   const q1 = db.entries('T-1', 'question').at(-1);
   assert.match(q1.body.screen, /^[0-9a-f]{64}$/);
-  answer(db, 'T-1', { round: q1.round, choice: 'Approve' });
+  answer(db, 'T-1', { round: q1.round, choice: 'Send them' });
   assert.equal((await go('r1')).state, 'done');
   assert.deepEqual(hub.pushed, ['of/T-1']);
   // The same lines on a later run need no new approval; a changed line does.
@@ -202,17 +199,17 @@ test('outbound-screen-approval-is-bound-to-the-changed-lines', async () => {
   assert.equal((await go('r3')).state, 'waiting');
   const q2 = db.entries('T-1', 'question').at(-1);
   assert.notEqual(q2.body.screen, q1.body.screen);
-  // Refuse ends the push with a refusal and its reason.
-  answer(db, 'T-1', { round: q2.round, choice: 'Refuse' });
+  // Stop ends the push with a refusal and its reason.
+  answer(db, 'T-1', { round: q2.round, choice: 'Stop' });
   const r3 = await go('r3');
   assert.equal(r3.state, 'failed');
   assert.equal(r3.kind, 'refused');
   assert.match(r3.error, /protected \(1 line\); the owner refused/);
   assert.equal(hub.pushed.length, 2);
-  // Remove the lines also ends the push, and tells the agent to take the lines out and send again.
+  // Take them out also ends the push, and tells the agent to take the lines out and send again.
   diff = diffOf('deploy/a.conf', ['+a = 3']);
   assert.equal((await go('r4')).state, 'waiting');
-  answer(db, 'T-1', { round: db.entries('T-1', 'question').at(-1).round, choice: 'Remove the lines' });
+  answer(db, 'T-1', { round: db.entries('T-1', 'question').at(-1).round, choice: 'Take them out' });
   const r4 = await go('r4');
   assert.equal(r4.kind, 'refused');
   assert.match(r4.error, /remove the stopped lines/);
@@ -274,7 +271,7 @@ test('outbound-screen-a-typed-approval-clears-the-stop', async () => {
   const runbook = { id: 'ship', steps: [{ id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-1' } }] };
   const go = run => runJob(db, { run, runbook, ticket: { id: 'T-1' }, code });
   assert.equal((await go('r1')).state, 'waiting');
-  await takeNote(db, 'T-1', { id: 'n1', text: 'Approve' });
+  await takeNote(db, 'T-1', { id: 'n1', text: 'Send them' });
   assert.equal((await go('r1')).state, 'done');
   assert.deepEqual(hub.pushed, ['of/T-1']);
   // Words near the choice are no approval: only the exact choice clears the stop, and any other answer refuses.

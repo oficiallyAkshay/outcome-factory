@@ -7,7 +7,7 @@
 //    other work waits on it.
 // 3. A blocker that stopped for a reason other than a cancel (failed, gave up) asks once, on each ticket that waits on it: drop the
 //    blocker, or keep waiting. A cancelled blocker never asks: it holds nothing (src/router.mjs holdReason).
-import { board, holdReason, mayMove, isGate, settled, cancelled } from './router.mjs';
+import { board, holdReason, mayMove, isGate, settled, cancelled, NO_REPO, NO_REPO_TEXT } from './router.mjs';
 import { modeOf } from './lanes.mjs';
 import { raise, titleBody } from './questions.mjs';
 import { repoFrom } from './child.mjs';
@@ -80,7 +80,11 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
       db.addEntry({ ticket: t.id, kind: 'note', key: `repo-guess:${t.id}`, body: { text: `No repo label: taken as ${found}, from its text, its parent or the tickets beside it.` } });
       continue;
     }
-    if (holdReason(db, t) !== null || !mayMove(t, B, L)) continue;
+    // Parked by one flag at once, before the question (src/router.mjs holdReason reads it): an owed tracker write ahead of the ask
+    // that hangs must not leave the ticket free to start with no repository. A repository lifts it.
+    db.addEntry({ ticket: t.id, kind: 'note', key: NO_REPO(t.id), body: { text: NO_REPO_TEXT } });
+    const hold = holdReason(db, t);
+    if ((hold !== null && hold.code !== 'norepo') || !mayMove(t, B, L)) continue;
     let top = t;
     for (let hops = 0; idx.byId.get(top.parent) && hops < 50; hops++) top = idx.byId.get(top.parent);
     const near = new Set();
