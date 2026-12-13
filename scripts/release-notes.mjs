@@ -7,7 +7,7 @@
 // its own notes on top; a patch release (no feature) adds nothing. A picture committed in a pull request is uploaded as an
 // asset of the release and the feed links that asset: the picture files live in releases, never in the feed's git.
 // Each entry is { version, date, title, sentence, picture, steps }, with no audience: a change only a developer feels has no
-// note ("No note:") and stays in docs/changelog.md. The picture is the drawn .svg (or, on a note whose motion failed, its
+// note ("No note:") and gets only its changelog entry, a file in docs/changes/. The picture is the drawn .svg (or, on a note whose motion failed, its
 // still); a motion is no picture, as a picture never moves. The steps are the in-app walkthrough. An entry of the feed before
 // is carried, then rewritten by scripts/note-rewrites.json: a rewrite keyed
 // by an entry's version and old line (or, once applied, its sentence or title) gives it a title and sentence (and may give it a picture and steps), or drops it (a repeat, a note about the notes or the

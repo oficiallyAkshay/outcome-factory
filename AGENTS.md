@@ -7,7 +7,7 @@ Outcome Factory is a Node 22.13 engine with no dependencies. Goals come in as tr
 - Workflows: one guide each under [docs/guides](docs/guides/).
 - HTTP API: [docs/api.md](docs/api.md) and [docs/openapi.json](docs/openapi.json).
 - Filing tickets: read [docs/filing.md](docs/filing.md) before creating or editing any. A change to how the engine reads or files tickets updates that page.
-- Changes: [docs/changelog.md](docs/changelog.md).
+- Changes: [docs/changelog.md](docs/changelog.md). A new entry is its own file in [docs/changes](docs/changes/README.md), never a line in the changelog, so two pull requests never conflict on it.
 - Writing: [docs/plain-writing.md](docs/plain-writing.md). The gate checks a pull request's note against it.
 
 Before a pull request:
