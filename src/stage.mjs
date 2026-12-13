@@ -5,6 +5,8 @@
 // The tracker never says 'running' or 'waiting': only a run does.
 
 // A cancelling run still works until its job stops.
+// One fault, whatever ticket, run or count it names: the text with its numbers and ids taken out.
+export const faultOf = error => String(error ?? '').toLowerCase().replace(/\b[a-z][a-z0-9]*-\d+\b/g, '<id>').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 300);
 export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
 
 const INTENTS = ['open', 'held', 'closed', 'cancelled'];
