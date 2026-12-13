@@ -8,8 +8,8 @@
 // asset of the release and the feed links that asset: the picture files live in releases, never in the feed's git.
 // Each entry is { version, date, title, sentence, picture, steps }, with no audience: a change only a developer feels has no
 // note ("No note:") and stays in docs/changelog.md. The picture is the drawn .svg (or, on a note whose motion failed, its
-// still); a motion is no picture, as a picture never moves. The steps are the in-app walkthrough. An entry of an older feed
-// is carried in today's shape (currentNote in src/update.mjs), then rewritten by scripts/note-rewrites.json: a rewrite keyed
+// still); a motion is no picture, as a picture never moves. The steps are the in-app walkthrough. An entry of the feed before
+// is carried, then rewritten by scripts/note-rewrites.json: a rewrite keyed
 // by an entry's version and old line (or, once applied, its sentence or title) gives it a title and sentence (and may give it a picture and steps), or drops it (a repeat, a note about the notes or the
 // changelog, a change only a developer feels). A new app note recorded with no title takes one from a rewrite keyed by its app
 // pull request number; one with neither is left out of the feed with a warning (warning) on the release run, so the
@@ -26,7 +26,6 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { kindOf, noteOf, stepsOf, PICTURE, STILL } from './pr-kind.mjs';
-import { currentNote } from '../src/update.mjs';
 import { mergedPulls, newestTag, released } from './next-version.mjs';
 import { validate } from '../src/schema.mjs';
 
@@ -86,7 +85,7 @@ export function buildRelease({ repo, version, date, pulls = [], appPulls = [], f
     drawn.push({ path, name });
     return { ...out, picture: `${download}/${name}` };
   };
-  const before = { entries: once((feed?.entries ?? []).map(currentNote).map(e => rewritten(e, rewrites)).filter(Boolean)).map(linked) };
+  const before = { entries: once((feed?.entries ?? []).map(e => rewritten(e, rewrites)).filter(Boolean)).map(linked) };
   if (!/^\d+\.\d+\.0$/.test(version)) return { text: '', feed: before, assets: drawn }; // a patch release: no feature, no note
   const made = [...pulls.map(p => noteEntry(p, { version, date, from: 'engine', download })),
     ...appPulls.map(p => {

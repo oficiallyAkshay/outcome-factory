@@ -480,24 +480,6 @@ test('outbound-screen-private-word-question-names-the-word-it-found', async () =
   assert.deepEqual(found([/nope/i], 'clean text'), []);
 });
 
-test('a question stored in the older wording gets a plain view; the entry itself does not change', async () => {
-  const { backfillQuestionViews } = await import('../src/questions.mjs');
-  const db = open(':memory:');
-  db.upsertTicket({ id: 'T-9', title: 'Hastkala fixes', source: 'local', intent: 'open' });
-  const old = { text: 'The outbound screen stopped this change: private-words (1 line).\nthe title holds a private word', choices: [{ label: 'Approve' }, { label: 'Refuse' }], screen: 'k', suggestion: 'Refuse', evidence: 'x' };
-  db.addEntry({ ticket: 'T-9', kind: 'question', round: 1, body: old });
-  const words = [/hastkala/i];
-  assert.equal(backfillQuestionViews(db, { words: () => words }), 1);
-  assert.equal(backfillQuestionViews(db, { words: () => words }), 0, 'a second run adds nothing');
-  const q = db.entries('T-9', 'question')[0];
-  assert.match(q.body.text, /^Let this change go out\? The outbound screen stopped it: private-words \(1 line\)\./);
-  assert.match(q.body.text, /the title holds a private word: "Hastkala"/);
-  assert.deepEqual(q.body.choices.map(c => c.label), ['Approve', 'Remove the lines', 'Refuse']);
-  assert.equal(q.body.suggestion, 'Remove the lines');
-  assert.equal(q.body.screen, 'k', 'the approval key stays');
-  assert.deepEqual(JSON.parse(db.raw.prepare("SELECT body FROM entries WHERE ticket='T-9'").get().body), old, 'the stored entry is untouched');
-});
-
 test('a database an older build took to schema 36 opens, keeps its columns and rows, and its questions keep their views', async () => {
   const file = join(dir(), 'old.db');
   const db = open(file);

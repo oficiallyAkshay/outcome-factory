@@ -1,7 +1,7 @@
 // Questions over many rounds. An answer is a choice, free text, or both. Words are never matched to the offered choices:
 // an answer names a choice only when it is that choice exactly (its label); any other words are a free-text answer.
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
-import { approvalKey, refusal, KEY_SHAPES, screenText } from './screen.mjs';
+import { approvalKey, refusal, KEY_SHAPES } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 import { OPEN_RUN, stageFacts, stageOf } from './stage.mjs';
 import { choiceFaults } from './choice-rules.mjs';
@@ -534,36 +534,6 @@ export function cleared(db, ticket, stops) {
   const all = [...new Set(stops.flatMap(quote))];
   const body = [`The outbound screen stopped it: ${reason}.`, ...all.slice(0, 5), ...(all.length > 5 ? [`And ${all.length - 5} more.`] : [])].join('\n');
   throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, choices: SCREEN_CHOICES, screen: key, class: 'security', suggestion: REMOVE, evidence: `the screen's rules that stopped it: ${reason}` } });
-}
-
-// ---- Plain wording for stored questions ------------------------------------------------------------------------------
-// A question entry is a decision record and never changes. The plain wording a reader sees is its view (question_views):
-// written with the question when the engine can, and by this backfill for a question stored in the older wording.
-// An outbound-screen stop becomes: "Let this change go out? The outbound screen stopped it: <reason>." and its lines (a
-// private word is named when the screen can find it again in the ticket's title), with the old labels Approve, Remove the lines, Refuse.
-export function plainScreenView(body, { title = '', words = [] } = {}) {
-  const m = String(body?.text ?? '').match(/^(?:Let this change go out\? )?The outbound screen stopped (?:this change|it): (.+?)\.?(?:\n|$)/);
-  if (!m) return null;
-  const rest = String(body.text).split('\n').slice(1).map(l => l.trim()).filter(Boolean);
-  const named = screenText({ title }, words)[0]?.lines[0]?.found ?? [];
-  const lines = rest.map(l => (/^the title holds a private word$/.test(l) && named.length ? `the title holds a private word: ${named.map(w => `"${w}"`).join(', ')}` : l));
-  return {
-    text: [`Let this change go out? The outbound screen stopped it: ${m[1]}.`, ...lines].join('\n'),
-    // Its stored choices keep the old labels, so the view does too: an answer must name a stored choice.
-    choices: [{ label: OLD_LABELS.approve, description: SAYS.approve }, { label: OLD_LABELS.remove, description: SAYS.remove }, { label: OLD_LABELS.refuse, description: SAYS.refuse }],
-    suggestion: OLD_LABELS.remove,
-  };
-}
-
-// Give every question that has no view its plain wording, where it has one. Safe to run at every start: it only adds rows.
-export function backfillQuestionViews(db, { words = () => [] } = {}) {
-  let made = 0;
-  for (const q of db.questionsWithoutView()) {
-    if (!q.body?.screen) continue;
-    const v = plainScreenView(q.body, { title: q.title ?? '', words: words() });
-    if (v) { db.setQuestionView(q.ticket, q.round, v); made++; }
-  }
-  return made;
 }
 
 // Rewrite an open, unanswered question in plain words, in place (owner, 2026-12-09: the audit choices were "human unreadable").
