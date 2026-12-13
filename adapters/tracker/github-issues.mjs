@@ -102,10 +102,10 @@ export function githubIssues({
         onCommit() { if (full) whole.done(); },
       });
     },
-    // create files an issue. With no `backlog` it gets the ready label and starts, as a Linear ticket filed in Todo does.
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work', backlog = false, repo: tRepo = null, roles = [] }) {
+    // create files an issue with the ready label, so it starts, as a Linear ticket filed in Todo does.
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work', repo: tRepo = null, roles = [] }) {
       const names = [...(kind !== 'gate' && job && job !== defaultJob ? [`job:${job}`] : []), ...(kind === 'gate' && gateLabels.length ? [gateLabels[0]] : []),
-        ...(tRepo && kind !== 'gate' ? [`repo:${tRepo}`] : []), ...(kind !== 'gate' ? roles.map(r => `role:${r}`) : []), ...(backlog ? [] : [readyLabel])];
+        ...(tRepo && kind !== 'gate' ? [`repo:${tRepo}`] : []), ...(kind !== 'gate' ? roles.map(r => `role:${r}`) : []), readyLabel];
       const input = { repositoryId: await repositoryId(), title, ...(body ? { body } : {}), ...(names.length ? { labelIds: await Promise.all(names.map(labelId)) } : {}),
         ...(parent ? { parentIssueId: await nodeId(parent) } : {}) };
       const id = idOfNum((await gql(`mutation($i:CreateIssueInput!){createIssue(input:$i){issue{number}}}`, { i: input })).createIssue.issue.number);
