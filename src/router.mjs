@@ -227,9 +227,13 @@ export function board(db, L, all = db.tickets()) {
   return { place, route, unplaced, signed };
 }
 
+// Inside one outcome, work that already runs (keep) goes before the tickets that wait, and only then the tracker's rank: the tracker
+// gives a ticket a new rank when its build starts (Linear moves it to In Progress), often below its waiting siblings. Ranked first,
+// the withdraw plan pulled each build the start plan had just picked and the next sibling started (live, 2026-12-17: six of one
+// outcome, each withdrawn after 7 s to 2 min).
 const byTurn = (B, keep = new Set()) => (a, b) => {
   const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b));
-  return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || keep.has(b.id) - keep.has(a.id) || a.id.localeCompare(b.id);
+  return pa.order - pb.order || pa.created - pb.created || keep.has(b.id) - keep.has(a.id) || b.rank - a.rank || a.id.localeCompare(b.id);
 };
 
 // The runs that only re-check a wait and hold no slot: a run with a step waiting, and a run whose pull request is open
