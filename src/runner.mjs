@@ -592,6 +592,8 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     }
     res = { state: 'failed', error: String(e.message ?? e) };
   }
+  // A cancel ends the step's agent first, so the step fails: that failure is the cancel, never a question (a heartbeat may not have seen it).
+  try { if (raw.run(runId)?.state === 'cancelling') cancelled = true; } catch {}
   // A failure the owner has not dropped asks him (src/failure.mjs): the run waits, and the ticket is not cancelled. A question that
   // cannot be stored never ends the run as failed (only "Drop it" cancels, owner, 2026-12-10): the step waits with its failure
   // and no question, the next pass asks again (runJob), and one engine alarm names the fault. A run taken over is left to its new job.
