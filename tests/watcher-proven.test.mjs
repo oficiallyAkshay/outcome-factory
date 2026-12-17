@@ -44,7 +44,7 @@ async function watcher(cmd, args, opts) {
   if (id !== 'W') return out({ status: 'done', result: `fixed, with key ${VALUE}`, prKind: 'feature', note: `reads ${VALUE}` });
   saw.push(opts.env[ITEM.env]);
   if (opts.env[ITEM.env] !== VALUE) return out({ status: 'failed', result: 'the test item was not read' });
-  if (world.down) throw Object.assign(new Error(`the analytics source is down (key ${VALUE})`), { retryAt: Date.now() });
+  if (world.down) throw Object.assign(new Error(`the analytics source is down (key ${VALUE})`), { retryAt: world.clock?.now ?? Date.now() });
   const total = Object.values(world.crashes).reduce((a, b) => a + b, 0);
   return out({ status: 'done', result: `watching with ${VALUE}`, verdict: 'wait', fixOutcome: 'F',
     lines: [{ line: 1, result: 'wait', next: LOOK, value: `${total} crashes a day`, method: 'crash events per day, read with the test item' }],
@@ -80,6 +80,7 @@ function engine(file, clock) {
 test('a test watcher on a moved clock files, asks once across a restart, brings back a doubled skip, reverts, alarms and asks at its date', async () => {
   forget();
   const dir = mkdtempSync(join(tmpdir(), 'of-watcher-')), file = join(dir, 'of.db'), clock = { now: T0 };
+  world.clock = clock; // the failing source asks for a retry at the test's own clock, not the real one: the real date moves past the moved clock
   try {
     let { db, c, pass } = engine(file, clock);
     db.upsertTicket({ id: 'W', source: 's', job: 'review', intent: 'open', title: 'Watch the crashes', body: BODY('No crash is seen for 30 days') });

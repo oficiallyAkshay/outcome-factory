@@ -1,0 +1,1 @@
+The test watcher test no longer fails as the real date moves past its moved clock: its failing source asked for a retry at the real time, so the engine waited days of the test's clock, and the check that a good look closes the alarm failed from 2026-12-16 on. It now asks for a retry at the test's own clock. No engine code changed.
