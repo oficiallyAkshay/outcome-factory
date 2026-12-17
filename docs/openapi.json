@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.15",
+    "version": "0.9.16",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -181,6 +181,18 @@
             "type": "array",
             "description": "The new outcomes this ticket's filings made, oldest first, with the time each was filed (ms). An outcome that was only extended is not listed.",
             "items": { "type": "object", "required": ["id", "at"], "properties": { "id": { "type": "string" }, "at": { "type": "integer" } } }
+          },
+          "stopped": {
+            "description": "The engine's latest stop of this ticket's run that no run started after, or null. reason is blocker (on lists the open blockers), outcome (the outcome above it, outcome, is blocked by the tickets in on), sign (on holds the signed outcome's id) or pause (the engine pause; on is empty). at is the time of the stop (ms). A stop is no failure: the ticket is ready again, and no retry or failure is counted.",
+            "type": ["object", "null"],
+            "required": ["run", "reason", "on", "at"],
+            "properties": {
+              "run": { "type": "string" },
+              "reason": { "type": "string", "enum": ["blocker", "outcome", "sign", "pause"] },
+              "on": { "type": "array", "items": { "type": "string" } },
+              "outcome": { "type": "string" },
+              "at": { "type": "integer" }
+            }
           },
           "now": {
             "description": "What the ticket's open run (running or waiting) is doing: its newest running or waiting step, or null when it has none. label is the step's runbook label, or null. The stream's step messages carry the same label; a ticket message is not sent for a step change.",

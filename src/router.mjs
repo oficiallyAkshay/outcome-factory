@@ -51,7 +51,7 @@ export const NO_REPO_TEXT = 'held: it has no repo: label. Add one, or answer whi
 export function holdReason(db, t, ctx) {
   if (!['new', 'ready'].includes(t.stage)) return { code: 'stage', text: `stage is ${t.stage}` };
   const sign = signOf(t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)), id => (ctx ? ctx.kids.get(id) ?? [] : db.children(id)), ctx?.signs);
-  if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}` };
+  if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}`, sign };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
   if (!t.job) return { code: 'nojob', text: 'no job is set' };
@@ -80,7 +80,7 @@ export function holdReason(db, t, ctx) {
     const inside = id => { for (let x = get(id), n = 0; x && n < 50; x = x.parent ? get(x.parent) : null, n++) if (x.parent === a.id) return true; return false; };
     const direct = (a.blockers ?? []).filter(b => !path.has(b) && get(b)?.parent !== a.id);
     const up = waits(direct, a.closedBlockers).filter(b => !path.has(b) && (direct.includes(b) || !inside(b)));
-    if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${named(up)}`, open: up };
+    if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${named(up)}`, open: up, outcome: a.id };
     p = a.parent;
   }
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
