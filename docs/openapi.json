@@ -1662,7 +1662,7 @@
     },
     "/api/tickets/{id}/sign": {
       "put": {
-        "summary": "Put a stop sign on an outcome or take it off. On moves the outcome to Backlog in its tracker; off moves it to In Progress when any ticket under it has a run or is Done, else to To Do. Nothing about the old state is stored. The outcome's open question closes and its waiting run is withdrawn, as a move to Backlog by hand does.",
+        "summary": "Put a stop sign on an outcome or take it off. On moves the outcome to Backlog in its tracker; off moves it to In Progress when any ticket under it has a run or is Done, else to To Do. Nothing about the old state is stored. The outcome's open question closes and its waiting run is withdrawn, as a move to Backlog by hand does. A signed outcome holds itself, every ticket under it and every card after it along the links: nothing starts there, and a running run stops and keeps its commits.",
         "parameters": [
           {
             "name": "id",
