@@ -26,6 +26,8 @@ test('the serving engine answers the sign, blockers and lanes routes, and a sign
   writeFileSync(agent, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(started)}, String(process.pid)); setTimeout(() => {}, 120000);\n`);
   const file = join(work, 'outcome-factory.json'), cfg = JSON.parse(readFileSync(file, 'utf8'));
   cfg.adapters.agent = { cmd: process.execPath, args: [agent], output: 'text' };
+  // A busy or full CI machine must not hold the run back: the load and disk guards are off here.
+  cfg.guard = { maxLoad: 1e9, minFree: 0 }; cfg.minFreeGb = 0;
   writeFileSync(file, JSON.stringify(cfg, null, 2));
   // Outcome O-1 with one build ticket under it; T-9 stands apart for the blockers route.
   mkdirSync(join(work, 'state'), { recursive: true });
