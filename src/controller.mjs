@@ -311,6 +311,9 @@ export function createController(db, cfg) {
   // request (it merges), an outcome's own run while only its open children hold it, a run whose agent work is over (agentDone), and
   // a watcher's look: its apply step judges the line at wait, the watch then holds the ticket, and a withdraw there left the look's
   // findings unasked (live, 2026-12-13: 20 of 21). A waiting run holds no slot.
+  // A stop the owner reads on the ticket: why the engine stopped this run and when (the entry's time). It is no failure and counts
+  // nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
+  const recordStop = (r, reason, on, outcome) => db.addEntry({ ticket: r.ticket, kind: 'stopped', key: `stopped:${r.id}`, body: { run: r.id, reason, on, ...(outcome && { outcome }) } });
   function withdraw() {
     const keep = new Set(ideal(db, inMode('live')).map(p => p.ticket.id));
     const checking = checkingRuns(db);
@@ -323,8 +326,10 @@ export function createController(db, cfg) {
       const byTracker = t.intent === 'cancelled' || t.intent === 'closed';
       // The reason is a field of the run, written with the move, so a crash cannot leave one without the other.
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', byTracker ? {} : { reason: 'withdrawn' })) continue;
-      const sign = !byTracker && holdReason(db, { ...t, stage: 'ready' })?.code === 'signed';
-      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : sign ? 'a stop sign holds it; its commits are kept' : 'the order changed: it waits for its turn'}`);
+      const hold = byTracker ? null : holdReason(db, { ...t, stage: 'ready' });
+      if (hold?.code === 'signed') recordStop(r, 'sign', [hold.sign]);
+      else if (hold?.code === 'blocked') recordStop(r, hold.outcome ? 'outcome' : 'blocker', hold.open, hold.outcome);
+      log(`${t.id} withdrawn: ${byTracker ? 'the tracker stopped it' : hold?.code === 'signed' ? 'a stop sign holds it; its commits are kept' : hold?.code === 'blocked' ? hold.text : 'the order changed: it waits for its turn'}`);
     }
   }
 
@@ -334,6 +339,7 @@ export function createController(db, cfg) {
   async function hold() {
     for (const r of db.runsIn('running', 'interrupted')) {
       if (!db.moveRun(r.id, ['running', 'interrupted'], 'cancelling', { reason: 'withdrawn' })) continue;
+      recordStop(r, 'pause', []);
       log(`${r.ticket} withdrawn: paused`);
     }
     await disarmArmed([...OPEN_RUN, 'cancelled'], 'paused');

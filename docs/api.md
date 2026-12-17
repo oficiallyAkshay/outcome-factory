@@ -163,6 +163,13 @@ it started under, so a job that lost its run stops. A run that ends carries `end
 its outcome stays open) or `withdrawn` (the run was taken back for other work), or null. A step is written only while its run is open, and a done
 step is final (a trigger refuses any other write).
 
+When the engine takes a run back because the ticket now has an open blocker, the outcome above it is blocked, a stop sign holds it, or the
+engine is paused, it writes a `stopped` entry on the ticket: `{ run, reason, on, outcome? }` with the time in `at`. `reason` is `blocker`
+(`on` lists the open blockers), `outcome` (`outcome` names the blocked outcome above it, `on` its blockers), `sign` (`on` holds the signed
+outcome's id) or `pause` (`on` is empty). Every ticket carries the latest one as `stopped` (`{ run, reason, on, outcome?, at }`) until its next
+run starts, else null, so the board shows it as stopped, not failed. A stop is no failure: the ticket is ready again, and nothing counts a
+retry or a failure. A run taken back only because other work ranks ahead, or that the tracker stopped, writes none.
+
 An event whose handling fails is tried again after 5 s, 30 s, 2 min and 10 min. The fifth failure is final: the event is marked handled and is
 not tried again. The engine records that once, as a `finding` entry on the event's ticket (`event <type> failed: <error>`; a failed note is
 kept as a note with its text), so a dead event is visible on its ticket.
