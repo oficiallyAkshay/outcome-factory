@@ -1,0 +1,1 @@
+`GET /api/tickets/:id` now gives each Done-when line its proof in one documented shape: `proof` (the spec), `samples`, `proofState` (with `failed` and `late` kept apart), `nextCheck` and `parents`. A line with no proof gives the same fields, empty. `docs/openapi.json` names the shape `LineProof`.

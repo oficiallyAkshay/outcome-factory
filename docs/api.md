@@ -119,6 +119,14 @@ after itself) is stored as `after: { reason }` on each line it holds, such as
 children, reason? }]`, with `parents` the numbers of the lines its After row names and `children` the lines that name it; a refused row gives no
 parents and its `reason`. 404 when the outcome is unknown.
 
+`GET /api/tickets/:id` gives each line its proof in one shape (`LineProof` in docs/openapi.json): `proof` (the spec, `{ reason }`, or
+null), `samples` (its readings `{ value, made, source, unread?, reason? }`, oldest first; `[]` with no proof), `proofState` (`{ state,
+count, needed, reason, gap? }` counted now from the spec and the samples as the engine counts them; `state` is `needs proof`,
+`checking`, `met`, `failed` or `late`, and failed (a reading missed the target) is never merged with late (no reading came in time, or
+the source could not be read); null with no proof), `nextCheck` (ms: a Clock line's next scheduled time plus 30 minutes, else the next
+look of a line at wait; null for a met line, an Event line, which is checked when its event comes, and a line with no look due) and
+`parents` (the numbers of the lines its After row names; `[]` for none). A line with no proof gives the same fields, empty.
+
 Each Done-when line carries a key in brackets at its end in the tracker, such as `Linear wins [linear-wins]`; the record gives it as `key` and `text` has it taken off. The engine makes a key from the line's first words and writes it to the tracker when a line has none; a key stays when its line is reworded or moved. A child ticket ties to one line by that key in its title, read on every tracker read, so a ticket filed by hand ties and a rebuilt database gets every tie back. A child whose title names no key, a key no line has, or two keys carries `tie` (`none`, `unknown` or `several`); it still runs. The review heals a flag with `ties: [{ ticket, line }]`: the engine puts that line's key in the child's title. A tie stored before keys existed gets its key in the child's title once.
 
 Each ticket the review writes may give `line`: the outcome's Done-when line it serves (`tickets: [{ title, body, line, blockedBy }]`).
