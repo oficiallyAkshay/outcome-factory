@@ -1,0 +1,1 @@
+The old motion and still files of the notes before 0.12.0 (`stop-sign.gif`, `whats-new-page.png`, `whats-new-route.gif`) are gone from `.github/notes/`, and a test over the published v0.32.1 feed holds every note before 0.12.0 to a title, a sentence, a drawn picture and steps, with no motion or still.
