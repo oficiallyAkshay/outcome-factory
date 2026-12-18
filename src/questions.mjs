@@ -102,13 +102,41 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
     const faults = picks || screen || approval || cap || watch || missed || status || quoted ? [] : choiceFaults({ text: asked ?? text, choices: typed, multi, report: documentsOf({ attachments }).length > 0 });
     if (faults.length) throw Object.assign(new Error(`the question is refused: ${faults.join('; ')}`), { kind: 'fatal' });
     const round = db.entries(ticket, 'question').length + 1;
+    const follows = followsOf(db, ticket);
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(detail ? { body: detail } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
+    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(cmds.length ? { commands: cmds } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
     db.refreshStage(ticket);
     return round;
   });
+}
+
+// A follow-up holds the pictures of the question it follows (owner, 2026-12-18: "the images should still be accessible from that
+// follow up question screen"). After he answers a pictured question with words, the next question on the ticket, whoever asks it,
+// carries those pictures with their captions, the question he answered and his words, so the page shows "You asked: ..." above the
+// reply. His words on that one carry them on; a newer picture with the same caption (the same screen) replaces the older one.
+export const FOLLOW_PICTURES = 20;
+// The pictures a question shows, each with its caption: a choice's picture under its label, each screen of a choice under "label:
+// screen", and each other attached picture under its title or file name. A picture named by its attached file becomes the kept file,
+// since the follow-up does not hold that attachment.
+export function picturesOf(body = {}) {
+  const files = (body.attachments ?? []).filter(a => a?.hash && String(a.type).startsWith('image/'));
+  const kept = image => files.find(a => a.name === image)?.hash ?? image;
+  const shown = (body.choices ?? []).flatMap(c => {
+    const said = c?.description ? { description: c.description } : {};
+    return [...(c?.image ? [{ caption: c.label, ...said, image: kept(c.image) }] : []),
+      ...(c?.images ?? []).map(x => ({ caption: x.label ? `${c.label}: ${x.label}` : c.label, ...said, image: kept(x.image) }))];
+  });
+  const used = new Set(shown.map(p => p.image));
+  return [...shown, ...files.filter(a => !used.has(a.hash)).map(a => ({ caption: a.title ?? a.name, image: a.hash }))];
+}
+function followsOf(db, ticket) {
+  const prev = db.entries(ticket, 'question').at(-1);
+  const said = prev && String(db.entries(ticket, 'answer').find(a => a.round === prev.round)?.body?.text ?? '').trim();
+  if (!said) return null;
+  const pictures = [...new Map([...(prev.body.follows?.pictures ?? []), ...picturesOf(prev.body)].map(p => [p.caption, p])).values()].slice(-FOLLOW_PICTURES);
+  return pictures.length ? { round: prev.round, asked: prev.body.text, said: said.slice(0, QUESTION_CHARS), pictures } : null;
 }
 
 export async function raise(db, ticket, q, adapters = {}, { base = '', classes } = {}) {
