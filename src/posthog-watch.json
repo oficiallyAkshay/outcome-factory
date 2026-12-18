@@ -10,6 +10,9 @@
     { "file": "bin/of.mjs", "function": "serve", "summary": "the uncaught handlers and the tick timer of the engine" },
     { "file": "mac/faults.swift", "summary": "the Mac app's fault code: the main-thread timer and the crash marker" }
   ],
+  "planted": [
+    { "file": "web/app.js", "function": "plantedError", "summary": "the crash the test-only plant setting (OF_PLANT_FAULTS) throws in the app's web page: its test events still ask one Fix or skip question, so the proof of a fix can run on it" }
+  ],
   "onboardingLoop": { "welcomes": 3, "summary": "This many welcome steps from one install on one UTC day." },
   "onboardingLeft": { "hours": 24, "summary": "Setup steps with no onboarding_finished within this many hours of the first step." },
   "stall": { "summaries": 3, "hours": 12, "doneUpBy": 1, "summary": "This many daily summaries in a row over this many hours: engine up, not paused, ready work, no slot used, done up by at most doneUpBy." },
