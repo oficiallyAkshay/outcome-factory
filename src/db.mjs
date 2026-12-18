@@ -150,8 +150,9 @@ function lineKeys(db) {
   if (!has('tickets', 'tie')) db.exec('ALTER TABLE tickets ADD COLUMN tie TEXT');
   // Why a line judged not met with no ticket waits (JSON: the line numbers it waits on, or "owner"); null on a record written before it.
   if (!has('lines', 'waits')) db.exec('ALTER TABLE lines ADD COLUMN waits TEXT');
-  // A line's Proof and After rows, read from its text like its date (src/proof.mjs; JSON, null when the line has none).
-  for (const c of ['proof', 'after']) if (!has('lines', c)) db.exec(`ALTER TABLE lines ADD COLUMN ${c} TEXT`);
+  // A line's Proof and After rows, read from its text like its date (src/proof.mjs; JSON, null when the line has none), and its proof
+  // mark: the state the engine last gave its proof, with when counting began and the reading the count restarted after (src/proof-watch.mjs).
+  for (const c of ['proof', 'after', 'mark']) if (!has('lines', c)) db.exec(`ALTER TABLE lines ADD COLUMN ${c} TEXT`);
 }
 const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, source TEXT NOT NULL, outcome TEXT, title TEXT,
@@ -184,8 +185,8 @@ const MIGRATIONS = [
   watchLines,
   lineKeys,
 ];
-const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after';
-const JSON_COLS = ['waits', 'proof', 'after'];
+const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after, mark';
+const JSON_COLS = ['waits', 'proof', 'after', 'mark'];
 // A line row as readers see it: its wait reason, proof and After keys parsed. Stored as JSON text, so a row read back compares and writes as stored.
 export const lineRow = r => ({ ...r, ...Object.fromEntries(JSON_COLS.filter(c => r[c] != null).map(c => [c, JSON.parse(r[c])])) });
 const waitsText = w => (w == null ? null : JSON.stringify(w));
@@ -276,7 +277,7 @@ function migrate(db, path) {
     // number that lacks one takes it here, under one write lock.
     const cols = db.prepare('PRAGMA table_info(tickets)').all().map(x => x.name);
     const table = name => db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(name);
-    const lineCols = ['waits', 'proof', 'after'].every(c => db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === c));
+    const lineCols = ['waits', 'proof', 'after', 'mark'].every(c => db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === c));
     if (!cols.includes('roles') || !cols.includes('signed') || cols.includes('paused') || !cols.includes('closedBlockers') || !table('reports') || !table('watch_findings') || !db.prepare('PRAGMA table_info(watch_findings)').all().some(x => x.name === 'skipImpact') || !table('layout') || !lineCols) {
       db.exec('BEGIN IMMEDIATE');
       try { addExtras(db); lineKeys(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
@@ -629,10 +630,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           // A line keeps its key when reworded or moved: the key matches first, then the text. A reworded line is open again.
           const was = (key && old.find(o => o.key === key && !used.has(o.line))) || old.find(o => o.text === text && !used.has(o.line));
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
-          const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays), waits: null };
+          const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays), waits: null, mark: null };
           const n = { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail, ...proofOf(text, rows ?? detail) };
-          // A changed Proof row restarts the count: the line's samples are taken off.
-          if (JSON.stringify(n.proof) !== JSON.stringify(was?.proof ?? null)) st('DELETE FROM entries WHERE kind=? AND key >= ? AND key < ?').run('sample', samplePrefix(outcome, n), `${samplePrefix(outcome, n)}\uffff`);
+          // A changed Proof row restarts the count: the line's samples and its mark are taken off.
+          if (JSON.stringify(n.proof) !== JSON.stringify(was?.proof ?? null)) {
+            n.mark = null;
+            st('DELETE FROM entries WHERE kind=? AND key >= ? AND key < ?').run('sample', samplePrefix(outcome, n), `${samplePrefix(outcome, n)}\uffff`);
+          }
           return n;
         }));
         const COLS = LINE_COLS.split(', ');
@@ -677,6 +681,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         changed('line');
       });
       return api.lines(outcome);
+    },
+    // The proof mark of a line (src/proof-watch.mjs): its state, count and reason, when counting began and the reading it restarted after.
+    markLine(outcome, line, mark) {
+      st('UPDATE lines SET mark=? WHERE outcome=? AND line=?').run(waitsText(mark), outcome, line);
+      changed('line');
     },
     // The readings a look returns for line `line`, each { value, made (ms or ISO time the proof was made), source?, unread?, reason? }:
     // one sample entry each, so a reading returned again (a look after a pause, or out of order) is stored once. A reading whose

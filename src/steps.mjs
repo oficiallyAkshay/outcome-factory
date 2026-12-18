@@ -16,6 +16,7 @@ import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
+import { proofFaults, proveLines, clearFaults } from './proof-watch.mjs';
 import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, SCREEN, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -276,6 +277,13 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
   const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length);
   if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method"; a line not met with no ticket gives "waits". Send the whole RESULT line again.`);
+  // A Proof row or readings the engine cannot read go back once with the reason; after that each is one alarm, the line's readings
+  // are not kept and its proof mark stays as it was (src/proof-watch.mjs). A fault already raised is not sent back again.
+  const proofs = only ? [] : proofFaults(r, db.lines(ticket.id), ticket.id), raised = proofs.filter(f => !db.alarmed(f.key).count);
+  if (raised.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
+    throw reask(`the review's proof cannot be read: ${raised.map(f => f.text).join('; ')}`, `The engine cannot read this proof: ${raised.map(f => f.text).join('; ')}. A reading is {"value":<a number>,"made":"<the ISO time its proof was made>","source":"<where you read it>"}, or {"unread":true,"reason":"<why>"} for a source you cannot read; only a line with a Proof row has readings. A Proof row reads "Proof: <Hold|Reach|Match|Happen> <comparison> <number> [unit]; <N> <minutes|hours|days|weeks>; <source>; <Clock daily HH:MM | Clock weekly <Weekday> HH:MM | Clock every <N> <minutes|hours|days> | Event <name>>". Send the whole RESULT line again.`);
+  for (const f of raised) db.alarm({ key: f.key, ticket: ticket.id, text: f.text });
+  const unread = new Set(proofs.map(f => f.line));
   healTies(db, ticket.id, r.ties);
   // The verdict on each Done-when line, in one transaction: met is refused, and no line written, while one is not met.
   // A line at wait is not missing work: met with a line at wait is a wait.
@@ -311,7 +319,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     db.tx(() => {
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy)) : db.lines(ticket.id);
       // Each reading a line's look returns is one sample, dated when its proof was made (src/db.mjs addSamples).
-      for (const l of r.lines ?? []) if (l?.readings?.length) db.addSamples(ticket.id, l.line, l.readings);
+      for (const l of r.lines ?? []) if (l?.readings?.length && !unread.has(l.line)) { db.addSamples(ticket.id, l.line, l.readings); clearFaults(db, ticket.id, l, 'read'); }
       if (r.fixOutcome) nameFixOutcome(db, ticket.id, r.fixOutcome.trim());
       if (Array.isArray(r.seen) && r.seen.length) due = recordFindings(db, ticket.id, r.seen, { reverts });
       if (part) judged = judged.filter(l => part.has(l.line));
@@ -325,6 +333,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // A fix after which the finding still shows is reverted, and the finding is asked again; a stopped fix's finding is asked again.
     for (const v of await revertFixes(db, ticket.id, reverts, adapters)) why.set(v.fingerprint, `The fix ${v.fix} did not hold: ${v.id} reverts it, with no merge question.${v.state ? ` It still shows on ${v.state}, a version that holds the fix.` : ''}`);
     await askFindings(db, ticket.id, [...due, ...why.keys()], adapters, rules, why);
+    // Each proof line's mark: a failed reading files its fix ticket and restarts the count, a late one asks once per gap.
+    await proveLines(db, ticket.id, adapters, rules, { skip: unread });
   }
   // The line states decide between met, more and wait: a line not met files work, and only for lines not at wait; ask and files stay.
   const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.map(l => l.line));

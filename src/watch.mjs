@@ -23,7 +23,8 @@ const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.i
 
 // The faults of a review's answer shape, one plain sentence each; empty when it holds. A line answers with `result` (met, wait or
 // not met); a wait also gives the minutes to its next look, the value now and the method.
-// A line not met may give "waits": the other lines of the outcome it waits on (count: how many it has), or "owner".
+// A line not met may give "waits": the other lines of the outcome it waits on (count: how many it has), or "owner". A line's
+// "readings" are checked apart (src/proof-watch.mjs proofFaults): a second miss there marks the fault and does not fail the review.
 export function shapeFaults(r, count = Infinity) {
   const out = [];
   for (const [i, l] of (r.lines ?? []).entries()) {
@@ -31,8 +32,6 @@ export function shapeFaults(r, count = Infinity) {
     const other = n => Number.isInteger(n) && n >= 1 && n <= count && n !== l?.line;
     if (l?.waits !== undefined && l.waits !== 'owner' && !(Array.isArray(l.waits) && l.waits.length && l.waits.every(other)))
       out.push(`${at} has "waits" ${JSON.stringify(l.waits)}: give the numbers of the other lines it waits on, or "owner"`);
-    if (l?.readings !== undefined && !(Array.isArray(l.readings) && l.readings.every(x => x?.unread === true || Number.isFinite(typeof x?.made === 'string' ? Date.parse(x.made) : x?.made))))
-      out.push(`${at} has "readings" that are not a list of {"value","made","source"}: give each reading the time its proof was made, or "unread": true`);
     if (l?.result === undefined) { out.push(`${at} has no "result": give met, wait or not met`); continue; }
     if (!RESULTS.includes(l.result)) { out.push(`${at} has "result" ${JSON.stringify(l.result)}: give met, wait or not met`); continue; }
     if (l.result !== 'wait') continue;

@@ -11,6 +11,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schedule, inMode as modeLayout, ideal, board, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone } from './router.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings } from './watch.mjs';
+import { proofLooks, proofDue } from './proof-watch.mjs';
 import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
@@ -459,6 +460,8 @@ export function createController(db, cfg) {
     if (db.now() < pausedUntil()) return 0;
     // A watcher whose look is missed, also while the engine was down (the first tick is at start), asks the owner once per gap.
     try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed)); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
+    // A proof line with no reading past its time plus grace is marked late and asks the owner once per gap (src/proof-watch.mjs).
+    try { await bound(proofLooks(db, adapters, rules, resumed)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
     db.setCapacityUntil(null);
     const wall = db.now(), m = mono();
     if (lastWall != null && (wall - lastWall) - (m - lastMono) > clockJump) {
@@ -678,6 +681,8 @@ export function createController(db, cfg) {
     // A watcher's look that counts as missed raises its alarm on this timer (src/watch.mjs), with no event to wake the loop.
     const missed = paused || idle ? null : missedDue(db, now, { ...DEFAULT_POLICY, ...policy }, resumed);
     if (missed != null) at.push(missed);
+    const proofLate = paused || idle ? null : proofDue(db, now, resumed);
+    if (proofLate != null) at.push(proofLate);
     const moves = mover();
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
       if (holdsWork(db, r.ticket) || !moves(r)) continue;

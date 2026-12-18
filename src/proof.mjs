@@ -93,7 +93,9 @@ export function readAfter(text) {
 // these, so nothing a review answers (a line result of met included) can move it. Returns { state, count, needed, reason }, where
 // state is one of STATES; null for a line with no proof. Options: since (when counting began, such as the merge: the clock for late
 // before any reading), checking (a review reads the proof now), paused (the engine is paused: nothing is late), grace (ms after a
-// check's time before it is late; 30 minutes).
+// check's time before it is late; 30 minutes), resumed (when the engine last came out of a pause: a Clock line's gap counts from
+// there at the earliest). A late result also gives `gap`: when its gap began (the last read sample, else since; for an Event line,
+// the unread sample), the key the owner is asked once by.
 //   Hold, Match: the target holds on consecutive readings that cover the window (Clock: window / period readings; Event: the run's
 //     first and last readings at least the window apart). A miss fails the line and restarts the count.
 //   Reach: one reading past the target. With none by the window after the first reading, the line fails.
@@ -104,7 +106,7 @@ export const STATES = ['needs proof', 'checking', 'met', 'failed', 'late'];
 export const GRACE_MS = 30 * 60_000;
 const TEST = { '=': (a, b) => a === b, '!=': (a, b) => a !== b, '<': (a, b) => a < b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '>=': (a, b) => a >= b };
 
-export function lineState(spec, samples, now, { since = null, checking = false, paused = false, grace = GRACE_MS } = {}) {
+export function lineState(spec, samples, now, { since = null, checking = false, paused = false, grace = GRACE_MS, resumed = 0 } = {}) {
   if (!spec) return null;
   if (spec.reason) return { state: 'needs proof', count: 0, needed: null, reason: `the Proof row cannot be read: ${spec.reason}` };
   const s = spec.trigger?.schedule, period = spec.trigger?.type === 'Clock' && s ? s.every * MS[s.unit] : null;
@@ -130,11 +132,11 @@ export function lineState(spec, samples, now, { since = null, checking = false, 
   }
   if (!paused) {
     const last = read.at(-1)?.made ?? since;
-    if (period && last != null && now > last + period + grace) {
-      return { state: 'late', count, needed, reason: `no reading since ${iso(last)}; one was due every ${s.every} ${s.unit}${s.every > 1 ? 's' : ''}` };
+    if (period && last != null && now > Math.max(last, resumed) + period + grace) {
+      return { state: 'late', count, needed, gap: last, reason: `no reading since ${iso(last)}; one was due every ${s.every} ${s.unit}${s.every > 1 ? 's' : ''}` };
     }
     if (!period && all.length && all.at(-1).unread === true && all.at(-1) !== read.at(-1)) {
-      return { state: 'late', count, needed, reason: `the source could not be read at ${iso(all.at(-1).made)}` };
+      return { state: 'late', count, needed, gap: all.at(-1).made, reason: `the source could not be read at ${iso(all.at(-1).made)}` };
     }
   }
   return { state: 'needs proof', count, needed, reason: runs ? `${of(count)} readings in a row` : 'no reading has met the target yet' };
@@ -185,4 +187,13 @@ export function lineTree(lines) {
     children: lines.filter(c => parentsOf(c).includes(l.line)).map(c => c.line),
     ...(l.after?.reason ? { reason: l.after.reason } : {}),
   }));
+}
+
+// When a Clock line turns late with no new reading (ms), for the engine's timer; null for an Event line or one with no clock yet.
+// Takes the same samples and options as lineState.
+export function lateAt(spec, samples, { since = null, grace = GRACE_MS, resumed = 0 } = {}) {
+  const s = spec?.trigger?.type === 'Clock' ? spec.trigger.schedule : null;
+  const last = (samples ?? []).filter(x => x?.unread !== true && typeof x?.value === 'number' && Number.isFinite(x.value)).reduce((m, x) => Math.max(m, x.made), -Infinity);
+  const from = Number.isFinite(last) ? last : since;
+  return s && from != null ? Math.max(from, resumed) + s.every * MS[s.unit] + grace + 1 : null;
 }

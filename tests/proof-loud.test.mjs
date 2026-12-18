@@ -1,0 +1,152 @@
+// Failed, late and unreadable proof is loud (src/proof-watch.mjs): a failed reading files a fix ticket under its line and restarts
+// the count; a late line asks the owner once for each gap; a Proof row or readings the engine cannot read go back once, then raise one
+// alarm, and the line's mark stays as it was.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { proveLines, proofLooks, proofDue, proofFaults } from '../src/proof-watch.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+
+const DAY = 86_400_000, MIN = 60_000, T0 = Date.UTC(2026, 11, 1, 9);
+const PROOF = 'Proof: Hold = 0; 3 days; Sambandh daily report; Clock daily 09:00';
+const body = (proof = PROOF) => `## Done when\n- Card cache matches Google [cache-matches]\n  ${proof}\n- Ship the parser`;
+
+function world(proof) {
+  const clock = { now: T0 };
+  const db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Cache goal', body: body(proof) });
+  const adapters = { tracker: local({ db }) };
+  return { db, clock, adapters };
+}
+const fixes = db => db.children('G').filter(c => /^Fix:/.test(c.title));
+
+test('a failed reading files one fix ticket under its line and restarts the count', async () => {
+  const { db, clock, adapters } = world();
+  db.addSamples('G', 1, [{ value: 0, made: T0 }, { value: 2, made: T0 + DAY }]);
+  clock.now = T0 + DAY + 5 * MIN;
+  await proveLines(db, 'G', adapters);
+  const [fix] = fixes(db);
+  assert.ok(fix, 'a fix ticket is filed');
+  assert.equal(fix.line, 1, 'under the line that failed');
+  assert.match(fix.title, /\[cache-matches\]/, 'its title carries the line key');
+  assert.match(fix.body, /gave 2, not = 0/);
+  assert.deepEqual(db.lines('G')[0].mark, { state: 'needs proof', count: 0, needed: 3, reason: '0 of 3 readings in a row', since: T0 + DAY + 5 * MIN, from: T0 + DAY });
+  await proveLines(db, 'G', adapters);
+  assert.equal(fixes(db).length, 1, 'the same failure files nothing more');
+  db.addSamples('G', 1, [{ value: 0, made: T0 + 2 * DAY }]);
+  clock.now = T0 + 2 * DAY + 5 * MIN;
+  await proveLines(db, 'G', adapters);
+  assert.equal(db.lines('G')[0].mark.count, 1, 'the count starts again after the reading that failed');
+  assert.equal(db.lines('G')[0].mark.state, 'needs proof');
+  db.addSamples('G', 1, [{ value: 3, made: T0 + 3 * DAY }]);
+  clock.now = T0 + 3 * DAY + 5 * MIN;
+  await proveLines(db, 'G', adapters);
+  assert.equal(fixes(db).length, 2, 'a new failure files a new fix ticket');
+});
+
+test('a late line asks one question for each gap, and never again while nothing changes', async () => {
+  const { db, clock, adapters } = world();
+  db.judgeLines('G', 'r1', [{ line: 1, state: 'wait', next: T0 + DAY + 30 * MIN, value: '0', method: 'daily report' }]);
+  const questions = () => db.entries('G', 'question');
+  await proofLooks(db, adapters);
+  assert.equal(db.lines('G')[0].mark.since, T0, 'counting begins at the first look');
+  assert.equal(proofDue(db), T0 + DAY + 30 * MIN + 1, 'the timer wakes when the line turns late');
+  clock.now = T0 + DAY + 30 * MIN;
+  await proofLooks(db, adapters);
+  assert.equal(questions().length, 0, 'within the grace time nothing is late');
+  clock.now = T0 + DAY + 31 * MIN;
+  await proofLooks(db, adapters);
+  assert.equal(db.lines('G')[0].mark.state, 'late', 'the line is marked late');
+  assert.equal(questions().length, 1);
+  assert.match(questions()[0].body.text, /Line 1 of G is late/);
+  assert.deepEqual(questions()[0].body.watch, [1]);
+  for (const t of [T0 + DAY + 40 * MIN, T0 + 2 * DAY, T0 + 5 * DAY]) { clock.now = t; await proofLooks(db, adapters); }
+  assert.equal(questions().length, 1, 'the same gap is asked once');
+  assert.equal(db.ticket('G').stage, 'ready', 'the late question holds no look');
+  // A reading ends the gap: the question closes by itself, and the next gap asks again.
+  db.addSamples('G', 1, [{ value: 0, made: T0 + 5 * DAY }]);
+  await proofLooks(db, adapters);
+  assert.equal(db.openQuestion('G'), null, 'the reading closed the question');
+  assert.equal(db.lines('G')[0].mark.state, 'needs proof');
+  clock.now = T0 + 6 * DAY + 31 * MIN;
+  await proofLooks(db, adapters);
+  assert.equal(questions().length, 2, 'a new gap asks once more');
+  assert.match(questions()[1].body.text, /no reading since 2026-12-06 09:00/);
+});
+
+test('a paused engine counts nothing late until one period after it resumed', async () => {
+  const { db, clock, adapters } = world();
+  db.judgeLines('G', 'r1', [{ line: 1, state: 'wait', next: T0 + DAY, value: '0', method: 'daily report' }]);
+  await proofLooks(db, adapters);
+  clock.now = T0 + 3 * DAY;
+  await proofLooks(db, adapters, {}, T0 + 3 * DAY);
+  assert.equal(db.entries('G', 'question').length, 0);
+  assert.equal(proofDue(db, clock.now, T0 + 3 * DAY), T0 + 4 * DAY + 30 * MIN + 1);
+});
+
+const REVIEW = { id: 'review', steps: [
+  { id: 'children', kind: 'code', run: 'outcome.children' },
+  { id: 'review', kind: 'agent', index: '/review.md' },
+  { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
+const answer = readings => ({ status: 'done', result: 'line 1 holds so far', verdict: 'wait',
+  lines: [{ line: 1, result: 'wait', next: 60, value: '0', method: 'daily report', ...(readings ? { readings } : {}) }, { line: 2, result: 'met', value: 'merged', evidence: 'e' }] });
+
+function engine(proof, readings) {
+  const w = world(proof);
+  const said = [];
+  w.adapters.agent = { run: () => { said.push(1); return answer(readings); } };
+  const { code, waits } = builtins(w.adapters);
+  const c = createController(w.db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { review: REVIEW }, code, waits, adapters: w.adapters });
+  const pass = async () => { for (let i = 0; i < 6; i++) { await c.tick(); await c.settle(); } };
+  return { ...w, said, pass, c };
+}
+
+test('an unreadable Proof row goes back once, then raises one fault, and leaves the line state unchanged', async () => {
+  const { db, clock, said, pass, c } = engine('Proof: Keep = 0; 3 days; report; Clock daily 09:00');
+  await pass();
+  assert.equal(said.length, 2, 'the review ran, was sent back once, and ran again');
+  const faults = db.alarms('G');
+  assert.equal(faults.length, 1, 'one fault');
+  assert.match(faults[0].text, /line 1's Proof row cannot be read: the kind "Keep"/);
+  assert.equal(db.lines('G')[0].mark, null, 'the line is never marked');
+  assert.equal(db.lines('G')[0].state, 'wait', 'the review still judged the line');
+  clock.now += 2 * 60 * MIN;
+  await pass();
+  assert.equal(said.length, 3, 'the next look is not sent back again');
+  assert.equal(db.alarms('G').length, 1);
+  assert.equal(db.alarms('G')[0].count, 1, 'the fault is raised once');
+  // The owner fixes the row: the fault clears and the line is marked.
+  db.upsertTicket({ id: 'G', source: 's', body: body() });
+  clock.now += 2 * 60 * MIN;
+  await pass();
+  assert.equal(db.alarms('G').length, 0);
+  assert.equal(db.lines('G')[0].mark.state, 'needs proof');
+  assert.ok(proofDue(db) != null && c.nextDue() <= proofDue(db) - db.now(), 'the engine timer wakes by the time the line turns late');
+});
+
+test('readings the engine cannot read go back once, then raise one fault; no sample is kept and the mark stays', async () => {
+  const { db, said, pass } = engine(undefined, [{ value: 'zero', made: T0 }]);
+  db.addSamples('G', 1, [{ value: 0, made: T0 - 60 * MIN }]);
+  await proveLines(db, 'G', {});
+  const mark = db.lines('G')[0].mark;
+  assert.equal(mark.count, 1);
+  await pass();
+  assert.equal(said.length, 2);
+  assert.equal(db.alarms('G').length, 1);
+  assert.match(db.alarms('G')[0].text, /reading 1 is not \{"value":<a number>/);
+  assert.equal(db.samples('G', 1).length, 1, 'no reading of the answer is kept');
+  assert.deepEqual(db.lines('G')[0].mark, mark, 'the line state is unchanged');
+});
+
+test('the shape faults of readings', () => {
+  const lines = [{ line: 1, key: 'a', proof: { kind: 'Hold' } }, { line: 2, key: null, proof: null }, { line: 3, key: 'c', proof: { reason: 'the source is empty' } }];
+  const of = (line, readings) => proofFaults({ lines: [{ line, result: 'met', readings }] }, lines, 'G').map(f => f.text);
+  assert.deepEqual(of(1, [{ value: 0, made: T0 }, { value: 1, made: '2026-12-01T09:00:00Z' }, { unread: true }]), ["line 3's Proof row cannot be read: the source is empty"]);
+  assert.match(of(1, '0')[1], /not a list/);
+  assert.match(of(1, [{ value: 0 }])[1], /reading 1 is not/);
+  assert.match(of(1, [{ value: 0, made: T0 }, { value: '0', made: T0 }])[1], /reading 2 is not/);
+  assert.match(of(2, [{ value: 0, made: T0 }])[1], /line 2 has "readings", but it has no Proof row/);
+  assert.match(proofFaults({}, lines, 'G')[0].key, /^prooffault:G:c:row:/);
+});
