@@ -31,7 +31,7 @@ function setup({ out = OUT, labels = [], runbook = 'build', tracker, repo = 'ens
   const reported = [];
   const code = { report: () => { reported.push(1); return 'ok'; } };
   const go = () => runJob(db, { run: 'OSS-2#1', runbook: RB(runbook), ticket: db.ticket('OSS-2'), adapters, code, rules, ...(size ? { cap: size } : {}) });
-  const filed = async () => { await settle(db, adapters, rules, 'OSS-1'); return db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')).flatMap(h => db.children(h.id)).flatMap(g => db.children(g.id)); }; // the owner's picks wait for the conductor's review; a review with no plan files them beside the conductor: a top outcome, one outcome per repository, the fix tickets
+  const filed = async () => { await settle(db, adapters, rules, 'OSS-1'); return db.children('OSS-1').filter(t => t.id !== 'OSS-2'); }; // the owner's picks wait for the conductor's review; a review with no plan files them as fix tickets under the conductor itself
   return { db, go, reported, filed, adapters };
 }
 
@@ -80,21 +80,17 @@ test('findings past the output cap still go to the owner', async () => {
   assert.equal(db.openQuestion('OSS-2').body.picks.length, 1);
 });
 
-test('the pick is filed once, as To Do tickets, in a fixing outcome inside the conductor, with its repository', async () => {
-  const { db, go, filed } = setup({ labels: ['role:audit-pick'], repo: 'ensemble', out: { ...OUT, findings: [FINDINGS[0], { ...FINDINGS[1], repo: 'astra' }] } });
+test('the pick is filed once, as To Do tickets under the conductor itself, with its repository', async () => {
+  const { db, go, filed } = setup({ labels: ['role:audit-pick'], repo: 'ensemble', out: { ...OUT, findings: [FINDINGS[0], { ...FINDINGS[1], repo: 'other-repo' }] } });
   await go();
   answer(db, 'OSS-2', { round: db.openQuestion('OSS-2').round, text: 'no-security-policy; stale-pull-request' });
   assert.equal((await go()).state, 'done');
+  const kids = await filed();
+  assert.equal(db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')).length, 0, 'no fix outcome');
+  assert.deepEqual(kids.map(k => [k.parent, k.intent, k.repo]).sort(), [['OSS-1', 'open', 'ensemble'], ['OSS-1', 'open', 'other-repo']], 'the owner\'s pick is approval: the fix tickets are To Do, each with its repository');
+  assert.equal(db.entries('OSS-1', 'made').length, 2, 'each fix ticket is recorded by its key on the conductor');
   await filed();
-  const head = db.tickets().find(t => /^Fix the findings of /.test(t.title ?? ''));
-  assert.equal(head.parent, 'OSS-1', 'the fix outcome sits inside the conductor');
-  // Two repositories: the audit-pick preference gives one outcome per repository under the one compound outcome.
-  const groups = db.children(head.id);
-  assert.deepEqual(groups.map(g => [g.parent, g.job, g.intent, g.repo]).sort(), [[head.id, 'review', 'open', 'astra'], [head.id, 'review', 'open', 'ensemble']]);
-  const kids = groups.flatMap(g => db.children(g.id));
-  assert.deepEqual(kids.map(k => [k.intent, k.repo]).sort(), [['open', 'astra'], ['open', 'ensemble']], 'the owner\'s pick is approval: the fix tickets are To Do');
-  assert.equal(db.entries('OSS-1', 'made').length, 1, 'the compound head is recorded by its key on the conductor');
-  assert.equal(db.entries(head.id, 'made').length, 2, 'each per-repository outcome is recorded by its key on the head');
+  assert.equal((await filed()).length, 2, 'filed once');
 });
 
 test('an answer that names no finding asks again and files nothing', async () => {

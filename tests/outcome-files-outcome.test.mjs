@@ -155,7 +155,7 @@ test('a fresh audit that returns a findings list on the audit runbook opens the 
   assert.ok(db.openQuestion('C-2'));
 });
 
-test('the owner\'s pick is filed as a fixing outcome inside the audit conductor and its answer is kept', async () => {
+test('the owner\'s pick is filed as tickets under the audit conductor, on its fix line, and its answer is kept', async () => {
   const { db } = world();
   db.startRun({ id: 'C-2#1', ticket: 'C-2', job: 'build' });
   const out = { status: 'done', result: 'x', findings: [{ key: 'a-leak', title: 'A key leaked', problem: 'It sits in history.', done: ['The key is rotated'] }, { key: 'b-port', title: 'A port is open', problem: 'Port 22.' }] };
@@ -164,15 +164,13 @@ test('the owner\'s pick is filed as a fixing outcome inside the audit conductor 
   assert.equal((await run(db, out)).state, 'done');
   assert.equal(db.children('C-1').filter(t => t.id !== 'C-2').length, 0, 'recorded, not filed: the conductor\'s review decides the shape');
   await settle(db, { tracker: local({ db }) }, {}, 'C-1');
-  const [head, ...rest] = db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? ''));
-  assert.equal(rest.length, 0);
-  assert.equal(head.parent, 'C-1', 'inside the conductor');
-  assert.ok(head.line && /Picked fixes landed/.test(db.ticket('C-1').body), 'on the conductor\'s fix line');
-  const [repo] = db.children(head.id);
-  assert.equal(bare(repo.title), 'Fix Ensemble findings');
-  assert.deepEqual(db.children(repo.id).map(k => [bare(k.title), k.line]), [['A key leaked', 1], ['A port is open', 1]]);
+  assert.equal(db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')).length, 0, 'no fixing outcome');
+  const fix = doneWhenDetail(db.ticket('C-1').body).findIndex(l => /Picked fixes landed/.test(l.text)) + 1;
+  assert.ok(fix > 0, 'the conductor gains its fix line');
+  const kids = db.children('C-1').filter(t => t.id !== 'C-2');
+  assert.deepEqual(kids.map(k => [bare(k.title), k.line, k.job]), [['A key leaked', fix, 'build'], ['A port is open', fix, 'build']]);
   const [need] = db.entries('C-2', 'need');
-  assert.deepEqual([need.body.kind, need.body.source, need.body.answer, need.body.outcome], ['new-outcome', 'C-2', 'a-leak; b-port', head.id]);
+  assert.deepEqual([need.body.kind, need.body.source, need.body.answer, need.body.outcome], ['tickets', 'C-2', 'a-leak; b-port', 'C-1']);
 });
 
 test('a child serves a line of its own head even when the head has more lines than the outcome above it, and with no lines named every child serves the head\'s one line', async () => {
