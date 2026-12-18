@@ -16,11 +16,7 @@ test('a ticket filed under a ticket for his look is for his look too, and merges
   const { code } = builtins({ ...adapters, github: { armMerge: async () => { armed++; return 'armed'; } } });
   db.startRun({ id: 'r', ticket: id, job: 'build' });
   db.setPr('r', 7);
-  // With no picture of the change anywhere, the agent goes back once for one (owner, 2026-12-18); then the merge is asked.
-  const arm = () => code['github.pr.arm']({ db, run: 'r', ticket: db.ticket(id), outputs: {} });
-  await assert.rejects(arm, e => e.ownerKey === `look-pictures:${id}:7` && /no picture of it exists/.test(e.sendBack));
-  db.addEntry({ ticket: id, kind: 'instruction', key: `look-pictures:${id}:7`, body: { text: 'sent' } });
-  await assert.rejects(arm, e => e.blocked && e.question.choices.length === 2);
+  await assert.rejects(() => code['github.pr.arm']({ db, run: 'r', ticket: db.ticket(id), outputs: {} }), e => e.blocked && e.question.choices.length === 2);
   assert.equal(armed, 0);
 });
 

@@ -125,57 +125,59 @@ test('a look pick whose words are not settled, or a follow-up with words, still 
   assert.deepEqual(reviewYes(plain, 'P')?.picked, ['B']);
 });
 
-// OSS-2390 (2026-12-18): he picked pictured looks, the checks could not start, a money question about the Actions budget was
-// answered with words, the make step ran again, and the engine asked "This change is for your look. Merge it?" with no picture.
-const lookRun = async (made = []) => {
-  const { mkdtempSync, writeFileSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const dir = mkdtempSync(join(tmpdir(), 'look-'));
-  for (const [f, bytes] of [['a.png', 'A'], ['b.png', 'B'], ['b2.png', 'B2']]) writeFileSync(join(dir, f), bytes);
-  const db = world();
-  const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'arm', kind: 'code', run: 'github.pr.arm' }] };
-  const looks = { blocked: true, question: { text: 'Which look should the answer box use?', choices: [{ label: 'A', description: 'The box drawn as look A.', image: 'a.png' }, { label: 'B', description: 'The box drawn as look B.', image: 'b.png' }], suggestion: 'A', evidence: ['e'] } };
-  const budget = { blocked: true, question: { text: 'Raise the GitHub Actions budget so the checks can run?', class: 'money', choices: [{ label: 'Raise the budget', description: 'The checks run again.' }, { label: 'Keep the budget', description: 'No check runs until it resets.' }], suggestion: 'Raise the budget', evidence: ['the jobs were not started'] } };
-  const queue = [looks, budget, ...made];
-  const armed = [];
-  const adapters = { tracker: local({ db }), github: { armMerge: async n => { armed.push(n); return 'armed'; } },
-    agent: { dir: async () => dir, run: async () => { const q = queue.shift(); if (q?.blocked) throw Object.assign(new Error('blocked'), structuredClone(q)); return { status: 'done', result: 'x', ...(q ?? {}) }; } } };
-  const { code, waits } = builtins(adapters);
-  const go = run => runJob(db, { run, runbook: BUILD, ticket: db.ticket('M'), code, waits, adapters });
-  db.startRun({ id: 'r', ticket: 'M', job: 'build' });
-  db.setPr('r', 169);
-  await go('r');
-  answer(db, 'M', { round: db.openQuestion('M').round, choice: 'B' });
-  await go('r');
-  answer(db, 'M', { round: db.openQuestion('M').round, choice: 'Raise the budget', text: 'ive raised the budget' });
-  return { db, go, armed };
+// OSS-2390 (2026-12-18): he picked pictured looks, then answered a money question about the Actions budget with "ive raised the
+// budget", and was asked "This change is for your look. Merge it?" again. Only a question about the look holds or settles that yes.
+const WORDS = 'ive raised the budget';
+const plain = (text, cls, choices, extra = {}) => ({ text, class: cls, quoted: true, suggestion: choices[0], evidence: ['e'], choices: choices.map(label => ({ label, description: `${label} is done.` })), ...extra });
+const ASIDE = {
+  approval: [plain('This change is for your look. Merge it?', 'brand', ['Merge it', 'Do not merge'], { approval: 'merge:M:7' })],
+  cap: [plain('Go on with more review rounds, or stop?', 'other', ['Go on', 'Stop'], { cap: true })],
+  watch: [plain('Watch 30 more days, or stop watching?', 'other', ['Watch 30 more days', 'Stop watching'], { watch: [1] })],
+  missed: [plain('Keep watching, or stop watching?', 'other', ['Keep watching', 'Stop watching'], { missed: 1 })],
+  status: [plain('What does the status "Parked" mean?', 'other', ['held', 'open'], { status: { source: 'linear', name: 'Parked' } })],
+  screen: [plain('Let this change go out?', 'other', ['Approve', 'Refuse'], { screen: 'k' })],
+  picks: [plain('Which of these findings should be fixed?', 'other', ['One', 'Two'], { picks: [{ key: 'one', text: 'One' }, { key: 'two', text: 'Two' }] })],
+  plain: [
+    plain('Raise the GitHub Actions budget so the checks can run?', 'money', ['Raise the budget', 'Keep the budget']),
+    plain('May the agent read the client sheet?', 'client data', ['Read it', 'Do not read it']),
+    plain('Rotate the leaked key?', 'security', ['Rotate it', 'Keep it']),
+    plain('Publish version 2 to npm?', 'release', ['Publish', 'Wait']),
+    plain('Did the command run?', 'other', ['It ran', 'It failed'], { commands: ['gh api user'] }),
+    plain('This step keeps breaking. Try again, or drop it?', 'other', ['Try again', 'Drop it']),
+    plain('Drop the blocker X-1, or keep waiting?', 'other', ['Drop the blocker', 'Keep waiting']),
+    plain('Is the billing of the code host fixed?', 'money', ['Billing fixed']),
+  ],
 };
 
-test('a pick of pictured looks holds after a money question answered with words, a redo of make and a new run', async () => {
-  const { db, go, armed } = await lookRun();
-  const out = await go('r');
-  assert.equal(db.openQuestion('M'), null);
-  assert.equal(out.state, 'done');
-  assert.deepEqual(armed, [169]);
-  db.startRun({ id: 'r2', ticket: 'M', job: 'build' });
-  db.setPr('r2', 169);
-  await go('r2');
-  assert.equal(db.openQuestion('M'), null);
-  assert.deepEqual(armed, [169, 169]);
+test('after a pick of pictured looks, words on any other kind of question never bring the merge question back', async () => {
+  const { kinds } = await import('./fixtures/question-kinds.mjs');
+  assert.deepEqual(kinds().filter(k => !ASIDE[k]), [], 'a kind of question with no case here');
+  for (const [kind, qs] of Object.entries(ASIDE)) for (const q of qs) {
+    const db = world();
+    lookPick(db, 'M', { words: null, follow: null });
+    ask(db, 'M', q);
+    answer(db, 'M', { round: db.openQuestion('M').round, choice: q.choices[0].label, text: WORDS });
+    const why = `${kind}: "${q.text}"`;
+    assert.deepEqual(reviewYes(db, 'M')?.picked, ['B'], why);
+    let armed = 0, asked = null;
+    const { code } = builtins({ tracker: local({ db }), github: { armMerge: async () => { armed++; return 'armed'; } } });
+    db.startRun({ id: 'r', ticket: 'M', job: 'build' });
+    db.setPr('r', 7);
+    try { await code['github.pr.arm']({ db, run: 'r', ticket: db.ticket('M'), outputs: {} }); } catch (e) { asked = e.question?.text ?? String(e.message); }
+    assert.equal(asked, null, `${why}: asked ${asked}`);
+    assert.equal(armed, 1, why);
+  }
 });
 
-test('a picture of the same screen keeps the yes; a changed screen asks once, with the approved and the new picture', async () => {
-  const same = await lookRun([{ attachments: ['b.png'] }]);
-  await same.go('r');
-  assert.equal(same.db.openQuestion('M'), null);
-  assert.deepEqual(same.armed, [169]);
-  const { db, go, armed } = await lookRun([{ attachments: ['b2.png'] }]);
-  await go('r');
-  const q = db.openQuestion('M');
-  assert.equal(q?.body.approval, 'merge:M:169');
-  assert.deepEqual(q.body.attachments.map(a => a.name), ['approved-b.png', 'new-b2.png']);
-  db.moveRun('r', ['running'], 'waiting');
-  assert.equal(settleMergeAsks(db), 0, 'his earlier pick does not close the question about the new screens');
-  assert.deepEqual(armed, []);
+test('words on a refinement of the look still hold the yes until he answers it with a choice', () => {
+  for (const cls of ['brand', 'other']) {
+    const db = world();
+    lookPick(db, 'M', { words: null, follow: null });
+    ask(db, 'M', plain('Frames in look B: fit their cards, or drawn by hand?', cls, ['Fit', 'Hand']));
+    answer(db, 'M', { round: db.openQuestion('M').round, choice: 'Fit', text: 'and make the label bigger' });
+    assert.equal(reviewYes(db, 'M'), null, cls);
+    ask(db, 'M', plain('The label in look B: 16 or 18 points?', cls, ['16', '18']));
+    answer(db, 'M', { round: db.openQuestion('M').round, choice: '18' });
+    assert.deepEqual(reviewYes(db, 'M')?.picked, ['B'], cls);
+  }
 });

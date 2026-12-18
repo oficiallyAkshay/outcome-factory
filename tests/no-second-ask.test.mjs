@@ -1,10 +1,9 @@
 // Every kind of question the engine raises is asked once: after the owner said yes to a change, the code that raised the question
 // raises no second one for it. Each earlier fix of a repeated ask reached one kind (a pick between pictured looks, 2026-12-12; a review's
 // pick, 2026-12-10), so the next kind repeated it. The list of kinds is read from the code that stores a question (ask in
-// src/questions.mjs): a new kind with no case below fails the first test.
+// src/questions.mjs, tests/fixtures/question-kinds.mjs): a new kind with no case below fails the first test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { runJob } from '../src/runner.mjs';
@@ -13,17 +12,8 @@ import { ask, answer, cleared, APPROVE } from '../src/questions.mjs';
 import { approvalKey } from '../src/screen.mjs';
 import { missedLooks, WATCH_MORE, WATCH_KEEP } from '../src/watch.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { kinds } from './fixtures/question-kinds.mjs';
 
-// The fields ask() stores on a question. A field that says how a question is shown is no kind; any other field marks a kind.
-const SHOWN = ['multi', 'asked', 'body', 'commands'];
-const stored = () => {
-  const src = readFileSync(new URL('../src/questions.mjs', import.meta.url), 'utf8');
-  const line = src.split('\n').find(l => l.includes("kind: 'question', round, body: {"));
-  assert.ok(line, 'ask() stores its question in one line of src/questions.mjs');
-  return [...line.matchAll(/\.\.\.\([\w.]+ \? \{ (\w+)/g)].map(m => m[1]);
-};
-// `plain` is a question with no kind field: an agent's own question.
-const kinds = () => [...stored().filter(f => !SHOWN.includes(f)), 'plain'];
 
 const pic = 'data:image/png;base64,AA';
 const questions = (db, ids) => ids.flatMap(id => db.entries(id, 'question')).length;

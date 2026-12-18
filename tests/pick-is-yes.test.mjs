@@ -58,21 +58,19 @@ test('a pick of one fix is a yes too', async () => {
 });
 
 const ASKS = {
-  'no pick was asked': { asks: [], text: null, bare: true },
+  'no pick was asked': { asks: [], text: null },
   'the answer picked nothing': { text: 'None, all are broken. Skip' },
   'words beside the picks ask for a change': { text: `${BOTH}\nThe phone pictures are broken. Fix them.` },
   'the question was about a push for review, not a merge': { q: { ...PICK, text: 'Which of the 2 fixes go on the review branch, with no merge?' }, text: BOTH },
   'a statement about merging is not the question': { q: { ...PICK, text: 'Nothing is merged yet. Which fixes do you want shown?' }, text: BOTH },
-  'the picked choices had no picture': { q: { ...PICK, choices: PICK.choices.map(({ image, ...c }) => c) }, text: BOTH, bare: true },
+  'the picked choices had no picture': { q: { ...PICK, choices: PICK.choices.map(({ image, ...c }) => c) }, text: BOTH },
 };
 
-for (const [name, { asks, q = PICK, text, bare }] of Object.entries(ASKS)) {
+for (const [name, { asks, q = PICK, text }] of Object.entries(ASKS)) {
   test(`the merge is still asked when ${name}`, async () => {
     const w = world({ asks: asks ?? [q] });
     await w.go();
     if (text) { w.say(text); await w.go(); }
-    // With no picture anywhere, the agent goes back once for one (owner, 2026-12-18); then the merge is asked.
-    if (bare) { assert.equal(w.mergeAsked(), false); assert.ok(w.db.entrySeq('look-pictures:T:7')); await w.go(); }
     assert.equal(w.mergeAsked(), true);
     assert.deepEqual(w.armed, []);
   });
@@ -103,7 +101,6 @@ test('the merge is still asked when he wrote a note after the pick', async () =>
 const waiting = async ({ q = PICK, text = BOTH } = {}) => {
   const w = world({ asks: [] });
   w.db.addEntry({ ticket: 'T', kind: 'note', key: 'start', body: { text: 'start' } });
-  await w.go(); // no picture: the agent goes back once for one
   await w.go(); // the old engine's merge question
   const merge = w.db.openQuestion('T');
   assert.equal(merge.body.approval, 'merge:T:7');

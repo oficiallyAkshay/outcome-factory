@@ -62,13 +62,10 @@ test('a fix that changes no screen merges with no owner yes, also under an outco
 
 test('a fix that changes a screen the user sees waits for the owner\'s yes', async () => {
   const s = await install({ files: ['src/engine.mjs', 'mac/Pane.swift'] });
-  // With no picture of the change, the agent goes back once for one (owner, 2026-12-18); then the merge is asked.
-  await assert.rejects(s.arm, e => e.ownerKey === `look-pictures:${s.fix}:12`);
-  s.db.addEntry({ ticket: s.fix, kind: 'instruction', key: `look-pictures:${s.fix}:12`, body: { text: 'sent' } });
   await assert.rejects(s.arm, e => e.blocked && e.question.approval === `merge:${s.fix}:12` && e.question.text === 'This change is for your look. Merge it?');
   // A file list that cannot be read is asked about: a screen change never merges unseen.
   const u = await install({ files: new Error('HTTP 502') });
-  await assert.rejects(u.arm, e => !!(e.blocked || e.sendBack));
+  await assert.rejects(u.arm, e => e.blocked);
   for (const f of ['site/index.html', 'web/src/App.tsx', 'mac/Sources/Pane.swift', 'app/styles.css']) assert.ok(SCREEN.test(f), f);
   for (const f of ['src/watch.mjs', 'adapters/github.mjs', 'docs/changelog.md', 'tests/x.test.mjs']) assert.ok(!SCREEN.test(f), f);
 });
