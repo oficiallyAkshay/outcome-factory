@@ -305,8 +305,9 @@ A question entry's `body` is a typed record:
 
 A question from the outbound screen also holds `screen`: the hash of the exact lines it stopped, with choices
 `Send them` (the lines go out as they are), `Take them out` (the agent deletes them from the change and sends it again)
-and `Stop` (nothing goes out; the run ends). A question stored before 2026-12-13 keeps its labels `Approve`, `Remove the lines`
-and `Refuse`, with the same meanings. Before the engine pushes a branch it screens the branch's diff (protected paths,
+and `Stop` (nothing goes out; the run ends). An open question stored before 2026-12-13 with the labels `Approve`, `Remove the lines`
+and `Refuse` is shown with the current labels from the next engine start; one stopped only by removed lines is closed
+and its ticket runs again. An answer stored with an old label keeps its meaning. Before the engine pushes a branch it screens the branch's diff (protected paths,
 an added credential, a private word; removed lines never stop it); before it writes a branch name, a pull
 request title or body, a comment or a ticket's text it screens that text for private words. The question names
 the rule and, for a private word, only the place. `Send them` lets those exact lines through, on this run and later
