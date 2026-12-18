@@ -291,6 +291,7 @@ The last write of an item wins, and writes to other items are kept. A write that
 take together, or a note is over 80 characters. Its `details` holds `problems` (`{ rule, item, message }`, `rule` being `overlap`,
 `two_frames`, `too_small` or `note_too_long`) and `layout`, the stored layout, which the client loads in place of its own. An
 unknown work stream is `404`; an unknown kind, a wrong field or a size outside `S`, `M`, `L` and `XL` is `400`.
+Each accepted write or delete sends a `layout` event on `GET /api/stream` that names the work stream; a refused write sends none.
 
 ## Questions
 
@@ -427,6 +428,9 @@ data: {"outcome":"T-1","line":1,"state":"met",...}
 event: config
 data: {"change":43}
 
+event: layout
+data: {"change":44,"stream":"main"}
+
 event: board
 data: {"change":42}
 ```
@@ -447,6 +451,9 @@ updates it from the `step` messages of `now.run` (each carries `label`), and rea
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
 `/api/config`, `/api/lanes` and `/api/stats` on `config`. It is not replayed after a gap; a client that reconnects reloads them.
+An accepted `PUT` or `DELETE` on `/api/streams/:id/layout/:kind/:item` sends `layout` (`{ change, stream }`, its `id:` a new number
+from the same counter, with no `board` signal): reload `GET /api/streams/:stream/layout`. A refused write sends none. It is not
+replayed after a gap; a client that reconnects reloads the layout it shows.
 Each committed change is pushed as it happens: the engine publishes every write to tickets, runs, steps and
 entries, and a write from another process (a job, the command line) reaches it through the wake file
 (a file the writing process touches after each commit; the server watches it and reads the rows changed since its last change number). A write that rolled back is never sent. The server sends a `: beat` comment every 15 seconds. In a browser, `new EventSource('/api/stream')` reconnects by itself.

@@ -37,7 +37,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.9.16';
+const API_VERSION = '0.9.17';
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -127,18 +127,20 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
     for (const k of kind === undefined ? Object.keys(sources) : sources[kind] ? [kind] : []) dirty.add(k);
     schedule();
   };
+  function signal(text) {
+    if (!clients.size) return;
+    try {
+      if (dirty.size) read();
+      const t = text(db.bumpChange());
+      for (const c of clients) send(c, t);
+    } catch { /* a busy database: the client's next poll or the next change covers it */ }
+  }
   return {
     // State that is no row (pause, lane layout or mode, a config reload) changed: send `config` with a new number from the one
     // counter, then `board`, so a client reloads the views that depend on it. Rows already waiting go first, so the ids stay in order.
-    config() {
-      if (!clients.size) return;
-      try {
-        if (dirty.size) read();
-        const change = db.bumpChange();
-        const text = frame(change, 'config', { change }) + frame(change, 'board', { change });
-        for (const c of clients) send(c, text);
-      } catch { /* a busy database: the client's next poll or the next change covers it */ }
-    },
+    config() { signal(change => frame(change, 'config', { change }) + frame(change, 'board', { change })); },
+    // A work stream's layout was written: send `layout` naming the stream, so a client reloads that stream's layout.
+    layout(stream) { signal(change => frame(change, 'layout', { change, stream })); },
     add(res, from = null) {
       if (!clients.size) {
         mark = top(); db.on('change', onChange);
@@ -239,6 +241,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
   const updater = () => { if (!updates) throw httpError(409, 'this engine has no updater'); return updates; };
 
   const streamOf = id => { if (!L.lanes.some(l => l.id === id)) throw httpError(404, 'no work stream'); return id; };
+  // One layout item written or taken away; only an accepted write sends `layout` on the stream (a refusal throws first).
+  const writeLayout = ({ id, kind, item }, value) => {
+    const out = { stream: streamOf(id), ...writeItem(db, id, kind, item, value) };
+    watcher.layout(id);
+    return out;
+  };
   const routes = [
     { method: 'GET', path: '/api/version', handler: ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION }) },
     // Updates, for the app: is a newer engine out, install it now (even when auto is off), and the auto switch.
@@ -527,10 +535,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'GET', path: '/api/streams/:id/layout', handler: ({ params, res }) => json(res, 200, { stream: streamOf(params.id), ...readLayout(db, params.id) }) },
     { method: 'PUT', path: '/api/streams/:id/layout/:kind/:item', handler: async ({ params, req, res }) => {
       const item = await body(req);
-      json(res, 200, { stream: streamOf(params.id), ...writeItem(db, params.id, params.kind, params.item, item) });
+      json(res, 200, writeLayout(params, item));
     } },
-    { method: 'DELETE', path: '/api/streams/:id/layout/:kind/:item', handler: ({ params, res }) =>
-      json(res, 200, { stream: streamOf(params.id), ...writeItem(db, params.id, params.kind, params.item, null) }) },
+    { method: 'DELETE', path: '/api/streams/:id/layout/:kind/:item', handler: ({ params, res }) => json(res, 200, writeLayout(params, null)) },
     // The Chat tab of an outcome as an AI SDK UI message stream (protocol v1): a fresh agent session with the outcome's read context. It
     // answers, and it may file one ticket or one outcome under this outcome (src/chat.mjs); it has no other write.
     { method: 'POST', path: '/api/outcomes/:id/chat', handler: async ({ params, req, res, signal }) => {

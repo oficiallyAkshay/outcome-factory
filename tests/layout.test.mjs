@@ -90,6 +90,44 @@ test('each frame-rule break is refused with the stored layout, and nothing is wr
   } finally { srv.close(); }
 });
 
+test('an open stream gets a layout event naming the work stream within 2 seconds of each accepted write or delete, and none for a refused one', async () => {
+  const db = open();
+  const { srv, base } = await serve(db);
+  const ac = new AbortController();
+  try {
+    const reader = (await fetch(`${base}/api/stream`, { signal: ac.signal })).body.getReader();
+    const seen = [];
+    let buf = '';
+    const until = async (ok, ms = 2000) => {
+      const end = Date.now() + ms;
+      while (!ok()) {
+        const left = end - Date.now();
+        assert.ok(left > 0, `no layout event within ${ms} ms; saw ${JSON.stringify(seen)}`);
+        const got = await Promise.race([reader.read(), new Promise(r => setTimeout(r, left, null))]);
+        if (!got || got.done) continue;
+        buf += new TextDecoder().decode(got.value);
+        const parts = buf.split('\n\n'); buf = parts.pop();
+        for (const p of parts) {
+          const ev = /^event: (.+)$/m.exec(p)?.[1];
+          if (ev) seen.push({ event: ev, id: Number(/^id: (\d+)$/m.exec(p)?.[1]), data: JSON.parse(/^data: (.+)$/m.exec(p)[1]) });
+        }
+      }
+    };
+    const layouts = () => seen.filter(e => e.event === 'layout');
+    assert.equal((await send(base, 'PUT', '/cards/G-1', CARD)).status, 200);
+    await until(() => layouts().length === 1);
+    assert.equal(layouts()[0].data.stream, 'main');
+    assert.equal(layouts()[0].data.change, layouts()[0].id, 'the event carries its change number');
+    assert.equal((await send(base, 'PUT', '/cards/G-1', { ...CARD, h: -1 })).status, 400);
+    assert.equal((await send(base, 'PUT', '/frames/f1', { ...FRAME, w: 50 })).status, 409);
+    assert.equal((await send(base, 'DELETE', '/cards/G-1')).status, 200);
+    await until(() => layouts().length === 2);
+    assert.equal(layouts()[1].data.stream, 'main');
+    assert.ok(layouts()[1].id > layouts()[0].id, 'ids keep rising');
+    assert.equal(layouts().length, 2, 'a refused write sends no layout event');
+  } finally { ac.abort(); srv.close(); }
+});
+
 test('a frame and a note keep a text size of S, M, L or XL, a missing size reads as M, and any other size is a 400', async () => {
   const db = open();
   const { srv, base } = await serve(db);
