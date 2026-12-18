@@ -382,8 +382,12 @@ async function fileAnswers(db, adapters, owed) {
 const fixedBy = (db, fix) => [...new Set(db.keyed(ASKED).map(e => e.ticket))].flatMap(w => db.findings(w).filter(f => f.fix === fix).map(f => [w, f]));
 // A watch's fix ticket merges after the required checks with no owner yes, unless its pull request changes a screen the user sees:
 // then the standing look ruling holds and he sees it first (owner, 2026-12-12). A screen is a page, a view or a style of the web
-// site, the web app or the Mac app.
-export const SCREEN = /(^|\/)(site|web|mac|app|ui|pages|components|views|screens)\/|\.(swift|html?|css|scss|jsx|tsx|vue|svelte|xib|storyboard)$/i;
+// site, the web app or the Mac app. A markup or style file is always one. In the app, a test, a doc, a model and a logic file named
+// below draw nothing, so a fix there ships like an engine fix: most app faults the watcher finds sit in such files (2026-12-18).
+const MARKUP = /\.(html?|css|scss|jsx|tsx|vue|svelte|xib|storyboard)$/i;
+const APP = /(^|\/)(site|web|mac|app|ui|pages|components|views|screens)\/|\.swift$/i;
+const DRAWS_NOTHING = /(^|\/)(tests?|docs|model|models)\/|\.test\.[cm]?[jt]s$|\.md$|(^|\/)(core|logic|runtime|monitor|update|updater|permissions|metrics|usage|telemetry)\.(swift|[cm]?[jt]s)$/i;
+export const SCREEN = { test: path => MARKUP.test(path) || (APP.test(path) && !DRAWS_NOTHING.test(path)) };
 export const isWatchFix = (db, id) => fixedBy(db, id).length > 0;
 const isVersion = s => version(s) !== null;
 
