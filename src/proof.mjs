@@ -1,4 +1,4 @@
-// A Done-when line's Proof and After rows, a leaf like due.mjs (the kernel imports only leaves): no engine file is imported here.
+// A Done-when line's Proof and After rows and its proof state, a leaf like due.mjs (the kernel imports only leaves): no engine file is imported here.
 //   Proof: <Hold|Reach|Match|Happen> <=|!=|<|<=|>|>=> <number> [unit]; <N> <minutes|hours|days|weeks>; <source>; <trigger>
 //   trigger: Clock daily HH:MM | Clock weekly <Weekday> HH:MM | Clock every <N> <minutes|hours|days> | Event <event-name>
 //   After: <line key>[, <line key> ...]
@@ -88,3 +88,55 @@ export function readAfter(text) {
   if (twice) return { reason: `the After row names "${twice}" twice` };
   return { after: keys };
 }
+
+// A proof line's state from its spec, its samples (db.samples: { value, made, unread? }) and the time now. Pure: it reads only
+// these, so nothing a review answers (a line result of met included) can move it. Returns { state, count, needed, reason }, where
+// state is one of STATES; null for a line with no proof. Options: since (when counting began, such as the merge: the clock for late
+// before any reading), checking (a review reads the proof now), paused (the engine is paused: nothing is late), grace (ms after a
+// check's time before it is late; 30 minutes).
+//   Hold, Match: the target holds on consecutive readings that cover the window (Clock: window / period readings; Event: the run's
+//     first and last readings at least the window apart). A miss fails the line and restarts the count.
+//   Reach: one reading past the target. With none by the window after the first reading, the line fails.
+//   Happen: one reading that shows it occurred. It never fails.
+// An unread sample (or one with no number) is a missing reading: it counts toward late, never toward failed. A Clock line is late
+// when no read sample came within its period plus grace; an Event line is late when its newest sample is unread. Met stays met.
+export const STATES = ['needs proof', 'checking', 'met', 'failed', 'late'];
+const GRACE_MS = 30 * 60_000;
+const TEST = { '=': (a, b) => a === b, '!=': (a, b) => a !== b, '<': (a, b) => a < b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '>=': (a, b) => a >= b };
+
+export function lineState(spec, samples, now, { since = null, checking = false, paused = false, grace = GRACE_MS } = {}) {
+  if (!spec) return null;
+  if (spec.reason) return { state: 'needs proof', count: 0, needed: null, reason: `the Proof row cannot be read: ${spec.reason}` };
+  const s = spec.trigger?.schedule, period = spec.trigger?.type === 'Clock' && s ? s.every * MS[s.unit] : null;
+  const runs = spec.kind === 'Hold' || spec.kind === 'Match';
+  const needed = runs ? (period ? Math.max(1, Math.round(spec.window.ms / period)) : null) : 1;
+  const all = (samples ?? []).filter(x => Number.isFinite(x?.made) && x.made <= now).sort((a, b) => a.made - b.made);
+  const read = all.filter(x => x.unread !== true && typeof x.value === 'number' && Number.isFinite(x.value));
+  const pass = x => TEST[spec.comparison](x.value, spec.number);
+  let count = 0, start = null, missed = null, met = null;
+  for (const x of read) {
+    if (pass(x)) {
+      if (!count) start = x.made;
+      count += 1; missed = null;
+      if (runs ? (period ? count >= needed : x.made - start >= spec.window.ms) : true) { met = x; break; }
+    } else if (runs) { count = 0; start = null; missed = x; }
+  }
+  const of = n => (needed ? `${n} of ${needed}` : `${n}`);
+  if (met) return { state: 'met', count, needed, reason: `${spec.kind}: met by the reading made ${iso(met.made)}` };
+  if (checking) return { state: 'checking', count, needed, reason: 'a review reads the proof now' };
+  if (missed) return { state: 'failed', count, needed, reason: `the reading made ${iso(missed.made)} gave ${missed.value}, not ${spec.comparison} ${spec.number}` };
+  if (spec.kind === 'Reach' && read.length && now - read[0].made > spec.window.ms) {
+    return { state: 'failed', count, needed, reason: `no reading reached ${spec.comparison} ${spec.number} within ${spec.window.count} ${spec.window.unit}s of the first` };
+  }
+  if (!paused) {
+    const last = read.at(-1)?.made ?? since;
+    if (period && last != null && now > last + period + grace) {
+      return { state: 'late', count, needed, reason: `no reading since ${iso(last)}; one was due every ${s.every} ${s.unit}${s.every > 1 ? 's' : ''}` };
+    }
+    if (!period && all.length && all.at(-1).unread === true && all.at(-1) !== read.at(-1)) {
+      return { state: 'late', count, needed, reason: `the source could not be read at ${iso(all.at(-1).made)}` };
+    }
+  }
+  return { state: 'needs proof', count, needed, reason: runs ? `${of(count)} readings in a row` : 'no reading has met the target yet' };
+}
+const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
