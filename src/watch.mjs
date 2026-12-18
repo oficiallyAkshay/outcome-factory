@@ -330,13 +330,17 @@ function closeFindingQuestions(db, watcher, tracker) {
 // with no date (the owner stopped watching it) cannot wait: it is not met. A proof line's trigger sets its next look instead
 // (src/proof.mjs): a Clock line looks at its next scheduled time plus the grace time, past the ceiling when the schedule needs it
 // (a weekly line); an Event line has no timer and wakes on its event (watchHold).
-// A proof line that gives readings and no result is held at wait until its next look: the engine, not the review, decides it.
-export function judgedRows(r, lines, now, policy = DEFAULT_POLICY) {
+// A proof line is decided by the engine, never by the review: `states` holds each read proof line's lineState (src/proof.mjs), taken
+// after the look's readings are stored. Met is met; needs proof, checking, failed and late are wait (the line's mark keeps them
+// apart, src/proof-watch.mjs). The review's result on that line is ignored; its value and method stay as the report.
+// A proof line that gives readings and no result is held at wait until its next look.
+export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new Map()) {
   return r.lines.map(l => {
-    if (l.result === undefined && lines.find(x => x.line === l.line)?.proof) {
+    const decided = states.get(l.line);
+    if (decided || (l.result === undefined && lines.find(x => x.line === l.line)?.proof)) {
       const ms = m => (typeof m === 'number' ? m : Date.parse(m));
       const last = (l.readings ?? []).filter(x => x?.unread !== true).sort((a, b) => ms(a.made) - ms(b.made)).at(-1);
-      l = { ...l, result: 'wait', value: l.value ?? (last ? String(last.value) : 'no reading yet'), method: l.method ?? 'the readings of its Proof row', next: l.next ?? policy.watchFloor / 60_000 };
+      l = { ...l, result: decided?.state === 'met' ? 'met' : 'wait', value: l.value ?? (last ? String(last.value) : 'no reading yet'), method: l.method ?? 'the readings of its Proof row', next: l.next ?? policy.watchFloor / 60_000, waits: undefined };
     }
     const state = l.result;
     const row = { line: l.line, state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: l.waits ?? null };

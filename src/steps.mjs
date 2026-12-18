@@ -16,7 +16,7 @@ import { finishedLines } from './router.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
-import { proofFaults, proveLines, clearFaults } from './proof-watch.mjs';
+import { proofFaults, proveLines, clearFaults, lineStates } from './proof-watch.mjs';
 import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, SCREEN, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -318,9 +318,10 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // a merged fix in no release starts one, and one still in none after a day is asked again with what failed (src/watch.mjs).
     for (const [fp, text] of await releasedFixes(db, ticket.id, t => adapters.githubFor?.(t) ?? adapters.github, policy, now)) why.set(fp, text);
     db.tx(() => {
-      judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy)) : db.lines(ticket.id);
-      // Each reading a line's look returns is one sample, dated when its proof was made (src/db.mjs addSamples).
+      // Each reading a line's look returns is one sample, dated when its proof was made (src/db.mjs addSamples), stored before the
+      // lines are judged: a proof line's state is the engine's, from its readings (src/proof-watch.mjs lineStates).
       for (const l of r.lines ?? []) if (l?.readings?.length && !unread.has(l.line)) { db.addSamples(ticket.id, l.line, l.readings); clearFaults(db, ticket.id, l, 'read'); }
+      judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy, lineStates(db, ticket.id, now))) : db.lines(ticket.id);
       // A line the review found needing proof with no Proof row gets the row it wrote, under the line in the outcome's text
       // (sent to the tracker by the next tick): the next look measures it.
       for (const l of r.lines ?? []) {
@@ -352,6 +353,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const notMet = judged.some(l => l.state === 'not met');
     r = { ...r, tickets, verdict: notMet || (r.verdict === 'more' && tickets.length) ? 'more' : 'wait' };
   }
+  // A wait whose last waiting line the engine found met (its proof readings meet the rule) is met.
+  if (r.verdict === 'wait' && judged.length && judged.every(l => l.state === 'met')) r = { ...r, verdict: 'met' };
   // files: the review's own agent session decided a shape (src/filing.mjs): `files` holds plan trees, each filed under this outcome
   // through fileTree. An item with no children is a request: the deterministic fallback files it as one outcome. A plan the schema
   // or the rules refuse goes back to the review step once (a re-ask); after that the fallback files it. The owner's picked findings
