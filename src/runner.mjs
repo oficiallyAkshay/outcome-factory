@@ -5,11 +5,11 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { keep, pictured, unpictured, stitched, ASK_AGAIN, ASK_SPLIT } from './pictures.mjs';
-import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings } from './picks.mjs';
+import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
-import { isDocument, keepDocument, documentsOf, lostDocument } from './documents.mjs';
+import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, branchFor } from '../adapters/agent/worktree.mjs';
 import { billingHold, billingKey } from './router.mjs';
 import { classify, isLocalFault, isRateFault, isServerFault } from './error-kind.mjs';
@@ -307,7 +307,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // The findings are read before the output is cut to its cap: the question holds their full text.
         let found = step.kind === 'agent' && out?.status === 'done' ? findingsOf(out) : [];
         // The run's pictures are kept as they are made: the worktree goes, and a later redo may name none.
-        let shots = [];
+        let shots = [], reports = [];
         if (step.kind === 'agent' && out?.status === 'done' && Array.isArray(out.attachments) && out.attachments.length) {
           const dir = await dirOf();
           shots = out.attachments.map(f => keep(db, dir, f)).filter(Boolean);
@@ -315,7 +315,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // A report of one piece of an outcome: kept with its result, for the review that puts the whole report to the owner.
           const documents = out.attachments.map(f => keepDocument(db, dir, f)).filter(Boolean);
           if (documents.length) db.recordInputs(run, step.id, { documents: JSON.stringify({ result: String(out.result ?? '').slice(0, 1000), documents }) });
+          reports = documents.map(a => textOf(db, a));
         }
+        // A finding never reaches the owner cut mid sentence: its report gives the rest, else the run hands it over whole.
+        if (cutFindings(found).length) found = mendFindings(found, reports);
+        const cut = cutFindings(found);
+        if (cut.length && refuse(`cut-findings:${run}:${sid}`, CUT_BACK(cut.map(f => f.title || f.key)))) continue;
         // An agent whose ticket says no repository change says `noChange`: nothing is pushed and no pull request opens. A branch
         // that does hold commits goes back to it once, then fails, so such a change never goes out.
         const later = runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push');

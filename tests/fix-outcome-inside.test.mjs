@@ -1,7 +1,6 @@
-// The owner's picks are filed as a fixing goal INSIDE the outcome that asked for them, on its fix line (owner, 2026-12-12; this
-// replaces "beside" of 2026-12-09): "Fix the findings of <source in short>", or "<Repo> Fixes (<date>)" for an audit round, one child
-// outcome per repository named "Fix <Repo> findings", and fix tickets that start (To Do). A later pick of the same source extends the same outcomes.
-// A pick that names a line the source has is filed as tickets on that line instead (tests/picks-filed-under-holder.test.mjs).
+// The owner's picks of an ordinary outcome are filed as tickets INSIDE that outcome, on its fix line, never as a new "Fix the findings
+// of ..." outcome (two such were folded back by hand, 2026-12-12). Only an audit round keeps its own "<Repo> Fixes (<date>)" outcome
+// inside the round. A pick that names a line the source has is filed on that line (tests/picks-filed-under-holder.test.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -43,26 +42,28 @@ async function pick(db, c, id, text) {
   assert.ok(await until(() => db.entries(id, 'need').length === 1), `${id} is filed`);
   await c.settle();
 }
-const fixTop = db => db.tickets().find(t => /^Fix the findings of /.test(bare(t.title) ?? ''));
+const fixes = db => db.children('TOP').filter(t => !/^A\d$/.test(t.id));
+const noFixOutcome = db => assert.equal(db.tickets().filter(t => /^Fix the findings of /.test(bare(t.title) ?? '')).length, 0, 'no fixing outcome');
 
-test('filed picks sit inside the source outcome, on a fix line it gains, and the source is not blocked by them', async () => {
+test('filed picks sit inside the source outcome as tickets, on a fix line it gains, and the source is not blocked by them', async () => {
   const { db, c } = world();
   await c.tick();
   await pick(db, c, 'A1', 'a-leak');
-  const top = fixTop(db);
-  assert.ok(top, 'the fixing outcome exists');
-  assert.equal(top.parent, 'TOP', 'a child of the source');
-  assert.equal(top.line, 2, 'on the fix line, after the source\'s one line');
+  noFixOutcome(db);
+  const [fix] = fixes(db);
+  assert.equal(fix.line, 2, 'on the fix line, after the source\'s one line');
+  assert.equal(fix.job, 'build');
   assert.match(db.ticket('TOP').body, /- Picked fixes landed \[picked-fixes-landed\]\n {6}The findings you picked/, 'the fix line is a short title with one sentence below');
   assert.deepEqual(db.ticket('TOP').blockers, [], 'the source is not blocked');
-  assert.notEqual(db.ticket('TOP').stage, 'done');
 });
 
-test('a source with a parent still holds its fixing outcome itself', async () => {
+test('a source with a parent still holds the fix tickets itself', async () => {
   const { db, c } = world('PROG');
   await c.tick();
   await pick(db, c, 'A1', 'a-leak');
-  assert.equal(fixTop(db).parent, 'TOP');
+  noFixOutcome(db);
+  assert.equal(fixes(db).length, 1);
+  assert.equal(db.children('PROG').length, 1, 'nothing new beside the source');
 });
 
 test('an audit round names its fix outcome "<Repo> Fixes (<date>)"; a round of one repository has no repository layer', () => {
@@ -77,18 +78,14 @@ test('an audit round names its fix outcome "<Repo> Fixes (<date>)"; a round of o
   assert.equal(namePicksPlan({ title: 'Fix the findings of Widgetry Audit', children: [] }, { sourceTitle: 'Widgetry Audit (Dec 12) [rounds-keep-running]' }).title, 'Widgetry Fixes (Dec 12)', 'a round\'s fix outcome takes the round name, whatever the agent called it');
 });
 
-test('later picks of the same source extend the same top outcome, and a repository already present gets the new ticket under its outcome', async () => {
+test('picks of several audits of the same source are tickets under it, each with its repository, on one fix line', async () => {
   const { db, c } = world();
   await c.tick();
-  await pick(db, c, 'A1', 'a-leak');
-  await pick(db, c, 'A3', 'c-dead');
-  await pick(db, c, 'A2', 'b-port');
-  const tops = db.tickets().filter(t => /^Fix the findings of /.test(bare(t.title) ?? ''));
-  assert.equal(tops.length, 1, 'one top outcome');
-  const kids = db.children(tops[0].id);
-  assert.deepEqual(kids.map(t => bare(t.title)).sort(), ['Fix Clonometer findings', 'Fix Ensemble findings']);
-  const ens = kids.find(t => bare(t.title) === 'Fix Ensemble findings');
-  assert.deepEqual(db.children(ens.id).map(t => bare(t.title)).sort(), ['Finding a-leak', 'Finding b-port'], 'the second Ensemble pick is a new ticket under the same repository outcome');
+  for (const [id, key] of [['A1', 'a-leak'], ['A3', 'c-dead'], ['A2', 'b-port']]) { await until(() => db.openQuestion(id)); answer(db, id, { round: db.openQuestion(id).round, text: key }); }
+  assert.ok(await until(() => ['A1', 'A2', 'A3'].every(id => db.entries(id, 'need').length === 1)), 'every pick is filed');
+  await c.settle();
+  noFixOutcome(db);
+  assert.deepEqual(fixes(db).map(t => [bare(t.title), t.repo, t.line]).sort(), [['Finding a-leak', 'ensemble', 2], ['Finding b-port', 'ensemble', 2], ['Finding c-dead', 'clonometer', 2]]);
 });
 
 test('titles: the top outcome names the source in short, a repository outcome is exactly "Fix <Repo> findings", also for a plan the agent made', () => {
@@ -102,12 +99,9 @@ test('titles: the top outcome names the source in short, a repository outcome is
   assert.equal(named.children[0].title, 'Fix Trashpanda findings');
 });
 
-test('tickets filed from the owner\'s picks are To Do, heads and tickets (they start): the pick is his approval', async () => {
+test('tickets filed from the owner\'s picks are To Do (they start): the pick is his approval', async () => {
   const { db, c } = world();
   await c.tick();
   await pick(db, c, 'A1', 'a-leak');
-  const top = fixTop(db), repo = db.children(top.id)[0], leaf = db.children(repo.id)[0];
-  assert.equal(leaf.intent, 'open', 'the fix ticket is open: it starts');
-  assert.equal(top.intent, 'open', 'the heads are To Do too');
-  assert.equal(repo.intent, 'open');
+  assert.equal(fixes(db)[0].intent, 'open', 'the fix ticket is open: it starts');
 });
