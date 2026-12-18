@@ -299,23 +299,32 @@ function migrate(db, path) {
   if (copy) prune(snapDir(path));
 }
 
-// A stored review result from before Done-when verdicts had one spelling gave each line `met` true or false: it is rewritten once
-// to `result` (met or not met), so no reader and no agent that reads old results meets the boolean. A meta mark records that it ran.
+// A stored review result from before Done-when verdicts had one spelling gave each line `met` true or false: it is rewritten to
+// `result` (met or not met), so no reader and no agent that reads old results meets the boolean. It runs at every open while
+// such a step is left, not once: steps written after the first rewrite kept the old shape (113 on the owner's board, 110 of
+// them report steps whose copy of each review holds the lines).
 function verdictResults(db) {
-  if (db.prepare(`SELECT 1 FROM meta WHERE key='verdicts'`).get()) return;
+  // A line list sits at the output's top (a review step) or deeper, as a report step's copy of each review (`reviews[].lines`).
+  const fix = v => {
+    if (Array.isArray(v)) return v.map(fix).some(Boolean);
+    if (!v || typeof v !== 'object') return false;
+    let changed = false;
+    if (Array.isArray(v.lines) && v.lines.some(l => typeof l?.met === 'boolean')) {
+      v.lines = v.lines.map(l => { if (typeof l?.met !== 'boolean') return l; const { met, ...rest } = l; return { ...rest, result: rest.result ?? (met ? 'met' : 'not met') }; });
+      changed = true;
+    }
+    return Object.values(v).map(fix).some(Boolean) || changed;
+  };
+  const old = () => db.prepare(`SELECT run, id, output FROM steps WHERE output LIKE '%"met":true%' OR output LIKE '%"met":false%'`).all()
+    .map(s => ({ ...s, o: JSON.parse(s.output) })).filter(s => fix(s.o));
+  if (!old().length) return; // most opens: nothing left, no write lock taken
   db.exec('BEGIN IMMEDIATE'); // a throw here closes the database in open(), which drops the transaction
-  // Most of these steps belong to ended runs, which the steps_run_open_update trigger keeps from changing: this one rewrite of the
+  // Most of these steps belong to ended runs, which the steps_run_open_update trigger keeps from changing: this rewrite of the
   // record's spelling lifts it inside the transaction and puts it back before the commit (0.32.5 stopped at start on it).
   db.exec('DROP TRIGGER IF EXISTS steps_run_open_update');
   const set = db.prepare('UPDATE steps SET output=? WHERE run=? AND id=?');
-  for (const s of db.prepare(`SELECT run, id, output FROM steps WHERE output LIKE '%"met":%'`).all()) {
-    const o = JSON.parse(s.output);
-    if (!Array.isArray(o?.lines) || !o.lines.some(l => typeof l?.met === 'boolean')) continue;
-    o.lines = o.lines.map(l => { if (typeof l?.met !== 'boolean') return l; const { met, ...rest } = l; return { ...rest, result: rest.result ?? (met ? 'met' : 'not met') }; });
-    set.run(JSON.stringify(o), s.run, s.id);
-  }
+  for (const { run, id, o } of old()) set.run(JSON.stringify(o), run, id);
   db.exec(ABORT('steps_run_open_update', 'UPDATE', 'steps', RUN_ENDED, STEP_OPEN));
-  db.prepare(`INSERT OR IGNORE INTO meta (key,value) VALUES ('verdicts','result')`).run();
   db.exec('COMMIT');
 }
 
