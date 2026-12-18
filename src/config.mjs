@@ -8,7 +8,7 @@ import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
 import { REPORT_RUNBOOK, REPORT_INDEX } from './report.mjs';
-import { POSTHOG_RUNBOOK } from './posthog-watch.mjs';
+import { POSTHOG_RUNBOOK, GROUP_INDEX } from './posthog-watch.mjs';
 
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
 
@@ -54,7 +54,11 @@ export function loadConfig(file, { job = false } = {}) {
   const cfg = assertValid('config', JSON.parse(text));
   const runbooks = readDir(join(base, cfg.runbooks ?? 'runbooks'), 'runbook', job);
   if (!runbooks[FILING_RUNBOOK.id]) runbooks[FILING_RUNBOOK.id] = structuredClone(FILING_RUNBOOK); // the filing-only run of an outcome with picks waiting (src/filing.mjs)
-  if (!runbooks[POSTHOG_RUNBOOK.id]) runbooks[POSTHOG_RUNBOOK.id] = structuredClone(POSTHOG_RUNBOOK); // the PostHog watcher's look (src/posthog-watch.mjs)
+  // The PostHog watcher's look (src/posthog-watch.mjs); its group step reads the config's index/group.md, else the engine's own copy.
+  if (!runbooks[POSTHOG_RUNBOOK.id]) {
+    const rb = runbooks[POSTHOG_RUNBOOK.id] = structuredClone(POSTHOG_RUNBOOK), own = join(base, GROUP_INDEX);
+    rb.steps.find(s => s.kind === 'agent').index = existsSync(own) ? own : fileURLToPath(new URL(`../template/${GROUP_INDEX}`, import.meta.url));
+  }
   // The done report of a closed outcome (src/report.mjs): the config's index/report.md, else the engine's own copy.
   if (!runbooks[REPORT_RUNBOOK.id]) {
     const rb = runbooks[REPORT_RUNBOOK.id] = structuredClone(REPORT_RUNBOOK), own = join(base, REPORT_INDEX);
