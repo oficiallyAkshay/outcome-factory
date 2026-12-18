@@ -1,0 +1,1 @@
+A Done-when line's After row now names its parent lines as a checked set: a set of rows that makes a cycle is refused with the reason, and `GET /api/outcomes/:id/lines` gives the tree of lines with each line's parents and children.

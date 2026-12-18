@@ -24,6 +24,7 @@ import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
 import { chat } from './chat.mjs';
 import { lineRow } from './db.mjs';
+import { lineTree } from './proof.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
@@ -641,6 +642,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], configFile = 
     { method: 'POST', path: '/api/roles/:role', handler: async ({ params, req, res, signal }) => {
       if (!configFile) throw httpError(409, 'no config file');
       json(res, 200, await choose(tools, configFile, params.role, (await body(req)).tool ?? null, { signal }));
+    } },
+    // The tree of an outcome's Done-when lines: each line with its parents (the lines its After row names) and its children.
+    { method: 'GET', path: '/api/outcomes/:id/lines', handler: ({ params, res }) => {
+      const lines = db.lines(params.id);
+      if (!db.ticket(params.id) && !lines.length) throw httpError(404, 'no outcome');
+      json(res, 200, lineTree(lines));
     } },
     { method: 'GET', path: '/api/metrics', handler: ({ url, res }) => {
       const ticket = url.searchParams.get('ticket');
