@@ -13,14 +13,18 @@
 //   Fix outcome: <id>
 //   Look every: <n> hours           (or minutes; 4 hours when not given)
 import { readFileSync } from 'node:fs';
+import { regroupOnce, groupContext } from './watch.mjs';
 
 export const PLAN = JSON.parse(readFileSync(new URL('./posthog-watch.json', import.meta.url), 'utf8'));
 export const JOB = 'posthog-watch';
-// The runbook of a PostHog watcher, built into the engine: one look, then the outcome review's own apply step, which keeps the
-// findings, names the fix outcome and sets the next look.
+// The runbook of a PostHog watcher, built into the engine: one look; when it found new reports, an agent groups them by root
+// problem with the open finding questions and fix tickets (no new report, no agent run); then the outcome review's own apply step,
+// which keeps the findings, names the fix outcome, asks one question per group and sets the next look.
+export const GROUP_INDEX = 'index/group.md';
 export const POSTHOG_RUNBOOK = { id: JOB, description: 'Look at PostHog on a timer and turn each fault into a finding of the watch.',
   steps: [
     { id: 'look', label: 'Reading the faults in PostHog', kind: 'code', run: 'posthog.look', retries: 2 },
+    { id: 'group', label: 'Grouping the new reports by root problem', kind: 'agent', index: GROUP_INDEX, when: 'watch.fresh', retries: 1 },
     { id: 'apply', label: 'Keeping the findings', kind: 'code', run: 'outcome.apply' }] };
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
@@ -221,9 +225,11 @@ export async function posthogLook({ db, ticket, step = {}, adapters = {}, fetchF
   const seen = findingsOf(faults, usage, { now, plan: { ...PLAN, days } });
   const lines = db.lines(ticket.id);
   if (!lines.length) throw fatal('the watcher has no Done-when line to wait on');
+  // The questions open from before grouping close first, so their findings count as new reports to group.
+  regroupOnce(db, ticket.id, adapters.tracker?.name);
   const real = faults.filter(r => !isTest(r.is_test)).length;
   const value = `${seen.length} finding${seen.length === 1 ? '' : 's'}; ${real} real fault report${real === 1 ? '' : 's'} in ${days} days`;
   return { status: 'done', verdict: 'wait', result: `Looked at PostHog: ${value}.`, ...(w.fixOutcome ? { fixOutcome: w.fixOutcome } : {}),
     lines: lines.map(l => ({ line: l.line, result: 'wait', next: w.lookMinutes, value, method: `PostHog engine_fault, app_fault and usage events of the last ${days} days, grouped by the triage plan; test events add no impact` })),
-    seen };
+    seen, ...groupContext(db, ticket.id, seen) };
 }

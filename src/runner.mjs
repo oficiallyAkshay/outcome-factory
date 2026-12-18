@@ -122,6 +122,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       prior = db.step(run, sid);
     }
     const ctx = { db, run, ticket, outputs, key: `${run}/${sid}`, step: { ...step.with, ...step } };
+    // An agent step with `when` starts its agent only when that code check says yes; else it is done with nothing to give.
+    if (step.when) {
+      const go = code[step.when];
+      if (!go) throw new Error(`no code step: ${step.when}`);
+      if (!(await go(ctx))) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
+    }
     if (step.kind === 'wait') {
       const check = waits[step.until] ?? (() => { throw new Error(`no wait check: ${step.until}`); });
       let met;

@@ -17,7 +17,7 @@ import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW
 import { reportData, saveAgentReport } from './report.mjs';
 import { posthogLook } from './posthog-watch.mjs';
 import { proofFaults, proveLines, clearFaults, lineStates } from './proof-watch.mjs';
-import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, SCREEN, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, regroupOnce, putGroups, SCREEN, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -162,6 +162,8 @@ export function builtins(adapters, rules = {}) {
       .catch(e => { throw e?.reask ? e : Object.assign(e instanceof Error ? e : new Error(String(e)), { reask: reviewRedo(e) }); }),
     // The PostHog watcher's look (src/posthog-watch.mjs): its answer is an outcome review that waits, read by outcome.apply.
     'posthog.look': ({ db, ticket, step }) => posthogLook({ db, ticket, step, adapters, fetchFn: adapters.fetch }),
+    // A grouping look starts its agent only when the look found new reports (src/watch.mjs groupContext).
+    'watch.fresh': ({ outputs }) => Object.values(outputs).some(v => Array.isArray(v?.fresh) && v.fresh.length > 0),
     'github.release': async ({ ticket, step }) => hub(ticket).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
   const waits = {
@@ -312,6 +314,10 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (!only) {
     let due = [];
     const reverts = [];
+    // The finding questions open from before the watch grouped by root problem close once, and their findings are grouped again.
+    if (Array.isArray(r.seen)) regroupOnce(db, ticket.id, adapters.tracker?.name);
+    // A grouping look's groups (the PostHog watcher's group step), put on the findings they name once this look's are kept.
+    const groups = Object.values(outputs).flatMap(v => (Array.isArray(v?.groups) ? v.groups : []));
     // The fix tickets this watch filed, read first: a stopped one sets its finding back to new, with the reason (src/watch.mjs).
     const why = await readFixes(db, ticket.id, adapters);
     // A fixed finding that names its merge commit names the version once a release holds it, before this look's findings are kept;
@@ -331,6 +337,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       }
       if (r.fixOutcome) nameFixOutcome(db, ticket.id, r.fixOutcome.trim());
       if (Array.isArray(r.seen) && r.seen.length) due = recordFindings(db, ticket.id, r.seen, { reverts });
+      if (groups.length) putGroups(db, ticket.id, groups);
       if (part) judged = judged.filter(l => part.has(l.line));
       const open = judged.filter(l => l.state !== 'met' && l.state !== 'wait').map(l => l.line);
       if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);

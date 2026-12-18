@@ -155,6 +155,7 @@ says `kind: "gate"`.
 | `kind` | `code` (a built-in call), `agent` (an agent run from an index file), `wait` (until a condition is true), `workflow` (another runbook). |
 | `run` | For `code`: the call, such as `github.pr.open`, `github.pr.arm`, `tracker.comment`. |
 | `index` | For `agent`: the index file, relative to this folder. `doctor` fails when it is missing. |
+| `when` | For `agent`: the id of a built-in check, such as `watch.fresh`. The agent starts only when the check says yes; else the step is done with nothing to give. |
 | `until` | For `wait`: the condition, such as `github.pr.merged`. |
 | `workflow` | For `workflow`: the runbook id to run. |
 | `retries` | How many times to run the step again when it fails. |
