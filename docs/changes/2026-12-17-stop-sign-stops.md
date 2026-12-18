@@ -1,0 +1,1 @@
+A blocker or a stop sign on an outcome now stops each run under it, at any depth, in about one tenth of a second after the event that adds it, not 15 to 16 seconds. The job sees the engine's stop signal at once and ends the agent its step started. The freed slot goes to the next ready ticket in the lane. The stopped step is no longer asked about as a failure.

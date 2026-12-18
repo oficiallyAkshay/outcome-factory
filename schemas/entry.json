@@ -15,6 +15,7 @@
   "made":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},
   "released":{"type":"object","additionalProperties":false,"required":["blocker","ticket"],"properties":{"blocker":{"type":"string"},"ticket":{"type":"string"}}},
   "ticked":{"type":"object","additionalProperties":false,"required":["line"],"properties":{"line":{"type":"integer"}}},
+  "stopped":{"type":"object","additionalProperties":false,"required":["run","reason","on"],"properties":{"run":{"type":"string"},"reason":{"enum":["blocker","outcome","sign","pause"]},"on":{"type":"array","items":{"type":"string"}},"outcome":{"type":"string"}}},
   "ci":{"type":"object","additionalProperties":false,"required":["run","pr","head"],"properties":{"run":{"type":"string"},"pr":{"type":"integer"},"head":{"type":"string"},"minutes":{"type":["number","null"]},"cost":{"type":["number","null"]}}}},
  "properties":{
  "ticket":{"$ref":"ticket#/$defs/id"},

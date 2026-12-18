@@ -1,0 +1,1 @@
+An agent's RESULT line of the wrong shape (no line, a line that does not parse, or a field the schema refuses) goes back to the same agent session with the reason, up to two times, and the agent sends the line again with no work redone. Only a repeat asks the owner, on the ticket's own question: a shape fault never waits on another ticket's question.

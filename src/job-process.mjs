@@ -14,7 +14,9 @@ const { values: o } = parseArgs({ options: {
   db: { type: 'string' }, run: { type: 'string' }, engine: { type: 'string' }, config: { type: 'string' }, ttl: { type: 'string' }, 'kill-grace': { type: 'string' } } });
 
 let stopping = false;
-process.on('SIGTERM', () => { stopping = true; });
+// A SIGTERM from the engine is either a shutdown (the step finishes) or a cancel: the job looks at its run at once, since the engine's
+// own write of the cancel does not touch the wake file (live 2026-12-15: a withdraw took 16 s, waiting on the late kill).
+process.on('SIGTERM', () => { stopping = true; check(); });
 process.on('SIGINT', () => { stopping = true; });
 
 // A job can outlive the engine that started it (an update restart hands it over). Then nothing reads its output:
@@ -34,7 +36,7 @@ const killAgents = () => {
 // touches it), so a cancel is seen at once. A slow poll stays as a safety net for a lost notification. The job does
 // not listen through db.on: a listening handle stops touching the wake file, and the engine must see this job's writes.
 let watch, fileWatch, cancelSeen = false;
-const check = () => {
+function check() {
   if (cancelSeen) return;
   try {
     if (db.run(o.run)?.state === 'cancelling') {
@@ -46,7 +48,7 @@ const check = () => {
       hard.unref();
     }
   } catch {}
-};
+}
 const poll = () => { check(); if (!cancelSeen) { watch = setTimeout(poll, 30_000); watch.unref(); } };
 try { fileWatch = watchFile(`${o.db}.wake`, check); fileWatch.unref(); } catch {}
 watch = setTimeout(poll, 1000);
