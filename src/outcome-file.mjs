@@ -20,7 +20,13 @@ const text = x => String(x ?? '').trim();
 // A Done-when line is a short title, and may carry one sentence of detail after a line break ("Site matches main\nThe live
 // site serves the files main has."): the title is the item, the detail its indented row (src/stage.mjs reads it as the description).
 export const lineTitle = l => text(l).split('\n')[0].trim();
-const lineRows = l => { const [t, ...d] = text(l).split('\n'); const det = d.map(x => x.trim()).filter(Boolean).join(' '); return det ? [`- ${t.trim()}`, `      ${det}`] : [`- ${t.trim()}`]; };
+// A Proof or After row (src/proof.mjs) keeps its own row, so it still starts its line.
+const ROW = /^(Proof|After):/i;
+const lineRows = l => {
+  const [t, ...d] = text(l).split('\n'), rows = d.map(x => x.trim()).filter(Boolean);
+  const det = rows.filter(x => !ROW.test(x)).join(' ');
+  return [`- ${t.trim()}`, ...(det ? [det] : []), ...rows.filter(x => ROW.test(x))].map((x, i) => (i ? `      ${x}` : x));
+};
 export const doneSection = lines => `## Done when\n${(lines?.length ? lines : [FALLBACK_DONE]).flatMap(lineRows).join('\n')}\n`;
 
 // A head's text: the goal in words, then its Done-when lines. The work is in the children.
