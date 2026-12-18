@@ -1,0 +1,1 @@
+API 0.9.17 (was 0.9.16). Each accepted write or delete of a card, frame or note in a work stream's layout now sends a `layout` event on `GET /api/stream` that names the work stream, so an open app shows the new layout with no reload. A refused write sends none.

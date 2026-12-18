@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.9.16",
+    "version": "0.9.17",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -3360,7 +3360,7 @@
     "/api/stream": {
       "get": {
         "summary": "Server-Sent Events: ticket, run, step, entry, outcome and line changes.",
-        "description": "Each message has `event:` ticket, run, step, entry, outcome or line, `id:` the row's change number and `data:` the changed row as JSON (an `outcome` row sends its stored sort key as `sort_key`, never `order`, which is the lane position); a `board` signal follows a ticket, run, outcome or line change, or an entry of kind question, answer or finding (reload the ticket list). A `config` event (`{ change }`, then `board`) follows a settings or lane write or a config reload (pause, lane layout or mode): reload config, lanes and stats; it is not replayed. Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database, or one more than 5000 changed rows behind, sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds.",
+        "description": "Each message has `event:` ticket, run, step, entry, outcome or line, `id:` the row's change number and `data:` the changed row as JSON (an `outcome` row sends its stored sort key as `sort_key`, never `order`, which is the lane position); a `board` signal follows a ticket, run, outcome or line change, or an entry of kind question, answer or finding (reload the ticket list). A `config` event (`{ change }`, then `board`) follows a settings or lane write or a config reload (pause, lane layout or mode): reload config, lanes and stats; it is not replayed. A `layout` event (`{ change, stream }`) follows each accepted layout write or delete of that work stream: reload its layout; a refused write sends none, and it is not replayed. Send `Last-Event-ID` (or `?since=`) to replay every change after that number first; a number newer than the database, or one more than 5000 changed rows behind, sends a `reset` event; a non-numeric one is a 400. Without either, only changes after the connection opens are sent. A `: beat` comment comes every 15 seconds.",
         "parameters": [{ "name": "since", "in": "query", "required": false, "description": "A change number: replay the changes after it, then go live.", "schema": { "type": "integer", "minimum": 0 } }],
         "responses": {
           "200": {
