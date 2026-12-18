@@ -97,11 +97,10 @@ test('a changed Proof row clears the count; the same row synced again keeps it',
   assert.equal(db.lines('G')[0].proof.window.count, 5);
 });
 
-test('a look sends readings back that are not a list of dated readings', () => {
+test('the review shape check leaves readings to the proof check, which sends them back once and then marks a fault', () => {
   const line = readings => shapeFaults({ lines: [{ line: 1, result: 'met', readings }] });
-  assert.deepEqual(line([{ value: 0, made: T0 }, { value: 1, made: '2026-12-01T09:00:00Z' }, { unread: true }]), []);
-  assert.match(line([{ value: 0 }])[0], /time its proof was made/);
-  assert.match(line('0')[0], /readings/);
+  assert.deepEqual(line([{ value: 0 }]), [], 'readings faults are in tests/proof-loud.test.mjs');
+  assert.deepEqual(line('0'), []);
 });
 
 test('a look that returns readings for a line stores each one as a sample', async () => {

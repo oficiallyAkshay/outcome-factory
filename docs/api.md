@@ -107,6 +107,11 @@ both are null with no row, and on a record written before the fields until the n
 proven line as `lines: [{ line, readings: [{ value, made, source }] }]`, or `{ unread: true, reason }` for a source it cannot read; each is
 kept as one `sample` entry on the outcome, dated by `made` (the time the proof was made), and a reading given again is kept once. A
 changed Proof row clears the line's samples.
+After each look and on each engine tick, a proven line carries `mark` (src/proof-watch.mjs): `{ state, count, needed, reason, since, from }`,
+its proof state from src/proof.mjs, when counting began, and the reading its count restarted after. A failed reading files one fix
+ticket under the line and the count starts again; a line late past its time plus 30 minutes is marked late and asks the owner once
+for each gap (Keep watching or Stop watching; a reading closes it). A Proof row or readings the engine cannot read send the review
+back once with the reason; after that one alarm shows the fault, the readings are not kept, and the mark stays as it was.
 
 The After rows of an outcome are checked as a set when its text is read: a row that closes a cycle (`a` after `b` after `a`, a line
 after itself) is stored as `after: { reason }` on each line it holds, such as
