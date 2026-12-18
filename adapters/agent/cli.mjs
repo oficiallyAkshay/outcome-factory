@@ -67,6 +67,9 @@ async function relocateClaude() {
 export const RESULT_RESENDS = 2;
 export const resendPrompt = why => `The engine refused your RESULT line and saved nothing: ${String(why).slice(0, 2000)}. Do not redo any work. ` +
   'Send the whole RESULT line again, as one line, with every field it had and this fixed. "result" is always a text.';
+// What a resumed session reads when the engine refused its answer for any other reason (a question, a review, a filing plan).
+export const sendBackPrompt = told => 'The engine refused your answer and saved nothing. Do not redo any work. Fix only what it names, ' +
+  `then end with the whole RESULT line again.\n${told.map(t => `- ${t}`).join('\n')}`;
 
 // The typed api_error names of a lost login: "no_credential", "token_revoked", "authentication_error". Not "max_tokens".
 const LOST_API_ERROR = /credential|auth|login|(^|_)token(_|$)/i;
@@ -126,7 +129,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     limitMs,
     // A code step's own vault read (the PostHog watcher): the same guard as an agent step's `secrets`, and the values are masked.
     secrets: list => secretEnv(list, { vaults: cfg.secretVaults ?? [], reader: secretReader }),
-    async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], lessons = [], merges = [], signal }) {
+    async run({ db, run: runId, runbook, step = {}, index, ticket, outputs, instructions = [], resume, lessons = [], merges = [], signal }) {
       const dir = wt && runId ? await wt.open(runId, ticket?.id) : undefined;
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches. Only this session's git sees it.
       const guard = dir ? await pushGuard(dir, { ...pushRules, remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)) }) : null;
@@ -149,7 +152,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const secrets = await secretEnv(step.secrets, { vaults: cfg.secretVaults ?? [], reader: secretReader });
       return env(async (vars, account) => {
         const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...secrets }, account, signal, onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); } catch {} } : undefined };
-        let said = await call(prompt, opts), r, proof;
+        // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
+        // that is gone (another account, a cleaned folder) never starts, and the step starts fresh with the whole prompt.
+        let said = resume && spec.resume ? await call(sendBackPrompt(instructions), { ...opts, resume }) : null, r, proof;
+        if (!said || (said.stream?.isError && said.stream.turns === 0)) said = await call(prompt, opts);
         // A RESULT line of the wrong shape goes back to the same agent session with the reason, so the agent sends it again with
         // nothing redone (OSS-2709 lost a finished 2-hour run to one, 2026-12-17). Only a repeat after RESULT_RESENDS reaches the owner.
         for (let resends = 0; ; resends++) {

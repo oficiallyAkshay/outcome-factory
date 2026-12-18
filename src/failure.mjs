@@ -48,11 +48,12 @@ function sameBreak(db, ticket, fault) {
 // Ask about the failure of step `sid`: the step waits on the question, or on the open question of the same break on another
 // ticket. Returns the waiting result. The check for that question and the new question are one transaction, so three runs
 // that break at once make one question.
-export async function askFailure(db, { ticket, run, sid, error, kind, class: cls, failed }, adapters = {}, rules = {}) {
-  const failure = { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : { fault: faultOf(error) }) };
+export async function askFailure(db, { ticket, run, sid, error, kind, class: cls, failed, shape }, adapters = {}, rules = {}) {
+  const failure = { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : { fault: faultOf(error) }), ...(shape ? { shape: true } : {}) };
   const made = db.tx(() => {
-    // A RESULT line of the wrong shape is this agent's own slip, already sent back to it: it never waits on another ticket's question.
-    const joins = failed || isShapeFault(failure.error) ? null : sameBreak(db, ticket, failure.fault);
+    // An answer of the wrong shape (a RESULT line, a question, a review) is this agent's own slip, already sent back to it: it never
+    // waits on another ticket's question.
+    const joins = failed || shape || isShapeFault(failure.error) ? null : sameBreak(db, ticket, failure.fault);
     if (joins) { db.setStep(run, sid, 'waiting', { failure, joins }); return { joins }; }
     const round = ask(db, ticket, { classes: rules.classes, ...failureQuestion(failure) });
     // He answered this failure on this state: the step holds with no question until an agent round or another change (the store).
