@@ -180,7 +180,7 @@ test('the v0.32.0 release from the v0.31.0 feed and app notes 144 and 147 fits t
 });
 
 test('every rewrite matches an entry of a published feed or a recorded app note, so none is a dead key', () => {
-  const lines = [...published.entries.map(e => `${e.version} ${e.line}`), ...published31.entries.map(e => `${e.version} ${e.sentence}`),
+  const lines = [...published.entries.map(e => `${e.version} ${e.line}`), ...[published31, published374].flatMap(f => f.entries.map(e => `${e.version} ${e.sentence}`)),
     ...[[144, frames], [147, whatsNew], [151, undo]].map(([n, a]) => `app ${n} ${a.message.split('\n')[0].slice('Note: '.length)}`)];
   for (const r of REWRITES) assert.ok(lines.includes(`${r.app === undefined ? r.version : `app ${r.app}`} ${r.line}`), `${r.version ?? r.app} "${r.line}"`);
   const again = buildRelease({ repo: 'o/r', version: '0.29.6', date: '2026-12-13', feed: next }).feed;
@@ -275,6 +275,8 @@ test('the 0.32.0 release gives every kept note from 0.12.0 on, app notes 144 and
 // The release after v0.32.1: its published feed already holds the rewritten title and sentence of each note, so a rewrite
 // keyed only by the old line never applied again, and pull request 287's pictures, steps and drops did not reach the feed.
 const published321 = JSON.parse(read('tests/fixtures/notes-v0.32.1.json'));
+// The feed published with v0.37.4, which carries the 0.32.0 text size note from the app (pull request 149) as it was recorded.
+const published374 = JSON.parse(read('tests/fixtures/notes-v0.37.4.json'));
 
 test('the release after v0.32.1 applies each rewrite to a note already rewritten: its picture and steps go in, and its drop cuts it', () => {
   const r = buildRelease({ repo: 'o/r', version: '0.32.2', date: '2026-12-13', feed: published321, exists: existsSync });

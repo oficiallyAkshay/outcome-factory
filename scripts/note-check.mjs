@@ -34,12 +34,16 @@ export function benchmarks() {
     .map(n => ({ ...n, svg: read(`docs/design/illustrations/${n.picture}`), benchmark: true }));
 }
 
-// The actions the app's walkthrough reports, and the first words of a step that asks for one.
+// The actions the app's walkthrough reports, the words of a step that asks for one, and the key combinations that do.
 export function appActions() {
   return JSON.parse(read('docs/design/app-actions.json'));
 }
-// True when a step's text asks the user to do something: its first word is one of the asks.
-export const asks = (text, { asks: words } = appActions()) => words.includes(String(text ?? '').trim().split(/[\s,.:;!]+/)[0].toLowerCase());
+// True when a step's text asks the user to do something: one of the asks anywhere in it, as a whole word or phrase in any
+// case ("Hover a card and pick S", "then Tap Send", "Turn on"), or a key combination (Cmd+Z, Cmd-drag, ⌘Z).
+export const asks = (text, { asks: words, keys } = appActions()) => {
+  const t = String(text ?? '');
+  return words.some(w => new RegExp(`(?<![\\p{L}])${w.split(/\s+/).join('\\s+')}(?![\\p{L}])`, 'iu').test(t)) || new RegExp(keys, 'iu').test(t);
+};
 
 // A picture's faults that its bytes show: not an svg at all (a raster or a recording under an .svg name), or an svg that
 // holds a raster, a recording or a script.
