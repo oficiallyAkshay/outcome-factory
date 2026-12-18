@@ -4,7 +4,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
-import { keep, pictured, unpictured, stitched, ASK_AGAIN, ASK_SPLIT } from './pictures.mjs';
+import { keep, pictured, unpictured, stitched, doubtful, dropCode, ASK_AGAIN, ASK_SHOWS, ASK_SPLIT } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK } from './picks.mjs';
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
@@ -366,11 +366,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `picked-before:${run}:${sid}`, body: { text: `No new pick: you already picked on ${had.ticket} (${had.said}). ${found.length} listed again: ${found.map(f => f.title || f.key).join('; ')}`.slice(0, 1500) } });
           if (readOnly && out && typeof out === 'object') out = { ...out, noChange: true };
         } else if (found.length && (required || readOnly || before || await pickGated(adapters, ticket, runbook, gatedBy))) {
-          const dir = found.some(f => f.image) ? await dirOf() : null;
-          found = found.map(f => pictured(db, dir, f));
+          // No picture of code reaches the owner (src/pictures.mjs, dropCode): one in doubt goes back with the pictures asked for.
+          const doubt = doubtful(found), clean = dropCode(found);
+          const gone = new Set(clean.dropped.map(d => basename(String(d))));
+          shots = shots.filter(s => !gone.has(s.name));
+          const dir = clean.list.some(f => f.image) ? await dirOf() : null;
+          found = clean.list.map(f => pictured(db, dir, f));
           const bare = unpictured(found);
-          if (bare.length && refuse(heldKey,
-            `${ASK_AGAIN(bare.map(f => f.title || f.key))} Your list was: ${JSON.stringify(found.map(({ picture, image, text, plain, ...f }) => ({ ...f, problem: plain ?? text }))).slice(0, 8000)}`,
+          if ((bare.length || doubt.length) && refuse(heldKey,
+            `${[doubt.length && ASK_SHOWS(doubt.map(f => f.title || f.key)), bare.length && ASK_AGAIN(bare.map(f => f.title || f.key))].filter(Boolean).join(' ')} Your list was: ${JSON.stringify(found.map(({ picture, image, text, plain, ...f }) => ({ ...f, problem: plain ?? text }))).slice(0, 8000)}`,
             { note: JSON.stringify({ found, out: { status: 'done', result: String(out?.result ?? '').slice(0, 4000) }, shots }) })) continue;
           return await askPicks(found, out, shots);
         }
@@ -427,11 +431,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // A choice may carry several labeled screens in `images`, each drawn the same way, in order.
           const dir = (q.choices ?? []).some(c => c?.image || c?.images?.length) ? await dirOf() : null;
           const given = q.choices ?? [];
+          // No picture of code reaches the owner (src/pictures.mjs, dropCode): it leaves the choice and the attached files.
+          const typed = given.map(c => (typeof c === 'string' ? { label: c } : c));
+          const doubt = step.kind === 'agent' ? doubtful(typed) : [], clean = dropCode(typed);
+          const gone = new Set(clean.dropped.map(d => basename(String(d))));
           const names = attached.map(a => a.name);
-          const shown = given.map(c => (typeof c === 'string' ? { label: c } : c)).map(c => pictured(db, dir, c, names));
+          const shown = clean.list.map(c => pictured(db, dir, c, names));
           // A plain word stays a plain word: the choice rules let a "Yes" / "No" pair go without descriptions.
           q.choices = shown.map((c, i) => (typeof given[i] === 'string' ? given[i] : { label: c.label, ...(c.description ? { description: c.description } : {}), ...(c.image ? { image: c.image } : {}), ...(c.images ? { images: c.images } : {}) }));
-          const attachments = [...new Map([...attached, ...shown.flatMap(c => [c.picture, ...(c.pictures ?? [])]).filter(Boolean)].map(a => [`${a.hash}:${a.name}`, a])).values()];
+          const attachments = [...new Map([...attached.filter(a => !gone.has(a.name)), ...shown.flatMap(c => [c.picture, ...(c.pictures ?? [])]).filter(Boolean)].map(a => [`${a.hash}:${a.name}`, a])).values()];
           // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
           // one retry that says what is missing; a second bare question fails the step with that reason.
           const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
@@ -465,8 +473,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (wide.length && refuse(`ask-split:${run}:${sid}`, `${ASK_SPLIT(wide)} Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(given).slice(0, 8000)}`)) continue;
           const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
           const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
-          if (loose.length || bare.length) {
-            const text = [loose.length && askAgain(q.text, loose), bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(shown.map(({ label, description }) => ({ label, description }))).slice(0, 8000)}`].filter(Boolean).join(' ');
+          if (loose.length || bare.length || doubt.length) {
+            const text = [loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${JSON.stringify(shown.map(({ label, description }) => ({ label, description }))).slice(0, 8000)}`].filter(Boolean).join(' ');
             if (refuse(`ask-pictures:${run}:${sid}:${db.entries(ticket.id, 'question').length}`, text)) continue;
           }
           // A question is a short whole title and a body: a title that is too long or is no question goes back once; then it is split.
