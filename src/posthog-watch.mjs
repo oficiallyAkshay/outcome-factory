@@ -8,6 +8,7 @@
 // - Derived kinds read usage events: an onboarding loop, setup left unfinished, a stall and slow runs.
 // - Measure = real events; real install-days for loop, stuck and the derived kinds (a run that stays open reports at each launch).
 //   Impact = real installs and events. A test event (is_test) makes a finding like a real one, but adds 0 to its measure and impact.
+//   The planted crash (a place in the plan's `planted`) is marked `planted` in its impact: its test events alone still ask.
 // The watcher ticket names what it reads and where it files, one line each in its text:
 //   Vault item: <vault> / <item>    (its fields "read key" and "project id"; the vault must be one the config allows)
 //   Fix outcome: <id>
@@ -167,7 +168,8 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
 
   return [...found.values()].map(f => {
     const measure = f.daily || PER_DAY.has(f.kind) ? f.units.size : f.events;
-    const impact = { installs: f.installs.size, events: f.events + (f.shown ?? 0), tests: f.tests };
+    const planted = !!f.cause && (plan.planted ?? []).some(p => p.file === f.cause.file && p.function === f.cause.function);
+    const impact = { installs: f.installs.size, events: f.events + (f.shown ?? 0), tests: f.tests, ...(planted ? { planted: true } : {}) };
     const fix = f.cause
       ? `Fix: change ${f.cause.function} in ${f.cause.file}${f.cause.connector ? ` (the ${f.cause.connector} connector)` : ''} so this ${f.kind} no longer happens there.`
       : 'Fix: no cause place is reported. Reproduce it on the owner\'s factory first; its log and database name the place to change.';
