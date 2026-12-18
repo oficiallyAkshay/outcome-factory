@@ -7,7 +7,7 @@ import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
 import { fileChild } from '../src/child.mjs';
-import { ringOf, ringText, firstRing } from '../src/router.mjs';
+import { ringOf, ringText, firstRing } from '../src/ring.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 // Two outcomes, each with two tickets; O-1 already waits on O-2.

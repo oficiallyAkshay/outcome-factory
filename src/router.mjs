@@ -149,47 +149,7 @@ function cycleOf(byId, id) {
   return null;
 }
 
-// The outcomes that would wait on each other if `waiter` were blocked by `blocker`, as { outcomes, path }, or null. Links are
-// between tickets, but a wait holds whole outcomes (owner, 2026-12-18: an outcome blocked by a second one, while a ticket under the
-// second waited on a ticket under the first, could never finish): a ticket waits for its children, and for every blocker of itself
-// and of the outcomes above it (one inside that outcome excepted, as holdReason does). The new link rings when its blocker already
-// waits, so counted, for the waiter or anything under it. Finished and cancelled tickets hold nothing and are passed over.
-export function ringOf(tickets, waiter, blocker) {
-  const byId = new Map(tickets.map(t => [t.id, t])), kids = new Map();
-  for (const t of tickets) if (t.parent) kids.set(t.parent, [...(kids.get(t.parent) ?? []), t.id]);
-  const live = id => byId.has(id) && !settled(byId.get(id));
-  const ups = id => { const out = []; for (let x = byId.get(id); x && !out.includes(x.id) && out.length < 50; x = byId.get(x.parent)) out.push(x.id); return out; };
-  const under = (id, a) => ups(id).includes(a);
-  if (!live(waiter) || !live(blocker) || under(blocker, waiter)) return null;
-  const waits = id => [...(kids.get(id) ?? []), ...ups(id).flatMap(a => (byId.get(a).blockers ?? []).filter(b => !under(b, a)))].filter(live);
-  const prev = new Map([[blocker, null]]);
-  for (const q = [blocker]; q.length;) {
-    const v = q.shift();
-    if (under(v, waiter)) {
-      const path = [];
-      for (let x = v; x !== null; x = prev.get(x)) path.unshift(x);
-      const outcomes = [...new Set([waiter, ...path].map(id => (kids.has(id) ? id : byId.get(id).parent ?? id)))];
-      return { outcomes, path: [waiter, ...path] };
-    }
-    for (const b of waits(v)) if (!prev.has(b)) { prev.set(b, v); q.push(b); }
-  }
-  return null;
-}
-export const ringText = ({ outcomes: o }) => (o.length === 1 ? `${o[0]} would wait on itself`
-  : `${o.slice(0, -1).join(', ')} and ${o.at(-1)} would wait on each other`);
-
-// The first link of the board that closes a ring of outcomes, as { waiter, blocker, outcomes, path }, or null.
-export function firstRing(tickets) {
-  const open = new Set(tickets.filter(t => !settled(t)).map(t => t.id));
-  for (const t of tickets) for (const b of open.has(t.id) ? t.blockers ?? [] : []) {
-    if (!open.has(b)) continue;
-    const ring = ringOf(tickets.map(x => (x.id === t.id ? { ...x, blockers: x.blockers.filter(y => y !== b) } : x)), t.id, b);
-    if (ring) return { waiter: t.id, blocker: b, ...ring };
-  }
-  return null;
-}
-
-export const UNPLACED_TITLE =/^\s*(parent:\s*)?unplaced work\b/i;
+export const UNPLACED_TITLE = /^\s*(parent:\s*)?unplaced work\b/i;
 export const UNPLACED_WHY = 'Unplaced: place it under an outcome to run';
 export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
 export const settled = t => ['done', 'stopped'].includes(t.stage);

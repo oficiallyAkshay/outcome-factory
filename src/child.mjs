@@ -1,7 +1,7 @@
 // One way to file a child ticket, for a review that wants more work and for a workflow that files tickets.
 import { privateWords, screenText } from './screen.mjs';
 import { cleared } from './questions.mjs';
-import { ringOf, ringText } from './router.mjs';
+import { ringOf, ringText } from './ring.mjs';
 import { asksOwner } from './roles.mjs';
 import { approvedPlan, followsLine } from './documents.mjs';
 import { titleKeys, withKey } from './stage.mjs';
@@ -49,7 +49,7 @@ export async function fileChild(db, adapters, parent, spec) {
   const line = Number.isInteger(t.line) && t.line >= 1 ? t.line : null;
   const lineKey = line && !titleKeys(t.title).length ? db.lines(parent).find(l => l.line === line)?.key : null;
   if (lineKey) t.title = withKey(t.title, lineKey);
-  // A link that would make outcomes wait on each other is left out, and the new ticket says why (src/router.mjs ringOf).
+  // A link that would make outcomes wait on each other is left out, and the new ticket says why (src/ring.mjs ringOf).
   const rings = [];
   if (t.blockers?.length) {
     let all = [...db.tickets(), { id: '\0new', parent: place, blockers: [], stage: 'new' }];
