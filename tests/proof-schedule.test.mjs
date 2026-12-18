@@ -35,7 +35,7 @@ test('a weekly Clock line gets its next look 7 days plus the grace time ahead, p
   await pass();
   assert.equal(reviews(), 1);
   assert.equal(db.lines('G')[0].next, T0 + 7 * DAY + GRACE_MS);
-  assert.equal(c.nextDue(), 7 * DAY + GRACE_MS, 'the timer is armed for the schedule, not for the 60 minutes the review gave');
+  assert.equal(c.nextDue(), 7 * DAY + GRACE_MS - 2 * 60_000, 'the timer is armed for the schedule (less the two minutes a look may start early), not for the 60 minutes the review gave');
 });
 
 test('a daily Clock line looks at the next 09:00 plus the grace time', async () => {

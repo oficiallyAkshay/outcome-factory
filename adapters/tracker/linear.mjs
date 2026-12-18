@@ -200,6 +200,7 @@ export function linear({
     // The issue's description replaced (a reused outcome gains new Done-when lines), or its title (a line's key put in it).
     async updateBody(issueId, body) { await gql(`mutation($i:String!,$d:String!){issueUpdate(id:$i,input:{description:$d}){success}}`, { i: issueId, d: body }); },
     async setTitle(issueId, title) { await gql(`mutation($i:String!,$t:String!){issueUpdate(id:$i,input:{title:$t}){success}}`, { i: issueId, t: title }); },
+    async deadline(issueId, at) { const iso = t => (at == null ? null : new Date(t).toISOString()); await gql(`mutation($i:String!,$b:DateTime,$s:DateTime){issueUpdate(id:$i,input:{slaBreachesAt:$b,slaStartedAt:$s}){success}}`, { i: issueId, b: iso(at), s: iso(now()) }); }, // the SLA Linear marks breached by itself
     async tick(issueId, line, text) {
       const { issue } = await gql(`query($id:String!){issue(id:$id){description}}`, { id: issueId });
       const body = tickLine(issue?.description, line, text);

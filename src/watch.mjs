@@ -518,7 +518,8 @@ function looksOf(db, id, wait, now, policy) {
 // Why an outcome's next review waits, as { text, until } (the router's hold `watch`), or null when it is due. It waits while no line is open
 // or not met, a line is at wait and no date has come, until the earliest next look or a wake event; both also need the floor since
 // the last look and a free look under the day's cap. The look at the date needs neither, and nor does a proof line's Event (owner,
-// 2026-12-18): its review starts as soon as the event reaches the engine.
+// 2026-12-18): its review starts as soon as the event reaches the engine. A look may start `watchEarly` before its next look, and the
+// next counts from its start: each gap is at most the interval while a start is less late than that (live, 2026-12-18: 0 to 17 s).
 export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   const wait = lines.filter(l => l.state === 'wait');
   if (!wait.length || lines.some(l => l.state === 'open' || l.state === 'not met')) return null;
@@ -528,9 +529,9 @@ export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   const { last, gate, next } = looksOf(db, id, wait, now, policy);
   const seen = l => { const w = l.wake ? JSON.parse(l.wake) : null; return !!w && [id, w.ticket].filter(Boolean).some(t => db.eventSeen(t, last + 1, w.events)); };
   if (wait.some(l => l.proof?.trigger?.type === 'Event' && seen(l))) return null;
-  const woke = wait.some(seen);
-  if (now >= gate && (now >= next || woke)) return null;
-  const until = Math.min(date, woke ? gate : Math.max(gate, next));
+  const woke = wait.some(seen), early = next - policy.watchEarly;
+  if (now >= gate && (now >= early || woke)) return null;
+  const until = Math.min(date, woke ? gate : Math.max(gate, early));
   return { text: `Watching until ${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC`, until };
 }
 
@@ -611,6 +612,29 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
     raised++;
   }
   return raised;
+}
+
+// The tracker's own deadline on each watched outcome (Linear: the ticket's SLA, which Linear marks breached on the board by itself), set
+// after each look to the time the next look counts as missed: a missed look shows on the board in time also while the engine is down or
+// its Mac sleeps (live, 2026-12-15: the engine's Mac slept 13 hours, and the engine's alarm came 10.7 hours late).
+// The end of the watch clears it. A ticket of another source, or a tracker with no `deadline`, is left out.
+const deadlineKey = id => `lookDeadline:${id}`;
+export async function sendDeadlines(db, tracker, policy = DEFAULT_POLICY) {
+  if (!tracker?.deadline) return 0;
+  const want = new Map(), now = db.now();
+  for (const [id, lines] of db.watched()) {
+    const t = db.ticket(id), d = t?.intent === 'open' && t.source === tracker.name && lookLate(db, id, lines, now, policy);
+    if (d) want.set(id, d.late);
+  }
+  for (const k of db.kvKeys(deadlineKey(''))) if (!want.has(k.slice(deadlineKey('').length))) want.set(k.slice(deadlineKey('').length), null);
+  let sent = 0;
+  for (const [id, late] of want) {
+    if (db.kv(deadlineKey(id)) === (late === null ? null : String(late))) continue;
+    await tracker.deadline(id, late);
+    if (late === null) db.kvDelete(deadlineKey(id)); else db.kv(deadlineKey(id), late);
+    sent++;
+  }
+  return sent;
 }
 
 // The earliest time a watcher's look counts as missed, for the controller's timer; null when none is pending.

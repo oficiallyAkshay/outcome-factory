@@ -66,14 +66,14 @@ test('a review answering wait files no work, ends its run and leaves the outcome
   assert.equal(db.entries('G', 'made').length, 0, 'a wait round writes no work, so it never counts toward the review-round cap');
 });
 
-test('the router starts the next review at the next look, and no earlier', async () => {
+test('the router starts the next review two minutes before the next look, and no earlier', async () => {
   const { clock, reviews, pass } = install([wait(60)]);
   await pass();
   assert.equal(reviews(), 1);
-  clock.now = T0 + 59 * MIN;
+  clock.now = T0 + 58 * MIN - 1;
   await pass();
   assert.equal(reviews(), 1, 'before the next look nothing runs');
-  clock.now = T0 + 60 * MIN;
+  clock.now = T0 + 58 * MIN;
   await pass(1);
   assert.equal(reviews(), 2, 'at the next look the review runs again');
 });
@@ -81,7 +81,7 @@ test('the router starts the next review at the next look, and no earlier', async
 test('the controller arms its timer for the next look', async () => {
   const { c, pass } = install([wait(60)]);
   await pass();
-  assert.equal(c.nextDue(), 60 * MIN);
+  assert.equal(c.nextDue(), 58 * MIN, 'two minutes before the next look');
 });
 
 test('a wake event starts the next look early, but not under the 15-minute floor or past 12 looks a day', async () => {
