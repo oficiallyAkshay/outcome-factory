@@ -167,3 +167,16 @@ export function tickLine(body, line, text, on = true) {
   rows[it.i] = ticked;
   return rows.join('\n');
 }
+
+// The text with `Proof: <row>` written under Done-when line `line` (from 1), after its own rows and at their indent (six spaces
+// when it has none), when that line still reads `text` and has no Proof row; else null. Nothing else in the text changes.
+export function withProofRow(body, line, text, row) {
+  const rows = String(body ?? '').split('\n');
+  const it = items(rows)[line - 1];
+  if (!it || it.text !== text || it.rows.some(r => /^Proof:/i.test(r))) return null;
+  let end = it.i + 1;
+  while (end < rows.length && /^\s+\S/.test(rows[end]) && !/^\s*[-*]\s/.test(rows[end]) && !/^\s*\d+[.)]\s/.test(rows[end])) end++;
+  const indent = end > it.i + 1 ? rows[end - 1].match(/^\s*/)[0] : '      ';
+  rows.splice(end, 0, `${indent}Proof: ${String(row).trim()}`);
+  return rows.join('\n');
+}
