@@ -39,6 +39,18 @@ export function proofFaults(r, lines, outcome) {
   return out;
 }
 
+// The state of each proof line of an outcome whose Proof row reads, by line number: lineState of its counted samples (those after the
+// reading its count restarted after), the engine's decision a review's line result never moves.
+export function lineStates(db, outcome, now = db.now()) {
+  const out = new Map();
+  for (const l of db.lines(outcome)) {
+    if (!l.proof || l.proof.reason) continue;
+    const from = l.mark?.from ?? null;
+    out.set(l.line, lineState(l.proof, db.samples(outcome, l.line).filter(x => from == null || x.made > from), now, { since: from ?? l.mark?.since ?? now }));
+  }
+  return out;
+}
+
 // Each proof line of an outcome, after its readings are kept (a look) and on the engine's tick: its mark, a fix ticket for a reading
 // that failed, and the late question. Lines in `skip` (their answer could not be read) keep their mark. resumed: when the engine last
 // came out of a pause.
