@@ -101,7 +101,7 @@ export function readAfter(text) {
 // An unread sample (or one with no number) is a missing reading: it counts toward late, never toward failed. A Clock line is late
 // when no read sample came within its period plus grace; an Event line is late when its newest sample is unread. Met stays met.
 export const STATES = ['needs proof', 'checking', 'met', 'failed', 'late'];
-const GRACE_MS = 30 * 60_000;
+export const GRACE_MS = 30 * 60_000;
 const TEST = { '=': (a, b) => a === b, '!=': (a, b) => a !== b, '<': (a, b) => a < b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '>=': (a, b) => a >= b };
 
 export function lineState(spec, samples, now, { since = null, checking = false, paused = false, grace = GRACE_MS } = {}) {
@@ -140,3 +140,14 @@ export function lineState(spec, samples, now, { since = null, checking = false, 
   return { state: 'needs proof', count, needed, reason: runs ? `${of(count)} readings in a row` : 'no reading has met the target yet' };
 }
 const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+
+// The first time after `now` a Clock schedule (readProof's trigger.schedule) falls, in UTC: daily and weekly at their HH:MM, every N
+// minutes, hours or days from now.
+export function nextClock(s, now) {
+  if (!s.at) return now + s.every * MS[s.unit];
+  const [h, m] = s.at.split(':').map(Number), d = new Date(now);
+  let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h, m);
+  if (s.day) t += ((DAYS.indexOf(s.day) - new Date(t).getUTCDay() + 7) % 7) * MS.day;
+  while (t <= now) t += s.every * MS.day;
+  return t;
+}

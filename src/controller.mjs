@@ -79,6 +79,8 @@ export function createController(db, cfg) {
   const mono = cfg.mono ?? (() => performance.now());
   const clockJump = pol('clockJump');
   let lastWall = null, lastMono = null, graceUntil = 0;
+  // When the engine last came out of a pause: a look that fell due during the pause is not late (src/watch.mjs lookLate).
+  let wasPaused = paused, resumed = 0;
   const pausedUntil = () => db.capacityUntil() ?? 0;
   const gate = cfg.onGate ?? (() => {});
   db.on('change', k => { if (k === 'gate') gate(); });
@@ -436,7 +438,8 @@ export function createController(db, cfg) {
 
   async function tick() {
     if (!paused) disarmedHold.clear();
-    if (paused) { readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
+    if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
+    if (wasPaused) { wasPaused = false; resumed = db.now(); }
     readEvents();
     holdAdopted();
     withdraw();
@@ -455,7 +458,7 @@ export function createController(db, cfg) {
     if (stopping) return 0;
     if (db.now() < pausedUntil()) return 0;
     // A watcher whose look is missed, also while the engine was down (the first tick is at start), asks the owner once per gap.
-    try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy })); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
+    try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed)); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
     db.setCapacityUntil(null);
     const wall = db.now(), m = mono();
     if (lastWall != null && (wall - lastWall) - (m - lastMono) > clockJump) {
@@ -673,7 +676,7 @@ export function createController(db, cfg) {
     const watch = paused || idle ? null : watchDue(db);
     if (watch != null) at.push(watch);
     // A watcher's look that counts as missed raises its alarm on this timer (src/watch.mjs), with no event to wake the loop.
-    const missed = paused || idle ? null : missedDue(db, now, { ...DEFAULT_POLICY, ...policy });
+    const missed = paused || idle ? null : missedDue(db, now, { ...DEFAULT_POLICY, ...policy }, resumed);
     if (missed != null) at.push(missed);
     const moves = mover();
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {

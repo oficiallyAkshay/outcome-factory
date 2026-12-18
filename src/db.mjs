@@ -540,7 +540,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       for (const l of st(`SELECT outcome, ${LINE_COLS} FROM lines WHERE outcome IN (SELECT outcome FROM lines WHERE state='wait') ORDER BY outcome, line`).all()) {
         const { outcome, ...line } = l;
         if (!out.has(outcome)) out.set(outcome, []);
-        out.get(outcome).push(line);
+        out.get(outcome).push(lineRow(line));
       }
       return out;
     },
