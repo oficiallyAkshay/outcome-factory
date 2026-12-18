@@ -124,3 +124,58 @@ test('a look pick whose words are not settled, or a follow-up with words, still 
   lookPick(plain, 'P', { words: null, follow: null });
   assert.deepEqual(reviewYes(plain, 'P')?.picked, ['B']);
 });
+
+// OSS-2390 (2026-12-18): he picked pictured looks, the checks could not start, a money question about the Actions budget was
+// answered with words, the make step ran again, and the engine asked "This change is for your look. Merge it?" with no picture.
+const lookRun = async (made = []) => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'look-'));
+  for (const [f, bytes] of [['a.png', 'A'], ['b.png', 'B'], ['b2.png', 'B2']]) writeFileSync(join(dir, f), bytes);
+  const db = world();
+  const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'arm', kind: 'code', run: 'github.pr.arm' }] };
+  const looks = { blocked: true, question: { text: 'Which look should the answer box use?', choices: [{ label: 'A', description: 'The box drawn as look A.', image: 'a.png' }, { label: 'B', description: 'The box drawn as look B.', image: 'b.png' }], suggestion: 'A', evidence: ['e'] } };
+  const budget = { blocked: true, question: { text: 'Raise the GitHub Actions budget so the checks can run?', class: 'money', choices: [{ label: 'Raise the budget', description: 'The checks run again.' }, { label: 'Keep the budget', description: 'No check runs until it resets.' }], suggestion: 'Raise the budget', evidence: ['the jobs were not started'] } };
+  const queue = [looks, budget, ...made];
+  const armed = [];
+  const adapters = { tracker: local({ db }), github: { armMerge: async n => { armed.push(n); return 'armed'; } },
+    agent: { dir: async () => dir, run: async () => { const q = queue.shift(); if (q?.blocked) throw Object.assign(new Error('blocked'), structuredClone(q)); return { status: 'done', result: 'x', ...(q ?? {}) }; } } };
+  const { code, waits } = builtins(adapters);
+  const go = run => runJob(db, { run, runbook: BUILD, ticket: db.ticket('M'), code, waits, adapters });
+  db.startRun({ id: 'r', ticket: 'M', job: 'build' });
+  db.setPr('r', 169);
+  await go('r');
+  answer(db, 'M', { round: db.openQuestion('M').round, choice: 'B' });
+  await go('r');
+  answer(db, 'M', { round: db.openQuestion('M').round, choice: 'Raise the budget', text: 'ive raised the budget' });
+  return { db, go, armed };
+};
+
+test('a pick of pictured looks holds after a money question answered with words, a redo of make and a new run', async () => {
+  const { db, go, armed } = await lookRun();
+  const out = await go('r');
+  assert.equal(db.openQuestion('M'), null);
+  assert.equal(out.state, 'done');
+  assert.deepEqual(armed, [169]);
+  db.startRun({ id: 'r2', ticket: 'M', job: 'build' });
+  db.setPr('r2', 169);
+  await go('r2');
+  assert.equal(db.openQuestion('M'), null);
+  assert.deepEqual(armed, [169, 169]);
+});
+
+test('a picture of the same screen keeps the yes; a changed screen asks once, with the approved and the new picture', async () => {
+  const same = await lookRun([{ attachments: ['b.png'] }]);
+  await same.go('r');
+  assert.equal(same.db.openQuestion('M'), null);
+  assert.deepEqual(same.armed, [169]);
+  const { db, go, armed } = await lookRun([{ attachments: ['b2.png'] }]);
+  await go('r');
+  const q = db.openQuestion('M');
+  assert.equal(q?.body.approval, 'merge:M:169');
+  assert.deepEqual(q.body.attachments.map(a => a.name), ['approved-b.png', 'new-b2.png']);
+  db.moveRun('r', ['running'], 'waiting');
+  assert.equal(settleMergeAsks(db), 0, 'his earlier pick does not close the question about the new screens');
+  assert.deepEqual(armed, []);
+});

@@ -1,7 +1,7 @@
 import { resolve as resolvePath } from 'node:path';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { raise, titled as split, titleFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes } from './questions.mjs';
+import { raise, titled as split, titleFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, pickedBefore, asksWhichFixes, NEW_LOOK } from './questions.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { keep } from './pictures.mjs';
@@ -42,20 +42,43 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
   if (r?.stop && !spent) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
   if (r && !r.sent && !spent) throw sendBack(Object.assign(new Error('the owner sent the change back'), { kind: 'fatal' }), ticket.id, q.round, r, 'The merge is not approved. Change this branch and commit.');
   const yes = pickedYes(db, run, ticket.id) ?? reviewYes(db, ticket.id);
-  if (yes) {
-    const key = `pick-yes:${ticket.id}:${n}`, text = `No merge question: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes. Pull request ${n} merges.`;
-    // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
-    if (db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text } })) try { await adapters.tracker?.comment?.(ticket.id, text, key); } catch {}
-    return;
-  }
   const make = Object.values(outputs).find(o => o?.attachments?.length);
   const dir = make && (await adapters.agent?.dir?.({ run, ticket }));
-  // A redo (a merge of main) may name no picture: the newest pictures any run of this ticket kept go with the question.
-  const kept = make ? [] : db.runsOf(ticket.id).flatMap(r => db.runInputs(r.id)).filter(i => i.role === 'pictures').slice(-1).flatMap(i => JSON.parse(String(db.blob(i.hash).data)));
+  const made = db.runsOf(ticket.id).flatMap(r => db.runInputs(r.id)).filter(i => i.role === 'pictures');
+  const shots = i => JSON.parse(String(db.blob(i.hash).data));
+  const named = (list, tag) => list.map(p => ({ ...p, name: `${tag}-${p.name}` }));
+  // His yes holds while the screens are the ones he saw (owner, 2026-12-18): the pictures made since then that are not among
+  // the approved ones are the change. None: it merges. Some: one question shows them beside the approved pictures.
+  let changed = [], approved = [];
+  if (yes) {
+    const t = yes.ticket ?? ticket.id, q = db.entries(t, 'question').findLast(e => e.round === yes.round);
+    const at = db.entries(t, 'answer').find(e => e.round === yes.round)?.at ?? 0;
+    const shown = { ...q?.body, ...(db.questionView?.(t, yes.round) ?? {}) };
+    const refs = new Set((shown.choices ?? []).filter(c => yes.picked.includes(c?.label)).flatMap(c => [c.image, ...(c.images ?? []).map(x => x.image)]));
+    approved = (q?.body.attachments ?? []).filter(a => refs.has(a.hash));
+    changed = made.filter(i => i.at >= at).slice(-1).flatMap(shots).filter(p => !refs.has(p.hash));
+    if (!changed.length) {
+      const key = `pick-yes:${ticket.id}:${n}`, text = `No merge question: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes. Pull request ${n} merges.`;
+      // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
+      if (db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text } })) try { await adapters.tracker?.comment?.(ticket.id, text, key); } catch {}
+      return;
+    }
+  }
+  // A look question is never asked with no picture: a redo (a merge of main) may name none, so the newest pictures any run of
+  // this ticket kept go with it, else the pictures of its last pictured question, on the Merge it choice. With none at all, the
+  // agent is sent back once for them.
+  const kept = changed.length ? [...named(approved, 'approved'), ...named(changed, 'new')] : make ? [] : made.length ? shots(made.at(-1)) : [];
+  const earlier = make || kept.length ? [] : (db.entries(ticket.id, 'question').map(e => e.body.choices ?? []).findLast(cs => cs.some(c => c?.image || c?.images?.length)) ?? [])
+    .flatMap(c => [c.image && { label: c.label, image: c.image }, ...(c.images ?? []).map(x => ({ label: `${c.label}: ${x.label}`.slice(0, 80), image: x.image }))]).filter(Boolean);
+  const pictures = `look-pictures:${ticket.id}:${n}`;
+  if (!make && !kept.length && !earlier.length && !db.entrySeq(pictures))
+    throw Object.assign(new Error(`pull request ${n} has no picture for the owner's look`), { kind: 'fatal', ownerKey: pictures,
+      sendBack: 'This change is for the owner\'s look, and no picture of it exists. Change no code. Save a picture of each screen this change makes, one file for each screen, name each file in "attachments", and end done.' });
   throw Object.assign(new Error(`pull request ${n} waits for the owner's yes`), { blocked: true, question: { approval, class: 'brand',
-    text: 'This change is for your look. Merge it?', body: `${ticket.title ?? ticket.id}`,
-    choices: [{ label: 'Merge it', description: 'The change goes live as shown.' }, { label: 'Do not merge', description: 'With a note, the work goes back to be fixed. With no note, the run stops.' }],
-    suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [], ...(kept.length ? { attachments: kept } : {}) } });
+    text: changed.length ? NEW_LOOK : 'This change is for your look. Merge it?',
+    body: changed.length ? `${ticket.title ?? ticket.id}\nThe pictures named approved are the ones you said yes to. The pictures named new are the screens now.` : `${ticket.title ?? ticket.id}`,
+    choices: [{ label: 'Merge it', description: 'The change goes live as shown.', ...(earlier.length ? { images: earlier } : {}) }, { label: 'Do not merge', description: 'With a note, the work goes back to be fixed. With no note, the run stops.' }],
+    suggestion: 'Do not merge', evidence: [`pull request ${n}`], files: dir && !changed.length ? make.attachments.map(f => resolvePath(dir, f)) : [], ...(kept.length ? { attachments: kept } : {}) } });
 }
 
 async function changesScreen(adapters, ticket, n) {

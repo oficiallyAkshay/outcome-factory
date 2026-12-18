@@ -312,27 +312,32 @@ export const settleClosedAsks = db => db.openQuestionIds().filter(id => settleCl
 
 // ---- His pick is his yes (owner, 2026-12-09) -------------------------------------------------------------------------
 // A question that asks him, in a sentence that is a question, which changes to merge.
+// A question of a class that is not about the look (money, client data, security, release) neither holds nor settles his pick of a
+// look (owner, 2026-12-18: a money question about the Actions budget, answered with words, asked him again after he approved images).
+const aside = q => !!q?.class && !['brand', 'other'].includes(q.class);
+
 const asksMerge = text => String(text ?? '').split(/(?<=[.?!])\s+|\n+/)
   .some(s => s.trim().endsWith('?') && /\bmerg(?:e|ed|es|ing)\b/i.test(s.replace(/\b(?:no|not|never|without)\s+(?:be\s+)?merg\w*/gi, '')));
 
-// The pick that is already his yes to the merge of this run's change: { round, picked }, or null. It must be the last thing he
-// decided on the ticket: a question of this run that asked what to merge, answered with pictured choices and no other words,
-// and handed to this run's agent, with no note of his after it. Anything else asks.
+// The pick that is already his yes to the merge of this ticket's change: { round, picked }, or null. It must be the last thing he
+// decided on the ticket about it: a question that asked what to merge, answered with pictured choices and no other words, and
+// handed to an agent of the ticket, with no note of his after it. It holds across re-runs, redos and restarts (owner, 2026-12-18:
+// "It should not ask me again after ive apporved images"); a changed screen asks again (src/steps.mjs). Anything else asks.
 export function pickedYes(db, run, ticket) {
   const started = db.runsOf(ticket).find(r => r.id === run)?.started;
   const questions = db.entries(ticket, 'question');
   // An Approve of the outbound screen lets lines out; it decides nothing about the change.
   const last = db.entries(ticket, 'answer').map(a => ({ a, q: questions.findLast(x => x.round === a.round) }))
-    .filter(({ a, q }) => q && !(q.body.screen && GO.includes(choiceOf(q.body, a.body)))).at(-1);
+    .filter(({ a, q }) => q && !aside(q.body) && !(q.body.screen && GO.includes(choiceOf(q.body, a.body)))).at(-1);
   if (started == null || !last) return null;
   const { a, q } = last, body = q.body;
   // `picks`: an audit's pick files new tickets; it is not about this change.
-  if (body.approval || body.screen || body.cap || body.picks || q.at < started || !asksMerge(body.text) || wordsOf(body, a.body)) return null;
+  if (body.approval || body.screen || body.cap || body.picks || !asksMerge(body.text) || wordsOf(body, a.body)) return null;
   const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
   const picked = (body.choices ?? []).filter(c => found.includes(c?.label ?? c));
   if (!picked.length || picked.some(c => !(c.image || c.picture || c.images?.length))) return null;
   const key = `answer:${ticket}:${q.round}`;
-  if (!db.entries(ticket, 'instruction').some(e => e.body.given === key && e.body.run === run)) return null;
+  if (!db.entries(ticket, 'instruction').some(e => e.body.given === key)) return null;
   if (['note', 'instruction'].some(k => db.entries(ticket, k).some(e => e.key.startsWith(`n:${ticket}:`) && e.at >= a.at))) return null;
   return { round: q.round, picked: picked.map(c => c.label) };
 }
@@ -352,7 +357,7 @@ export function reviewYes(db, id) {
   }).sort((x, y) => x.a.at - y.a.at);
   let held = null, pending = false;
   for (const { ticket, a, q } of answers) {
-    if (q.screen || q.cap) continue;
+    if (q.screen || q.cap || aside(q)) continue;
     if (q.approval) { if (choiceOf(q, a.body) !== 'Merge it') held = null; continue; }
     const shown = { ...q, ...(db.questionView?.(ticket, a.round) ?? {}) };
     const { found } = takeLabels(shown, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
@@ -375,11 +380,13 @@ export function reviewYes(db, id) {
 
 // A merge question that is still open although his pick already said yes closes with a note, and its run goes on. No answer is
 // written in his name. Safe to run at every start.
+// The merge question of a change whose screens are not the ones he said yes to: his earlier pick does not close it.
+export const NEW_LOOK = 'The screens changed after your yes. Merge the new look?';
 export function settleMergeAsks(db) {
   let settled = 0;
   for (const ticket of db.openQuestionIds()) {
     const q = db.openQuestion(ticket);
-    if (!q.body?.approval?.startsWith(`merge:${ticket}:`)) continue;
+    if (!q.body?.approval?.startsWith(`merge:${ticket}:`) || q.body.text === NEW_LOOK) continue;
     const run = db.runsOf(ticket).find(r => r.state === 'waiting' && db.waitingStep(r.id)?.output?.asked === q.round);
     const yes = run && (pickedYes(db, run.id, ticket) ?? reviewYes(db, ticket));
     if (!yes) continue;
