@@ -5,6 +5,7 @@
 // runs wait on it and take its answer.
 import { ask, titleBody, post, choiceOf, wordsOf } from './questions.mjs';
 import { faultOf } from './stage.mjs';
+import { isShapeFault } from '../adapters/agent/result.mjs';
 
 export const TRY = 'Try again', DROP = 'Drop it';
 
@@ -50,7 +51,8 @@ function sameBreak(db, ticket, fault) {
 export async function askFailure(db, { ticket, run, sid, error, kind, class: cls, failed }, adapters = {}, rules = {}) {
   const failure = { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : { fault: faultOf(error) }) };
   const made = db.tx(() => {
-    const joins = failed ? null : sameBreak(db, ticket, failure.fault);
+    // A RESULT line of the wrong shape is this agent's own slip, already sent back to it: it never waits on another ticket's question.
+    const joins = failed || isShapeFault(failure.error) ? null : sameBreak(db, ticket, failure.fault);
     if (joins) { db.setStep(run, sid, 'waiting', { failure, joins }); return { joins }; }
     const round = ask(db, ticket, { classes: rules.classes, ...failureQuestion(failure) });
     // He answered this failure on this state: the step holds with no question until an agent round or another change (the store).

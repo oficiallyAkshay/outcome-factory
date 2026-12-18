@@ -172,7 +172,8 @@ test('the same fault on three tickets makes one question, and its answer applies
 test('Drop it on the shared question stops every ticket it holds', async () => {
   const db = open(':memory:');
   const runs = ['D-1', 'D-2', 'D-3'].map(id => start(db, id, crash));
-  const code = { push: () => { throw new Error('agent gave no RESULT line'); } };
+  // A crash, not a RESULT line of the wrong shape: a shape fault is the agent's own and never shares a question.
+  const code = { push: () => { throw new Error('step cut off 3 times'); } };
   for (const r of runs) await executeRun(db, r, { runbooks: { crash }, code });
   assert.ok(answer(db, 'D-1', { round: db.openQuestion('D-1').round, choice: 'Drop it' }));
   for (const r of runs) { again(db, r); assert.equal((await executeRun(db, r, { runbooks: { crash }, code })).state, 'failed'); }
