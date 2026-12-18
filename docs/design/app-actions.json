@@ -1,6 +1,7 @@
 {
-  "about": "The actions the app's walkthrough reports (outcome-factory-web: web/ctl/whatsnew.js), so a step that asks the user to do something moves on by itself. A step's until is \"click\" when it moves on as its control (target) is clicked: the target must mark a control listed here. Any other until is a part that shows: it must mark a part listed here under shows. asks: the first words of a step's text that ask the user for one of these actions; such a step needs an until. The note check (scripts/note-check.mjs) reads this file and matches the selectors in docs/design/app-controls.html. A new action the app reports is added here, with its control and part in app-controls.html, in the same pull request.",
-  "asks": ["open", "click", "pick", "press", "select", "tap"],
+  "about": "The actions the app's walkthrough reports (outcome-factory-web: web/ctl/whatsnew.js and web/core/did.js), so a step that asks the user to do something moves on by itself. A step's until is \"click\" when it moves on as its control (target) is clicked: the target must mark a control listed here. Any other until is a part that shows: it must mark a part listed here under shows. An action with no part of its own (a text size, Cmd+Z, a Cmd+drag box) marks the page while the walkthrough shows, <html data-did=\"<name>\">, so its until is [data-did~=\"<name>\"]. asks: the words and phrases of a step's text, anywhere in it, that ask the user for an action; keys: a key combination (Cmd+Z, Cmd-drag) that does. Such a step needs an until; a step that only tells says no ask. The note check (scripts/note-check.mjs) reads this file and matches the selectors in docs/design/app-controls.html. A new action the app reports is added here, with its control and part in app-controls.html, in the same pull request.",
+  "asks": ["open", "click", "pick", "press", "select", "tap", "hover", "hold", "drag", "write", "choose", "turn on"],
+  "keys": "(⌘|\\b(cmd|command|ctrl|control|alt|option|shift)\\s*[+-]\\s*)[\\p{L}\\p{N}]",
   "actions": [
     { "name": "open an outcome", "control": ".oc-card", "shows": ".gside" },
     { "name": "pick Stop sign", "control": ".tbtn.gsign", "shows": ".tbtn.gsign.on" },
@@ -10,6 +11,14 @@
     { "name": "turn on Move cards on a graph", "control": ".tbtn.garr-m", "shows": ".tbtn.garr-m.on" },
     { "name": "frame the selected cards", "control": ".tbtn[data-act=\"gframe:new\"]", "shows": ".gfr" },
     { "name": "add a note under a card", "control": ".gnote.add", "shows": ".gnote.edit" },
-    { "name": "see the exact data of your last share", "control": ".us-exact", "shows": ".us-raw" }
+    { "name": "see the exact data of your last share", "control": ".us-exact", "shows": ".us-raw" },
+    { "name": "pick a text size on a card note or a frame name", "control": ".tsz", "shows": "[data-did~=\"text-size\"]" },
+    { "name": "undo the last change of a graph with Cmd+Z", "control": ".gcanvas", "shows": "[data-did~=\"undo\"]" },
+    { "name": "select cards with a Cmd+drag box", "control": ".gcanvas", "shows": "[data-did~=\"select\"]" },
+    { "name": "drag a card, or the selected cards, to a new spot", "control": ".oc-card", "shows": "[data-did~=\"card-move\"]" },
+    { "name": "keep the text of a card note", "control": ".gnote.edit", "shows": "[data-did~=\"note-save\"]" },
+    { "name": "hover a muted Done when line, so what it waits on shows", "control": ".oc-row.wait", "shows": "[data-did~=\"wait-why\"]" },
+    { "name": "press Check now for an update", "control": "button[data-act=\"app:op:checkUpdates\"]", "shows": "[data-did~=\"update-check\"]" },
+    { "name": "tap Send report on the Mac app's fault report ask", "control": ".st-sw[data-act=\"app:set:metrics\"]", "shows": "[data-did~=\"fault-sent\"]" }
   ]
 }

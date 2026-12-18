@@ -7,8 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { benchmarks, chromePath, check, page, render, sourceFaults, WIDTHS } from '../scripts/note-check.mjs';
-import { REWRITES } from '../scripts/release-notes.mjs';
+import { appActions, asks, benchmarks, chromePath, check, page, render, sourceFaults, WIDTHS } from '../scripts/note-check.mjs';
+import { buildRelease, REWRITES } from '../scripts/release-notes.mjs';
 
 // CI runners carry Chrome; a machine without it skips the page checks, never in CI.
 const skip = !chromePath() && !process.env.CI ? 'no Chrome on this machine' : false;
@@ -32,6 +32,10 @@ const NOTES = [
   note('Lost step note', { steps: [{ target: '.st-nav', text: 'Open Settings.', until: 'click' }, { target: 'button.no-such-control', text: 'Theme picker.' }] }),
   note('No until note', { steps: [{ target: '.oc-card', text: 'Open any outcome.' }, { target: '.gside', text: 'Its pane shows what it did.' }] }),
   note('Unknown until note', { steps: [{ target: '.oc-card', text: 'Open any outcome.', until: 'hover' }, { target: '.oc-card', text: 'Pick Stop sign.', until: '.oc-card' }, { target: '.st-card', text: 'Click the card.', until: 'click' }] }),
+  note('Hover no until note', { steps: [{ target: '.gn.ocn .tsz', text: 'Hover a card and pick S.' }] }),
+  note('Hover until note', { steps: [{ target: '.gn.ocn .tsz', text: 'Hover a card and pick S.', until: '[data-did~="text-size"]' }] }),
+  note('Drag no until note', { steps: [{ target: '.oc-card', text: 'Drag a card.' }] }),
+  note('Drag until note', { steps: [{ target: '.oc-card', text: 'Drag a card.', until: '[data-did~="card-move"]' }] }),
   note('Part until note', { steps: [{ target: '.oc-card', text: 'Open any outcome.', until: '.gside' }, { target: '.tbtn.gsign', text: 'Pick Stop sign.', until: 'click' }] }),
 ];
 let faults = [];
@@ -91,6 +95,39 @@ test('a step that asks for an action fails with no until, or with an until that 
     'Unknown until note: the step "Click the card." waits for a click on ".st-card", which is no control the app reports a click on: mark a control that docs/design/app-actions.json lists, or add the action there',
   ]);
   assert.deepEqual(of('Part until note'), [], 'a part that shows and a click on a listed control both move on');
+});
+
+// A step asks when an action verb or a key combination is anywhere in its text, in any case; a step that only tells does not.
+test('a step asks for an action by any action verb or key combination anywhere in its text', () => {
+  for (const t of ['Hover a card and pick S', 'Drag a card', 'Hold Cmd and drag a box', 'Write up to 80 characters.', 'Choose Jira Cloud as the board.',
+    'Turn  on GitHub issues.', 'With sharing off, the app asks once. Tap Send on that ask.', 'Cmd+Z on a work stream graph undoes the last change.',
+    'Cmd-drag a box.', '⌘Z undoes it.', 'Press Check now.', 'OPEN Statuses.', 'Then double-click the note.'])
+    assert.equal(asks(t), true, t);
+  for (const t of ['Its pane shows what it did.', 'Every step lists the status it moves a ticket to.', 'A change takes effect at once.',
+    'When your Mac runs hot, this says so.', 'Drop-down lists name the statuses.', 'The selected cards move together.'])
+    assert.equal(asks(t), false, t);
+});
+
+test('a step such as "Hover a card and pick S" or "Drag a card" fails with no until, and passes with an until the app reports', { skip }, () => {
+  const idle = text => `the step "${text}" asks the user to do something but has no until`;
+  assert.ok(of('Hover no until note').some(f => f.includes(idle('Hover a card and pick S.'))), faults.join('\n'));
+  assert.ok(of('Drag no until note').some(f => f.includes(idle('Drag a card.'))), faults.join('\n'));
+  assert.deepEqual(of('Hover until note'), []);
+  assert.deepEqual(of('Drag until note'), []);
+});
+
+// The feed the next release builds: the published v0.37.4 feed with scripts/note-rewrites.json applied. No step in it asks for
+// an action without an until the app reports, and every step marks a control of the app.
+test('the feed the release builds from note-rewrites.json has no step that asks without an until the app reports', { skip }, async () => {
+  const feed = JSON.parse(readFileSync(new URL('./fixtures/notes-v0.37.4.json', import.meta.url), 'utf8'));
+  const entries = buildRelease({ repo: 'o/r', version: '0.38.0', date: '2026-12-18', feed }).feed.entries;
+  const steps = entries.flatMap(e => (e.steps ?? []).map(s => ({ ...s, note: `${e.version} ${e.title}` })));
+  assert.ok(steps.length >= 25, `${steps.length} steps`);
+  const acts = appActions();
+  assert.deepEqual(steps.filter(s => !s.until && asks(s.text, acts)).map(s => `${s.note}: ${s.text}`), []);
+  const seen = await render(page([]), steps.map(({ target, until }) => ({ target, until })), { widths: [1440] });
+  assert.deepEqual(seen[1440].missing, []);
+  assert.deepEqual(seen[1440].unreported, []);
 });
 
 test('a note that moves, shows a terminal, bleeds off two edges or lacks a part fails', { skip }, async () => {
