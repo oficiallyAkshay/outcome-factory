@@ -632,9 +632,11 @@ async function watchLook(db, run, ticket, judged, now, adapters, rules) {
     return { verdict: 'ask', watch: n, keepOpen: true };
   }
   if (!waiting.length) return { verdict: 'lines', keepOpen: true }; // a line review whose judged lines do not wait
-  const next = Math.min(...waiting.map(l => l.next));
-  db.addEntry({ ticket: ticket.id, kind: 'note', key: lookKey(ticket.id, run), body: { text: `Watching line${waiting.length > 1 ? 's' : ''} ${waiting.map(l => l.line).join(', ')}: next look at ${new Date(next).toISOString()}.` } });
-  return { verdict: 'wait', next, keepOpen: true };
+  // An Event line has no timed look (next null): it wakes on its event.
+  const next = Math.min(...waiting.map(l => l.next ?? Infinity));
+  const when = Number.isFinite(next) ? `at ${new Date(next).toISOString()}` : `when ${waiting.length > 1 ? 'their events come' : 'its event comes'}`;
+  db.addEntry({ ticket: ticket.id, kind: 'note', key: lookKey(ticket.id, run), body: { text: `Watching line${waiting.length > 1 ? 's' : ''} ${waiting.map(l => l.line).join(', ')}: next look ${when}.` } });
+  return { verdict: 'wait', next: Number.isFinite(next) ? next : null, keepOpen: true };
 }
 
 // Once a pull request's checks finish, the run record adds the CI minutes and spend of its head, once per head.

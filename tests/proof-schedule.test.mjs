@@ -90,3 +90,15 @@ test('a paused engine starts no look and marks nothing late, then catches up fro
   assert.equal(db.samples('G', 1).length, 4);
   assert.equal(lineState(spec, db.samples('G', 1), clock.now, { since: T0 }).state, 'met', 'the dated readings of the pause count');
 });
+
+test('the look note names the next Clock look, and an Event line alone waits for its event, never a look at 1970', async () => {
+  const two = `Goal\n\n## Done when\n- The sync stays clean [clean]\n  Proof: Hold = 0; 3 days; daily report; Clock daily 09:00\n- The switch ran [switch]\n  Proof: Happen >= 1; 1 days; switch log; Event switch.ran`;
+  const notes = db => db.entries('G').filter(e => e.kind === 'note' && /^Watching/.test(e.body.text)).map(e => e.body.text);
+  const mixed = install('Hold = 0; 3 days; daily report; Clock daily 09:00', [{ ...wait(), lines: [wait().lines[0], { ...wait().lines[0], line: 2 }] }]);
+  mixed.db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: two });
+  await mixed.pass();
+  assert.deepEqual(notes(mixed.db), [`Watching lines 1, 2: next look at ${new Date(T0 + 21 * 60 * MIN + GRACE_MS).toISOString()}.`]);
+  const event = install('Happen >= 1; 1 days; switch log; Event switch.ran', [wait()]);
+  await event.pass();
+  assert.deepEqual(notes(event.db), ['Watching line 1: next look when its event comes.']);
+});
