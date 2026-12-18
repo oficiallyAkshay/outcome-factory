@@ -53,6 +53,22 @@ test('the picture the second pass takes is shown; a finding that cannot be seen 
   assert.equal(hidden.heard.length, 1);
 });
 
+test('a code finding is asked with no picture of code: it is not sent back for one, and the ask says never to picture code', async () => {
+  // Owner, 2026-12-16: never show pictures of lines of code. "header" and "width" read as screen words, the file and line say code.
+  const code = { key: 'header-retry', title: 'The header check retries forever', problem: 'Impact: a run waits 10 minutes before it fails.', detail: 'src/runner.mjs:368 parses the header width again on each turn.' };
+  const { db, go, heard } = setup(done(code));
+  assert.equal((await go()).state, 'waiting');
+  assert.equal(heard.length, 1);
+  const q = db.openQuestion('A').body;
+  assert.equal(q.picks[0].key, 'header-retry');
+  assert.ok(!q.choices[0].image && !q.attachments?.length);
+  const seenToo = setup(done(code, finding()));
+  await seenToo.go();
+  assert.equal(seenToo.heard.length, 2);
+  assert.doesNotMatch(seenToo.heard[1], /no picture: [^.]*header check/);
+  assert.match(seenToo.heard[1], /Never picture code, a query or a file excerpt/);
+});
+
 test('a second pass that fails or reports nothing never loses the findings', async () => {
   for (const turn of [new Error('agent stopped'), done()]) {
     const { db, go } = setup(done(finding()), turn);

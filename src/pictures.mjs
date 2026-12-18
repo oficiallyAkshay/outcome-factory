@@ -62,9 +62,21 @@ export const ASK_SPLIT = names => `${names.join('; ').slice(0, 1500)} ${names.le
   'Do no new work and change no code. Save one file for each screen or state, never a contact sheet or a stitched strip, and ask again with that choice\'s "images": [{"label":"<short name of the screen>","image":"<path of its file in the worktree>"}], in order.';
 
 // Words that say a thing can be seen. A finding or a choice may say so itself: `visible` true or false.
-const SEEN = /\b(?:page|site|screen|screenshot|phone|mobile|desktop view|layout|button|contrast|overlaps?|footer|header|menu|viewport|font|colou?r|icon|dark mode|light mode|dashboard|wide|width|scrolls?)\b|\b\d+ ?px\b/i;
-export const seen = x => x?.visible !== false && (x?.visible === true || SEEN.test([x?.title, x?.label, x?.plain, x?.description, x?.text, x?.detail].filter(Boolean).join(' ')));
+// A code finding needs no picture (owner, 2026-12-16: never show pictures of lines of code; frame options by outcome, felt
+// effect and architecture). Words that are as often code words (a header, a font, a width) count only when the text names no
+// code: a source file, a line of it, a function, a query or a test.
+const SEEN = /\b(?:page|site|screen|screenshot|phone|mobile|desktop view|layout|button|contrast|overlaps?|footer|menu|viewport|icon|dark mode|light mode|dashboard)\b|\b\d+ ?px\b/i;
+const SEEN_LOOSE = /\b(?:header|font|colou?r|wide|width|scrolls?)\b/i;
+const CODE = /\b[\w./-]+\.(?:m?[jt]sx?|cjs|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|cs|php|sh|sql|ya?ml|toml)\b|\bline \d+\b|\b(?:function|method|regex|query|queries|SQL|schema|test|module|endpoint|route|handler|code)\b/i;
+const words = x => [x?.title, x?.label, x?.plain, x?.description, x?.text, x?.detail].filter(Boolean).join(' ');
+export const seen = x => {
+  if (x?.visible === false) return false;
+  if (x?.visible === true) return true;
+  const t = words(x);
+  return SEEN.test(t) || (SEEN_LOOSE.test(t) && !CODE.test(t));
+};
 export const unpictured = list => list.filter(x => !x?.image && !x?.images?.length && seen(x));
 
 export const ASK_AGAIN = names => `${names.length} thing${names.length === 1 ? '' : 's'} you put to the owner can be seen and ${names.length === 1 ? 'has' : 'have'} no picture: ${names.join('; ').slice(0, 1500)}. ` +
-  'Do no new work and change no code. For each one, take (or use again) a picture that shows the fault itself, cut to that part. Save it in your worktree, do not commit it, and give the same list again with "image":"<path of the picture in the worktree>" on each. Set "visible":false on one that cannot be seen.';
+  'Do no new work and change no code. For each one, take (or use again) a picture that shows the fault itself, cut to that part. Save it in your worktree, do not commit it, and give the same list again with "image":"<path of the picture in the worktree>" on each. ' +
+  'Never picture code, a query or a file excerpt: a code finding needs no picture, so set "visible":false on it and frame it by its outcome, its felt effect and its architecture. Draw a diagram only where an architecture point needs one. Set "visible":false on one that cannot be seen.';
