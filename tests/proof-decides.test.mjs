@@ -24,6 +24,22 @@ test('a review that says met on a proof line whose readings miss its rule leaves
   assert.equal(two.state, 'wait', 'a line with no Proof row keeps the review\'s verdict');
 });
 
+test('a review that says met on a line whose Proof row does not parse never makes it met: the line keeps its stored state', () => {
+  const db = open(':memory:', { now: () => T0 + DAY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- The cache stays clean [clean]\n  Proof: Keep = 0; 3 days; daily report; Clock daily 09:00\n- The page is shown' });
+  assert.ok(db.lines('G')[0].proof.reason, 'the Proof row does not parse');
+  const r = { lines: [{ line: 1, result: 'met', value: '0 errors', method: 'read the report' }, { line: 2, result: 'met', value: 'shown', evidence: 'e' }] };
+  const [one, two] = judgedRows(r, db.lines('G'), T0 + DAY, undefined, lineStates(db, 'G'));
+  assert.equal(one.state, 'wait', 'a line never judged waits, not met');
+  assert.deepEqual([one.value, one.method], ['0 errors', 'read the report'], 'the value and method stay as the report');
+  assert.equal(two.state, 'met', 'a line with no Proof row keeps the review\'s verdict');
+  db.judgeLines('G', 'r1', [{ line: 1, state: 'wait', next: T0 + 2 * DAY, value: '0', method: 'm' }]);
+  const [kept] = judgedRows(r, db.lines('G'), T0 + DAY, undefined, lineStates(db, 'G'));
+  assert.equal(kept.state, 'wait', 'a stored wait stays wait');
+  db.judgeLines('G', 'r2', [{ line: 1, state: 'not met', value: '1', method: 'm' }]);
+  assert.equal(judgedRows(r, db.lines('G'), T0 + DAY, undefined, lineStates(db, 'G'))[0].state, 'not met', 'a stored not met stays not met');
+});
+
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
   { id: 'review', kind: 'agent', index: '/review.md', retries: 1 },
