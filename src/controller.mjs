@@ -18,6 +18,7 @@ import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs
 import { waitsOnJoin, askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { layoutOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
+import { proofAuditStep, DONE_KEY } from './proof-audit.mjs';
 import { intentOfStage, OPEN_RUN } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
@@ -462,6 +463,11 @@ export function createController(db, cfg) {
     try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed)); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
     // A proof line with no reading past its time plus grace is marked late and asks the owner once per gap (src/proof-watch.mjs).
     try { await bound(proofLooks(db, adapters, rules, resumed)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
+    // The proof audit runs beside the tick, one outcome at a time, until every open outcome is audited once (src/proof-audit.mjs).
+    if (!chores.has(DONE_KEY) && adapters.agent?.complete && db.kv(DONE_KEY) === null) {
+      chores.set(DONE_KEY, proofAuditStep(db, adapters, { parentJob: adapters.tracker?.parentJob })
+        .then(o => o && db.wake(), e => log(`proof audit not run: ${e.message ?? e}`)).finally(() => chores.delete(DONE_KEY)));
+    }
     db.setCapacityUntil(null);
     const wall = db.now(), m = mono();
     if (lastWall != null && (wall - lastWall) - (m - lastMono) > clockJump) {

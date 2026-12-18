@@ -3,6 +3,17 @@
 //   trigger: Clock daily HH:MM | Clock weekly <Weekday> HH:MM | Clock every <N> <minutes|hours|days> | Event <event-name>
 //   After: <line key>[, <line key> ...]
 // Each reader returns data, or { reason } when its row cannot be read. A line with no Proof row has no proof.
+// How a prompt asks for a Proof row (the planner, the review, the proof audit): one text, so each writes what readProof reads.
+export const PROOF_FORM = 'A Proof row is one row under its line: `Proof: <kind> <comparison> <number> [unit]; <N> <minutes|hours|days|weeks>; <source>; <trigger>`. '
+  + 'The kind is Hold (the target holds on every reading across the window), Reach (one reading reaches the target within the window), '
+  + 'Match (a read value equals the target across the window) or Happen (one reading shows it happened: `>= 1`). The comparison is one of =, !=, <, <=, >, >=. '
+  + 'The source is where a reader looks (a page, a command, a report). The trigger is `Clock daily HH:MM`, `Clock weekly <Weekday> HH:MM`, '
+  + '`Clock every <N> <minutes|hours|days>` or `Event <event-name>`. Example: `Proof: Reach >= 15 merged PRs; 30 days; GitHub state of the README pull requests; Clock daily 09:00`.';
+// When a line needs one, in the same words for each prompt.
+export const NEEDS_PROOF = 'A line needs a Proof row when merged code alone cannot prove it: a count that grows, a value read from a live system, '
+  + 'a thing a person or time must do, or a state that must keep holding after the merge. A line a merged change shows by itself (a test, a file, a screen it adds) needs none.';
+// A Proof row's text after `Proof:` read alone.
+export const readRow = row => readProof(`Proof: ${row ?? ''}`);
 const MS = { minute: 60_000, hour: 3_600_000, day: 86_400_000, week: 604_800_000 };
 const KINDS = ['Hold', 'Reach', 'Match', 'Happen'];
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];

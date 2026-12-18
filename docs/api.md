@@ -118,6 +118,11 @@ after itself) is stored as `after: { reason }` on each line it holds, such as
 `the After rows make a cycle: a after b after a`. `GET /api/outcomes/:id/lines` gives the tree of lines: `[{ line, key, text, parents,
 children, reason? }]`, with `parents` the numbers of the lines its After row names and `children` the lines that name it; a refused row gives no
 parents and its `reason`. 404 when the outcome is unknown.
+A proof line is measured, never judged: the look gives its `readings` and `next` and may leave out `result`, and a result of met on it
+is sent back. A look that finds a line with no Proof row that merged code alone cannot prove gives that line `proofRow` (the text after
+`Proof:`); the engine writes it under the line in the outcome's text. Once after this change, the engine audits every open outcome
+(src/proof-audit.mjs): one model call per outcome decides for each line proof, code or unsure, writes each Proof row, and posts one
+comment on the outcome that lists each line and the call made.
 
 `GET /api/tickets/:id` gives each line its proof in one shape (`LineProof` in docs/openapi.json): `proof` (the spec, `{ reason }`, or
 null), `samples` (its readings `{ value, made, source, unread?, reason? }`, oldest first; `[]` with no proof), `proofState` (`{ state,

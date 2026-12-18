@@ -5,7 +5,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
 import { fileChild } from './child.mjs';
-import { nextClock, GRACE_MS } from './proof.mjs';
+import { nextClock, GRACE_MS, readRow } from './proof.mjs';
 
 const DAY = 86_400_000;
 export const RESULTS = ['met', 'wait', 'not met'];
@@ -25,13 +25,21 @@ const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.i
 // not met); a wait also gives the minutes to its next look, the value now and the method.
 // A line not met may give "waits": the other lines of the outcome it waits on (count: how many it has), or "owner". A line's
 // "readings" are checked apart (src/proof-watch.mjs proofFaults): a second miss there marks the fault and does not fail the review.
-export function shapeFaults(r, count = Infinity) {
+// A proof line (`proofs`: the numbers of the lines with a Proof row) is measured, never judged: it gives its readings and its next
+// look, and no result of met; the engine decides it from the readings (src/proof.mjs lineState). A "proofRow" must read as a Proof row.
+export function shapeFaults(r, count = Infinity, proofs = new Set()) {
   const out = [];
   for (const [i, l] of (r.lines ?? []).entries()) {
     const at = `line entry ${i + 1}${Number.isInteger(l?.line) ? ` (line ${l.line})` : ''}`;
     const other = n => Number.isInteger(n) && n >= 1 && n <= count && n !== l?.line;
     if (l?.waits !== undefined && l.waits !== 'owner' && !(Array.isArray(l.waits) && l.waits.length && l.waits.every(other)))
       out.push(`${at} has "waits" ${JSON.stringify(l.waits)}: give the numbers of the other lines it waits on, or "owner"`);
+    if (l?.proofRow !== undefined) { const p = typeof l.proofRow === 'string' ? readRow(l.proofRow) : { reason: 'it is not text' }; if (p.reason || !p.proof) out.push(`${at} has a "proofRow" that cannot be read: ${p.reason ?? 'it is empty'}`); }
+    if (proofs.has(l?.line)) {
+      if (l.result === 'met') out.push(`${at} has a Proof row: give its "readings" and "next", never "result": "met"; the engine decides it from the readings`);
+      else if (l.result === undefined && !(typeof l.next === 'number' && l.next > 0)) out.push(`${at} gives readings with no "next": the minutes until the next look`);
+      if (l.result === undefined) continue;
+    }
     if (l?.result === undefined) { out.push(`${at} has no "result": give met, wait or not met`); continue; }
     if (!RESULTS.includes(l.result)) { out.push(`${at} has "result" ${JSON.stringify(l.result)}: give met, wait or not met`); continue; }
     if (l.result !== 'wait') continue;
@@ -40,7 +48,7 @@ export function shapeFaults(r, count = Infinity) {
     if (typeof l.method !== 'string' || !l.method.trim()) out.push(`${at} waits with no "method": how you measured, so the next look counts the same way`);
     if (l.wakeOn !== undefined && !wakeOk(l.wakeOn)) out.push(`${at} has a "wakeOn" that is not {"events":["<event type>"],"ticket":"<id>"} (ticket optional)`);
   }
-  if (r.verdict === 'wait' && !(r.lines ?? []).some(l => l?.result === 'wait')) out.push('the verdict is wait, but no line has "result": "wait"');
+  if (r.verdict === 'wait' && !(r.lines ?? []).some(l => l?.result === 'wait' || (proofs.has(l?.line) && l.result === undefined))) out.push('the verdict is wait, but no line has "result": "wait"');
   if (r.seen !== undefined && !Array.isArray(r.seen)) out.push('"seen" is not a list of findings');
   for (const [i, f] of (Array.isArray(r.seen) ? r.seen : []).entries()) {
     if (typeof f?.fingerprint !== 'string' || !f.fingerprint.trim()) out.push(`finding ${i + 1} has no "fingerprint": the same short id on each look that sees it`);
@@ -322,8 +330,14 @@ function closeFindingQuestions(db, watcher, tracker) {
 // with no date (the owner stopped watching it) cannot wait: it is not met. A proof line's trigger sets its next look instead
 // (src/proof.mjs): a Clock line looks at its next scheduled time plus the grace time, past the ceiling when the schedule needs it
 // (a weekly line); an Event line has no timer and wakes on its event (watchHold).
+// A proof line that gives readings and no result is held at wait until its next look: the engine, not the review, decides it.
 export function judgedRows(r, lines, now, policy = DEFAULT_POLICY) {
   return r.lines.map(l => {
+    if (l.result === undefined && lines.find(x => x.line === l.line)?.proof) {
+      const ms = m => (typeof m === 'number' ? m : Date.parse(m));
+      const last = (l.readings ?? []).filter(x => x?.unread !== true).sort((a, b) => ms(a.made) - ms(b.made)).at(-1);
+      l = { ...l, result: 'wait', value: l.value ?? (last ? String(last.value) : 'no reading yet'), method: l.method ?? 'the readings of its Proof row', next: l.next ?? policy.watchFloor / 60_000 };
+    }
     const state = l.result;
     const row = { line: l.line, state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: l.waits ?? null };
     if (state !== 'wait') return row;
