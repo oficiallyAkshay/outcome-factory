@@ -1,5 +1,5 @@
 // A Done-when verdict has one spelling: "result" (met, wait or not met). The old boolean "met" is named by no prompt or schema,
-// a review that gives only it is asked again, and stored step results that hold it are converted once when the database opens.
+// a review that gives only it is asked again, and stored step results that hold it are converted whenever the database opens and one is left.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
@@ -61,6 +61,32 @@ test('the conversion also rewrites a step of an ended run, and an ended run stay
   raw.close();
   db = open(path);
   assert.deepEqual(db.runSteps('G#1')[0].output.lines, [{ line: 1, result: 'met' }]);
+  db.close();
+  const after = new DatabaseSync(path);
+  assert.throws(() => after.exec(`UPDATE steps SET output='{}' WHERE run='G#1'`), /a step is written only while its run is open/);
+  after.close();
+});
+
+test('a met boolean written after the first conversion is still rewritten at the next open', () => {
+  // The owner's board held 113 such steps, written after the meta mark: a mark alone must not stop the rewrite.
+  const path = join(mkdtempSync(join(tmpdir(), 'verdicts-')), 'of.db');
+  let db = open(path);
+  db.upsertTicket({ id: 'G', source: 't', title: 'g', intent: 'open' });
+  db.startRun({ id: 'G#1', ticket: 'G', job: 'review' });
+  db.setStep('G#1', 'review', 'done', { status: 'done', lines: [{ line: 1, met: true }, { line: 2, met: false }] });
+  db.setStep('G#1', 'build', 'done', { status: 'done', result: 'said "met":true in its text' }); // no lines: left as it is
+  db.setStep('G#1', 'data', 'done', { reviews: [{ run: 'G#0', lines: [{ line: 1, met: false, value: 'v' }] }, { run: 'G#1', lines: null }] });
+  db.moveRun('G#1', ['running'], 'done');
+  db.close();
+  const raw = new DatabaseSync(path); // the mark main's one-time rewrite left: it ran before these steps were written
+  raw.exec(`INSERT OR REPLACE INTO meta (key,value) VALUES ('verdicts','result')`);
+  raw.close();
+  db = open(path);
+  const [review, build, data] = db.runSteps('G#1');
+  assert.deepEqual(review.output.lines, [{ line: 1, result: 'met' }, { line: 2, result: 'not met' }]);
+  assert.ok(review.output.lines.every(l => !('met' in l)));
+  assert.equal(build.output.result, 'said "met":true in its text');
+  assert.deepEqual(data.output.reviews, [{ run: 'G#0', lines: [{ line: 1, value: 'v', result: 'not met' }] }, { run: 'G#1', lines: null }]);
   db.close();
   const after = new DatabaseSync(path);
   assert.throws(() => after.exec(`UPDATE steps SET output='{}' WHERE run='G#1'`), /a step is written only while its run is open/);
