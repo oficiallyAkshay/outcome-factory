@@ -101,6 +101,13 @@ The review gives it per line (`lines: [{ line, result, waits }]`); a ticket the 
 pick gives its line `"owner"`. A line not met with no ticket and no `waits` is a filing fault: the review is sent back once, and on
 the second miss the engine files that line's ticket. `GET /api/tickets` and the event stream send `waits` with each line.
 
+A line whose indented rows hold a `Proof:` or `After:` row (src/proof.mjs) carries `proof` (the spec: kind, comparison, number, unit,
+window, source and trigger, or `{ reason }` when the row cannot be read) and `after` (the keys of the lines it follows, or `{ reason }`);
+both are null with no row, and on a record written before the fields until the next read of the text. A look gives each reading of a
+proven line as `lines: [{ line, readings: [{ value, made, source }] }]`, or `{ unread: true, reason }` for a source it cannot read; each is
+kept as one `sample` entry on the outcome, dated by `made` (the time the proof was made), and a reading given again is kept once. A
+changed Proof row clears the line's samples.
+
 Each Done-when line carries a key in brackets at its end in the tracker, such as `Linear wins [linear-wins]`; the record gives it as `key` and `text` has it taken off. The engine makes a key from the line's first words and writes it to the tracker when a line has none; a key stays when its line is reworded or moved. A child ticket ties to one line by that key in its title, read on every tracker read, so a ticket filed by hand ties and a rebuilt database gets every tie back. A child whose title names no key, a key no line has, or two keys carries `tie` (`none`, `unknown` or `several`); it still runs. The review heals a flag with `ties: [{ ticket, line }]`: the engine puts that line's key in the child's title. A tie stored before keys existed gets its key in the child's title once.
 
 Each ticket the review writes may give `line`: the outcome's Done-when line it serves (`tickets: [{ title, body, line, blockedBy }]`).

@@ -88,7 +88,9 @@ export function stageFacts(raw, ids = null) {
 // doneWhenDetail is { text, detail } with detail null when the item has none.
 // A line may end with its key in brackets, `Linear wins [linear-wins]`: the key is taken off the text and kept as `key` (null
 // without one). A child ticket ties to the line by that key in its title (tieOf).
-export const doneWhenDetail = body => items(String(body ?? '').split('\n')).map(x => ({ text: x.text, detail: x.detail, key: x.key }));
+// With `rows`, each also keeps its detail rows one to a line, so a Proof or After row (src/proof.mjs) reads from the start of its line.
+export const doneWhenDetail = (body, { rows = false } = {}) => items(String(body ?? '').split('\n'))
+  .map(x => ({ text: x.text, detail: x.detail, key: x.key, ...(rows ? { rows: x.rows.join('\n') || null } : {}) }));
 const KEY = '[a-z0-9][a-z0-9-]*[a-z0-9]';
 // A tracker that stores markdown may escape the brackets (Linear writes `\[key\]`), and an earlier engine that missed that
 // appended a key on every pass: every trailing key is read, the last one counts, and stampKeys writes the line back with one.
@@ -144,10 +146,11 @@ function items(rows) {
   for (let i = at + 1; i < rows.length; i++) {
     if (/^\s*#/.test(rows[i]) || (out.length && !rows[i].trim())) break;
     const m = rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?(.+?)\s*$/);
-    if (m) { const k = lineKey(m[2]); out.push({ i, text: k ? k.text : m[2], key: k ? k.key : null, keys: k ? k.count : 0, head: rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?/)[0], detail: null }); }
+    if (m) { const k = lineKey(m[2]); out.push({ i, text: k ? k.text : m[2], key: k ? k.key : null, keys: k ? k.count : 0, head: rows[i].match(/^\s*[-*]\s*(\[[ xX]\]\s*)?/)[0], detail: null, rows: [] }); }
     else if (out.length && /^\s+\S/.test(rows[i]) && !/^\s*\d+[.)]\s/.test(rows[i])) {
       const last = out[out.length - 1];
       last.detail = last.detail ? `${last.detail} ${rows[i].trim()}` : rows[i].trim();
+      last.rows.push(rows[i].trim());
     }
   }
   return out;
