@@ -135,12 +135,12 @@ test('a review with no plan for waiting picks files them by the deterministic fa
   assert.equal(w.db.children('C-1').filter(x => bare(x.title) === 'Something else').length, 0, 'the picks come first; the verdict more waits for the next review');
 });
 
-test('the fallback follows a config preference with shape single: one outcome holds every pick', async () => {
-  const w = world({ rules: { filing: { preferences: [{ source: 'audit-pick', shape: 'single', rule: 'One outcome for all picks.' }] } }, line: null }); // no line the pick serves: the root fixing outcome
+test('with no line the pick serves, the picks are tickets on the conductor\'s new fix line, whatever the shape preference: no fixing outcome', async () => {
+  const w = world({ rules: { filing: { preferences: [{ source: 'audit-pick', shape: 'single', rule: 'One outcome for all picks.' }] } }, line: null });
   await audited(w);
   await review(w, { status: 'done', result: 'x', verdict: 'more', tickets: [{ title: 'x' }] }).go();
   const t = tree(w.db, 'C-1').filter(x => x.id !== 'C-2');
-  assert.deepEqual(t.map(x => x.depth), [0, 1, 1, 1]);
+  assert.deepEqual(t.map(x => [x.depth, x.job, x.line]), [[0, 'build', 3], [0, 'build', 3], [0, 'build', 3]]);
 });
 
 test('a nested compound outcome files heads inside heads, each leaf serving a line of its own head', async () => {

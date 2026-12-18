@@ -10,7 +10,7 @@ import { withKey, titleKeys } from '../src/stage.mjs';
 const bare = t => withKey(t.title, null); // the title without its line key
 
 const COMMENT = 'Full audit, no break found: all green. Four findings for the owner to pick: (1) codeql-misses-javascript-and-python: the code scan reads only Swift; the website is never scanned. (2) no-security-policy: the repository has no SECURITY.md. (3) pip-without-require-hashes: the window tree installs without hashes. (4) stale-pull-request-105: an open pull request is three weeks old. Nothing filed until the owner picks.';
-const picked = async (db, conductor, audit) => { await settle(db, { tracker: local({ db }) }, {}, conductor); return db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')).flatMap(function leaves(h) { return db.children(h.id).flatMap(c => db.children(c.id).length ? leaves(c) : [c]); }); }; // the owner's picks wait for the conductor's review; a review with no plan files them // the picks sit under the one outcome head filed for them
+const picked = async (db, conductor, audit) => { await settle(db, { tracker: local({ db }) }, {}, conductor); return db.children(conductor).filter(c => c.id !== audit); }; // the owner's picks wait for the conductor's review; a review with no plan files them as tickets under the conductor itself
 const AUDIT = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 
 function setup(out) {

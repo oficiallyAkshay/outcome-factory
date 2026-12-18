@@ -1,8 +1,7 @@
 // The owner's picks are filed under the outcome that asked for them, on the Done-when line they serve, in blocking order, never as a
 // new root outcome beside it (owner, 2026-12-12: "should have been filed not at the root, should have been filed intelligently by the
-// filer in the correct blocking order"). One pick is filed once, whichever path reaches it first. A source with no open outcome that
-// the pick can serve (it is closed) still gets the root "Fix the findings of ..." outcome; an open one with no line the pick names holds
-// its fix outcome itself (tests/fix-outcome-inside.test.mjs).
+// filer in the correct blocking order"). One pick is filed once, whichever path reaches it first. A done outcome is reopened and
+// takes them too; one with no line the pick names gains a fix line. Only an audit round holds a fix outcome of its own inside it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -76,12 +75,44 @@ function code2(db) {
   return (run, review) => code['outcome.apply']({ db, run, ticket: db.ticket('OUT'), step: {}, outputs: { children: db.children('OUT').map(c => ({ id: c.id })), review: { status: 'done', result: 'x', ...review } } });
 }
 
-test('a source with no open outcome the pick can serve still gets the root outcome', async () => {
+// A review with findings on a done outcome adds to that outcome (OSS fault: two review-made "Fix the findings of ..." outcomes were
+// folded back by hand, 2026-12-12): the same outcome reopens, the tickets sit under it, and no outcome is made.
+const outcomes = db => db.tickets().filter(t => t.job === 'review').length;
+test('a review with findings on a done outcome reopens that outcome and files the tickets under it, with no new outcome', async () => {
   const { db, pick, apply } = world();
   db.upsertTicket({ id: 'OUT', source: 's', intent: 'closed' });
-  const p1 = pick(1, [finding('drop-it', 'failure.mjs')]);
+  assert.equal(db.ticket('OUT').stage, 'done');
+  const before = outcomes(db);
+  const p1 = pick(1, [finding('drop-it', 'failure.mjs'), finding('labels', 'linear.mjs')]);
   await apply('OUT#filing-1', { verdict: 'files', files: [] }, [p1]);
-  const root = db.tickets().find(t => /^Fix the findings of /.test(withKey(t.title) ?? ''));
-  assert.ok(root, 'the root fix outcome is made');
-  assert.equal(root.parent ?? null, null);
+  assert.equal(db.tickets().filter(t => /^Fix the findings of /.test(withKey(t.title) ?? '')).length, 0, 'no fix outcome');
+  assert.equal(outcomes(db), before, 'the count of outcomes is unchanged');
+  assert.notEqual(db.ticket('OUT').stage, 'done', 'the outcome is open again');
+  assert.equal(db.ticket('OUT').intent, 'open');
+  const filed = fixes(db);
+  assert.equal(filed.length, 2);
+  for (const t of filed) { assert.equal(t.parent, 'OUT'); assert.equal(t.line, 2, 'on the line the pick names'); }
+});
+
+test('a review with findings on an outcome that has no line for them adds a fix line and files the tickets on it', async () => {
+  const { db, pick, apply } = world({ holderLines: false });
+  db.upsertTicket({ id: 'OUT', source: 's', intent: 'closed' });
+  const before = outcomes(db);
+  await apply('OUT#filing-1', { verdict: 'files', files: [] }, [pick(1, [finding('drop-it', 'failure.mjs')])]);
+  assert.equal(outcomes(db), before, 'no outcome is made, open or done');
+  assert.match(db.ticket('OUT').body, /Picked fixes landed/, 'the outcome gains a Done-when line for the findings');
+  const [t] = fixes(db);
+  assert.equal(t.parent, 'OUT');
+  assert.equal(t.line, 1, 'on the new line');
+  assert.notEqual(db.ticket('OUT').stage, 'done');
+});
+
+test('an audit round still keeps its picks in its own fix outcome inside the round', async () => {
+  const { db, pick, apply } = world({ holderLines: false });
+  db.upsertTicket({ id: 'OUT', source: 's', title: 'Widgetry Audit (Dec 12)' });
+  await apply('OUT#filing-1', { verdict: 'files', files: [] }, [pick(1, [finding('drop-it', 'failure.mjs')])]);
+  const round = db.tickets().find(t => /^Widgetry Fixes \(Dec 12\)/.test(withKey(t.title) ?? ''));
+  assert.ok(round, 'the round fix outcome is made');
+  assert.equal(round.parent, 'OUT', 'inside the round');
+  assert.equal(fixes(db)[0]?.parent ?? db.children(round.id)[0]?.parent, round.id, 'the fix sits in the round fix outcome');
 });

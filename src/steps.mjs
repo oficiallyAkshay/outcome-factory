@@ -393,7 +393,11 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text: `Asked the owner instead of filing: ${(plan.ask.covers ?? []).join(', ') || plan.ask.text.slice(0, 80)}` } });
     } };
     const target = picksTarget(rules, db, ticket.id, pending);
-    if (target.under) return (await raiseAsks(), filePicksHere({ db, adapters, rules, ticket, run, plans, pending, missing, owedSet, line: target.line, seen }));
+    if (target.under) {
+      if (target.reopen) db.reopenDone(ticket.id, adapters.tracker?.name);
+      const line = target.line ?? (pending.length ? await fixLineOf(db, adapters, ticket.id) : null);
+      return (await raiseAsks(), filePicksHere({ db, adapters, rules, ticket, run, plans, pending, missing, owedSet, line, seen }));
+    }
     const picksOpts = { beside: target.beside, approved: true };
     const fixLine = target.inside && !target.into && pending.length ? await fixLineOf(db, adapters, ticket.id) : null;
     const titled = plan => (target.title ? { ...plan, title: target.title } : plan);
