@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
+import { sweepCodePictures } from '../src/pictures.mjs';
 import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus } from '../src/config.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
@@ -57,6 +58,7 @@ async function boot() {
 }
 async function bootOne(cfg) {
   const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo });
+  sweepCodePictures(db); // once: open questions asked before the picture check lose their pictures of code
   let b;
   const { adapters, rules, code, waits, repos, setRepos } = await buildEngine(cfg, { db });
   const problems = checkConfig(cfg, { code, waits });

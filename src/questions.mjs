@@ -83,10 +83,10 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, evidenc
   const detail = typeof body === 'string' ? body.replace(/\r/g, '').trim().slice(0, QUESTION_CHARS) : '';
   const cmds = commandsOf({ commands });
   if (cmds.length) text = plainTitle(text, cmds);
-  // `visible` is the picture check's word, not the question's, and an address past the schema's limit is no picture: either one
+  // `visible` and `shows` are the picture check's words, not the question's, and an address past the schema's limit is no picture: either one
   // would fail the schema and the run, so the question is stored without it.
   const fits = image => typeof image === 'string' && image.length > 0 && image.length <= 1_500_000;
-  let typed = choices.map(c => (typeof c === 'string' ? { label: c } : c && (({ visible, image, images, ...kept }) => {
+  let typed = choices.map(c => (typeof c === 'string' ? { label: c } : c && (({ visible, shows, image, images, ...kept }) => {
     const shots = Array.isArray(images) ? images.filter(x => fits(x?.image)).slice(0, 20).map(x => ({ label: String(x.label ?? '').trim().slice(0, 80), image: x.image })) : [];
     return { ...kept, ...(fits(image) ? { image } : {}), ...(shots.length ? { images: shots } : {}) };
   })(c)));

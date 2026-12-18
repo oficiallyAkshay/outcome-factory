@@ -80,3 +80,77 @@ export const unpictured = list => list.filter(x => !x?.image && !x?.images?.leng
 export const ASK_AGAIN = names => `${names.length} thing${names.length === 1 ? '' : 's'} you put to the owner can be seen and ${names.length === 1 ? 'has' : 'have'} no picture: ${names.join('; ').slice(0, 1500)}. ` +
   'Do no new work and change no code. For each one, take (or use again) a picture that shows the fault itself, cut to that part. Save it in your worktree, do not commit it, and give the same list again with "image":"<path of the picture in the worktree>" on each. ' +
   'Never picture code, a query or a file excerpt: a code finding needs no picture, so set "visible":false on it and frame it by its outcome, its felt effect and its architecture. Draw a diagram only where an architecture point needs one. Set "visible":false on one that cannot be seen.';
+
+// ---- No picture of code ------------------------------------------------------------------------------------------------
+// A picture of code, a query or a file excerpt never reaches the owner, whatever the agent sends (owner, 2026-12-18, on an audit
+// pick that showed test files as a picture: "why is it still showing me goddamn code pictures !"). The agent says what each picture
+// shows in `shows` (on the finding or choice, or on one screen of its `images`): screen, diagram or code. Undeclared, a drawn
+// picture (an SVG) is a diagram and a file name that names code is code; a picture on a thing whose words name a source file or a
+// test is in doubt: it goes back to the agent once, and a doubt that is still undeclared is dropped.
+const CODE_SHOWS = /^(?:code|query|sql|excerpt|file|file excerpt|snippet|source|diff|log|terminal)$/;
+const NAMES_CODE = /\b[\w./-]+\.(?:m?[jt]sx?|cjs|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|cs|php|sh|sql|css|html?|json|ya?ml|toml)\b|\b(?:tests?|code|quer(?:y|ies)|sql|snippets?|excerpts?|source files?)\b/i;
+const IMAGE_END = /\.(?:png|jpe?g|gif|webp|svg)$/i;
+// What a picture's own address tells: its type and its file name.
+export const aboutImage = image => {
+  const s = String(image ?? ''), data = /^data:(image\/[\w.+-]+)/.exec(s);
+  return data ? { type: data[1], name: '' } : { type: /\.svg$/i.test(s) ? 'image/svg+xml' : '', name: basename(s) };
+};
+// 'kept', 'code' or 'doubt' for one picture of `item` (`shot`: one screen of its `images`).
+function verdict(item, shot, { type = '', name = '' } = {}) {
+  const said = String(shot?.shows ?? item?.shows ?? '').trim().toLowerCase();
+  if (said) return CODE_SHOWS.test(said) ? 'code' : 'kept';
+  if (type === 'image/svg+xml') return 'kept';
+  if (NAMES_CODE.test(String(name).replace(IMAGE_END, '').replace(/[-_]+/g, ' '))) return 'code';
+  return NAMES_CODE.test(words(item)) ? 'doubt' : 'kept';
+}
+const shotsOf = item => [...(typeof item?.image === 'string' ? [[null, item.image]] : []), ...(Array.isArray(item?.images) ? item.images.filter(x => typeof x?.image === 'string').map(x => [x, x.image]) : [])];
+
+// The things whose picture is in doubt: undeclared, on words that name a source file or a test.
+export const doubtful = (list, about = aboutImage) => list.filter(x => shotsOf(x).some(([s, image]) => verdict(x, s, about(image)) === 'doubt'));
+
+// The list without its pictures of code (and of doubt): { list, dropped }, `dropped` the addresses of the pictures taken off. A thing
+// left with no picture says `visible: false`, so it is not asked for one again.
+export function dropCode(list, about = aboutImage) {
+  const dropped = [];
+  const out = list.map(x => {
+    if (!x || typeof x !== 'object') return x;
+    const gone = new Set(shotsOf(x).filter(([s, image]) => verdict(x, s, about(image)) !== 'kept').map(([, image]) => image));
+    if (!gone.size) return x;
+    dropped.push(...gone);
+    const { image, images, ...rest } = x;
+    const left = (images ?? []).filter(s => !gone.has(s?.image));
+    const kept = { ...rest, ...(typeof image === 'string' && !gone.has(image) ? { image } : {}), ...(left.length ? { images: left } : {}) };
+    return kept.image || kept.images ? kept : { ...kept, visible: false };
+  });
+  return { list: out, dropped };
+}
+
+export const ASK_SHOWS = names => `${names.length} thing${names.length === 1 ? '' : 's'} you put to the owner carr${names.length === 1 ? 'ies' : 'y'} a picture and name${names.length === 1 ? 's' : ''} a source file or a test: ${names.join('; ').slice(0, 1500)}. ` +
+  'Do no new work and change no code. Say what each picture shows: "shows":"screen" (an app screen or page), "shows":"diagram" (a drawn diagram) or "shows":"code" (code, a query or a file excerpt). The engine never shows a picture of code to the owner, so take it off and frame that thing by its outcome, its felt effect and its architecture. Give the same list again.';
+
+// Once at engine start: the open, unanswered questions asked before this check lose their pictures of code. A question is never
+// changed (src/db.mjs), so the reader's view of it drops them: the choice's picture, its pick's picture, and the attached file.
+export function sweepCodePictures(db) {
+  if (db.kv('code-pictures-swept')) return 0;
+  let n = 0;
+  for (const ticket of db.openQuestionIds()) {
+    const q = db.openQuestion(ticket);
+    const body = q?.body ?? {};
+    const files = body.attachments ?? [];
+    const about = image => { const a = files.find(f => f.hash === image || f.name === image); return a ? { type: a.type, name: a.name } : aboutImage(image); };
+    // A choice's words are its own and its finding's plain problem (its evidence names files whatever the picture shows).
+    const pickOf = c => (body.picks ?? []).find(p => p.label === c?.label);
+    const judged = (body.choices ?? []).map(c => (typeof c === 'string' ? c : { ...c, text: pickOf(c)?.plain ?? '' }));
+    const { list, dropped } = dropCode(judged, about);
+    if (!dropped.length) continue;
+    const gone = new Set(dropped);
+    const choices = list.map((c, i) => (typeof c === 'string' ? c : (({ text, visible, ...k }) => k)(c)));
+    const picks = (body.picks ?? []).map(p => (gone.has(p.image) ? (({ image, picture, ...k }) => k)(p) : p));
+    const used = new Set(choices.flatMap(c => [c?.image, ...(c?.images ?? []).map(x => x.image)]));
+    const attachments = files.filter(f => used.has(f.hash) || used.has(f.name) || !(gone.has(f.hash) || gone.has(f.name)));
+    db.setQuestionView(ticket, q.round, { ...(db.questionView(ticket, q.round) ?? {}), choices, ...(body.picks ? { picks } : {}), attachments });
+    n += dropped.length;
+  }
+  db.kv('code-pictures-swept', String(Date.now()));
+  return n;
+}

@@ -4,7 +4,7 @@
  "repo":{"type":"string"},
  "result":{"type":"string"},
  "branch":{"type":"string"},
- "choices":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","required":["label"],"properties":{"label":{"type":"string"},"description":{"type":"string"},"image":{"type":"string"},"images":{"type":"array","items":{"type":"object","required":["image"],"properties":{"label":{"type":"string"},"image":{"type":"string"}}}},"visible":{"type":"boolean"}}}]}},
+ "choices":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","required":["label"],"properties":{"label":{"type":"string"},"description":{"type":"string"},"image":{"type":"string"},"images":{"type":"array","items":{"type":"object","required":["image"],"properties":{"label":{"type":"string"},"image":{"type":"string"},"shows":{"type":"string"}}}},"visible":{"type":"boolean"},"shows":{"type":"string"}}}]}},
  "class":{"type":"string"},
  "multi":{"type":"boolean"},
  "change":{"type":"string","maxLength":500},
@@ -34,4 +34,4 @@
  "question":{"type":"object"},
  "report":{"type":"object","description":"The done report of the report job (schemas/report.json); the report step checks it."},
  "lessons":{"type":"array","items":{"type":"string"}},
- "findings":{"anyOf":[{"type":"integer"},{"type":"array","items":{"type":"object","required":["key","title","problem"],"properties":{"key":{"type":"string"},"title":{"type":"string"},"problem":{"type":"string"},"evidence":{"type":"string"},"detail":{"type":"string"},"repo":{"type":"string"},"image":{"type":"string"},"visible":{"type":"boolean"},"done":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"line":{"type":"integer"}}}}]}}}
+ "findings":{"anyOf":[{"type":"integer"},{"type":"array","items":{"type":"object","required":["key","title","problem"],"properties":{"key":{"type":"string"},"title":{"type":"string"},"problem":{"type":"string"},"evidence":{"type":"string"},"detail":{"type":"string"},"repo":{"type":"string"},"image":{"type":"string"},"visible":{"type":"boolean"},"shows":{"type":"string"},"done":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"line":{"type":"integer"}}}}]}}}
