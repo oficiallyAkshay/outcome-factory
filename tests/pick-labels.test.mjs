@@ -23,7 +23,8 @@ test('the choices are the readable titles in sentence case, never slugs', () => 
   const labels = q.choices.slice(0, REAL.length).map(c => c.label);
   assert.equal(labels[0], 'Make the version check require a newer version than main');
   assert.equal(labels[2], 'Stop the live plugin posting its token and raw payloads to the fixed port 47800');
-  assert.ok(labels.every(l => /^[A-Z]/.test(l) && !/^[a-z0-9]+(-[a-z0-9]+)+$/.test(l) && !/\.$/.test(l) && l.length <= 90), labels.join(' | '));
+  assert.ok(labels.every(l => /^[A-Z]/.test(l) && !/^[a-z0-9]+(-[a-z0-9]+)+$/.test(l) && !/\.$/.test(l)), labels.join(' | '));
+  assert.equal(labels[4], 'Put the background job back on the installed copy and make diagnose catch a missing or temporary path', 'a finding\'s own title is shown in full (owner, 2026-12-18)');
   assert.deepEqual(q.choices.slice(-2).map(c => c.label), [NONE, ELSE]);
   assert.equal(q.suggestion, labels[0]);
 });

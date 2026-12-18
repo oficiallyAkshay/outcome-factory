@@ -16,7 +16,7 @@ import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize } from './screen.mjs';
 import { mask } from './secrets.mjs';
 import { cleared, settleMergeAsks, settleRepicks, settleClosedAsks, settleScreenAsks } from './questions.mjs';
-import { backfillPickLabels } from './picks.mjs';
+import { backfillPickLabels, mendCutPicks } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
@@ -31,6 +31,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   // Every lesson writer is held to the screen's word list, read at each check.
   db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen?.wordsFile) });
   if (db?.raw) backfillPickLabels(db);
+  if (db?.raw) mendCutPicks(db); // an open pick question's cut findings take their full text from the run's report
   if (db?.raw) settleMergeAsks(db); // a merge question his earlier pick already answered closes, and its run goes on
   if (db?.raw) settleRepicks(db); // a pick he already made in the same review is not asked again
   if (db?.raw) settleClosedAsks(db); // a question left open on a ticket he closed, cancelled or parked closes once

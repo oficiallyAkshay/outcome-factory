@@ -11,6 +11,7 @@ import { ask } from './questions.mjs';
 import { isRef } from './pictures.mjs';
 import { isPickGated } from './roles.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
+import { documentsOf, textOf } from './documents.mjs';
 
 export const NONE = 'None of these';
 export const ELSE = 'Something else';
@@ -82,19 +83,69 @@ export function findingsOf(out, { loose = false } = {}) {
 // break, at most about 80 characters at a word boundary, no trailing period. The internal key stays the slug (the idempotency key).
 const LABEL_MAX = 80;
 const isSlug = x => /^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(String(x ?? '').trim());
-function readable(x) {
+// A finding's own title is shown in full (owner, 2026-12-18: "Text seems cut off"); only one that came already cut is taken back to a clause.
+function readable(x, own = false) {
   let t = String(x ?? '').replace(/\s+/g, ' ').replace(/\s*\([^()]*\)/g, '').trim(); // a "(kind, size)" tag or a "(file:line)" never shows in a label
-  const cut = t.search(/:|;| - |, (?:which|so|and|but|because)\b/);
+  const whole = own && !/(?:\.{3}|…)$/.test(t);
+  const cut = whole ? -1 : t.search(/:|;| - |, (?:which|so|and|but|because)\b/);
   if (cut > 0) t = t.slice(0, cut);
-  t = t.replace(/\s*\.{3}$/, '');
-  if (t.length > LABEL_MAX) { const c = t.slice(0, LABEL_MAX + 1), sp = c.lastIndexOf(' '); t = sp > LABEL_MAX / 2 ? c.slice(0, sp) : t.slice(0, LABEL_MAX); }
+  t = t.replace(/\s*(?:\.{3}|…)$/, '');
+  if (!whole && t.length > LABEL_MAX) { const c = t.slice(0, LABEL_MAX + 1), sp = c.lastIndexOf(' '); t = sp > LABEL_MAX / 2 ? c.slice(0, sp) : t.slice(0, LABEL_MAX); }
   t = t.replace(/[\s.,;:]+$/, '').trim();
   return t.charAt(0).toUpperCase() + t.slice(1);
 }
 export function labelOf(f) {
   const own = String(f?.title ?? '').trim();
-  return readable(own && !isSlug(own) ? own : f?.text) || readable(String(f?.key ?? '').replace(/-/g, ' ')) || 'Finding';
+  return (own && !isSlug(own) ? readable(own, true) : readable(f?.text)) || readable(String(f?.key ?? '').replace(/-/g, ' ')) || 'Finding';
 }
+// A sentence cut short with "…" or "..." (owner, 2026-12-18: "why is text getting ellipsified ... mid stence"). A finding is handed
+// over whole: a cut one is mended from the run's report, which holds the full text, and else sent back to the run (src/runner.mjs).
+const CUT = /(?:…|\.{3})(?=["')\]*]*(?:\s|$))/;
+const FIELDS = ['title', 'text', 'plain', 'detail'];
+export const cutFindings = list => (list ?? []).filter(f => FIELDS.some(k => CUT.test(String(f?.[k] ?? ''))));
+const flat = s => String(s ?? '').replace(/\*\*|__|`/g, '').replace(/[ \t]+/g, ' ');
+// Each cut sentence of `s` whose start the reports hold is written out to its end as the reports give it; one they lack stays as it is.
+export function mendCut(s, reports = []) {
+  const lines = reports.flatMap(r => flat(r).split('\n')).map(l => l.trim()).filter(Boolean);
+  if (!lines.length) return s;
+  return String(s).replace(/([^\n]*?)(?:…|\.{3})(?=["')\]*]*(?:\s|$))/g, (all, head) => {
+    const frag = head.split(/(?<=[.!?:|])\s+/).at(-1).trim();
+    if (frag.length < 12) return all;
+    for (const l of lines) {
+      const at = l.indexOf(frag);
+      if (at < 0) continue;
+      const rest = l.slice(at + frag.length);
+      if (!rest.trim() || /^\s*(?:…|\.{3})/.test(rest)) continue;
+      const m = /^(.*?[.!?])(?=\s|$)|^(.*?)\s\|/.exec(rest);
+      return `${head.slice(0, head.lastIndexOf(frag))}${frag}${(m ? m[1] ?? m[2] : rest).trimEnd()}`;
+    }
+    return all;
+  });
+}
+export const mendFindings = (list, reports) => list.map(f => ({ ...f, ...Object.fromEntries(FIELDS.filter(k => typeof f[k] === 'string').map(k => [k, mendCut(f[k], reports)])) }));
+// What the run reads back when its findings are cut.
+export const CUT_BACK = names => `Your findings ${names.map(n => `"${n}"`).join(', ')} cut a sentence short with "…" or "...". The owner reads each finding whole, and a ticket filed from it holds its text. Send the same findings list again with each Current, Result and Expected sentence written out in full, and change nothing else.`;
+
+// An open pick question whose findings were cut takes their full text from the run's attached report: its choices, its evidence and
+// the stored picks a ticket is filed from. Safe to run at every start: a question with no cut finding the report can mend is skipped.
+export function mendCutPicks(db) {
+  let made = 0;
+  for (const r of db.raw.prepare(`SELECT ticket, round FROM entries WHERE kind='question' AND body LIKE '%"picks"%'`).all()) {
+    const open = db.openQuestion(r.ticket);
+    if (!open || open.round !== r.round || !cutFindings(open.body.picks).length) continue;
+    const kept = db.runsOf(r.ticket).flatMap(x => db.runInputs(x.id)).filter(i => i.role === 'documents').flatMap(i => { try { return JSON.parse(String(db.blob(i.hash)?.data)).documents ?? []; } catch { return []; } });
+    const reports = [...documentsOf(open.body), ...kept].map(a => textOf(db, a));
+    const picks = mendFindings(open.body.picks, reports);
+    if (JSON.stringify(picks) === JSON.stringify(open.body.picks)) continue;
+    const mend = t => (typeof t === 'string' ? mendCut(t, reports) : t);
+    db.setQuestionView(r.ticket, r.round, { ...(db.questionView(r.ticket, r.round) ?? {}), picks,
+      choices: (open.body.choices ?? []).map(c => (c?.description ? { ...c, description: mend(c.description) } : c)),
+      ...(Array.isArray(open.body.evidence) ? { evidence: open.body.evidence.map(mend) } : {}) });
+    made++;
+  }
+  return made;
+}
+
 // Labels for a list of findings (each with key, title, text): unique, never a slug, and never one of the two fixed choices.
 function labelled(list) {
   const seen = new Set([NONE.toLowerCase(), ELSE.toLowerCase()]);
