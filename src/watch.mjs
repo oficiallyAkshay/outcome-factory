@@ -5,6 +5,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling, raise, titleBody } from './questions.mjs';
 import { dueOf as dateOf } from './due.mjs';
 import { fileChild } from './child.mjs';
+import { nextClock, GRACE_MS } from './proof.mjs';
 
 const DAY = 86_400_000;
 export const RESULTS = ['met', 'wait', 'not met'];
@@ -319,16 +320,23 @@ function closeFindingQuestions(db, watcher, tracker) {
 }
 
 // The rows judgeLines writes. A wait's next look is clamped to the floor and the ceiling and never set past the line's date; a line
-// with no date (the owner stopped watching it) cannot wait: it is not met.
+// with no date (the owner stopped watching it) cannot wait: it is not met. A proof line's trigger sets its next look instead
+// (src/proof.mjs): a Clock line looks at its next scheduled time plus the grace time, past the ceiling when the schedule needs it
+// (a weekly line); an Event line has no timer and wakes on its event (watchHold).
 export function judgedRows(r, lines, now, policy = DEFAULT_POLICY) {
   return r.lines.map(l => {
     const state = l.result;
     const row = { line: l.line, state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: l.waits ?? null };
     if (state !== 'wait') return row;
-    const due = lines.find(x => x.line === l.line)?.due;
+    const stored = lines.find(x => x.line === l.line), due = stored?.due, trigger = stored?.proof?.trigger;
     if (due == null) return { ...row, state: 'not met' };
+    if (trigger?.type === 'Event') {
+      const wake = { ...l.wakeOn, events: [...new Set([...(l.wakeOn?.events ?? []), trigger.event])] };
+      return { ...row, next: null, wake: JSON.stringify(wake) };
+    }
     const minutes = Math.min(Math.max(l.next * 60_000, policy.watchFloor), policy.watchCeiling);
-    return { ...row, next: Math.min(now + minutes, due), wake: l.wakeOn ? JSON.stringify(l.wakeOn) : null };
+    const next = trigger?.type === 'Clock' ? nextClock(trigger.schedule, now) + GRACE_MS : now + minutes;
+    return { ...row, next: Math.min(next, due), wake: l.wakeOn ? JSON.stringify(l.wakeOn) : null };
   });
 }
 
@@ -343,7 +351,8 @@ function looksOf(db, id, wait, now, policy) {
 
 // Why an outcome's next review waits, as { text, until } (the router's hold `watch`), or null when it is due. It waits while no line is open
 // or not met, a line is at wait and no date has come, until the earliest next look or a wake event; both also need the floor since
-// the last look and a free look under the day's cap. The look at the date needs neither.
+// the last look and a free look under the day's cap. The look at the date needs neither, and nor does a proof line's Event (owner,
+// 2026-12-18): its review starts as soon as the event reaches the engine.
 export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   const wait = lines.filter(l => l.state === 'wait');
   if (!wait.length || lines.some(l => l.state === 'open' || l.state === 'not met')) return null;
@@ -351,7 +360,9 @@ export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   const date = Math.min(...wait.map(l => l.due ?? Infinity));
   if (now >= date) return null;
   const { last, gate, next } = looksOf(db, id, wait, now, policy);
-  const woke = wait.some(l => { const w = l.wake ? JSON.parse(l.wake) : null; return !!w && [id, w.ticket].filter(Boolean).some(t => db.eventSeen(t, last + 1, w.events)); });
+  const seen = l => { const w = l.wake ? JSON.parse(l.wake) : null; return !!w && [id, w.ticket].filter(Boolean).some(t => db.eventSeen(t, last + 1, w.events)); };
+  if (wait.some(l => l.proof?.trigger?.type === 'Event' && seen(l))) return null;
+  const woke = wait.some(seen);
   if (now >= gate && (now >= next || woke)) return null;
   const until = Math.min(date, woke ? gate : Math.max(gate, next));
   return { text: `Watching until ${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC`, until };
@@ -394,24 +405,25 @@ const missedKey = (id, last) => `missed:${id}:${last}`;
 const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 
 // When the look of a watched outcome counts as missed, as { last, next, late } (ms); null when it is not watched or its date has come
-// (the look at the date asks its own question).
-export function lookLate(db, id, lines, now = db.now(), policy = DEFAULT_POLICY) {
+// (the look at the date asks its own question). A pause counts nothing late: a look that fell due before the engine resumed (at
+// `resumed`) falls due at the resume, and the look then catches up from the dated readings.
+export function lookLate(db, id, lines, now = db.now(), policy = DEFAULT_POLICY, resumed = 0) {
   const wait = lines.filter(l => l.state === 'wait');
   if (!wait.length || lines.some(l => l.state === 'open' || l.state === 'not met')) return null;
   if (now >= Math.min(...wait.map(l => l.due ?? Infinity))) return null;
   const { last, gate, next } = looksOf(db, id, wait, now, policy);
   if (!last || !Number.isFinite(next)) return null;
-  return { last, next, late: Math.max(next, gate) + Math.max(next - last, policy.watchFloor) };
+  return { last, next, late: Math.max(next, gate, last < resumed ? resumed : 0) + Math.max(next - last, policy.watchFloor) };
 }
 
 // Run on each tick of the engine, the first one at its start: close each alarm whose gap a good look ended, then raise one for each
 // watcher whose look is late and has no alarm yet for this gap. A watcher with another question open is asked nothing more.
-export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAULT_POLICY) {
+export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAULT_POLICY, resumed = 0) {
   const now = db.now();
   for (const e of db.keyed('missed:')) {
     const q = db.openQuestion(e.ticket);
     if (!q?.body?.missed || q.round !== e.round) continue;
-    if (lookLate(db, e.ticket, db.lines(e.ticket), now, policy)?.last === q.body.missed) continue;
+    if (lookLate(db, e.ticket, db.lines(e.ticket), now, policy, resumed)?.last === q.body.missed) continue;
     db.tx(() => {
       db.addEntry({ ticket: e.ticket, kind: 'note', round: q.round, key: `settled:${e.ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the watcher looked again.` } });
       db.refreshStage(e.ticket);
@@ -419,7 +431,7 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
   }
   let raised = 0;
   for (const [id, lines] of db.watched()) {
-    const t = db.ticket(id), d = t?.intent === 'open' && lookLate(db, id, lines, now, policy);
+    const t = db.ticket(id), d = t?.intent === 'open' && lookLate(db, id, lines, now, policy, resumed);
     if (!d || now <= d.late || db.entrySeq(missedKey(id, d.last)) || db.openQuestion(id)) continue;
     const failing = db.runsOf(id).some(r => r.started >= d.next);
     const waiting = lines.filter(l => l.state === 'wait').map(l => l.line);
@@ -436,10 +448,10 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
 }
 
 // The earliest time a watcher's look counts as missed, for the controller's timer; null when none is pending.
-export function missedDue(db, now = db.now(), policy = DEFAULT_POLICY) {
+export function missedDue(db, now = db.now(), policy = DEFAULT_POLICY, resumed = 0) {
   const due = [];
   for (const [id, lines] of db.watched()) {
-    const d = db.ticket(id)?.intent === 'open' && lookLate(db, id, lines, now, policy);
+    const d = db.ticket(id)?.intent === 'open' && lookLate(db, id, lines, now, policy, resumed);
     if (d && !db.entrySeq(missedKey(id, d.last)) && !db.openQuestion(id)) due.push(d.late + 1);
   }
   return due.length ? Math.min(...due) : null;
