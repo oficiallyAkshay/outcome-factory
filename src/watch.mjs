@@ -333,10 +333,14 @@ function closeFindingQuestions(db, watcher, tracker) {
 // A proof line is decided by the engine, never by the review: `states` holds each read proof line's lineState (src/proof.mjs), taken
 // after the look's readings are stored. Met is met; needs proof, checking, failed and late are wait (the line's mark keeps them
 // apart, src/proof-watch.mjs). The review's result on that line is ignored; its value and method stay as the report.
-// A proof line that gives readings and no result is held at wait until its next look.
+// A proof line that gives readings and no result is held at wait until its next look. A line whose Proof row the engine cannot read
+// (`proof.reason`) is a proof line too: the review's result is ignored and the line keeps its stored state, so its mark does not change.
+// A line never judged (open) waits, as an undecided proof line does: an open line would send each look back as unjudged.
 export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new Map()) {
   return r.lines.map(l => {
-    const decided = states.get(l.line);
+    const decided = states.get(l.line), kept = lines.find(x => x.line === l.line && x.proof?.reason);
+    if (kept && kept.state !== 'wait' && kept.state !== 'open') return { line: l.line, state: kept.state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: kept.waits ?? null };
+    if (kept) l = { ...l, result: 'wait', next: l.next ?? policy.watchFloor / 60_000, waits: undefined };
     if (decided || (l.result === undefined && lines.find(x => x.line === l.line)?.proof)) {
       const ms = m => (typeof m === 'number' ? m : Date.parse(m));
       const last = (l.readings ?? []).filter(x => x?.unread !== true).sort((a, b) => ms(a.made) - ms(b.made)).at(-1);
