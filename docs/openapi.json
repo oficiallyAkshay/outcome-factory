@@ -1252,6 +1252,22 @@
         }
       }
     },
+    "/api/outcomes/{id}/lines": {
+      "get": {
+        "summary": "The tree of an outcome's Done-when lines: each line with the numbers of its parents (the lines its After row names) and its children. A line whose After row was refused (it closes a cycle) has no parents and gives the reason.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The outcome id." }
+        ],
+        "responses": {
+          "200": { "description": "One entry per line, in line order.",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "required": ["line", "key", "text", "parents", "children"], "properties": {
+              "line": { "type": "integer" }, "key": { "type": ["string", "null"] }, "text": { "type": "string" },
+              "parents": { "type": "array", "items": { "type": "integer" } }, "children": { "type": "array", "items": { "type": "integer" } },
+              "reason": { "type": "string", "description": "Why the line's After row was refused." } } } } } } },
+          "404": { "description": "No outcome with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/tickets/{id}/why": {
       "get": {
         "summary": "One plain line on why the ticket is not starting, or that it starts next.",
