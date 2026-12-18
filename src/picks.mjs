@@ -147,16 +147,19 @@ export function picksOf(question, a) {
   for (const p of picks) if (p.label && !names.has(String(p.key).toLowerCase())) names.set(String(p.key).toLowerCase(), p.label); // the old slug still resolves
   const commas = [...names.keys()].filter(k => /[,;]/.test(k)).sort((x, y) => y.length - x.length);
   const found = [];
-  const tokens = [a?.choice, a?.text].flatMap(v => {
+  const pieces = [a?.choice, a?.text].flatMap(v => {
     let t = String(v ?? '');
     for (const k of commas) { const i = t.toLowerCase().indexOf(k); if (i >= 0) { found.push(names.get(k)); t = t.slice(0, i) + ';' + t.slice(i + k.length); } }
     return t.split(/[;\n,]+/);
-  }).map(v => names.get(String(v ?? '').toLowerCase().trim())).filter(Boolean).concat(found);
-  if (tokens.includes(NONE)) return { keys: [], other: '', none: true, unread: false };
+  });
+  const tokens = pieces.map(v => names.get(String(v ?? '').toLowerCase().trim())).filter(Boolean).concat(found);
+  // words: what he wrote besides the labels. A pick with words is a change he asks for, not a pick (owner, 2026-12-16).
+  const words = pieces.filter(v => !names.has(String(v ?? '').toLowerCase().trim()) && /[\p{L}\p{N}]/u.test(v)).map(v => v.trim()).join('\n');
+  if (tokens.includes(NONE)) return { keys: [], other: '', none: true, unread: false, words };
   const keyOf = l => picks.find(p => (p.label ?? p.key) === l)?.key ?? l;
   const keys = [...new Set(tokens.filter(l => l !== ELSE).map(keyOf))];
   const other = tokens.includes(ELSE) ? String(a?.text ?? '').replace(new RegExp(ELSE, 'ig'), '').trim() : '';
-  return { keys, other, none: false, unread: !keys.length && !other };
+  return { keys, other, none: false, unread: !keys.length && !other, words: other ? '' : words };
 }
 
 // An open pick question that was asked with slug labels (no label on its picks) gets a reader's view with readable labels: the entry

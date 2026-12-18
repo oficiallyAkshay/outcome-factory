@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { keep, pictured, unpictured, stitched, ASK_AGAIN, ASK_SPLIT } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings } from './picks.mjs';
-import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, ASK_TITLE, wordsOf, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
+import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled } from './choice-rules.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument } from './documents.mjs';
@@ -201,7 +201,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       // untaken, so its words reach the next agent step.
       giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${round}`]);
       // "None of these" with words would end the step and lose them: the agent gets them instead (src/questions.mjs, ruling).
-      const none = picksOf(q, a.body ?? {}).none ? wordsOf(q, a.body ?? {}) : '';
+      // Words with a pick are a change he asks for (OSS-2309, 2026-12-16: he picked one finding and asked for the choices written
+      // again; the pick alone was filed and the ticket closed): the agent gets them and asks again. Only "Something else" takes words as a finding.
+      const none = picksOf(q, a.body ?? {}).words;
       if (none) {
         const e = sendBack(new Error('the owner sent the findings back'), ticket.id, round, { choice: a.body?.choice, words: none });
         const back = redo(db, { run, runbook, ticket, step, sid, scope, to: step.id, text: e.sendBack, owner: e.ownerKey });
