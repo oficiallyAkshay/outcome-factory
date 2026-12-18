@@ -1,0 +1,1 @@
+The note a watching look writes now names the next timed look of its Clock lines. An Event line has no timed look, so it no longer turns the note into "next look at 1970-01-01"; an outcome whose waiting lines are all Event lines says "next look when its event comes".
